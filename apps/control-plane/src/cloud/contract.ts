@@ -271,6 +271,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
    * owns proxy token refresh. */
   z.object({
     t: z.literal("config"),
+    botParent: z.object({ chatId: z.uuid(), fast: z.boolean() }).strict().optional(),
     api: z.object({
       url: z.string().url().max(2048).refine(value => new URL(value).protocol === "https:"),
       token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),

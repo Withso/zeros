@@ -29,7 +29,7 @@ export class CloudV2ChatEdits {
 
   private async applyAuthorized(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>, shared: boolean) {
     return withSystemTx(this.pool, async tx => {
-      const locked = await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND org_id=$2
+      const locked = await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND org_id=$2 AND bot_parent IS NULL
         AND ($4::boolean OR creator_user_id=$3) AND state NOT IN ('deleting','deleted') FOR UPDATE`, [workspaceId, scope.organizationId, scope.userId, shared]);
       if (!locked.rowCount) throw notFound();
       // The lock may have waited behind a revocation. Its subqueries need a

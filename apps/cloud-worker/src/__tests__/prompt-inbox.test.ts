@@ -1,3 +1,6 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { randomUUID } from "node:crypto";
 import { WorkspaceError } from "../workspace/scope";
 import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
@@ -1104,4 +1107,96 @@ it("prompt-begin-ack-v1: a delivery the fallback ack finds cancelled never reach
   await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "cancelled")).toBe(true);
   expect(relay.calls.filter(call => call.op === "begin")).toHaveLength(1);
   expect(f.driver.prompts).toHaveLength(0);
+});
+
+it.each(["claude", "cursor"] as const)("admits only the configured %s Bot turn and delivers solely via its live private grant", async agentId => {
+  const f = await repositoryFixture(), chatId = randomUUID();
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}) });
+  const drivers: FakeDriver[] = [];
+  const setupRunner = vi.fn(async () => { throw new Error("Unexpected setup"); });
+  const worker = new CloudWorker({ directory: f.state, transport: relay, homeDirectory: f.directory, setupRunner,
+    prepareCheckout: async () => ({ createdBranch: true }), workspaceServices: { watch: false },
+    drivers: { [agentId]: () => { const d = new FakeDriver(); drivers.push(d); return d; } } });
+  workers.push(worker); worker.start();
+  const bound = { ...config, workspace: { ...f.scope.workspace, setup: "echo unexpected" }, promptOutbox: 1, agentInteractions: 1,
+    api: { url: "https://api.example.test", token: "zw2a_" + "a".repeat(43) }, localCommands: 1, notifyUser: 1,
+    mcpServers: [{ id: randomUUID(), name: "external", transport: "http", url: "https://mcp.example.test", auth: "none" }],
+    botParent: { chatId, fast: false }, agents: { [agentId]: { apiKey: "fixture-parent-agent" } } };
+  await relay.receive(bound);
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  await relay.request(CLIENT_A, browserFrame("AGENT_NEW_SESSION", { chatId, agentId, cwd: f.scope.key }));
+  await relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "files.list", params: {} }));
+  expect(relay.bridge()).toEqual([]);
+  const first = delivery(randomUUID(), chatId, "0", "1", "claude");
+  first.payload.prompt[0].text = JSON.stringify({ instructions: "Inspect tests", message: "What failed?" });
+  Object.assign(first.payload, { agentId, model: agentId === "cursor" ? "default" : "claude-haiku-4-5", permissionMode: "plan" });
+  const wrong = delivery(randomUUID(), randomUUID(), "0", "1", "claude");
+  Object.assign(wrong.payload, { agentId, permissionMode: "plan" });
+  const elevated = delivery(randomUUID(), chatId, "0", "1", "claude");
+  Object.assign(elevated.payload, { agentId, permissionMode: "bypass" });
+  const malformed = delivery(randomUUID(), chatId, "0", "1", "claude");
+  Object.assign(malformed.payload, { agentId, permissionMode: "plan" });
+  const codex = delivery(randomUUID(), chatId);
+  Object.assign(codex.payload, { permissionMode: "plan", prompt: first.payload.prompt });
+  relay.enqueue({ prompts: [wrong, elevated, malformed, codex, first], stops: [] });
+  await expect.poll(() => drivers[0]?.prompts.length, { timeout: 3000 }).toBe(1);
+  expect(relay.calls.filter(x => x.op === "outcome" && x.body.state === "failed")).toHaveLength(4);
+  expect(drivers[0]!.prompts[0]).toEqual(first.payload.prompt);
+  const opened = drivers[0]!.opened!;
+  expect(opened).toMatchObject({ botParent: true, modeId: "plan", fast: false });
+  expect(opened.cwd).not.toBe(f.root);
+  for (const key of ["zerosEnvironment", "application", "gitEnvironment", "onPermission"]) expect(opened).not.toHaveProperty(key);
+  expect(setupRunner).not.toHaveBeenCalled();
+  expect(Object.keys(opened.mcpServers!)).toEqual(["zeros_workspace"]);
+  const server = opened.mcpServers!.zeros_workspace;
+  const client = new Client({ name: "bot-test", version: "1" });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+    expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"]);
+    const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+    expect((await call("CallWorkspaceTool", { operation: "workspace.create" })).isError).toBe(true);
+    expect(JSON.stringify(await call("ListProjectFiles", {}))).toContain("readme.txt");
+    expect(JSON.stringify(await call("ReadProjectFile", { repository: "fixture/repo", path: "readme.txt" }))).toContain("initial");
+    expect((await call("ReplyToOwner", { text: "fake", chatId })).isError).toBe(true);
+    expect(relay.botReply).not.toHaveBeenCalled();
+    const answer = { text: "Ready", file: { name: "report.md", markdown: "# Evidence" } };
+    await Promise.all([call("ReplyToOwner", answer), call("ReplyToOwner", answer)]);
+    expect(relay.botReply).toHaveBeenCalledExactlyOnceWith({ ...answer, chatId, userMessageId: first.payload.userMessageId,
+      deliveryId: first.deliveryId }, expect.any(AbortSignal));
+    expect((await call("ReplyToOwner", { text: "different" })).isError).toBe(true);
+    drivers[0]!.complete();
+    await expect.poll(() => relay.calls.some(x => x.op === "outcome" && x.body.state === "completed")).toBe(true);
+    const next = delivery(randomUUID(), chatId, "0", "2", "claude");
+    next.payload.prompt[0].text = JSON.stringify({ instructions: null, message: "Check again" });
+    Object.assign(next.payload, { agentId, model: first.payload.model, permissionMode: "plan" });
+    relay.enqueue({ prompts: [next], stops: [] });
+    await expect.poll(() => drivers[1]?.prompts.length).toBe(1);
+    expect(drivers[1]?.opened?.mcpServers?.zeros_workspace.url).not.toBe(server.url);
+    await expect(call("ReplyToOwner", answer)).rejects.toThrow();
+    expect(relay.botReply).toHaveBeenCalledTimes(1);
+    const nextClient = new Client({ name: "bot-follow-up", version: "1" });
+    const fresh = drivers[1]!.opened!.mcpServers!.zeros_workspace;
+    try {
+      await nextClient.connect(new StreamableHTTPClientTransport(new URL(fresh.url), { requestInit: { headers: fresh.headers } }));
+      relay.enqueue({ prompts: [], stops: [{ chatId, epoch: "1" }] });
+      await expect.poll(() => relay.calls.some(x => x.op === "stop-ack")).toBe(true);
+      await expect(nextClient.callTool({ name: "ReplyToOwner", arguments: { text: "Late reply" } })).rejects.toThrow();
+      expect(relay.botReply).toHaveBeenCalledTimes(1);
+    } finally { await nextClient.close(); }
+    await expect(relay.receive({ ...bound, botParent: undefined })).rejects.toThrow();
+  } finally { await client.close(); }
+});
+
+it.each(["shared", "codex", "multiple", "no delivery"] as const)("refuses a %s parent configuration before provider or checkout setup", async kind => {
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}) });
+  const directory = await mkdtemp(join(tmpdir(), "zeros-parent-"));
+  directories.push(directory);
+  const prepareCheckout = vi.fn(async () => {});
+  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout });
+  workers.push(worker); worker.start();
+  await expect(relay.receive({ ...config, botParent: { chatId: randomUUID(), fast: false }, agentInteractions: 1,
+    ...(kind === "shared" ? { actingUser: 1 } : {}), ...(kind === "no delivery" ? {} : { promptOutbox: 1 }),
+    agents: kind === "codex" ? config.agents : { cursor: { apiKey: "fixture" }, ...(kind === "multiple" ? config.agents : {}) } }))
+    .rejects.toThrow();
+  expect(prepareCheckout).not.toHaveBeenCalled();
 });

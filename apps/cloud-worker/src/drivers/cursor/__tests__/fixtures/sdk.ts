@@ -8,6 +8,7 @@ import type { Serializable } from "node:child_process";
 import type { NativeRun, NativeSend } from "../../native-types";
 import { cursorProjectSlug } from "../../subagent-transcript";
 
+export const emptyFs = () => ({});
 export const Cursor = { models: { list: async () => [
   { id: "composer-2.5" }, { id: "composer-2.5-fast" },
   { id: "default", aliases: ["auto"] },

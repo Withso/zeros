@@ -225,6 +225,12 @@ $$;`],
   "0304_cloud_v2_execution_due_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
   },
+  "0335_cloud_v2_bot_turns.sql": {
+    "bot-worker-session": [`CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER DELETE OR UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('w', 'id', 'id', 'worker_token_hash', 'worker_boot_id', 'state',
+    'execution_mode', 'access_epoch', 'login_revision', 'org_id', 'creator_user_id', 'archived_at', 'execution_transition_id',
+    'bot_parent');`],
+  },
   "0331_mcp_tool_loosening_keeps_turns.sql": {
     "mcp-loosening-fence": [`CREATE OR REPLACE TRIGGER execution_mcp_definition_fence AFTER UPDATE ON organization_extensions
   FOR EACH ROW WHEN (NOT mcp_update_only_loosens_tools(OLD, NEW))

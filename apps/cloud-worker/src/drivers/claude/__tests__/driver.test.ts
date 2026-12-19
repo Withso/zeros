@@ -603,3 +603,15 @@ it("reports the live query's MCP servers and waits for the next message without 
   await vi.advanceTimersByTimeAsync(5_000);
   await rejected;
 });
+
+it("confines a Bot parent to its private MCP tools with no checkout or ambient permissions", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, modeId: "plan", botParent: true,
+    mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
+  const turn = driver.prompt(text("inspect the tests")), query = queries[0]!, sent = await query.read();
+  const options = query.args.options;
+  expect(options).toMatchObject({ tools: [], strictMcpConfig: true, settingSources: [], permissionMode: "plan",
+    systemPrompt: expect.stringContaining("ReplyToOwner") });
+  expect(options.env).not.toHaveProperty("GIT_ASKPASS");
+  query.push(result(sent.uuid)); await turn;
+});

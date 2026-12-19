@@ -284,3 +284,12 @@ it("keeps optional interaction negotiation and frozen prompt modes identical and
   }
   expect(legacyWorkerFrame.safeParse({ ...config, agentInteractions: 1 }).success).toBe(false);
 });
+
+it("keeps Bot bindings private to feature-aware workers and strict across peers", () => {
+  const botParent = { chatId: CLIENT_A, fast: true };
+  for (const contract of [shared, control]) {
+    const frame = { ...config, botParent };
+    expect(contract.CloudV2ControlFrameSchema.parse(frame)).toEqual(frame);
+    expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, botParent: { ...botParent, token: "invalid" } }).success).toBe(false);
+  }
+});

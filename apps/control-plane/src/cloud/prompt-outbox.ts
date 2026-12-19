@@ -66,8 +66,8 @@ export const CLOUD_V2_PROMPT_WAKE_PENDING = sql`w.id IN (SELECT workspace_id FRO
 
 /** Who the person-facing prompt reads and writes answer (`owned`), on `w`, with `person` the parameter naming them.
  * The account stream grants receipts by this same condition (account-stream-authority.ts). */
-export function cloudV2PromptAccessSql(person: string): string {
-  return `(w.creator_user_id=${person} OR w.execution_mode='active' AND EXISTS (
+export function cloudV2PromptAccessSql(person: string, parent = false): string {
+  return `${parent ? "w.bot_parent->>'chatId'=$3" : "w.bot_parent IS NULL"} AND (w.creator_user_id=${person} OR w.execution_mode='active' AND EXISTS (
     SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=${person}
       AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}))
     AND w.state NOT IN ('deleting','deleted') AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=${person})
@@ -81,9 +81,9 @@ export class CloudV2PromptOutbox {
     this.localDevices = new CloudLocalDevices(pool);
   }
 
-  private async owned(tx: Tx, id: string, userId: string, lock: boolean, messageId?: string): Promise<Workspace> {
+  private async owned(tx: Tx, id: string, userId: string, lock: boolean, messageId?: string, parentChatId?: string): Promise<Workspace> {
     const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
-      FROM cloud_v2_workspaces w WHERE id=$1 AND ${cloudV2PromptAccessSql("$2")} ${lock ? "FOR UPDATE OF w" : ""}`, [id, userId]);
+      FROM cloud_v2_workspaces w WHERE id=$1 AND ${cloudV2PromptAccessSql("$2", !!parentChatId)} ${lock ? "FOR UPDATE OF w" : ""}`, parentChatId ? [id, userId, parentChatId] : [id, userId]);
     if (!rows[0]) throw notFound();
     // READ COMMITTED can wait on the workspace row after evaluating a member
     // subquery in its old statement snapshot. Use a fresh statement after the
@@ -156,7 +156,7 @@ export class CloudV2PromptOutbox {
   }
 
   async enqueue(id: string, userId: string, raw: CloudV2Prompt, authority?: AuthedUser,
-    options?: { tx?: Tx | undefined; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
+    options?: { tx?: Tx | undefined; botParent?: true; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
       senderCredential?: CloudApiPrompt["senderCredential"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = CloudV2PromptSchema.safeParse(raw);
@@ -171,7 +171,7 @@ export class CloudV2PromptOutbox {
       // Admission reads come first, before the workspace lock below: they take no locks, so sharing this transaction
       // saves one without lengthening the lock, and assertPrompt still re-validates them under it.
       if (!executionAdmission && !options?.tx) executionAdmission = await this.execution?.preflightPrompt(id, userId, payload, authority, tx);
-      const workspace = await this.owned(tx, id, userId, true, payload.userMessageId);
+      const workspace = await this.owned(tx, id, userId, true, payload.userMessageId, options?.botParent ? payload.chatId : undefined);
       await assertNoExecutionTransition(tx, id);
       await options?.authorize?.(tx);
       if (workspace.execution_mode === "active") {

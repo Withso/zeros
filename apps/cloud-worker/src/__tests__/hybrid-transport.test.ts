@@ -47,6 +47,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
     if (path === "activity" && options.activityStatus?.(body)) return new Response(null, { status: options.activityStatus(body)! });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
       ...(body.waiting && (options.waitingConfirmed?.(body) ?? true) ? { waiting: body.waiting.seq } : {}) });
+    if (path === "bot-reply") return Response.json({ ok: true });
     if (path === "pull") return Response.json({ prompts: [], stops: [] });
     if (path === "history") {
       if (lostReply) { lostReply = false; throw new Error("Lost committed response"); }
@@ -554,7 +555,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -1277,4 +1278,14 @@ describe("boot-timings-v1 (one wake on one timing line)", () => {
     transport.start({ open: async () => {}, close: () => {}, frame: async () => {} });
     await expect.poll(() => lines.some(line => /^boot listener-failed reason=missing uptime=\d+ boot=[0-9a-f-]{36}$/.test(line))).toBe(true);
   });
+});
+
+it("sends private replies on the authenticated worker path with the current boot", async () => {
+  const { transport, requests, fetcher } = await fixture();
+  const reply = { chatId: randomUUID(), userMessageId: randomUUID(), deliveryId: randomUUID(), text: "Done" };
+  await transport.botReply(reply, new AbortController().signal);
+  expect(requests).toContainEqual(expect.objectContaining({ path: "bot-reply", authorized: true, body: reply }));
+  const call = vi.mocked(fetcher).mock.calls.find(([url]) => String(url).endsWith("/v2/cloud/worker/bot-reply"))!;
+  expect(call[1]?.method).toBe("POST");
+  expect(new Headers(call[1]?.headers).get("X-Zeros-Worker-Boot")).toBe(transport.bootId);
 });

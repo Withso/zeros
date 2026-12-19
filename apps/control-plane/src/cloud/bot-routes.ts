@@ -5,11 +5,13 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
 import { CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
-import type { BotAgent } from "./bot-options.js";
+import { BotMessageSchema, type CloudBotConversations } from "./bot-conversations.js";
+import { requireBotModel, type BotAgent } from "./bot-options.js";
 import type { CloudProject } from "./projects.js";
 
 type Target = { repository: string; repositoryId: string };
 export type BotRouteDeps = {
+  conversations?: CloudBotConversations;
   store: Pick<CloudBots, "create" | "list" | "get" | "update">;
   getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
   authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
@@ -70,9 +72,7 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
     const { projectRevision, ...input } = parse(createSchema, await c.req.json().catch(() => null));
     const { project, options } = await choices(org, user, input.projectId, projectRevision);
-    const model = options.agents.find(a => a.id === input.agent)?.models.find(m => m.id === input.model);
-    if (!model || (input.effort !== null && !model.effortLevels.includes(input.effort)) || (input.fast && !model.supportsFast))
-      throw new HttpError(422, "bot_model_unavailable", "Choose an available agent and model configuration.");
+    requireBotModel(options.agents, input);
     return c.json({ bot: profile(await deps.store.create(org, user, key, input, project)) }, 201);
   });
 
@@ -86,5 +86,23 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     const bot = await deps.store.update(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")), input);
     return c.json({ bot: profile(bot) });
   });
+  const conversations = deps.conversations;
+  if (conversations) {
+    const messages = `${root}/:id/messages`;
+    app.post(messages, write, limit, async c => {
+      const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
+      const { text } = parse(BotMessageSchema, await c.req.json().catch(() => null));
+      const accepted = await conversations.send(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), key, text);
+      return c.json({ receipt: accepted }, 202);
+    });
+    app.get(messages, read, async c => {
+      const after = parse(z.coerce.number().int().min(0).max(2_147_483_647), c.req.query("after") ?? 0);
+      return c.json(await conversations.history(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")), after));
+    });
+    app.get(`${messages}/:turn/file`, read, async c => {
+      return c.json(await conversations.file(parse(uuid, c.req.param("org")), c.get("user").id,
+        parse(uuid, c.req.param("id")), parse(uuid, c.req.param("turn"))));
+    });
+  }
   return app;
 }

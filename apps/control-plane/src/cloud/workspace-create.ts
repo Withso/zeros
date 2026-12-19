@@ -59,9 +59,12 @@ type CreateOptions = {
   env?: Record<string, string> | undefined;
   initialPrompt?: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]["initialPrompt"];
   authorize?(): Promise<void>;
+} & ({ parent(input: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]): Promise<Record<string, unknown>>;
+  key?: never } | {
+  parent?: never;
   receiptDocument(workspace: CloudV2Workspace): Record<string, unknown>;
   document(workspace: CloudV2Workspace): Promise<Record<string, unknown>> | Record<string, unknown>;
-};
+});
 
 /** No base yet, and none queued for this create to wait on: being prepared behind another build, or failed (Zeros
  * tries again on its backoff). Neither asks anyone to press a button. */
@@ -136,6 +139,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       { creatorUserId: userId, organizationId: input.organizationId, createKey: key });
     const record = async (create: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]) => {
       await options.authorize?.();
+      if (options.parent) return { status: 201 as const, response: await options.parent(create) };
       // The one message naming submodules this create skipped; a replayed receipt says it again.
       const notice = workspaceSubmoduleNotice(create.submodules ?? []);
       const noticed = (document: Record<string, unknown>) => notice ? { ...document, submoduleNotice: notice } : document;
@@ -193,7 +197,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       // Until a base is live, a repository the organization's pre-switch build installs is created exactly as before
       // the switch; once one is live, never again, so every organization converges.
       const named = input.repository ?? (project.repositories.length === 1 ? first.repository : undefined);
-      if (base.state !== "ready" && computer && !computer.baseOnly && named
+      if (!options.parent && base.state !== "ready" && computer && !computer.baseOnly && named
         && computer.repositories.some(entry => entry.repository.toLowerCase() === named.toLowerCase())) legacyRepository = named;
       else {
         // Ready, or being prepared: the workspace waits for it ("Preparing the Cloud Computer…"). Never a button.
@@ -217,13 +221,15 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
           repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })));
         if (runtimeCanary && runtimeCanary.repositoryId !== first.repositoryId) throw refuseRuntimeCanary();
         // Bounded in time, never failing the create: the plan for each base commit, as this creator can read it.
-        const submodules = deps.projectSubmodules && project.repositories.some(entry => entry.fetchSubmodules)
+        const submodules = !options.parent && deps.projectSubmodules && project.repositories.some(entry => entry.fetchSubmodules)
           ? await deps.projectSubmodules(input.organizationId, userId, project.id, checked.map((entry, position) => ({ position,
             repository: project.repositories[position]!.repository, repositoryId: entry.repositoryId, baseCommit: entry.baseCommit,
             fetchSubmodules: project.repositories[position]!.fetchSubmodules })))
           : [];
-        const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.(runtimeCanary) : undefined;
-        if (deps.actingUserDefault && !executionRuntime) throw executionWorkerRequired();
+        // A Bot always runs as its creator. It cannot accept another member's execution lease.
+        const shared = deps.actingUserDefault && !options.parent;
+        const executionRuntime = shared ? await deps.activeCreateRuntime?.(runtimeCanary) : undefined;
+        if (shared && !executionRuntime) throw executionWorkerRequired();
         const id = randomUUID();
         const name = input.name ?? (several ? project.name : first.repository.split("/")[1]!);
         // One branch name in every repository; the folders are fixed now, whatever the project is called later.

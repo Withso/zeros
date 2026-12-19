@@ -430,6 +430,7 @@ suite("worker session verdicts for environment reload", () => {
     const OVERRIDES: Record<string, string> = {
       "cloud_v2_workspaces.state": "CASE WHEN state='running' THEN 'stopped' ELSE 'running' END",
       "cloud_v2_workspaces.execution_mode": "CASE WHEN execution_mode='legacy' THEN 'prepared' ELSE 'legacy' END",
+      "cloud_v2_workspaces.bot_parent": "jsonb_build_object('id',gen_random_uuid(),'chatId',gen_random_uuid(),'agent','cursor')",
       "account_entitlements.plan": "CASE WHEN plan='pro' THEN 'free' ELSE 'pro' END",
       "account_entitlements.status": "CASE WHEN status='active' THEN 'paused' ELSE 'active' END",
       "cloud_v2_github_sources.source_repository": "source_repository || '-x'",
