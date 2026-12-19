@@ -270,8 +270,10 @@ private struct ChatComposer: View {
                     .task { await refreshAgents() }
             }
         }
-        // A refresh can leave no agent to pick; close the sheet rather than leave it empty.
+        // A refresh can leave no agent to pick; close the sheet rather than leave it empty. One asked for after that, by
+        // the queue card once its message is back in the composer, doesn't open at all.
         .onChange(of: agentChoice == nil) { _, gone in if gone { choosingAgent = false } }
+        .onChange(of: choosingAgent) { _, open in if open, agentChoice == nil { choosingAgent = false } }
     }
 
     private var field: some View {
