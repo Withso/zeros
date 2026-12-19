@@ -9,6 +9,7 @@ import { mcpServerEnvironment } from "./mcp-process-env";
 import { mcpGatewayServerKey, type McpNoticeNames } from "../../../shared/mcp-tool-identity";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
 import { McpCheckoutNotOnGitHubError, organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
+import { McpHostRefusal } from "./gateway/host-control";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { materializeMcpServerRegistration, unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -1395,6 +1396,12 @@ const ACCOUNT_INFO_TTL_MS = 10 * 60_000;
 const ORGANIZATION_MCP_UNAVAILABLE: UnavailableMcpServer = {
   name: "Organization and Myself servers",
   detail: "Zeros couldn't load your organization's and Myself servers, so this chat started with This computer's only. Check you're online and signed in, then start a new chat.",
+};
+/** The same row when GitHub didn't confirm access to the chat's repository,
+ * which the organization's servers resolve for (B11). */
+const ORGANIZATION_MCP_NO_GITHUB_ACCESS: UnavailableMcpServer = {
+  name: ORGANIZATION_MCP_UNAVAILABLE.name,
+  detail: "GitHub couldn't confirm your access to this repository, so this chat started with This computer's servers only. Check Settings → GitHub, then start a new chat.",
 };
 
 /** Stamp the resolved worktree path into the spawn env as `ZEROS_WORKTREE_PATH`
@@ -4411,7 +4418,8 @@ export class AgentGateway {
         );
         // A checkout with no GitHub origin has no repository to resolve Used in
         // for: a workspace this Mac owns quietly keeps This computer's servers.
-        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError)) unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
+        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError))
+          unavailable.push(error instanceof McpHostRefusal && error.code === "github_access" ? ORGANIZATION_MCP_NO_GITHUB_ACCESS : ORGANIZATION_MCP_UNAVAILABLE);
         this.recordMcpOffHere(executionId, local.offHere);
         const endpoint = local.gatewayBackends.length > 0 && this.scopedMcpGateway
           ? await this.scopedMcpGateway(mainRepoRoot ?? cwd, local.gatewayBackends)

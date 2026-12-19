@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { RuntimeMcpServerSchema } from "@zeros/protocol/cloud-v2-relay";
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
+import { GithubAccessError } from "./cloud-github-client";
 import type { Channel } from "../src/engine/runtime";
 
 export const MCP_CONTROL_MAX_BYTES = 1024 * 1024;
@@ -88,6 +89,8 @@ const RequestSchema = z.discriminatedUnion("action", [
 ]);
 /** Control-plane refusals the engine may name to the person; every other failure stays FAILURE. */
 const REFUSALS = new Set(["mcp_name_conflict", "mcp_limit"]);
+/** GitHub couldn't confirm this person's access to the repository a chat resolves for (B11). */
+const GITHUB_ACCESS = "github_access";
 class Refusal extends Error { constructor(readonly code: string) { super(FAILURE); } }
 const REQUEST_MAX_BYTES = { resolve: 16 * 1024, authorization: 16 * 1024, put: 256 * 1024, delete: 16 * 1024, allow: 16 * 1024 } as const;
 const AuthorizationSchema = z.object({ headers: z.record(z.string().min(1).max(128).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/),
@@ -203,7 +206,8 @@ export class McpControlClient {
         if (this.admissions.size >= 128) this.admissions.delete(this.admissions.keys().next().value!);
         const promise = this.deps.admitRepository({ organizationId: request.organizationId, repository: request.repository }).catch(error => {
           if (this.admissions.get(admissionKey)?.promise === promise) this.admissions.delete(admissionKey);
-          throw error;
+          // Only that it was GitHub access reaches the engine, never GitHub's words.
+          throw error instanceof GithubAccessError ? new Refusal(GITHUB_ACCESS) : error;
         });
         admission = { expiresAt: Date.now() + 120_000, promise };
         this.admissions.set(admissionKey, admission);

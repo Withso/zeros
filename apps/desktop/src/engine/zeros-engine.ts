@@ -10,7 +10,7 @@ import { repositoryScriptEnv } from "./git/setup-hooks";
 import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
+import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -862,15 +862,7 @@ export class ZerosEngine {
       const organizationId = row.organizationId ?? (deviceOwned ? getLocalChatMcpOrganizationId() : null);
       return { organizationId, ...(deviceOwned ? { deviceOwned } : {}), placement: row.placement, repoRoot: row.repoRoot, path: row.path };
     },
-    repository: async repoRoot => {
-      let origin: string;
-      try {
-        ({ stdout: origin } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 }));
-      } catch {
-        throw new McpCheckoutNotOnGitHubError();
-      }
-      return organizationRepositoryOfOrigin(origin.trim());
-    },
+    repository: repoRoot => checkoutOriginRepository(repoRoot, args => runFile("git", args, { maxBufferBytes: 4096 })),
     gateway: async (key, backends, force) => {
       const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
