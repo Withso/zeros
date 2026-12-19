@@ -1,13 +1,12 @@
 // Development driver only. The account login and provider logins are never
 // part of the startup material. A missing platform key never mints a new one.
-import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { join } from "node:path";
 import { z } from "zod";
 import {
   aesSealing, createKeychainKey, deleteKeychainKey, keychainKeyDigest, keychainSealing,
   newKeychainKey, systemSecurity,
 } from "./sealing";
+import { dpapi as windowsDpapi } from "../../../src/engine/host/platform-secrets";
 
 const sealed = z.base64().max(4096);
 export const StartupKey = z.discriminatedUnion("kind", [
@@ -27,23 +26,11 @@ async function derive(password: Prompt | undefined, salt: string) {
   return scryptSync(phrase, Buffer.from(salt, "hex"), 32, { N: 65536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
 }
 
-// The only variable input to PowerShell is a bounded byte string on stdin.
 function dpapi(method: "Protect" | "Unprotect", data: Buffer): Buffer {
-  const root = process.env.SystemRoot;
-  if (process.platform !== "win32" || !root || !/^[a-z]:\\Windows$/i.test(root)) unavailable();
-  const bin = join(root, "System32");
-  const script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Security;" +
-    "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());" +
-    "$result=[Security.Cryptography.ProtectedData]::" + method + "($bytes,$null,'CurrentUser');" +
-    "[Console]::Write([Convert]::ToBase64String($result))";
   try {
-    const result = execFileSync(join(bin, "WindowsPowerShell", "v1.0", "powershell.exe"),
-      ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", script], {
-        cwd: bin, windowsHide: true, timeout: 15_000, maxBuffer: 4096, encoding: "utf8",
-        input: data.toString("base64"), env: { SystemRoot: root, WINDIR: root, PATH: bin },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    return Buffer.from(sealed.parse(result), "base64");
+    const result = windowsDpapi(method, data);
+    if (result.length > 3072) unavailable();
+    return result;
   } catch { return unavailable(); }
 }
 

@@ -102,6 +102,26 @@ zeros host start --profile <absolute-folder>
 
 In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
+### Store the unlock key
+
+`host init` offers to store the profile's unlock key so the host can start without the phrase, as a startup service must after a reboot. Answer `y` to store it, or store it later while the host is stopped:
+
+```sh
+zeros host unlock-key store --profile <absolute-folder>
+zeros host unlock-key status --profile <absolute-folder>
+zeros host unlock-key remove --profile <absolute-folder>
+```
+
+`store` asks for the phrase once and refuses a phrase that does not open the profile. `status` names the storage and what it protects against:
+
+- **keychain** (macOS): sealed by your login Keychain. Any program running as you on this Mac can start this host; a copy of the disk or a backup cannot.
+- **dpapi** (Windows): sealed by Windows for your account, with the same protection.
+- **systemd-creds-tpm2** (Linux with a TPM and systemd 256 or later): sealed by the machine's TPM for your account, with the same protection.
+- **systemd-creds-host** (Linux, systemd 256 or later without a TPM): sealed by the machine's systemd host key. A copy of your files cannot start the host, but a full copy of the machine's disk can.
+- **user-file** (any other Linux): kept in a file only your account can read. Any program running as you, an administrator, or anyone with a copy of the disk or a backup can start this host. The command says so when it stores the key.
+
+The key never leaves the machine and is never printed. A stored key the profile refuses is removed, and the profile needs `unlock-key store` again. `host start` still asks for the phrase until it reads the stored key in a following change. Run `unlock-key remove` before deleting a profile folder: on macOS the Keychain item stays behind otherwise. Changing the phrase means storing the key again.
+
 ### Host through Relay with a Zeros account
 
 A Relay host needs no inbound port. The first run uses the CLI login for a Dev preview to reserve a room for that account, then seals the room key in the profile under the unlock phrase. Later runs reconnect with the phrase alone.

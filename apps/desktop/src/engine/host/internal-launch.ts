@@ -1,4 +1,3 @@
-import { scryptSync } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
@@ -19,15 +18,14 @@ import { HostProfileBusyError } from "./profile-lock";
 import { protectedHostKeys } from "./protected-host";
 import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
+import { manageUnlockKey, offerToStoreUnlock, visibleLine } from "./unlock-cli";
+import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
 
-type Options = HostCliDeps & { secret?: typeof hiddenLine };
+type Options = HostCliDeps & { secret?: typeof hiddenLine; unlockStore?: HostUnlockStoreDeps };
 
-/** The profile's unlock key: the direct host and the Relay parent both derive it from the owner's phrase. */
-export function hostUnlockKey(phrase: string, profileId: string) {
-  return scryptSync(phrase, "zeros.host.unlock.v1/" + profileId, 32, { N: 65536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
-}
+export { hostUnlockKey } from "./unlock-store";
 
 const WORKSPACES_USAGE = "Expected host workspaces list --profile <folder>, host workspaces retire <id> --generation <number> --profile <folder> " +
   "or host workspaces remove <id> --generation <number> [--delete-branch] [--discard-changes] --profile <folder>.";
@@ -176,6 +174,7 @@ async function manageWorkspaces(args: readonly string[], deps: Options): Promise
 export async function runInternalHost(args: readonly string[], deps: Options = {}): Promise<number> {
   const [action, flag, root, extra] = args;
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
+  if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;
   const terminal = action === "start" && extra === "--terminal";
@@ -200,10 +199,14 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       try {
         const { profileId } = ensureHostIdentity(profile.hostDb);
         const unlock = hostUnlockKey(phrase, profileId);
-        try { protectedHostKeys(profile.hostDb, unlock, "provision").invitationKey.fill(0); }
-        finally { unlock.fill(0); }
+        try {
+          protectedHostKeys(profile.hostDb, unlock, "provision").invitationKey.fill(0);
+          (deps.io?.out ?? console.log)("Protected host initialized.");
+          // Still held: storing the key is optional, and its failure leaves the profile initialized.
+          const visible = deps.prompt ?? (process.stdin.isTTY ? visibleLine : undefined);
+          await offerToStoreUnlock(profile, profileId, unlock, visible, { out: deps.io?.out ?? console.log, err }, deps.unlockStore);
+        } finally { unlock.fill(0); }
       } finally { profile.release(); }
-      (deps.io?.out ?? console.log)("Protected host initialized.");
       return 0;
     }
     if (process.platform === "win32") {

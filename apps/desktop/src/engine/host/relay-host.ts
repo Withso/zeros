@@ -26,13 +26,14 @@ import {
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
+import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
   "[--repository <id>=<folder>]... [--grant <capability,...>] [--terminal]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
-export const RELAY_ROOM_GONE_EXIT = 4;
+export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
 const ROOM_FILE = "relay-room";
 const repositoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
