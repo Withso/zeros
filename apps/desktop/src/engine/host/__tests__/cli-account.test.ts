@@ -987,4 +987,62 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
   ]);
   expect(lines.filter(line => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))).toEqual([]);
   expect(lines).not.toContain("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+it.each(["post", "editor", "refused"] as const)("renews once and retries once when Zeros refuses the token (%s)", async kind => {
+  const { run, deps, account, session } = setup();
+  const { runCliAccount, CliRequestRefused } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: renewed })) as never);
+  const bearers: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const bearer = new Headers(init.headers).get("authorization")!;
+    bearers.push(bearer);
+    if (kind === "refused" || bearer === "Bearer " + session.accessToken) return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+    return Response.json(kind === "editor" ? { ok: true } : { url: "https://worker.example.test/" });
+  });
+  const workspace = randomUUID();
+  const outcome = await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    if (kind === "editor") return verified.editor(workspace, false).then(() => 0, error => error instanceof CliRequestRefused ? error.status : -1);
+    return (await verified.post("/v1/cloud-v2/workspaces/" + workspace + "/sync/grant", {})).status;
+  });
+  expect(outcome).toBe(kind === "refused" ? 401 : kind === "editor" ? 0 : 200);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(1);
+  expect(bearers).toEqual(["Bearer " + session.accessToken, "Bearer " + renewed.accessToken]);
+});
+
+it("judges a renewed token by its lifetime as received, not by this computer's slow clock", async () => {
+  const { run, deps, account, session, setTime } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  // This clock runs two minutes behind the issuer's. The renewed token was issued at 400 s by the issuer's clock.
+  const jwt = ["e30", Buffer.from(JSON.stringify({ iat: 400, exp: 700 })).toString("base64url"), "c2ln"].join(".");
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: { ...session, accessToken: jwt, expiresAt: 700000 } })) as never);
+  deps.send.mockImplementation(async () => Response.json({ user: { id: account } }));
+  setTime(280000);
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => verified.expiresAt)).toBe(580000);
+});
+
+it("binds a renewal ticket to its editor instance under a newer login token", async () => {
+  const { run, deps, account, session } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: renewed })) as never);
+  const sent: Headers[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    sent.push(new Headers(init.headers));
+    return Response.json({ ok: true });
+  });
+  const instance = randomUUID(), presented: number[] = [];
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    await verified.editor(randomUUID(), true, undefined, { instance, presented: value => presented.push(value) });
+    await verified.editor(randomUUID(), true, undefined, { instance, notExpiringBefore: session.expiresAt + 1_000, presented: value => presented.push(value) });
+    return 0;
+  })).toBe(0);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(1);
+  expect(sent.map(headers => [headers.get("authorization"), headers.get("x-zeros-client-features"), headers.get("x-zeros-client-instance")])).toEqual([
+    ["Bearer " + session.accessToken, "client-token-rollover-v1", instance], ["Bearer " + renewed.accessToken, "client-token-rollover-v1", instance]]);
+  expect(presented).toEqual([session.expiresAt, renewed.expiresAt]);
 });
