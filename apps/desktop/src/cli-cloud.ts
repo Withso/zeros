@@ -208,6 +208,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         throw new MirrorError("Cloud mirror enrollment changed. Run the same command again.");
       if (enrolled.status === 409)
         throw new MirrorError(`Another mirror of this workspace may be running with this CLI login. Stop it, or run zeros disconnect --cloud ${workspaceId} --preview ${preview} first.`);
+      if (enrolled.status === 429 && enrolled.code === "local_commands_limited")
+        throw new MirrorError("This account already has 20 connected devices and mirrors. Disconnect ones you no longer use, in the Zeros app or with zeros disconnect --cloud, then try again.");
       if (enrolled.status !== 200) throw new MirrorError("Cloud workspace enrollment refused.");
       device = binding.parse(enrolled.data);
       enrolledAs = attempt;

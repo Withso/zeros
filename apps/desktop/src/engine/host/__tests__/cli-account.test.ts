@@ -1096,3 +1096,13 @@ it("keeps a continuous mirror running through fresh-token refusals", async () =>
   expect(lines.filter(line => line === "Zeros refused a fresh sign-in token. Retrying.")).toHaveLength(1);
   expect(lines).toContain("Cloud mirror connected. Press Ctrl+C to stop.");
 });
+
+it("names the device limit when a mirror enrollment is refused for it", async () => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  deps.send.mockImplementation(async (url, init) => url.endsWith("/device")
+    ? Response.json({ error: { code: "local_commands_limited" } }, { status: 429 }) : send(url, init));
+  expect(await runCloudCli(args, { ...deps, dial })).toBe(1);
+  expect(lines.at(-1)).toBe("This account already has 20 connected devices and mirrors. Disconnect ones you no longer use, in the Zeros app or with zeros disconnect --cloud, then try again.");
+  expect(dial).not.toHaveBeenCalled();
+});

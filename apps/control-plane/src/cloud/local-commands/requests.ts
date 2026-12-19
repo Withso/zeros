@@ -165,7 +165,7 @@ export class CloudLocalCommands {
   private async hints(tx: Tx, userId: string | null, workspaceId: string, defaultId: string | null) {
     if (!userId || !(await tx.query(`SELECT 1 FROM cloud_v2_workspaces w JOIN organization_members m ON m.org_id=w.org_id AND m.user_id=$2
       JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL WHERE w.id=$1 AND ${CLOUD_V2_LIVE_ACCESS}`, [workspaceId,userId])).rowCount) return [];
-    return (await this.devices.macs(tx,userId,workspaceId)).filter(mac => mac.connected && mac.reachable)
+    return (await this.devices.commandTargets(tx,userId,workspaceId)).filter(mac => mac.connected && mac.reachable)
       .map(mac => ({ name: mac.name, isDefault: mac.deviceId === defaultId }));
   }
 
@@ -245,7 +245,7 @@ export class CloudLocalCommands {
       let reason: LocalTargetReason | undefined = outcome === "no_target" ? "sender_invalid" : undefined;
       let target: { device_id: string; registration_id: string; instance_id: string; name: string } | undefined;
       if (!outcome && userId) {
-        const candidates = (await this.devices.macs(tx,userId,workspace.id))
+        const candidates = (await this.devices.commandTargets(tx,userId,workspace.id))
           .filter(mac => input.input.mac === undefined ? mac.deviceId === defaultId : mac.name === input.input.mac);
         const matches = candidates.filter(mac => mac.connected && mac.reachable);
         if (matches.length !== 1) reason = matches.length > 1 ? "ambiguous_name"
@@ -253,7 +253,7 @@ export class CloudLocalCommands {
         if (matches.length === 1) target = (await tx.query(`SELECT d.device_id,d.registration_id,d.instance_id,d.name FROM local_command_devices d
           WHERE user_id=$1 AND device_id=$2 FOR UPDATE`, [userId,matches[0]!.deviceId])).rows[0];
         if (target) {
-          const live = (await this.devices.macs(tx,userId,workspace.id)).find(mac => mac.deviceId === target!.device_id);
+          const live = (await this.devices.commandTargets(tx,userId,workspace.id)).find(mac => mac.deviceId === target!.device_id);
           if (input.input.mac === undefined && target.registration_id !== sender!.sender_registration_id) reason = "registration_changed";
           else if (!live?.connected) reason = "not_connected";
           else if (!live.reachable) reason = "not_reachable";
