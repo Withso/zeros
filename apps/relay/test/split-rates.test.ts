@@ -3,9 +3,10 @@
 // `x-relay-features: split-rates` is told so, and told `quota-daily`; older
 // peers parse room messages strictly and see exactly what they always did.
 import { afterEach, expect, it } from "vitest";
-import { inspect, open, setup } from "./client";
+import { inspect, open, request, setup } from "./client";
 import { download, frame, hostCarrier, quotaIn, settled, stream, wires, type Notice } from "./carriers";
 import { RelayPace } from "../../desktop/src/engine/transport/relay-wire";
+import { untilReset } from "../src/meter";
 
 const SPLIT = { "x-relay-features": "split-rates" };
 
@@ -68,8 +69,13 @@ async function daily(headers: Record<string, string>) {
 }
 
 it("closes only the stream with quota-daily when the day's allowance is used, and the host stays connected", async () => {
+  const before = Date.now();
   const { s, host, a, room } = await daily(SPLIT);
-  expect(a.notices).toEqual([{ kind: "relay-notice", code: "quota-daily" }]);
+  // The room says how long until its own reset, so a client with a skewed clock waits for the room's day.
+  expect(a.notices).toEqual([{ kind: "relay-notice", code: "quota-daily", resetIn: expect.any(Number) }]);
+  const { resetIn } = a.notices[0] as { resetIn: number };
+  expect(resetIn).toBeGreaterThanOrEqual(untilReset(Date.now()));
+  expect(resetIn).toBeLessThanOrEqual(untilReset(before));
   expect(host.notices.find((notice) => notice.kind === "ended")).toMatchObject({ code: "quota-daily" });
   // The host socket still serves: it publishes, and once the day turns over a new stream carries records.
   await room.impair("rollover");
@@ -91,4 +97,9 @@ it("never passes an unknown feature to the room", async () => {
   const pass = await s.publish(s.book.issue("session", Date.now()));
   const c = await open("/stream", pass, { "x-relay-features": "split" });
   expect(Object.keys(await c.json()).sort()).toEqual(["generation", "kind", "stream"]);
+  // `/certificate` never carries features to the room, even the one it knows.
+  await request("/certificate", pass, SPLIT);
+  expect((await (await inspect(s.roomId)).inspect()).features).toEqual({ "/host": "none", "/stream": "none", "/certificate": "none" });
+  await open("/stream", pass, SPLIT);
+  expect((await (await inspect(s.roomId)).inspect()).features["/stream"]).toBe("split-rates");
 });

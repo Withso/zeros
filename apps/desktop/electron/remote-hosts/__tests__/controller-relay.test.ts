@@ -111,42 +111,69 @@ it("reads a room Relay no longer knows as expired, and opens nothing else", asyn
   expect(c.open.opened).toBe(opened);
 });
 
-it("dials a host whose room used its daily allowance only after 00:00 UTC, at a random point in the next ten minutes", async () => {
-  const DAY = 86_400_000, MINUTE = 60_000;
-  // Tomorrow's 23:50 UTC, so pairing and grants made now stay valid.
-  const midnight = (Math.floor(Date.now() / DAY) + 2) * DAY;
-  let now: number | undefined;
-  let dials = 0, refuse = false;
+const DAY = 86_400_000, MINUTE = 60_000;
+// Tomorrow's 00:00 UTC, so pairing and grants made now stay valid.
+const nextMidnight = () => (Math.floor(Date.now() / DAY) + 2) * DAY;
+
+/** A relay host whose room, `skew` behind the controller, refuses with quota-daily until its own clock reaches `roomMidnight`. */
+async function dailyRefusal(roomMidnight: number, skew: number, resetIn: (roomNow: number) => number | undefined) {
+  const clock: { now?: number } = {};
+  let dials = 0;
   const c = await setup({}, false, relay => ({
-    now: () => now ?? Date.now(),
+    now: () => clock.now ?? Date.now(),
     random: () => 0.5,
     relay: {
       invitations: relay.invitations,
       enable: input => relay.enable(input),
       admit: async input => {
         dials += 1;
-        return refuse ? { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily" } } : relay.admit(input);
+        const roomNow = (clock.now ?? Date.now()) - skew;
+        if (clock.now === undefined || roomNow >= roomMidnight) return relay.admit(input);
+        const remaining = resetIn(roomNow);
+        return { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily", ...(remaining === undefined ? {} : { resetIn: remaining }) } };
       },
     },
   }));
   expect(await (await c.connect()).enableRelay()).toBe(true);
   expect(c.select("relay")).toBe(true);
-  refuse = true;
-  now = midnight - 10 * MINUTE;
-  const retryAt = midnight + 5 * MINUTE;
+  return { c, clock, dials: () => dials };
+}
+
+async function holdsUntil(r: Awaited<ReturnType<typeof dailyRefusal>>, from: number, retryAt: number, checks: number[]) {
+  r.clock.now = from;
   const held = { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily", retryAt } };
-  expect(await c.controller.connect(HOST)).toEqual(held);
-  expect(dials).toBe(1);
-  expect(c.controller.status(HOST).reading).toEqual(held.reading);
-  for (const at of [midnight - 1_000, midnight, retryAt - 1]) {
-    now = at;
-    expect(await c.controller.connect(HOST)).toEqual(held);
+  expect(await r.c.controller.connect(HOST)).toEqual(held);
+  expect(r.c.controller.status(HOST).reading).toEqual(held.reading);
+  const dials = r.dials();
+  for (const at of [...checks, retryAt - 1]) {
+    r.clock.now = at;
+    expect(await r.c.controller.connect(HOST)).toEqual(held);
   }
-  expect(dials).toBe(1);
-  now = retryAt;
-  refuse = false;
-  expect((await c.connect()).closed).toBe(false);
-  expect(dials).toBe(2);
+  expect(r.dials()).toBe(dials);
+  r.clock.now = retryAt;
+  expect((await r.c.connect()).closed).toBe(false);
+  expect(r.dials()).toBe(dials + 1);
+}
+
+it.each([
+  ["no reset time", undefined],
+  ["a reset time of zero", 0],
+  ["a reset time over a day", DAY + 1],
+])("dials a room that used its daily allowance and gave %s only after the next local 00:00 UTC, at a random point in the next ten minutes", async (_, resetIn) => {
+  const midnight = nextMidnight();
+  const r = await dailyRefusal(midnight, 0, () => resetIn);
+  await holdsUntil(r, midnight - 10 * MINUTE, midnight + 5 * MINUTE, [midnight - 1_000, midnight]);
+});
+
+it.each([
+  ["before", -10 * MINUTE],
+  ["just after", MINUTE],
+])("waits for the room's own reset when a controller 15 minutes ahead is refused %s its local midnight", async (_, offset) => {
+  const midnight = nextMidnight(), skew = 15 * MINUTE;
+  // The room's day turns at local midnight + 15 min, so a dial at local midnight + 5 min would be refused again.
+  const r = await dailyRefusal(midnight, skew, roomNow => midnight - roomNow);
+  const reset = midnight + skew;
+  await holdsUntil(r, midnight + offset, reset + 5 * MINUTE, [midnight + 5 * MINUTE, reset - 1_000, reset]);
 });
 
 it("rejects a damaged SSH request without issuing passes", async () => {

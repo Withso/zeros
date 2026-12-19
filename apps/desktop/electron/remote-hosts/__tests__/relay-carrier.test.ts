@@ -151,7 +151,7 @@ it("paces both ends at the split share, reads a used daily allowance as quota-da
   const room = await inspect(cert.roomId);
   await room.impair("daily");
   active.send({ type: "introduce" });
-  expect(await active.link.ended).toEqual({ kind: "relay-notice", code: "quota-daily" });
+  expect(await active.link.ended).toEqual({ kind: "relay-notice", code: "quota-daily", resetIn: expect.any(Number) });
   await room.impair("rollover");
   const next = await open((await authority.issueFor(grant, () => true)).session);
   expect(next.link.closed).toBe(false);
