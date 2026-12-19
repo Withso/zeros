@@ -827,6 +827,18 @@ export class CloudV2Lifecycle {
 
   private async step(workspace: CloudV2LifecycleWorkspace & { attempts: number }, now: number): Promise<void> {
     const { store, compute } = this.deps;
+    const projectless = workspace.botParent?.projectless === true;
+    if (projectless && (workspace.state === "creating" || workspace.state === "starting") &&
+        (!this.deps.authorizeWorkspace || !workspace.creatorUserId || workspace.privateOwnerUserId !== workspace.creatorUserId ||
+         !workspace.computerBuildId || workspace.projectId || workspace.executionIntent || workspace.executionTransitionId || workspace.recoveryAttemptId ||
+         workspace.sourcePending || workspace.sourceExisting || workspace.baseCommit || workspace.folder || workspace.checkoutFolder ||
+         workspace.repository !== "bot" || workspace.branch !== "bot" || workspace.baseBranch !== "bot" ||
+         workspace.restorePending || workspace.checkpoint || workspace.submoduleFetches || workspace.submodulesUnrestored?.length ||
+         workspace.archiveScrub === "backup")) {
+      await store.transition(workspace.id, [workspace.state], "failed", { errorCode: "bot_binding_changed", revoke: true,
+        expectedSandboxId: workspace.boatSandboxId, stopGeneration: workspace.stopGeneration });
+      return;
+    }
     if (workspace.state === "creating" && workspace.sourcePending) {
       // A create that returned before its GitHub checks: they run here, before
       // any VM exists. The database refuses a sandbox while it is pending.
@@ -875,11 +887,11 @@ export class CloudV2Lifecycle {
           return;
         }
         const boot = await this.boot(workspace);
-        const baseCommit = workspace.baseCommit || !this.deps.remoteHead ? null : this.lookupBaseCommit(workspace);
+        const baseCommit = projectless || workspace.baseCommit || !this.deps.remoteHead ? null : this.lookupBaseCommit(workspace);
         let sandboxId = workspace.boatSandboxId;
-        const fixtureImage = this.deps.fixtureImage?.(workspace);
+        const fixtureImage = projectless ? undefined : this.deps.fixtureImage?.(workspace);
         let image = fixtureImage ?? await store.workspaceImage(workspace.id);
-        if (!image) {
+        if (!image || (projectless && (!image.from || image.checkout || image.prune.length))) {
           // The base it waited for failed or was cancelled: the organization's live base if there is one now, else it fails.
           if (base && base.state !== "succeeded") {
             if (await store.rebindToBase?.(workspace.id, base.buildId)) { await store.defer(workspace.id, "creating", 0); return; }
@@ -892,7 +904,7 @@ export class CloudV2Lifecycle {
         }
         // A fork of the repository's ready copy already holds the base, the
         // checkout and its setup. Without one the create clones directly.
-        const forked = this.deps.readyCopies && !fixtureImage ? await this.deps.readyCopies.prepare(workspace) : null;
+        const forked = !projectless && this.deps.readyCopies && !fixtureImage ? await this.deps.readyCopies.prepare(workspace) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           image = { from: image.from, prune: [], checkout: true };
@@ -942,7 +954,7 @@ export class CloudV2Lifecycle {
         const intact = !forked || await (this.deps.readyCopies!.verify?.(workspace, sandboxId) ?? Promise.resolve(true));
         // An active create obtains the initiator's repository material through
         // its bootstrap lease, after the worker has proved boot cleanup.
-        if (this.deps.prepareRepository && (!image.checkout || !intact) && !workspace.executionIntent) {
+        if (!projectless && this.deps.prepareRepository && (!image.checkout || !intact) && !workspace.executionIntent) {
           await store.defer(workspace.id, "creating", 17 * 60_000);
           await this.measure(workspace, "repository_prepare", () => this.deps.prepareRepository!(workspace, sandboxId));
         }
@@ -1003,8 +1015,14 @@ export class CloudV2Lifecycle {
             await this.measure(workspace, "boat_resume", () => compute.resume(sandboxId!));
             await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
           } catch (error) {
-            // Boat deleted the disk of a VM stopped for 14 days: a new VM
-            // from the Cloud Computer gets the last checkpoint.
+            // The provider session lives on this disk. Only Bot recovery may bind a new machine and chat.
+            if (projectless && sandboxLost(error)) {
+              if (!await this.confirmedGone(sandboxId))
+                throw Object.assign(new Error("Boat has not confirmed the machine gone"), { code: "provider_loss_unconfirmed" });
+              await store.transition(workspace.id, ["starting"], "failed", { errorCode: "sandbox_missing", revoke: true,
+                expectedSandboxId: sandboxId, stopGeneration: workspace.stopGeneration });
+              return;
+            }
             if (!sandboxLost(error) || !(workspace.checkpoint || this.cleanRestore(workspace))) throw error;
             // One 404 is not proof: the machine may hold the only copy of the latest stop's work, with
             // no backup or only an earlier one.
@@ -1084,7 +1102,13 @@ export class CloudV2Lifecycle {
           // A replacement without its checkpoint holds nothing of the user's yet.
           // Retention uploads nothing here: the probe switches the worker off and
           // records whether a backup is needed later.
-          const saved = !workspace.restorePending && (this.retention ? await this.probeStop(workspace, sandboxId) : await this.checkpoint(workspace, sandboxId));
+          let saved = false;
+          if (projectless) {
+            const off = await this.switchWorkerOff(sandboxId);
+            if (this.retention) await store.recordStopProbe(workspace.id, workspace.stopGeneration, "clean", off);
+          } else if (!workspace.restorePending) {
+            saved = this.retention ? await this.probeStop(workspace, sandboxId) : await this.checkpoint(workspace, sandboxId);
+          }
           // A stop that a later one has replaced leaves the VM to that one,
           // whose checkpoint may still be running on it.
           if (!await store.stopCurrent(workspace.id, workspace.stopGeneration)) return;
@@ -1841,7 +1865,7 @@ export class CloudV2Lifecycle {
    * is not on GitHub, or when there is no backup at all (then the loss is recorded on the workspace,
    * never a dead end). Shared execution keeps today's behavior. */
   private cleanRestore(workspace: CloudV2LifecycleWorkspace): boolean {
-    return this.retention && (workspace.stopProbe === "clean" || !workspace.checkpoint) && !workspace.restorePending && workspace.executionIntent === undefined;
+    return this.retention && !workspace.botParent?.projectless && (workspace.stopProbe === "clean" || !workspace.checkpoint) && !workspace.restorePending && workspace.executionIntent === undefined;
   }
 
   /** The latest stop may have left work off GitHub and no backup holds it: only the machine might. */
@@ -2101,7 +2125,7 @@ export class CloudV2Lifecycle {
   private keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): string | undefined {
     const previous = this.deps.previousRuntimeSha256;
     if (!previous || previous === runtime.sha256 || runtime !== this.deps.runtime) return undefined;
-    if (workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
+    if (workspace.botParent?.projectless || workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
         this.deps.fixtureImage?.(workspace)) return undefined;
     return previous;
   }

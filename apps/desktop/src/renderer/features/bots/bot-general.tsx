@@ -1,7 +1,7 @@
 // General: the Bot's identity, its optional instructions, and Pause or
 // Resume, Archive and Delete. Each change saves on its own against the
 // Bot's revision; a stale revision reloads the profile and applies only the
-// field the owner changed. Project, machine and model were chosen at create.
+// field the owner changed. Machine and model were chosen at create.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Pause, Pencil, Play, X } from "lucide-react";

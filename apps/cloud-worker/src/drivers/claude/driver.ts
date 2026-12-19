@@ -1,4 +1,4 @@
-import { BOT_PARENT_ROLE, BOT_TOOLS, requireBotGrant } from "../bot-parent";
+import { botParentRole, BOT_TOOLS, PROJECT_TOOLS, requireBotGrant } from "../bot-parent";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -465,8 +465,8 @@ export class ClaudeDriver implements Driver {
     };
     if (session.botParent) {
       requireBotGrant({ ...session, modeId: this.modeId });
-      const allowedTools = BOT_TOOLS.map(name => "mcp__zeros_workspace__" + name);
-      options.systemPrompt = BOT_PARENT_ROLE;
+      const allowedTools = (session.botParent === "projectless" ? PROJECT_TOOLS : BOT_TOOLS).map(name => "mcp__zeros_workspace__" + name);
+      options.systemPrompt = botParentRole(session.botParent);
       options.tools = [];
       options.settingSources = [];
       options.strictMcpConfig = true;

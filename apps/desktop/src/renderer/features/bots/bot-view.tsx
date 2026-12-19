@@ -259,8 +259,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = editing ? "Finish editing first" : undefined;
-  const recoveryProjects = useBotProjects(scope, recovery === "replace");
-  const projectName = recoveryProjects.data?.projects.find((entry) => entry.id === profile.data?.projectId)?.name ?? null;
+  // Only a legacy project-scoped Bot names a project; a new Bot never reads the project list.
+  const legacyProjectId = profile.data?.projectId ?? null;
+  const recoveryProjects = useBotProjects(scope, recovery === "replace" && legacyProjectId !== null);
+  const projectName = legacyProjectId ? recoveryProjects.data?.projects.find((entry) => entry.id === legacyProjectId)?.name ?? null : null;
   const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: true }));
   const rowHandlers = {
     editingId: editing?.id ?? null,
@@ -304,7 +306,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         title={recovery === "replace" ? `${name}’s machine can’t be restored` : `${name}’s machine stopped`}
         lead={<ServerCrash className="text-yellow-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
         detail={recovery === "replace"
-          ? `Messages and delivered files stay readable. The old checkout and its uncommitted files can’t be recovered. Recovery starts a new Cloud machine${projectName ? ` for ${projectName}` : ""}.`
+          ? legacyProjectId
+            ? `Messages and delivered files stay readable. The old checkout and its uncommitted files can’t be recovered. Recovery starts a new Cloud machine${projectName ? ` for ${projectName}` : ""}.`
+            : "Messages and delivered files stay readable. Recovery starts a new Cloud machine."
           : undefined}
         rows={queueRows}
         action={{
@@ -442,7 +446,7 @@ function blockerAction(
 }
 
 /** The page identity: a still portrait and the name pill, which opens the
- * Bot's project, machine and model. */
+ * Bot's projects, machine and model. */
 function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelText }: {
   scope: BotsScope;
   profile: BotProfile | undefined;
@@ -453,8 +457,9 @@ function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelT
   modelText: string;
 }) {
   const [open, setOpen] = useState(false);
-  const projects = useBotProjects(scope, open);
-  const project = profile ? projects.data?.projects.find((entry) => entry.id === profile.projectId) : undefined;
+  const legacyProjectId = profile?.projectId ?? null;
+  const projects = useBotProjects(scope, open && legacyProjectId !== null);
+  const project = legacyProjectId ? projects.data?.projects.find((entry) => entry.id === legacyProjectId) : undefined;
   const machine = lifecycle === "archived" ? "Archived"
     : activity === "waking" ? "Waking up"
       : activity === "working" || activity === "idle" ? "Awake"
@@ -471,11 +476,17 @@ function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelT
         </PopoverTrigger>
         <PopoverContent align="center" className="w-72 p-3" data-bot-details="">
           <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-2 text-xs leading-4.5">
-            <DetailRow label="Project" value={project?.name ?? (projects.data === undefined && open ? "" : "Unavailable")} />
-            <DetailRow
-              label="Repositories"
-              value={project ? project.repositories.map((repository) => repository.repository).join(", ") : ""}
-            />
+            {profile && legacyProjectId === null ? (
+              <DetailRow label="Projects" value="Any eligible project, read when you ask" />
+            ) : (
+              <>
+                <DetailRow label="Project" value={project?.name ?? (projects.data === undefined && open ? "" : "Unavailable")} />
+                <DetailRow
+                  label="Repositories"
+                  value={project ? project.repositories.map((repository) => repository.repository).join(", ") : ""}
+                />
+              </>
+            )}
             <DetailRow label="Machine" value={`Cloud · ${machine}`} />
             <DetailRow label="Model" value={modelText} />
           </dl>

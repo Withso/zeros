@@ -218,7 +218,7 @@ export class CursorDriver implements Driver {
     const opening = (async () => {
       try {
         const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
-          ...(input.botParent ? { botParent: true } : {}), cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
+          ...(input.botParent ? { botParent: input.botParent } : {}), cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
           ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId))

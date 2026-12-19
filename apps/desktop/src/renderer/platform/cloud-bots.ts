@@ -17,7 +17,8 @@ const summary = z.object({
   id: uuid, name: z.string().min(1).max(40), avatar, revision, updatedAt: time, lifecycle, activity,
 });
 const profile = summary.extend({
-  organizationId: uuid, ownerUserId: uuid, projectId: uuid, instructions: z.string().max(32_768).nullable(),
+  // A Bot created before project independence keeps its scoped project id; a new Bot has none.
+  organizationId: uuid, ownerUserId: uuid, projectId: uuid.nullable(), instructions: z.string().max(32_768).nullable(),
   agent, model: z.string().max(256), effort: z.string().max(64).nullable(), fast: z.boolean(), createdAt: time,
 });
 const model = z.object({
@@ -26,8 +27,6 @@ const model = z.object({
 });
 const repository = z.string().min(1).max(201);
 const options = z.object({
-  projectId: uuid, projectRevision: z.string().regex(/^[a-f0-9]{64}$/),
-  repositories: z.array(z.object({ repository, repositoryId: z.string().max(32) })).max(10),
   agents: z.array(z.object({ id: agent, defaultModel: z.string(), models: z.array(model) })),
 });
 const file = z.object({ id: uuid, name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/) });
@@ -64,8 +63,7 @@ export type BotHistory = z.infer<typeof history>;
 export type BotQueueItem = z.infer<typeof queueItem>;
 export type BotResult = z.infer<typeof result>;
 export type BotAction = z.infer<typeof action>;
-export type BotCreate = Pick<BotProfile, "name" | "avatar" | "instructions" | "projectId" | "agent" | "model" | "effort" | "fast">
-  & { projectRevision: string };
+export type BotCreate = Pick<BotProfile, "name" | "avatar" | "instructions" | "agent" | "model" | "effort" | "fast">;
 
 const base = (org: string) => `/v1/cloud-v2/organizations/${uuid.parse(org)}/bots`;
 const path = (org: string, id: string) => `${base(org)}/${uuid.parse(id)}`;
@@ -81,13 +79,12 @@ export async function listBots(org: string, signal?: AbortSignal) {
 export async function getBot(org: string, id: string, signal?: AbortSignal) {
   return (await cloudAccountRequest(path(org, id), profileAt(org, id), undefined, { signal })).bot;
 }
-export async function getBotOptions(org: string, projectId: string, signal?: AbortSignal) {
-  return cloudAccountRequest(`${base(org)}/options?projectId=${uuid.parse(projectId)}`,
-    options.refine(o => o.projectId === projectId), undefined, { signal });
+export async function getBotOptions(org: string, signal?: AbortSignal) {
+  return cloudAccountRequest(`${base(org)}/options`, options, undefined, { signal });
 }
 export async function createBot(org: string, input: BotCreate, key: string, signal?: AbortSignal) {
   const { bot } = await cloudAccountRequest(base(org), profileAt(org), write(input, "POST", key), { signal });
-  if (bot.projectId !== input.projectId) throw new Error("Unexpected Bot project.");
+  if (bot.projectId !== null) throw new Error("Unexpected Bot project.");
   return bot;
 }
 export async function updateBot(org: string, id: string, input: { expectedRevision: number } &

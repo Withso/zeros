@@ -1,0 +1,79 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const ORG = "33333333-3333-4333-8333-333333333333";
+const client = vi.hoisted(() => ({ getBotOptions: vi.fn(), createBot: vi.fn() }));
+const projects = vi.hoisted(() => ({ getCloudProjects: vi.fn() }));
+vi.mock("../../../platform/cloud-bots", () => client);
+vi.mock("../../../platform/cloud-github-levels", () => projects);
+
+import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import { BotCreator } from "../bot-creator";
+import { clearBotsScope } from "../bots-data";
+
+const scope = { userId: "user", organizationId: ORG };
+const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
+  { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "high"], defaultEffort: "high", supportsFast: false },
+] }] };
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  clearBotsScope(scope);
+  client.getBotOptions.mockReset().mockResolvedValue(options);
+  client.createBot.mockReset();
+  projects.getCloudProjects.mockReset();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+
+describe("BotCreator", () => {
+  it("loads organization models at once and creates a Bot without a project", async () => {
+    const onCreated = vi.fn();
+    client.createBot.mockImplementation(async (_org: string, input: object) => ({ ...input, id: "b", projectId: null }));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
+      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated,
+    }))));
+    await settle();
+    const creator = document.querySelector("[data-bots-creator]")!;
+    expect(client.getBotOptions).toHaveBeenCalledWith(ORG);
+    expect(projects.getCloudProjects).not.toHaveBeenCalled();
+    expect(creator.querySelector("[data-bots-project-trigger]")).toBeNull();
+    expect(creator.querySelector("[data-bots-creator-projects]")!.textContent).toBe("Any eligible project");
+    const create = creator.querySelector<HTMLButtonElement>("[data-bots-create]")!;
+    expect(create.getAttribute("aria-disabled")).toBeNull();
+
+    act(() => { create.click(); });
+    await settle();
+    const [org, input] = client.createBot.mock.calls[0]!;
+    expect(org).toBe(ORG);
+    expect(input).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
+    expect(Object.keys(input).filter((key) => key.startsWith("project"))).toEqual([]);
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ projectId: null }));
+  });
+
+  it("explains an organization with no models instead of waiting on a project", async () => {
+    client.getBotOptions.mockResolvedValue({ agents: [] });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
+      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+    }))));
+    await settle();
+    const creator = document.querySelector("[data-bots-creator]")!;
+    expect(creator.querySelector("[data-bots-creator-hint]")!.textContent).toBe("No models are available to this organization");
+    expect(creator.querySelector("[data-bots-create]")!.getAttribute("aria-disabled")).toBe("true");
+    expect(creator.textContent).not.toContain("Choose a project");
+  });
+});

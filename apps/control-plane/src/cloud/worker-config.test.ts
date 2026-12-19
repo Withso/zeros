@@ -1,4 +1,6 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { CloudV2ControlFrameSchema } from "./contract.js";
+import { CloudV2ControlFrameSchema as protocolConfig } from "../../../../packages/protocol/src/cloud-v2-relay.js";
 import { expect, it } from "vitest";
 import { loadConfig } from "../config.js";
 import { workosTestEnv } from "../test-workos-env.js";
@@ -414,4 +416,18 @@ it("keeps the one-read history tail off until a deployment enables it, and refus
   expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: " TRUE " }).cloudV2?.historyTailRange).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "false" }).cloudV2?.historyTailRange).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "1" })).toThrow("Invalid environment: CLOUD_V2_HISTORY_TAIL_RANGE");
+});
+
+it("only permits an empty repository list on an explicitly projectless Bot home", () => {
+  const parent = { chatId: randomUUID(), fast: true, projectless: true };
+  const workspace = { id: randomUUID(), organizationId: randomUUID(), checkoutPath: "/home/user/bot",
+    repository: "bot", branch: "bot", baseBranch: "bot", repositories: [] };
+  const frame = { t: "config", loginRevision: "0", agents: {}, workspace, botParent: parent };
+  for (const schema of [CloudV2ControlFrameSchema, protocolConfig]) {
+    expect(schema.safeParse(frame).success).toBe(true);
+    for (const change of [{ botParent: undefined }, { botParent: { chatId: parent.chatId, fast: true } },
+      { workspace: { ...workspace, repositories: undefined } }, { workspace: { ...workspace, repository: "org/repo" } },
+      { workspace: { ...workspace, setup: "echo setup" } }])
+      expect(schema.safeParse({ ...frame, ...change }).success).toBe(false);
+  }
 });

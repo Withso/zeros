@@ -293,3 +293,21 @@ it("keeps Bot bindings private to feature-aware workers and strict across peers"
     expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, botParent: { ...botParent, token: "invalid" } }).success).toBe(false);
   }
 });
+
+it("preserves the projectless binding and empty repository list across both peers", () => {
+  const botParent = { chatId: CLIENT_A, fast: false, projectless: true };
+  const workspace = { ...config.workspace, repository: "bot", checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [] };
+  const frame = { ...config, agents: { cursor: { apiKey: "fixture" } }, promptOutbox: 1, agentInteractions: 1, botParent, workspace };
+  for (const contract of [shared, control]) {
+    expect(contract.CloudV2ControlFrameSchema.parse(frame)).toEqual(frame);
+    for (const invalid of [{ ...frame, botParent: undefined }, { ...frame, botParent: { chatId: CLIENT_A, fast: false } },
+      { ...frame, workspace: config.workspace }, { ...frame, workspace: { ...workspace, repositories: undefined } },
+      ...[{ repository: "fixture/repo" }, { checkoutPath: "/other" }, { branch: "main" }, { baseBranch: "main" }, { setup: "unexpected" },
+        { root: "/home/user" }, { baseCommit: "a".repeat(40) }, { github: { repositoryId: "1", repository: "fixture/repo", previousRepositories: [] } }]
+        .map(extra => ({ ...frame, workspace: { ...workspace, ...extra } }))])
+      expect(contract.CloudV2ControlFrameSchema.safeParse(invalid).success).toBe(false);
+    for (const projectless of [false, 1, "true"])
+      expect(contract.CloudV2ControlFrameSchema.safeParse({ ...frame, botParent: { ...botParent, projectless } }).success).toBe(false);
+  }
+  expect(legacyWorkerFrame.safeParse(frame).success).toBe(false);
+});

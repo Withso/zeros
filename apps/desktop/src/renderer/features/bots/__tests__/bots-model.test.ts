@@ -38,7 +38,6 @@ const message = (id: string, patch: Partial<BotMessage> = {}): BotMessage => ({
 const item = (id: string) => ({ id, text: id, revision: 1, editing: false });
 
 const OPTIONS: BotOptions = {
-  projectId: "p", projectRevision: "a".repeat(64), repositories: [],
   agents: [
     {
       id: "claude", defaultModel: "opus",

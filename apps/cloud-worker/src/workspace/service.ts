@@ -155,6 +155,7 @@ export class WorkspaceService {
       setBaseBranch: branch => this.update(state => ({ ...state, baseBranch: branch })), changed: () => this.invalidate(true) });
     this.files = new FileService(scope, this.run, () => this.invalidate(false));
     this.attachments = new AttachmentTransfers(scope, join(directory, "attachment-uploads"), () => this.invalidate(false));
+    if (!scope.repositories.length) return;
     if (options.reportGithubCheckout) this.githubCheckout = new GithubCheckoutReporter(async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const branch = await this.git.branch(), headSha = await this.git.head(), baseBranch = this.state.baseBranch;
@@ -186,6 +187,7 @@ export class WorkspaceService {
       }
       if (options.createdBranch) await service.update(state => ({ ...state, ownedBranch: scope.workspace.branch, publishedBranch: undefined }));
       recordStartupTiming("worker_workspace_state", stateStarted, options.onStartupTiming);
+      if (!scope.repositories.length) return service;
       await service.configure(scope.workspace, options.onStartupTiming);
       const pollStarted = performance.now();
       await service.poll(false, { waitForCheckoutReport: false });

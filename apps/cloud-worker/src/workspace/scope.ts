@@ -20,9 +20,10 @@ export type WorkerRepository = NonNullable<WorkerConfig["workspace"]["repositori
  * Keep a separate exact owner/placement key for durable worker isolation.
  *
  * A workspace of several repositories (workspace-repositories-v1) has a root,
- * the project folder, holding each repository's checkout. `root` is always
+ * the project folder, holding each repository's checkout. `root` is
  * the first repository's checkout (Git runs there, as before); `workspaceRoot`
- * is where agents and terminals start; each repository has its own scope
+ * is where agents and terminals start. A projectless Bot has only an empty
+ * home and no repositories. Each repository has its own scope
  * (forRepository) whose root is its checkout. */
 export class WorkspaceScope {
   readonly key: string;
@@ -32,7 +33,8 @@ export class WorkspaceScope {
   private readonly folders: ReadonlySet<string>;
   /** The project folder's scope (atRoot) of a workspace of several: each repository's checkout, in order. Empty otherwise. */
   readonly nested: readonly string[];
-  constructor(readonly workspace: WorkerConfig["workspace"], within?: readonly string[]) {
+  constructor(readonly workspace: WorkerConfig["workspace"], options: { within?: readonly string[]; projectless?: true } = {}) {
+    const { within, projectless } = options;
     if (!isAbsolute(workspace.checkoutPath) || (workspace.root !== undefined && !isAbsolute(workspace.root)))
       throw new WorkspaceError("WORKSPACE_NOT_FOUND", "Invalid workspace checkout.");
     this.key = `cloud://${workspace.organizationId}/${workspace.id}`;
@@ -43,7 +45,9 @@ export class WorkspaceScope {
       ...(first.behavior ? { behavior: first.behavior } : {}), ...(first.github ? { github: first.github } : {}), ...(first.baseCommit ? { baseCommit: first.baseCommit } : {}),
       ...(first.setup !== undefined ? { setup: first.setup } : {}), ...(first.setupScript ? { setupScript: first.setupScript } : {}) }];
     const checkouts = this.repositories.map(entry => resolve(entry.checkoutPath));
-    if (checkouts[0] !== this.root || this.repositories[0]!.repository !== workspace.repository || new Set(checkouts).size !== checkouts.length
+    const validPrimary = projectless ? checkouts.length === 0
+      : checkouts[0] === this.root && this.repositories[0]?.repository === workspace.repository;
+    if (!validPrimary || new Set(checkouts).size !== checkouts.length
       || checkouts.some(path => this.workspaceRoot !== this.root && relative(this.workspaceRoot, path).split(sep).length !== 1))
       throw new WorkspaceError("WORKSPACE_NOT_FOUND", "Invalid workspace checkout.");
     this.folders = new Set([this.root, this.workspaceRoot, ...checkouts, ...(within ?? [])]);
@@ -67,7 +71,7 @@ export class WorkspaceScope {
   atRoot(): WorkspaceScope {
     if (this.workspaceRoot === this.root) return this;
     const { root: _root, repositories: _repositories, github: _github, baseCommit: _baseCommit, setup: _setup, setupScript: _setupScript, behavior: _behavior, ...shared } = this.workspace;
-    return new WorkspaceScope({ ...shared, checkoutPath: this.workspaceRoot }, this.repositories.map(entry => resolve(entry.checkoutPath)));
+    return new WorkspaceScope({ ...shared, checkoutPath: this.workspaceRoot }, { within: this.repositories.map(entry => resolve(entry.checkoutPath)) });
   }
 
   /** The repository a request names (`repository`), or whose checkout its repoRoot, cwd or folder is; undefined for the first. */

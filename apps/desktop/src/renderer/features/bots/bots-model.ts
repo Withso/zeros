@@ -220,7 +220,7 @@ export function modelSummary(label: string, effort: string | null, fast: boolean
 }
 
 /** A saved Bot's model in the chat catalog's words, without waiting on the
- * project's options: "Opus 5.5 1M Medium". Unknown ids stay as stored. */
+ * organization's options: "Opus 5.5 1M Medium". Unknown ids stay as stored. */
 export function profileModelSummary(agent: string, model: string, effort: string | null, fast: boolean): string {
   const label = resolveModelOption(agent, model, null)?.label ?? model;
   return modelSummary(displayModelLabel(agent, label), effort, fast, agent);

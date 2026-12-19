@@ -46,6 +46,16 @@ database("private Cloud Bot identity", () => {
       agent: "claude", model: "claude-opus-5-5[1m]", effort: "high", fast: true };
   });
 
+  it("stores an empty identity independently of project access and never rebinds a receipt", async () => {
+    const { projectId: _id, ...settings } = input;
+    const first = await bots.create(org, member, key, settings);
+    expect(first).toMatchObject({ projectId: null, repositories: [], ownerUserId: member });
+    expect(await bots.create(org, member, key, settings)).toEqual(first);
+    await expect(create()).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(bots.get(org, admin, first.id)).rejects.toMatchObject(hidden);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_workspaces")).rowCount).toBe(0);
+  });
+
   it("converges concurrent creates, retains the approved scope and never starts compute", async () => {
     const [first, replay] = await Promise.all([create(), create()]);
     expect(first).toEqual(replay);

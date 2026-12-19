@@ -85,4 +85,4 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   /** Parses behavior.review_effort and review_fast and runs a review with them. */
   REVIEW_EFFORT_FEATURE,
   /** Layers config.workspace.behavior.run_actions (the person's repository run actions) under the checkout's own. */
-  REPOSITORY_RUN_ACTIONS_FEATURE, "bot-parent-v1"].join(",");
+  REPOSITORY_RUN_ACTIONS_FEATURE, "bot-parent-v1", "bot-projects-v1"].join(",");

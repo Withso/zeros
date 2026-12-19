@@ -156,6 +156,17 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       const workspace = await deps.store.createWorkspace(create);
       return { status: 201 as const, response: noticed(await options.document(workspace)) };
     };
+    if (input.projectId === undefined && input.repository === undefined) {
+      // Only the internal parent transaction can create without a source. Public create schemas still require one.
+      if (!options.parent || Object.keys(input).some(key => key !== "organizationId" && key !== "name") ||
+          options.env || options.initialPrompt || options.workspaceTokenCreate || options.createdBySessionId || runtimeCanary)
+        throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
+      const base = await deps.computers.ensureBase(input.organizationId, new Date(), { create: true });
+      const computerBuildId = base.state === "ready" || base.state === "preparing" ? base.buildId : null;
+      if (!computerBuildId) throw basePreparation(base);
+      return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,
+        name: input.name ?? "Bot", repository: "bot", branch: "bot", baseBranch: "bot", repositories: [], computerBuildId });
+    }
     if (requestedFixture && fixture) {
       if (runtimeCanary || input.projectId || input.repositories?.length || options.workspaceTokenCreate ||
           Object.keys(options.env ?? {}).length)

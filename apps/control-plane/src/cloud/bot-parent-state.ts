@@ -41,7 +41,8 @@ export async function parentMachine(tx: Tx, bot: CloudBot, state: BotState, mode
     `SELECT state,worker_boot_id AS boot,archived_at IS NOT NULL AS archived,error_code,running_at,stopped_at,boat_sandbox_id,checkpoint_object,
       (org_id=$2 AND creator_user_id=$3 AND private_owner_user_id=$3 AND execution_mode<>'active'
         AND bot_parent->>'id'=$4 AND bot_parent->>'chatId'=$5 AND bot_parent->>'agent'=$6
-        AND project_id=$7) AS matches FROM cloud_v2_workspaces WHERE id=$1 ${mode === "lock" ? "FOR UPDATE" : ""}`,
+        AND project_id IS NOT DISTINCT FROM $7::uuid
+        AND coalesce(bot_parent @> '{"projectless":true}', false)=($7::uuid IS NULL)) AS matches FROM cloud_v2_workspaces WHERE id=$1 ${mode === "lock" ? "FOR UPDATE" : ""}`,
   [target.workspace, bot.organizationId, bot.ownerUserId, bot.id, target.chat, bot.agent, bot.projectId])).rows[0];
   if (row && !row.matches) throw new HttpError(409, "bot_binding_changed", "The Bot's machine binding is no longer valid.");
   return { ...target, state: row?.state ?? "deleted", boot: row?.boot ?? null,

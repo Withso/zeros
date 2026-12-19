@@ -353,7 +353,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
    * owns proxy token refresh. */
   z.object({
     t: z.literal("config"),
-    botParent: z.object({ chatId: z.uuid(), fast: z.boolean() }).strict().optional(),
+    botParent: z.object({ chatId: z.uuid(), fast: z.boolean(), projectless: z.literal(true).optional() }).strict().optional(),
     environment: CloudWorkspaceEnvironmentSchema.optional(),
     environmentReload: z.literal(1).optional(),
     promptOutbox: z.literal(1).optional(),
@@ -468,7 +468,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       behavior: RepositoryBehaviorSchema.optional(),
         /** Creator path: this repository's own pinned environment, seeded into its checkout. */
         environment: CloudWorkspaceEnvironmentSchema.optional(),
-      }).strict()).min(2).max(10).optional(),
+      }).strict()).max(10).optional(),
       /** workspace-submodules-v1: the submodules to bring each repository's checkout to (position 0 is the first). The
        * worker checks every field again; a submodule's token is read-only, so pushing from one is refused. */
       submodules: z.array(z.object({
@@ -482,7 +482,13 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       }).strict()).min(1).max(320).optional(),
     }).strict(),
     agents: CloudV2AgentLoginsSchema,
-  }).strict(),
+  }).strict().refine(({ botParent, workspace, ...config }) => {
+    if (!botParent?.projectless) return workspace.repositories === undefined || workspace.repositories.length >= 2;
+    return workspace.repositories?.length === 0 && workspace.repository === "bot" && workspace.branch === "bot"
+      && workspace.baseBranch === "bot" && workspace.checkoutPath === "/home/user/bot"
+      && Object.keys(workspace).every(key => ["id", "organizationId", "repository", "branch", "baseBranch", "checkoutPath", "repositories"].includes(key))
+      && !config.environment && !config.actingUser && !config.api && !config.mcpServers && !config.githubUserTokens && !config.githubPullRequests;
+  }),
   z.object({ t: z.literal("reply"), id: z.uuid(), token: z.string().min(1).max(8192), expiresAt: z.number().int() }).strict(),
   z.object({ t: z.literal("refusal"), id: z.uuid(), code: z.string().min(1).max(64) }).strict(),
 ]);

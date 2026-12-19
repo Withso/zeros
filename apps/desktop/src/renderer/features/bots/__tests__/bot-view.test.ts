@@ -21,13 +21,14 @@ const client = vi.hoisted(() => ({
   updateBot: vi.fn(),
 }));
 vi.mock("../../../platform/cloud-bots", () => client);
-vi.mock("../../../platform/cloud-github-levels", () => ({ getCloudProjects: vi.fn(async () => ({ projects: [] })) }));
+const projects = vi.hoisted(() => ({ getCloudProjects: vi.fn(async () => ({ projects: [] as unknown[] })) }));
+vi.mock("../../../platform/cloud-github-levels", () => projects);
 
 import type { BotSummary } from "../../../platform/cloud-bots";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { AVATAR_COLORS } from "../avatar";
 import { BotView } from "../bot-view";
-import { botHistoryCache, botProfileCache } from "../bots-data";
+import { botHistoryCache, botProfileCache, clearBotsScope } from "../bots-data";
 
 const scope = { userId: "user", organizationId: ORG };
 const summary: BotSummary = {
@@ -44,6 +45,8 @@ beforeEach(() => {
   for (const fn of Object.values(client)) fn.mockClear();
   botHistoryCache.clear();
   botProfileCache.clear();
+  clearBotsScope(scope);
+  projects.getCloudProjects.mockClear();
   client.getBot.mockResolvedValue({
     ...summary, organizationId: ORG, ownerUserId: "user", projectId: "p", instructions: null,
     agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, createdAt: summary.updatedAt,
@@ -148,5 +151,52 @@ describe("BotView", () => {
     await settle();
     expect(client.updateBotQueue).toHaveBeenLastCalledWith(ORG, BOT, queued.id, { expectedRevision: 6, text: "Check refunds and taxes", editing: false });
     expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  const openDetails = async (projectId: string | null) => {
+    client.getBot.mockResolvedValue({
+      ...summary, organizationId: ORG, ownerUserId: "user", projectId, instructions: null,
+      agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, createdAt: summary.updatedAt,
+    });
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "idle" });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    act(() => { host.querySelector<HTMLButtonElement>("[data-bot-name-pill]")!.click(); });
+    await settle();
+    return document.querySelector("[data-bot-details]")!.textContent;
+  };
+
+  it("names no project for a project-independent Bot and never reads the project list", async () => {
+    const details = await openDetails(null);
+    expect(details).toContain("Any eligible project, read when you ask");
+    expect(details).not.toContain("Repositories");
+    expect(projects.getCloudProjects).not.toHaveBeenCalled();
+  });
+
+  it("still shows a legacy project-scoped Bot's project and repositories", async () => {
+    const project = "77777777-7777-4777-8777-777777777777";
+    projects.getCloudProjects.mockResolvedValue({ projects: [{ id: project, name: "Ledger", repositories: [{ repository: "acme/ledger" }] }] });
+    const details = await openDetails(project);
+    expect(details).toContain("Ledger");
+    expect(details).toContain("acme/ledger");
+    expect(projects.getCloudProjects).toHaveBeenCalledTimes(1);
+  });
+
+  it("describes a lost machine without a checkout for a project-independent Bot", async () => {
+    client.getBot.mockResolvedValue({
+      ...summary, organizationId: ORG, ownerUserId: "user", projectId: null, instructions: null,
+      agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, createdAt: summary.updatedAt,
+    });
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "failed", recovery: "replace" });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    const card = host.querySelector("[data-bot-pending='recovery']")!.textContent;
+    expect(card).toContain("Recovery starts a new Cloud machine.");
+    expect(card).not.toContain("checkout");
+    expect(projects.getCloudProjects).not.toHaveBeenCalled();
   });
 });

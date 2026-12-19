@@ -10,7 +10,7 @@ import { selectedAgentPresentation } from "./execution/logins.js";
 type Presentation = Awaited<ReturnType<typeof selectedAgentPresentation>>;
 export type BotAgent = ReturnType<typeof botAgentChoices>[number];
 
-export function requireBotModel(agents: readonly BotAgent[], input: CloudBotCreate) {
+export function requireBotModel(agents: readonly BotAgent[], input: Pick<CloudBotCreate, "agent" | "model" | "effort" | "fast">) {
   const model = agents.find(a => a.id === input.agent)?.models.find(m => m.id === input.model);
   if (input.agent === "codex" || !model || (input.effort !== null && !model.effortLevels.includes(input.effort)) ||
       (input.fast && !model.supportsFast))

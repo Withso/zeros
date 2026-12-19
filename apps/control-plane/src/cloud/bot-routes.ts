@@ -7,12 +7,16 @@ import { rateLimit } from "../ratelimit.js";
 import { CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
 import { BotMessageSchema, type CloudBotConversations } from "./bot-conversations.js";
 import { requireBotModel, type BotAgent } from "./bot-options.js";
+import type { SourceQuery, SourceRepository, readBotSource } from "./bot-source.js";
 import type { CloudProject } from "./projects.js";
 
 type Target = { repository: string; repositoryId: string };
 export type BotRouteDeps = {
   conversations?: CloudBotConversations;
   store: Pick<CloudBots, "create" | "list" | "get" | "update">;
+  listProjects(organizationId: string, userId: string): Promise<CloudProject[]>;
+  readSource(bot: CloudBot, target: SourceRepository, query: SourceQuery, revision: string | undefined,
+    check: () => Promise<void>): ReturnType<typeof readBotSource>;
   getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
   authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
   options(organizationId: string, userId: string): Promise<BotAgent[]>;
@@ -22,7 +26,8 @@ const revision = z.strictObject({ expectedRevision: z.number().int().positive().
 const edit = revision.extend({ text: BotMessageSchema.shape.text.optional(), editing: z.boolean().optional() })
   .refine(value => value.text !== undefined || value.editing !== undefined);
 const uuid = z.uuid().toLowerCase();
-const createSchema = CloudBotCreateSchema.extend({ projectRevision: z.string().regex(/^[a-f0-9]{64}$/) });
+const createSchema = CloudBotCreateSchema.extend({ projectRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() })
+  .refine(value => (value.projectId === undefined) === (value.projectRevision === undefined));
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
   if (!result.success) throw new HttpError(400, "invalid_request", "Invalid Bot request");
@@ -66,7 +71,10 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
   });
 
   app.get(`${root}/options`, read, async c => {
-    const { options } = await choices(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.query("projectId")));
+    const org = parse(uuid, c.req.param("org")), user = c.get("user").id;
+    const id = c.req.query("projectId");
+    if (id === undefined) return c.json({ agents: await deps.options(org, user) });
+    const { options } = await choices(org, user, parse(uuid, id));
     return c.json(options);
   });
 
@@ -74,7 +82,9 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     const org = parse(uuid, c.req.param("org")), user = c.get("user").id;
     const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
     const { projectRevision, ...input } = parse(createSchema, await c.req.json().catch(() => null));
-    const { project, options } = await choices(org, user, input.projectId, projectRevision);
+    const { project, options } = input.projectId
+      ? await choices(org, user, input.projectId, projectRevision)
+      : { project: undefined, options: { agents: await deps.options(org, user) } };
     requireBotModel(options.agents, input);
     return c.json({ bot: profile(await deps.store.create(org, user, key, input, project)) }, 201);
   });

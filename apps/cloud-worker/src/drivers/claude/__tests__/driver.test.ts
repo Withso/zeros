@@ -604,14 +604,19 @@ it("reports the live query's MCP servers and waits for the next message without 
   await rejected;
 });
 
-it("confines a Bot parent to its private MCP tools with no checkout or ambient permissions", async () => {
+it.each([true, "projectless"] as const)("confines Bot parent %s to its private MCP tools", async botParent => {
   const { driver, queries } = setup();
-  await driver.open({ ...input, modeId: "plan", botParent: true,
+  await driver.open({ ...input, modeId: "plan", botParent,
     mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
   const turn = driver.prompt(text("inspect the tests")), query = queries[0]!, sent = await query.read();
   const options = query.args.options;
   expect(options).toMatchObject({ tools: [], strictMcpConfig: true, settingSources: [], permissionMode: "plan",
     systemPrompt: expect.stringContaining("ReplyToOwner") });
+  const names = ["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"];
+  if (botParent === "projectless") names.unshift("ListProjects");
+  expect(options.allowedTools).toEqual(names.map(name => "mcp__zeros_workspace__" + name));
+  expect(String(options.systemPrompt).includes("ListProjects")).toBe(botParent === "projectless");
+  expect(await options.canUseTool!("Bash", {}, {} as never)).toMatchObject({ behavior: "deny" });
   expect(options.env).not.toHaveProperty("GIT_ASKPASS");
   query.push(result(sent.uuid)); await turn;
 });

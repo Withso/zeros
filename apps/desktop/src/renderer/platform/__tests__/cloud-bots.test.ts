@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, watchBot } from "../cloud-bots";
+import { AVATAR_COLORS } from "../../features/bots/avatar";
+import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, watchBot } from "../cloud-bots";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: request }));
@@ -24,15 +25,41 @@ describe("owner Bot requests", () => {
     }
   });
 
-  it("keeps profile, picker and conversation reads scoped to their destination", async () => {
-    respond({ projectId: randomUUID(), projectRevision: "a".repeat(64), repositories: [], agents: [] });
-    await expect(getBotOptions(org, project)).rejects.toThrow();
+  const profileOf = (projectId: string | null, botId = id) => ({
+    id: botId, name: "Scout", revision: 1, updatedAt: new Date().toISOString(), lifecycle: "active", activity: "sleeping",
+    avatar: { version: 1 as const, type: "bean", color: AVATAR_COLORS[0], shading: "flat" },
+    organizationId: org, ownerUserId: randomUUID(), projectId, instructions: null,
+    agent: "claude", model: "m", effort: null, fast: false, createdAt: new Date().toISOString(),
+  });
+
+  it("reads organization-wide options and creates a Bot without a project", async () => {
+    respond({ agents: [{ id: "claude", defaultModel: "m", models: [] }] });
+    expect(await getBotOptions(org)).toEqual({ agents: [{ id: "claude", defaultModel: "m", models: [] }] });
+    expect(request.mock.lastCall?.[0]).toBe(`/v1/cloud-v2/organizations/${org}/bots/options`);
+    const input = { name: "Scout", avatar: profileOf(null).avatar, instructions: null, agent: "claude" as const, model: "m", effort: null, fast: false };
+    respond({ bot: profileOf(null, randomUUID()) });
+    expect((await createBot(org, input, key)).projectId).toBeNull();
+    const body = request.mock.lastCall?.[2]?.body as Record<string, unknown>;
+    expect(body).not.toHaveProperty("projectId");
+    expect(body).not.toHaveProperty("projectRevision");
+    respond({ bot: profileOf(project, randomUUID()) });
+    await expect(createBot(org, input, key)).rejects.toThrow("Unexpected Bot project.");
+  });
+
+  it("keeps reading a legacy project-scoped profile", async () => {
+    respond({ bot: profileOf(project) });
+    expect((await getBot(org, id)).projectId).toBe(project);
+    respond({ bot: profileOf(null) });
+    expect((await getBot(org, id)).projectId).toBeNull();
+  });
+
+  it("keeps profile and conversation reads scoped to their destination", async () => {
     respond({ bot: { id: randomUUID() } });
     await expect(getBot(org, id)).rejects.toThrow();
     respond({ messages: [{ role: "tool", text: "private" }], nextAfter: null, queue: [], activity: "idle", lifecycle: "active" });
     await expect(getBotMessages(org, id)).rejects.toThrow();
     await expect(getBot(org, "../invalid")).rejects.toThrow();
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("offers recovery only for a machine the server identifies as recoverable", async () => {
