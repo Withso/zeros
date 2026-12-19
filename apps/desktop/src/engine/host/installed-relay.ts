@@ -9,6 +9,7 @@ import { cloudGrant, requestCloudText } from "./cloud-text";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
+import { hostAgentInventory } from "./agent-inventory";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
@@ -102,21 +103,22 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
       const provider = cloud && signer
         ? devAgentLogin({ ...cloud, source: "cloud", signer, execute: requestCloudText }, emit)
         : agent && installedTurns(agent, emit);
+      const agents = hostAgentInventory();
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing);
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents);
       }
       if (process.platform === "win32") {
         if (options.agent?.commands) throw new Error("Agent commands unavailable");
         return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing);
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents);
       }
       if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing);
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents);
       const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
       return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing);
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents);
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);

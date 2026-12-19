@@ -223,6 +223,35 @@ describe("host payloads are checked whole", () => {
     expect(await session.ended).toMatchObject({ state: "unreachable" });
   });
 
+  it("lists the host's agents for Run agent, with no destination, and refuses a row naming host detail", async () => {
+    const h = await deviceHarness();
+    const list = { checkedAt: 1, agents: [{ provider: "claude", installed: { version: "2.1.341", supported: true },
+      runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in", allowed: true, unavailable: [] }] };
+    let answer: unknown = list;
+    const listAgents = vi.fn(async () => answer);
+    Object.assign(h.port, { listAgents });
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: ["read", "run-agent"] });
+    let session = await connected(c);
+    expect(await session.read("agents.list", undefined, { refresh: true })).toEqual({ ok: true, result: list });
+    expect(listAgents).toHaveBeenCalledWith({ refresh: true });
+    expect(await session.read("agents.list", workspaceDestination(uuid(9)))).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.read("agents.list", undefined, { refresh: "yes" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(listAgents).toHaveBeenCalledTimes(1);
+    answer = { ...list, agents: [{ ...list.agents[0], executable: "/usr/local/bin/claude" }] };
+    // The host's own contract check refuses it before it is sent.
+    expect(await session.read("agents.list")).toMatchObject({ ok: false });
+
+    const other = await deviceHarness({ hostId: uuid(77) });
+    const d = await testController(socketCarrier(() => other.socketPath));
+    await pairWithHarness(other, d, { web: ["read"] });
+    const outcome = await d.controller.connect(uuid(77));
+    if (!outcome.ok) throw new Error("connect failed");
+    sessions.push(session = outcome.session);
+    // Refused before anything is sent: no repository grants Run agent.
+    expect(await session.read("agents.list")).toEqual({ ok: false, reason: "capability-not-granted" });
+  });
+
   it("ends the session on an event outside the host's shape, and delivers none of it", async () => {
     const h = await deviceHarness();
     let tamper = false;

@@ -36,9 +36,34 @@ export function windowsGitDirs(home: string, env: Readonly<Record<string, string
   return [...dirs];
 }
 
+/**
+ * A regular executable reached through no folder anyone else could change:
+ * every part of its real path is owned by this account or root and is not
+ * writable by group or others (sticky folders such as /tmp excepted). On
+ * Windows, a local file with the expected name.
+ */
+export async function trustedExecutable(filename: string, name: string) {
+  try {
+    if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) return false;
+    if (await realpath(filename) !== filename) return false;
+    const info = await stat(filename);
+    if (!info.isFile()) return false;
+    if (!windows) {
+      if (!(info.mode & 0o111)) return false;
+      for (let path = filename; ; path = dirname(path)) {
+        const file = await stat(path);
+        if ((file.uid !== 0 && file.uid !== process.getuid?.()) || ((file.mode & 0o022) && !(file.isDirectory() && (file.mode & 0o1000))))
+          return false;
+        if (path === dirname(path)) break;
+      }
+    }
+    return true;
+  } catch { return false; }
+}
+
 // Ignore PATH entries from the checkout. Only follow a launcher into a
 // private user installation or a system installation.
-async function locate(home: string, name: string) {
+export async function locate(home: string, name: string) {
   const node = dirname(process.execPath);
   const dirs = [join(home, ".local", "bin"), join(home, ".opencode", "bin"),
     ...(windows && name === "git" ? windowsGitDirs(home, process.env) : []),
@@ -48,20 +73,9 @@ async function locate(home: string, name: string) {
   for (const dir of dirs) {
     try {
       const filename = await realpath(join(dir, windows ? name + ".exe" : name));
-      if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) continue;
-      const info = await stat(filename);
-      if (!info.isFile()) continue;
-      if (!windows) {
-        if (!(info.mode & 0o111)) continue;
-        for (let path = filename; ; path = dirname(path)) {
-          const file = await stat(path);
-          if ((file.uid !== 0 && file.uid !== process.getuid?.()) || ((file.mode & 0o022) && !(file.isDirectory() && (file.mode & 0o1000))))
-            throw new Error("Shared executable");
-          if (path === dirname(path)) break;
-        }
-      }
-      return filename;
-    } catch { /* Skip unavailable or untrusted binaries. */ }
+      // An untrusted binary is skipped, as is one that is unavailable.
+      if (await trustedExecutable(filename, name)) return filename;
+    } catch { /* Not installed here. */ }
   }
   return null;
 }
