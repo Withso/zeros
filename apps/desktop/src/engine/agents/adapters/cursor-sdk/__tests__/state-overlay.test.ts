@@ -1,6 +1,7 @@
 import {
   mkdir,
   mkdtemp,
+  realpath,
   readFile,
   readdir,
   rm,
@@ -52,7 +53,8 @@ async function readRecords(
 }
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "zeros-cursor-state-overlay-"));
+  // The Cursor state root must be canonical, and macOS keeps TMPDIR behind the /var symlink.
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), "zeros-cursor-state-overlay-")));
   previousDataDir = process.env.ZEROS_DATA_DIR;
   process.env.ZEROS_DATA_DIR = path.join(root, "engine");
 });

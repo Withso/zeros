@@ -163,10 +163,15 @@ describe("organisation MCP admission on Local", () => {
     }
   });
   it("reads a checkout's origin as Customize does, before a mirror's insteadOf rewrite (B4)", async () => {
-    const git = (args: string[]) => promisify(execFile)("git", args, { encoding: "utf8" });
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-origin-"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-origin-"));
+    const repo = path.join(root, "repo");
+    const config = path.join(root, "gitconfig");
+    fs.writeFileSync(config, "");
+    // A developer's own insteadOf rules (global or system) would outrank the mirror rule this test sets.
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (args: string[]) => promisify(execFile)("git", args, { encoding: "utf8", env });
     try {
-      await git(["-C", repo, "init", "-q"]);
+      await git(["init", "-q", repo]);
       // No origin: no repository to resolve for.
       await expect(checkoutOriginRepository(repo, git)).rejects.toBeInstanceOf(McpCheckoutNotOnGitHubError);
       await git(["-C", repo, "remote", "add", "origin", "https://github.com/Acme/Widgets.git"]);
@@ -174,7 +179,7 @@ describe("organisation MCP admission on Local", () => {
       // What `git remote get-url` gives is the mirror, not GitHub.
       expect((await git(["-C", repo, "remote", "get-url", "origin"])).stdout.trim()).toBe("https://git-proxy.example.test/proxy/github.com/Acme/Widgets.git");
       await expect(checkoutOriginRepository(repo, git)).resolves.toBe("Acme/Widgets");
-    } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
   it("re-reads This computer's servers into an open gateway, a turned-off name still shadowing the organization's (D91)", async () => {
     const fixture = setup([
