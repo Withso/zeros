@@ -1,0 +1,514 @@
+// One Bot in the main area: its identity at the top, the private
+// conversation, and the dock above the composer. Reading never wakes the
+// Bot; only an accepted Send can. Lifecycle writes carry the Bot's revision
+// and refetch everything they affect.
+
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ServerCrash, Settings } from "lucide-react";
+
+import {
+  getBotFile,
+  removeBotQueueItem,
+  sendBotQueueItem,
+  updateBotQueue,
+  type BotAction,
+  type BotMessage,
+  type BotProfile,
+  type BotQueueItem,
+  type BotResult,
+  type BotSummary,
+} from "../../platform/cloud-bots";
+import { cn } from "../../shared/ui/cn";
+import { Button } from "../../shared/ui/primitives/button";
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives/popover";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { toast } from "../../shared/ui/primitives/elements";
+import { LocalLinkHtml } from "../agent/local-links/text";
+import { renderMarkdown } from "../agent/markdown";
+import { BotAvatar } from "./avatar";
+import { PausedLine, PendingCard, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
+import { BotComposer } from "./bot-composer";
+import { BotRetryLine } from "./bot-retry-line";
+import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
+import { BotThread } from "./bot-thread";
+import { openBotResult, useCurrentGate } from "./bot-open";
+import { lifecycleErrorText, runBotAction } from "./bot-general";
+import { mergeDrafts, QueueEdit, type QueueEditDeps } from "./bot-queue-edit";
+import {
+  blockerTitle,
+  dockKind,
+  recoveryOf,
+  retryableTurn,
+  botIsBusy,
+  errorText,
+  liveActivity,
+  profileModelSummary,
+  queueAction,
+  queueCountLabel,
+  type SendBlocker,
+} from "./bots-model";
+import { botHistoryCache, botKey, readWholeHistory, refreshBot, useBotHistory, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
+import { botDraft, setBotDraft } from "./bots-nav";
+
+export interface BotViewProps {
+  scope: BotsScope;
+  summary: BotSummary;
+  active: boolean;
+  onOpenGeneral: () => void;
+  onReconnect: () => void;
+  /** A read reported lost access or a deleted Bot. */
+  onGone: (reason: "access" | "missing") => void;
+}
+
+export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, onGone }: BotViewProps) {
+  const id = summary.id;
+  const key = botKey(scope, id);
+  const profile = useBotProfile(scope, id);
+  const history = useBotHistory(scope, id);
+  useWatchBot(scope, id, active);
+  const pending = usePendingSend(key);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [draft, setDraftState] = useState(() => botDraft(key));
+  const [editing, setEditing] = useState<{ id: string; stash: string } | null>(null);
+  const [selectedRow, setSelectedRow] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [opening, setOpening] = useState<ReadonlySet<string>>(() => new Set());
+  const [file, setFile] = useState<{ name: string; markdown: string } | null>(null);
+
+  const setDraft = useCallback((text: string) => {
+    setDraftState(text);
+    setBotDraft(key, text);
+  }, [key]);
+
+  const lifecycle = history.data?.lifecycle ?? summary.lifecycle;
+  const activity = history.data?.activity ?? summary.activity;
+  // Lifecycle writes carry the confirmed profile revision, never a guess at a newer one.
+  const revision = profile.data?.revision ?? summary.revision;
+  const queue = history.data?.queue ?? [];
+  const messages = history.data?.messages ?? [];
+  const archived = lifecycle === "archived";
+  const lifecycleRef = useRef(lifecycle);
+  lifecycleRef.current = lifecycle;
+
+  const readError = profile.readError ?? history.readError;
+  useEffect(() => {
+    if (!readError) return;
+    const status = (readError as { status?: number }).status;
+    if (status === 401 || status === 403) onGone("access");
+    else if (status === 404) onGone("missing");
+  }, [onGone, readError]);
+
+  // An accepted send stays as a bubble until history carries it.
+  useEffect(() => {
+    if (!history.data) return;
+    const ids = new Set(history.data.messages.map((message) => message.id));
+    const newestUser = [...history.data.messages].reverse().find((message) => message.role === "user");
+    settlePendingSend(key, ids, newestUser?.text ?? null);
+  }, [history.data, key]);
+
+  const refresh = useCallback(() => refreshBot(scope, id), [id, scope]);
+  const gate = useCurrentGate(active, scope.userId, scope.organizationId, id);
+  // Leaving the page closes what this Bot opened over it.
+  useEffect(() => { if (!active) setFile(null); }, [active]);
+
+  const runAction = useCallback(async (action: BotAction) => {
+    setBusy(action);
+    try {
+      await runBotAction(scope, id, action, revision);
+    } catch (error) {
+      toast.error(lifecycleErrorText(error, profile.data?.name ?? summary.name, action === "stop" ? "Couldn’t stop" : "Couldn’t update the Bot"));
+    } finally {
+      // Every lifecycle change advances the revision: read the Bot again either way.
+      refresh();
+      setBusy(null);
+    }
+  }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
+
+  const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
+    // A paused Bot refuses new sends: the draft stays editable until Resume.
+    if (lifecycleRef.current === "paused") return;
+    if (!retry && !options.keepDraft) setDraft("");
+    await sendToBot(scope.organizationId, id, key, text, retry ? { retry } : {});
+    // Dispatch advances the Bot's revision even when the send is refused.
+    refresh();
+  }, [id, key, refresh, scope.organizationId, setDraft]);
+
+  const itemOf = (itemId: string): BotQueueItem | undefined => queue.find((item) => item.id === itemId);
+
+  const queueWrite = useCallback(async (label: string, write: () => Promise<void>) => {
+    try {
+      await write();
+    } catch (error) {
+      toast.error(errorText(error, label));
+    } finally {
+      refresh();
+    }
+  }, [refresh]);
+
+  // ── Editing a queued message ──
+  const editRef = useRef<QueueEdit | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const stashRef = useRef("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const queueDeps = useMemo<QueueEditDeps>(() => ({
+    update: (itemId, patch) => updateBotQueue(scope.organizationId, id, itemId, patch),
+    reload: async () => {
+      const fresh = await readWholeHistory(scope.organizationId, id);
+      botHistoryCache.setData(key, fresh);
+      return fresh.queue;
+    },
+  }), [id, key, scope.organizationId]);
+
+  const startEdit = (itemId: string) => {
+    const item = itemOf(itemId);
+    if (!item || editRef.current) return;
+    editRef.current = new QueueEdit(queueDeps, item);
+    stashRef.current = draft;
+    setEditing({ id: itemId, stash: draft });
+    setDraftState(item.text);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const endEdit = async (save: boolean) => {
+    const editor = editRef.current;
+    if (!editor || savingEdit) return;
+    setSavingEdit(true);
+    const result = await editor.finish(save ? draftRef.current : null);
+    setSavingEdit(false);
+    refresh();
+    if (editRef.current !== editor) return;
+    if (result.kind === "failed") {
+      toast.error(errorText(result.error, save ? "Couldn’t save that message. Try again." : "Couldn’t release that message. Try again."));
+      return;
+    }
+    editRef.current = null;
+    setEditing(null);
+    setDraft(mergeDrafts(stashRef.current, result.kind === "gone" ? result.text : null));
+    if (result.kind === "gone" && result.text) toast("That message was already sent. Your edit is in the composer.");
+  };
+
+  // Leaving the Bot mid-edit saves the typed text and releases the hold; the
+  // earlier draft stays, and an edit that cannot land joins it.
+  useEffect(() => () => {
+    const editor = editRef.current;
+    if (!editor) return;
+    editRef.current = null;
+    setBotDraft(key, stashRef.current);
+    void editor.finish(draftRef.current).then((result) => {
+      if (result.kind !== "done" && result.text) setBotDraft(key, mergeDrafts(botDraft(key), result.text));
+      refreshBot(scope, id);
+    });
+  }, [id, key, scope]);
+
+  const removeItem = (itemId: string) => {
+    if (editRef.current?.itemId === itemId) {
+      editRef.current = null;
+      setDraft(stashRef.current);
+      setEditing(null);
+    }
+    void queueWrite("Couldn’t delete that message", async () => {
+      // The hold advanced the item's revision: delete against the confirmed one.
+      const item = (await queueDeps.reload()).find((entry) => entry.id === itemId);
+      if (item) await removeBotQueueItem(scope.organizationId, id, itemId, item.revision);
+    });
+  };
+
+  const openFile = useCallback(async (message: BotMessage) => {
+    if (!message.file) return;
+    const fileId = message.file.id;
+    setOpening((set) => new Set(set).add(fileId));
+    const isCurrent = gate();
+    try {
+      const loaded = await getBotFile(scope.organizationId, id, fileId);
+      // A late answer never opens a dialog after the owner left this Bot or page.
+      if (isCurrent()) setFile(loaded);
+    } catch (error) {
+      if (isCurrent()) toast.error(errorText(error, "Couldn’t open that file"));
+    } finally {
+      setOpening((set) => { const next = new Set(set); next.delete(fileId); return next; });
+    }
+  }, [gate, id, scope.organizationId]);
+
+  const openResult = useCallback(async (result: BotResult) => {
+    setOpening((set) => new Set(set).add(result.id));
+    const isCurrent = gate();
+    try {
+      await openBotResult(scope.organizationId, id, result, isCurrent);
+    } catch (error) {
+      if (isCurrent()) toast.error(errorText(error, result.kind === "git" ? "Couldn’t open that change" : "Couldn’t open that session"));
+    } finally {
+      setOpening((set) => { const next = new Set(set); next.delete(result.id); return next; });
+    }
+  }, [gate, id, scope.organizationId]);
+
+  const live = liveActivity({ lifecycle, activity, activityLabel: (history.data as { activityLabel?: string | null } | undefined)?.activityLabel ?? null });
+  const name = profile.data?.name ?? summary.name;
+  const avatar = profile.data?.avatar ?? summary.avatar;
+  const modelText = profile.data
+    ? profileModelSummary(profile.data.agent, profile.data.model, profile.data.effort, profile.data.fast)
+    : "";
+
+  // ── Dock: one surface above the composer (bots-model dockKind) ──
+  const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
+  const recovery = recoveryOf(history.data);
+  const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, queueLength: queue.length });
+  const action = queueAction(queue, lifecycle, activity);
+  const editingReason = editing ? "Finish editing first" : undefined;
+  const recoveryProjects = useBotProjects(scope, recovery === "replace");
+  const projectName = recoveryProjects.data?.projects.find((entry) => entry.id === profile.data?.projectId)?.name ?? null;
+  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: true }));
+  const rowHandlers = {
+    editingId: editing?.id ?? null,
+    selectedId: selectedRow,
+    onSelect: setSelectedRow,
+    onEdit: startEdit,
+    onSaveEdit: () => void endEdit(true),
+    onCancelEdit: () => void endEdit(false),
+    onDelete: removeItem,
+  };
+  let dock: ReactNode = null;
+  if (kind === "restore") {
+    dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
+  } else if (kind === "blocker" && blocked?.blocker) {
+    dock = (
+      <PendingCard
+        kind="blocker"
+        title={blockerTitle(blocked.blocker)}
+        lead={blockerLead(blocked.blocker)}
+        rows={[{ id: "held", text: blocked.text, editable: blocked.blocker.kind !== "unconfirmed" }, ...queueRows]}
+        action={blockerAction(blocked.blocker, {
+          retry: () => void send(blocked.text, "new-key"),
+          check: () => void send(blocked.text, "same-key"),
+          reconnect: onReconnect,
+          review: onOpenGeneral,
+        })}
+        {...rowHandlers}
+        onEdit={(rowId) => {
+          if (rowId !== "held") return startEdit(rowId);
+          const text = takePendingSend(key);
+          if (text !== null) { setDraft(text); inputRef.current?.focus(); }
+        }}
+        onDelete={(rowId) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId))}
+      />
+    );
+  } else if (kind === "recovery" && recovery) {
+    // The queue stays listed and editable; Recover never sends it.
+    dock = (
+      <PendingCard
+        kind="recovery"
+        title={recovery === "replace" ? `${name}’s machine can’t be restored` : `${name}’s machine stopped`}
+        lead={<ServerCrash className="text-yellow-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
+        detail={recovery === "replace"
+          ? `Messages and delivered files stay readable. The old checkout and its uncommitted files can’t be recovered. Recovery starts a new Cloud machine${projectName ? ` for ${projectName}` : ""}.`
+          : undefined}
+        rows={queueRows}
+        action={{
+          label: recovery === "replace" ? "Recover on a new machine" : "Recover",
+          icon: "retry",
+          primary: recovery === "replace",
+          busy: busy === "recover",
+          disabledReason: editingReason,
+          onClick: () => void runAction("recover"),
+        }}
+        {...rowHandlers}
+      />
+    );
+  } else if (kind === "queue") {
+    const first = queue[0]!;
+    const pendingAction: PendingAction | null = action === "resume" || lifecycle === "paused"
+      ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
+      : action === "send"
+        ? {
+            label: "Send",
+            icon: "send",
+            busy: busy === "send-queue",
+            disabledReason: editingReason,
+            onClick: () => {
+              setBusy("send-queue");
+              void queueWrite("Couldn’t send", () => sendBotQueueItem(scope.organizationId, id, first.id, first.revision))
+                .finally(() => setBusy(null));
+            },
+          }
+        : null;
+    // Paused: a message a blocker kept stays listed here, under Resume.
+    const rows = blocked ? [{ id: "held", text: blocked.text, editable: blocked.blocker?.kind !== "unconfirmed" }, ...queueRows] : queueRows;
+    dock = (
+      <PendingCard
+        kind="queue"
+        title={queueCountLabel(rows.length)}
+        rows={rows}
+        action={pendingAction}
+        {...rowHandlers}
+        onEdit={(rowId) => {
+          if (rowId !== "held") return startEdit(rowId);
+          const text = takePendingSend(key);
+          if (text !== null) { setDraft(mergeDrafts(draft, text)); inputRef.current?.focus(); }
+        }}
+        onDelete={(rowId) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId))}
+      />
+    );
+  } else if (kind === "paused") {
+    dock = <PausedLine busy={busy === "resume"} onResume={() => void runAction("resume")} />;
+  }
+
+  // A turn that ended without an answer on a healthy machine: its outcome note
+  // in the thread carries Retry, which sends the request again as a new send.
+  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending });
+
+  const firstLoad = history.data === undefined;
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-bot-view={id} data-bot-lifecycle={lifecycle}>
+      <div className="absolute top-2 right-2 z-1">
+        <Tooltip label="Settings" side="bottom">
+          <IconButton type="button" size="standard" label="Settings" onClick={onOpenGeneral} data-bot-gear="">
+            <Settings strokeWidth={1.5} />
+          </IconButton>
+        </Tooltip>
+      </div>
+      <BotIdentity scope={scope} profile={profile.data} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
+      {firstLoad ? (
+        history.readError ? (
+          <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6">
+            <BotRetryLine cause={`Couldn’t load ${name}’s history`} onRetry={history.refresh} className="justify-center" />
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-4 px-6 pb-4" aria-busy="true" aria-label="Loading conversation">
+            <SkeletonLine className="ml-auto w-40" />
+            <SkeletonLine className="w-64" />
+            <SkeletonLine className="w-48" />
+          </div>
+        )
+      ) : (
+        <BotThread
+          name={name}
+          avatar={avatar}
+          messages={messages}
+          pending={pending}
+          live={live}
+          emptyHint={archived ? undefined : `What should ${name} look into?`}
+          onOpenFile={openFile}
+          onOpenResult={openResult}
+          opening={opening}
+          retry={retry ? { messageId: retry.messageId, onRetry: () => void send(retry.text, undefined, { keepDraft: true }) } : null}
+        />
+      )}
+      <div className="mx-auto flex w-full max-w-3xl min-w-0 shrink-0 flex-col gap-2 px-6 pb-4">
+        {history.data && history.error && (
+          <BotRetryLine cause="Couldn’t refresh" tone="yellow" onRetry={history.refresh} />
+        )}
+        {dock}
+        {!archived && (
+          <BotComposer
+            ref={inputRef}
+            name={name}
+            value={draft}
+            onChange={setDraft}
+            onSubmit={() => void (editing ? endEdit(true) : send(draft))}
+            agent={profile.data?.agent ?? ""}
+            modelSummary={modelText}
+            running={botIsBusy(activity)}
+            stopping={busy === "stop"}
+            onStop={() => void runAction("stop")}
+            editing={!!editing}
+            onCancelEdit={() => void endEdit(false)}
+            onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
+            disabledReason={editing ? undefined
+              : lifecycle === "paused" ? `${name} is paused. Resume to send.`
+                : blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined}
+          />
+        )}
+      </div>
+      <FileDialog file={active ? file : null} onClose={() => setFile(null)} />
+    </div>
+  );
+}
+
+function blockerAction(
+  blocker: SendBlocker,
+  handlers: { retry: () => void; check: () => void; reconnect: () => void; review: () => void },
+): PendingAction {
+  switch (blocker.kind) {
+    case "unconfirmed": return { label: "Check again", icon: "check", onClick: handlers.check };
+    case "offline": return { label: "Retry", icon: "retry", onClick: handlers.check };
+    case "reconnect": return { label: "Reconnect", icon: "reconnect", onClick: handlers.reconnect };
+    case "project": return { label: "Review", icon: "review", onClick: handlers.review };
+    default: return { label: "Retry", icon: "retry", onClick: handlers.retry };
+  }
+}
+
+/** The page identity: a still portrait and the name pill, which opens the
+ * Bot's project, machine and model. */
+function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelText }: {
+  scope: BotsScope;
+  profile: BotProfile | undefined;
+  name: string;
+  avatar: BotSummary["avatar"];
+  activity: BotSummary["activity"];
+  lifecycle: BotSummary["lifecycle"];
+  modelText: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const projects = useBotProjects(scope, open);
+  const project = profile ? projects.data?.projects.find((entry) => entry.id === profile.projectId) : undefined;
+  const machine = lifecycle === "archived" ? "Archived"
+    : activity === "waking" ? "Waking up"
+      : activity === "working" || activity === "idle" ? "Awake"
+        : activity === "failed" ? "Needs attention"
+          : "Asleep";
+  return (
+    <div className="flex shrink-0 flex-col items-center gap-2 pt-6 pb-2" data-bot-identity="">
+      <BotAvatar avatar={avatar} size={44} motion="still" />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="secondary" className="rounded-full px-3" data-bot-name-pill="">
+            {name}
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="center" className="w-72 p-3" data-bot-details="">
+          <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-2 text-xs leading-4.5">
+            <DetailRow label="Project" value={project?.name ?? (projects.data === undefined && open ? "" : "Unavailable")} />
+            <DetailRow
+              label="Repositories"
+              value={project ? project.repositories.map((repository) => repository.repository).join(", ") : ""}
+            />
+            <DetailRow label="Machine" value={`Cloud · ${machine}`} />
+            <DetailRow label="Model" value={modelText} />
+          </dl>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <>
+      <dt className="text-fg3">{label}</dt>
+      <dd className={cn("text-fg1 col-span-2 m-0 min-w-0 break-words", !value && "text-fg3")}>
+        {value || <SkeletonLine className="mt-1.5 w-24" />}
+      </dd>
+    </>
+  );
+}
+
+/** A delivered report: untrusted Markdown, rendered sanitized and inert. */
+function FileDialog({ file, onClose }: { file: { name: string; markdown: string } | null; onClose: () => void }) {
+  const html = useMemo(() => (file ? renderMarkdown(file.markdown, { breaks: false, images: false }) : ""), [file]);
+  return (
+    <Dialog open={!!file} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent size="lg" dismissable>
+        <DialogHeader>
+          <DialogTitle>{file?.name ?? ""}</DialogTitle>
+        </DialogHeader>
+        <DialogBody className="max-h-120 overflow-y-auto">
+          <LocalLinkHtml className="zeros-agent-md text-reading" html={html} />
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  );
+}

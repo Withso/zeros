@@ -53,11 +53,14 @@ export const CloudBotUpdateSchema = z.strictObject({
 export type CloudBotCreate = z.infer<typeof CloudBotCreateSchema>;
 export type CloudBotUpdate = z.infer<typeof CloudBotUpdateSchema>;
 type Repository = Pick<CloudProjectRepository, "repository" | "repositoryId" | "defaultBranch" | "fetchSubmodules">;
+export type BotLifecycle = "active" | "paused" | "archived";
+export type BotActivity = "idle" | "waking" | "working" | "sleeping" | "failed";
 export type CloudBot = CloudBotCreate & {
+  lifecycle: BotLifecycle; activity: BotActivity;
   id: string; organizationId: string; ownerUserId: string; repositories: Repository[];
   revision: number; createdAt: string; updatedAt: string;
 };
-type CloudBotSummary = Pick<CloudBot, "id" | "name" | "avatar" | "revision" | "updatedAt">;
+type CloudBotSummary = Pick<CloudBot, "id" | "name" | "avatar" | "revision" | "updatedAt" | "lifecycle" | "activity">;
 
 const notFound = () => new HttpError(404, "not_found", "Bot not found");
 const invalid = () => new HttpError(422, "invalid_request", "Invalid Bot settings");
@@ -66,13 +69,31 @@ export const cloudBotRequestKey = z.string().min(1).max(128).regex(/^[A-Za-z0-9.
 const uuid = z.uuid();
 
 type Row = {
+  lifecycle: BotLifecycle; activity: BotActivity;
   id: string; org_id: string; owner_user_id: string; project_id: string; repositories: Repository[];
   name: string; instructions: string | null; avatar: CloudBotAvatar; agent: CloudBot["agent"];
   model: string; effort: string | null; fast: boolean; revision: number; created_at: Date; updated_at: Date;
 };
-const columns = `id,org_id,owner_user_id,project_id,repositories,name,instructions,avatar,agent,model,effort,fast,revision,created_at,updated_at`;
+// After recovery the latest turn may still belong to a previous workspace.
+export const botActivitySql = `coalesce((
+  SELECT CASE
+    WHEN w.id IS NULL AND (b.parent_workspace_id IS NOT NULL OR t.id IS NOT NULL) THEN 'failed'
+    WHEN w.state IN ('failed','deleting','deleted') OR w.archived_at IS NOT NULL THEN 'failed'
+    WHEN w.state IN ('creating','starting') THEN 'waking'
+    WHEN p.cancel_requested THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
+    WHEN p.state IN ('queued','inboxed','dispatching','accepted') THEN CASE WHEN w.state='running' THEN 'working' ELSE 'waking' END
+    WHEN t.workspace_id=w.id AND NOT t.answered AND (p.state IS NULL OR p.state IN ('failed','interrupted','completed')) THEN 'failed'
+    WHEN w.state IN ('stopping','stopped') THEN 'sleeping'
+    ELSE 'idle' END
+  FROM (SELECT 1) seed
+  LEFT JOIN LATERAL (SELECT id,workspace_id,reply IS NOT NULL AS answered FROM cloud_v2_bot_turns WHERE bot_id=b.id ORDER BY ordinal DESC LIMIT 1) t ON true
+  LEFT JOIN cloud_v2_workspaces w ON w.id=coalesce(b.parent_workspace_id,t.workspace_id)
+    AND w.creator_user_id=b.owner_user_id AND w.org_id=b.org_id AND w.bot_parent->>'id'=b.id::text
+  LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text
+),'idle') AS activity`;
+const columns = `lifecycle,${botActivitySql},id,org_id,owner_user_id,project_id,repositories,name,instructions,avatar,agent,model,effort,fast,revision,created_at,updated_at`;
 function bot(row: Row): CloudBot {
-  return { id: row.id, organizationId: row.org_id, ownerUserId: row.owner_user_id, projectId: row.project_id,
+  return { lifecycle: row.lifecycle, activity: row.activity, id: row.id, organizationId: row.org_id, ownerUserId: row.owner_user_id, projectId: row.project_id,
     repositories: row.repositories, name: row.name, instructions: row.instructions, avatar: row.avatar, agent: row.agent,
     model: row.model, effort: row.effort, fast: row.fast, revision: row.revision,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString() };
@@ -122,7 +143,7 @@ export class CloudBots {
       const repositories = await approvedScope(tx, organizationId, userId, settings.projectId, project);
       const hash = createHash("sha256").update(JSON.stringify({ settings, repositories })).digest("hex");
       const scope = [organizationId, userId, requestId];
-      const inserted = await tx.query<Row>(`INSERT INTO cloud_v2_bots
+      const inserted = await tx.query<Row>(`INSERT INTO cloud_v2_bots AS b
         (org_id,owner_user_id,request_id,request_hash,id,project_id,repositories,name,instructions,avatar,agent,model,effort,fast)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
         ON CONFLICT (org_id,owner_user_id,request_id) DO NOTHING RETURNING ${columns}`,
@@ -131,7 +152,7 @@ export class CloudBots {
       if (inserted.rows[0]) return bot(inserted.rows[0]);
 
       // A concurrent insert may commit after the INSERT snapshot. Read its receipt in a new statement.
-      const prior = (await tx.query<Row & { request_hash: string }>(`SELECT ${columns},request_hash FROM cloud_v2_bots
+      const prior = (await tx.query<Row & { request_hash: string }>(`SELECT ${columns},request_hash FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 AND request_id=$3`, scope)).rows[0];
       if (!prior) throw notFound();
       if (prior.request_hash !== hash) throw new HttpError(409, "idempotency_conflict", "This request already created a different Bot.");
@@ -142,8 +163,8 @@ export class CloudBots {
   async list(organizationId: string, userId: string): Promise<CloudBotSummary[]> {
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, false);
-      const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at">>(
-        `SELECT id,name,avatar,revision,updated_at FROM cloud_v2_bots
+      const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity">>(
+        `SELECT id,name,avatar,revision,updated_at,lifecycle,${botActivitySql} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 ORDER BY created_at DESC,id`, [organizationId, userId]);
       return result.rows.map(({ updated_at, ...summary }) => ({ ...summary, updatedAt: updated_at.toISOString() }));
     });
@@ -153,24 +174,25 @@ export class CloudBots {
     if (!uuid.safeParse(botId).success) throw notFound();
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, false);
-      const row = (await tx.query<Row>(`SELECT ${columns} FROM cloud_v2_bots
+      const row = (await tx.query<Row>(`SELECT ${columns} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 AND id=$3`, [organizationId, userId, botId])).rows[0];
       if (!row) throw notFound();
       return bot(row);
     });
   }
 
-  async update(organizationId: string, userId: string, botId: string, patch: CloudBotUpdate): Promise<CloudBot> {
+  async update(organizationId: string, userId: string, botId: string, patch: CloudBotUpdate, authorize?: (tx: Tx) => Promise<void>): Promise<CloudBot> {
     if (!uuid.safeParse(botId).success) throw notFound();
     const parsed = CloudBotUpdateSchema.safeParse(patch);
     if (!parsed.success) throw invalid();
     const edit = parsed.data;
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, true);
+      await authorize?.(tx);
       const scope = [organizationId, userId, botId];
-      const row = (await tx.query<Row>(`UPDATE cloud_v2_bots SET name=coalesce($5,name),avatar=coalesce($6,avatar),
+      const row = (await tx.query<Row>(`UPDATE cloud_v2_bots AS b SET name=coalesce($5,name),avatar=coalesce($6,avatar),
         instructions=CASE WHEN $7 THEN $8 ELSE instructions END,revision=revision+1,updated_at=clock_timestamp()
-        WHERE org_id=$1 AND owner_user_id=$2 AND id=$3 AND revision=$4 RETURNING ${columns}`,
+        WHERE org_id=$1 AND owner_user_id=$2 AND id=$3 AND lifecycle<>'archived' AND revision=$4 RETURNING ${columns}`,
       [...scope, edit.expectedRevision, edit.name, edit.avatar, edit.instructions !== undefined, edit.instructions])).rows[0];
       if (row) return bot(row);
       if (!(await tx.query("SELECT 1 FROM cloud_v2_bots WHERE org_id=$1 AND owner_user_id=$2 AND id=$3", scope)).rowCount) throw notFound();

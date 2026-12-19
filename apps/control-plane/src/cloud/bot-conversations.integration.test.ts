@@ -55,7 +55,9 @@ database("private Bot conversations", () => {
     const receipt = await a.json();
     expect(await b.json()).toEqual(receipt);
     expect((await send("Different")).status).toBe(409);
-    expect((await send("Next", randomUUID())).status).toBe(409);
+    const next = await send("Next", randomUUID());
+    expect(next.status).toBe(202);
+    expect((await next.json()).queued).toMatchObject({ text: "Next", revision: 1, editing: false });
     const workspaces = await parent();
     expect(workspaces).toHaveLength(1);
     const { id } = workspaces[0];
@@ -79,13 +81,339 @@ database("private Bot conversations", () => {
     expect((await send()).status).toBe(202);
     const [{ id }] = await parent();
     const boot = randomUUID(), token = await f.cp.store.rotateWorkerToken(id);
-    const features = f.features + ",bot-parent-v1,agent-interactions-v1";
+    const features = f.features + ",bot-parent-v1,agent-interactions-v1,prompt-activity-v1";
     const worker = (endpoint: string, data?: unknown) => f.worker(endpoint, data, { boot, token, features });
     const response = await worker("hello", { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) });
     const hello = await response.json();
     expect({ status: response.status, error: hello.error?.code }).toEqual({ status: 200 });
     return { id, boot, token, worker, config: hello.config };
   }
+
+  const root = () => path.slice(0, -"/messages".length);
+  const history = async () => (await f.call(path)).json();
+  const profile = async () => (await (await f.call(root())).json()).bot;
+  const queue = (item: { id: string; revision: number }, action: "send" | "edit" | "remove", edit = {}, user = f.creator) =>
+    f.call(root() + "/queue/" + item.id + (action === "send" ? "/send" : ""),
+      action === "send" ? "POST" : action === "edit" ? "PATCH" : "DELETE", { expectedRevision: item.revision, ...edit }, user);
+  const control = async (action: string, revision?: number, user = f.creator) =>
+    f.call(root() + (action === "delete" ? "" : "/" + action), action === "delete" ? "DELETE" : "POST",
+      { expectedRevision: revision ?? (await profile()).revision }, user);
+  async function running() {
+    const boot = await start();
+    const { worker } = boot;
+    const item = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts[0];
+    const delivery = { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId };
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    const dispatchId = randomUUID();
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
+    const answer = () => worker("bot-reply", { ...delivery, chatId: item.payload.chatId, text: "Verified" });
+    const finish = (state = "completed") => worker("prompts/outcome", { userMessageId: delivery.userMessageId, dispatchId, state });
+    const batch = () => f.worker("history/batch", { bootId: boot.boot, sequence: 1, frames: [],
+      events: [{ t: "outcome", outcome: { userMessageId: delivery.userMessageId, dispatchId, state: "completed" } }] },
+    { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
+    return { ...boot, answer, finish, batch };
+  }
+
+  it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
+    const { answer, finish, worker } = await running();
+    const request = randomUUID();
+    const [a, b] = await Promise.all([send("original", request), send("original", request)]);
+    expect(a.status).toBe(202);
+    const { queued } = await a.json();
+    expect(await b.json()).toEqual({ queued });
+    expect((await send("different", request)).status).toBe(409);
+    expect((await queue(queued, "edit", { text: "edited" })).status).toBe(200);
+    expect((await queue(queued, "remove")).status).toBe(409);
+    const second = (await (await send("second", randomUUID())).json()).queued;
+    expect((await queue(second, "send")).status).toBe(409);
+    expect((await answer()).status).toBe(200);
+    expect((await history()).queue).toHaveLength(2);
+    await Promise.all([finish(), finish()]);
+    const pull = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(pull.prompts).toHaveLength(1);
+    expect(pull.prompts[0].personActivity).toBe(false);
+    expect(JSON.parse(pull.prompts[0].payload.prompt[0].text).message).toBe("edited");
+    expect((await history()).queue).toEqual([second]);
+    expect((await history()).messages.map((m: { text: string }) => m.text)).toEqual([text, "Verified", "edited"]);
+    expect((await (await send("original", request)).json()).receipt.id).toBe(queued.id);
+    expect((await send("edited", request)).status).toBe(409);
+  });
+
+  it("holds the whole queue when a turn ends during edit and rejects stale order and foreign mutations", async () => {
+    const { answer, finish } = await running();
+    const a = (await (await send("first", randomUUID())).json()).queued;
+    const keyB = randomUUID();
+    const b = (await (await send("second", keyB)).json()).queued;
+    expect((await queue(b, "edit", { editing: true }, f.admin)).status).toBe(404);
+    expect((await queue(b, "edit", { editing: true })).status).toBe(200);
+    await answer(); await finish();
+    expect((await queue(a, "send")).status).toBe(409);
+    const editing = (await history()).queue[1];
+    expect(editing).toMatchObject({ editing: true, revision: 2 });
+    expect((await queue(editing, "edit", { text: "saved", editing: false })).status).toBe(200);
+    await finish();
+    const saved = (await history()).queue;
+    expect(saved.map((q: { text: string }) => q.text)).toEqual(["first", "saved"]);
+    expect((await queue(saved[1], "send")).status).toBe(409);
+    expect((await queue(saved[1], "remove")).status).toBe(200);
+    expect((await send("second", keyB)).status).toBe(409);
+    expect((await queue(a, "send")).status).toBe(200);
+    expect((await history()).queue).toEqual([]);
+  });
+
+  it.each(["stop", "pause", "archive"])("%s preserves unsent work, invalidates stale commands and prevents automatic sends", async action => {
+    const { answer, finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    const revision = (await profile()).revision;
+    expect((await control(action, revision, f.admin)).status).toBe(404);
+    expect((await control(action, revision)).status).toBe(200);
+    expect((await control(action, revision)).status).toBe(409);
+    expect((await answer()).status).toBe(action === "pause" ? 200 : 409);
+    await finish();
+    if (action !== "stop") {
+      expect((await send("blocked", randomUUID())).status).toBe(409);
+      expect((await control(action === "archive" ? "restore" : "resume")).status).toBe(200);
+    }
+    await finish();
+    expect(await history()).toMatchObject({ queue: [queued], lifecycle: "active" });
+    expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+  });
+
+  it("permanently deletes only the verified parent, its private queue and history", async () => {
+    const { id } = await running();
+    await send("later", randomUUID());
+    expect((await control("delete")).status).toBe(200);
+    expect((await f.call(path)).status).toBe(404);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_queue")).rowCount).toBe(0);
+    expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].state).toBe("deleting");
+    await expect(f.cp.store.get(f.workspace.id, f.creator.id)).resolves.toMatchObject({ id: f.workspace.id });
+  });
+
+  it("offers no machine recovery for a failed turn on a healthy parent", async () => {
+    const { finish } = await running();
+    expect((await finish("failed")).status).toBe(200);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: null, messages: [{ status: "failed" }] });
+    expect((await control("recover")).status).toBe(409);
+    expect((await parent())[0].state).toBe("running");
+  });
+
+  it("updates the activity cursor when an unanswered turn is followed by machine loss", async () => {
+    const { id, finish } = await running();
+    expect((await finish("failed")).status).toBe(200);
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    expect(before).toMatch(/^[a-f0-9]{64}$/);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "replace" });
+    expect(await cursor()).not.toEqual(before);
+  });
+
+  it("offers recovery only for an eligible failure while active", async () => {
+    const { id } = await running();
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='github_access_required',
+      boat_sandbox_id='private-test-machine',running_at=now() WHERE id=$1`, [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: null });
+    expect((await control("recover")).status).toBe(409);
+    expect((await control("pause")).status).toBe(200);
+    await pool.query("UPDATE cloud_v2_workspaces SET error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ lifecycle: "paused", recovery: null });
+    expect((await control("recover")).status).toBe(409);
+    expect((await control("resume")).status).toBe(200);
+    expect(await history()).toMatchObject({ lifecycle: "active", recovery: "replace" });
+  });
+
+  it("replaces only a missing machine on explicit recovery, preserving history and rejecting a stale boot", async () => {
+    const { answer, finish, id } = await running();
+    expect((await answer()).status).toBe(200);
+    await finish();
+    const before = await history();
+    expect((await control("recover")).status).toBe(409);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "replace" });
+    expect((await send("No automatic replacement", randomUUID())).status).toBe(409);
+    const revision = (await profile()).revision;
+    const results = await Promise.all([control("recover", revision), control("recover", revision)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(await history()).toMatchObject({ messages: before.messages, recovery: null });
+    expect((await answer()).ok).toBe(false);
+    const hosts = await parent();
+    expect(hosts).toHaveLength(2);
+    const fresh = hosts.find(w => w.id !== id);
+    expect(fresh.state).toBe("creating");
+    expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+    expect((await send("Next", randomUUID())).status).toBe(202);
+    const turns = (await pool.query("SELECT ordinal,workspace_id FROM cloud_v2_bot_turns ORDER BY ordinal")).rows;
+    expect(turns).toEqual([{ ordinal: 1, workspace_id: id }, { ordinal: 2, workspace_id: fresh.id }]);
+  });
+
+  it("restores a paused profile with no machine, and never allocates compute for metadata", async () => {
+    expect(await history()).toMatchObject({ activity: "idle", recovery: null });
+    for (const action of ["pause", "archive", "restore"]) expect((await control(action)).status).toBe(200);
+    expect(await profile()).toMatchObject({ lifecycle: "paused", activity: "idle", revision: 4 });
+    expect((await control("resume")).status).toBe(200);
+    expect(await parent()).toHaveLength(0);
+    expect((await control("delete")).status).toBe(200);
+    expect((await f.call(root())).status).toBe(404);
+  });
+
+  it("advances once on a batched completion and reconciles its replay without an extra prompt", async () => {
+    const { answer, batch, id } = await running();
+    const queued = (await (await send("batch", randomUUID())).json()).queued;
+    expect((await answer()).status).toBe(200);
+    for (let i = 0; i < 2; i++) expect((await batch()).status).toBe(200);
+    expect((await history()).queue).toEqual([]);
+    expect((await pool.query("SELECT user_message_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [id]))
+      .rows.map(row => row.user_message_id)).toEqual([expect.any(String), queued.id]);
+  });
+
+  it("keeps a rolled back dispatch editable and retries a committed completion on the same receipt", async () => {
+    const { answer, finish } = await running();
+    const queued = (await (await send("retry", randomUUID())).json()).queued;
+    await answer();
+    const fail = vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new Error("unavailable"));
+    expect((await finish()).status).toBe(500);
+    expect((await history()).queue).toEqual([queued]);
+    fail.mockRestore();
+    expect((await finish()).status).toBe(200);
+    const sent = await history();
+    expect(sent.messages.at(-1)).toMatchObject({ id: queued.id, text: "retry" });
+    expect(sent.queue).toEqual([]);
+  });
+
+  it.each(["failed", "interrupted", "cancelled", "completed"])("holds follow-ups after %s without a delivered answer", async outcome => {
+    const { finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    expect((await finish(outcome)).status).toBe(200);
+    const result = await history();
+    expect(result.queue).toEqual([queued]);
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0].status).toBe(outcome === "completed" ? "failed" : outcome);
+    const sends = await Promise.all([queue(queued, "send"), queue(queued, "send")]);
+    expect(sends.map(r => r.status)).toEqual([200, 200]);
+    expect((await history()).messages).toHaveLength(2);
+  });
+
+  it.each(["session", "account", "membership", "project", "model"])("holds queued text after loss of %s authority", async loss => {
+    const { answer, finish } = await running();
+    await send("later", randomUUID());
+    await answer();
+    const { revision } = await profile();
+    if (loss === "session") await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", [f.creator.id]);
+    if (loss === "account") await pool.query("UPDATE users SET auth_revision=auth_revision+1 WHERE id=$1", [f.creator.id]);
+    if (loss === "membership") await pool.query("UPDATE organization_members SET authorization_revision=authorization_revision+1 WHERE user_id=$1", [f.creator.id]);
+    if (loss === "project") await new CloudProjects(pool).update(f.organizationId, f.creator.id, projectId, {
+      repositories: [{ repositoryId: "42", repository: "example/project", defaultBranch: "other" }],
+    });
+    if (loss === "model") await pool.query("DELETE FROM cloud_agent_organization_connections WHERE org_id=$1 AND owner_user_id=$2", [f.organizationId, f.creator.id]);
+    await finish();
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+    expect((await pool.query("SELECT message FROM cloud_v2_bot_queue WHERE message IS NOT NULL")).rows).toEqual([{ message: "later" }]);
+    if (loss === "project") {
+      expect((await control("pause", revision)).status).toBe(409);
+      expect((await f.call(root(), "PATCH", { expectedRevision: revision, name: "Changed" })).status).toBe(409);
+    }
+  });
+
+  it("will not stop, replace or delete a workspace carrying a different binding", async () => {
+    const { id } = await running();
+    await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1", [f.workspace.id]);
+    for (const action of ["stop", "recover", "delete"]) expect((await control(action)).status).toBe(409);
+    expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].state).toBe("running");
+    expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].state).toBe("starting");
+  });
+
+  it("bounds the serialized queue on both insert and edit, preserving the original on refusal", async () => {
+    await running();
+    const large = "\u0001".repeat(32_768); // escaped as six ASCII bytes on the wire
+    for (let i = 0; i < 10; i++) expect((await send(large, randomUUID())).status).toBe(202);
+    const { queued } = await (await send("small", randomUUID())).json();
+    const retry = randomUUID();
+    expect((await send(large, retry)).status).toBe(409);
+    expect((await queue(queued, "edit", { text: large })).status).toBe(409);
+    const saved = (await history()).queue;
+    expect(Buffer.byteLength(JSON.stringify(saved))).toBeLessThan(2 * 1024 * 1024);
+    expect(saved.at(-1)).toEqual(queued);
+    expect((await queue(saved[0], "remove")).status).toBe(200);
+    expect((await send(large, retry)).status).toBe(202);
+  });
+
+  it.each(["preparing", "allocating"])("archives during initial boot (%s) without starting a machine or losing the queue", async stage => {
+    await send();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    const [host] = await parent();
+    expect(host.state).toBe("creating");
+    if (stage === "allocating") await f.cp.store.baseWaitOver(host.id);
+    expect((await control("archive")).status).toBe(200);
+    expect((await parent())[0].state).toBe(stage === "allocating" ? "deleting" : "failed");
+    expect(await history()).toMatchObject({ lifecycle: "archived", recovery: null, queue: [queued], messages: [{ status: "cancelled" }] });
+    expect((await queue(queued, "edit", { text: "attempt" })).status).toBe(409);
+    expect((await control("restore")).status).toBe(200);
+    expect((await parent()).map(row => row.id)).toEqual([host.id]);
+    expect((await control("recover")).status).toBe(200);
+    expect((await history()).queue).toEqual([queued]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+  });
+
+  it("uses in-place recovery for a recoverable worker failure without a second machine or automatic send", async () => {
+    const { id } = await running();
+    const queued = (await (await send("next", randomUUID())).json()).queued;
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',
+      boat_sandbox_id='private-test-machine',running_at=now() WHERE id=$1`, [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "restart" });
+    expect((await control("recover")).status).toBe(200);
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+    expect((await history()).recovery).toBeNull();
+    expect((await history()).queue).toEqual([queued]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+  });
+
+  it("reports a lost machine during dispatch without replaying a pending request on replacement", async () => {
+    const { id } = await running();
+    const queued = (await (await send("next", randomUUID())).json()).queued;
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", messages: [{ status: "failed" }] });
+    expect((await control("recover")).status).toBe(200);
+    expect((await history()).queue).toEqual([queued]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id<>$1", [id])).rowCount).toBe(0);
+  });
+
+  it("never routes a private queue mutation with malformed input or actor scope", async () => {
+    await running();
+    const queued = (await (await send("pending", randomUUID())).json()).queued;
+    for (const patch of [{}, { text: "" }, { editing: 2 }, { text: "a\0b" }, { text: "new", ownerUserId: f.creator.id }])
+      expect((await queue(queued, "edit", patch)).status).toBe(400);
+    expect((await queue(queued, "send", {}, f.viewer)).status).toBe(404);
+    expect((await f.call(root() + "/pause", "POST", { expectedRevision: 1, action: "stop" })).status).toBe(400);
+    expect((await history()).queue).toEqual([queued]);
+  });
+
+  it("fences a delayed Stop against an advanced turn and does not extend the machine input deadline", async () => {
+    const { id, answer, finish } = await running();
+    const key = randomUUID();
+    const queued = (await (await send("next", key)).json()).queued;
+    const before = await profile();
+    const clock = async () => (await pool.query("SELECT machine_person_activity_at::text AS at FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].at;
+    const sentAt = await clock();
+    await answer();
+    expect((await finish()).status).toBe(200);
+    expect((await control("stop", before.revision)).status).toBe(409);
+    expect(await clock()).toBe(sentAt);
+    expect((await history()).messages.at(-1)).toMatchObject({ id: queued.id, status: "working" });
+    expect((await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0])
+      .toMatchObject({ lifecycle: "active", activity: "working", revision: (await profile()).revision });
+  });
+
+  it("reports a sleeping Bot without waking on list, history or profile reads", async () => {
+    const { id, answer, finish } = await running();
+    await answer(); await finish();
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await profile()).activity).toBe("sleeping");
+    expect((await history()).activity).toBe("sleeping");
+    expect((await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0].activity).toBe("sleeping");
+    expect((await parent())[0].state).toBe("stopped");
+  });
 
   it("blocks ordinary connection tickets and chat edits even for the parent owner", async () => {
     const { id, config } = await start();

@@ -27,6 +27,19 @@ describe("parent execution grant", () => {
     expect(send).toHaveBeenCalledWith({ ...turn, text: "Answer" }, expect.any(AbortSignal));
   });
 
+  it("passes structured references but never accepts a destination URL or another repository", async () => {
+    const { send, reply, git } = await setup();
+    const revision = await git("rev-parse", "HEAD");
+    const commit = { kind: "git", repository: "fixture/repo", revision };
+    const link = { kind: "session", chatId: randomUUID() };
+    expect((await reply({ text: "Done", results: [{ ...commit, repository: "example/other" }] })).isError).toBe(true);
+    expect((await reply({ text: "Done", results: [{ ...link, url: "https://example.test" }] })).isError).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    const body = { text: "Done", results: [commit, link] };
+    expect((await reply(body)).isError).not.toBe(true);
+    expect(send.mock.calls[0]?.[0]).toEqual({ ...turn, ...body });
+  });
+
   it("retains the same intent across an uncertain receipt and retires it on Stop", async () => {
     const { check, send, reply } = await setup();
     send.mockRejectedValueOnce(new Error("uncertain"));

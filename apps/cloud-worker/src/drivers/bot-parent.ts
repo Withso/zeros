@@ -15,6 +15,8 @@ You cannot change files, run commands or contact other sessions.
 Evidence and delivery v1
 Cite the repository, revision, paths and relevant lines. Separate observed facts from inference. Never claim to have run tests.
 Send exactly one final answer or blocker with ReplyToOwner. Include an optional short Markdown report only when useful.
+Use results for an exact Git revision returned by a project read or a session ID the owner named in this request.
+Do not invent links or claim to have inspected another session. The service checks each destination again when opened.
 Ordinary assistant text is private. Never send progress or reasoning. If delivery is uncertain retry only the identical arguments.`;
 
 export const BOT_TOOLS = ["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"] as const;

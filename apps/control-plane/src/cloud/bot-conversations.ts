@@ -5,8 +5,11 @@ import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
+import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
+import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
+import { botActivitySql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
+import { BotResultsSchema, resolveResult, resultSummary, verifyResults, type DeliveredResult } from "./bot-results.js";
 import type { BotRouteDeps } from "./bot-routes.js";
 import type { CloudProject } from "./projects.js";
 import type { CloudV2RouteDeps } from "./routes.js";
@@ -17,6 +20,7 @@ const content = (limit: number) => z.string().min(1).max(limit)
   .refine(value => !!value.trim() && !/[\0\p{Cs}]/u.test(value));
 export const BotMessageSchema = z.strictObject({ text: content(32_768) });
 export const BotReplySchema = z.strictObject({
+  results: BotResultsSchema.optional(),
   chatId: z.uuid(), userMessageId: z.uuid(), deliveryId: z.uuid(), text: content(32_768),
   file: z.strictObject({
     name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/),
@@ -26,19 +30,20 @@ export const BotReplySchema = z.strictObject({
 type Reply = z.infer<typeof BotReplySchema>;
 type Selection = { bot: CloudBot; project: CloudProject };
 type Initial = Parameters<CloudV2Store["createWorkspace"]>[0];
-type Receipt = { id: string; ordinal: number; sent_at: Date };
-type Turn = Receipt & { message: string; reply: string | null; file_name: string | null; replied_at: Date | null;
+export type BotCompletion = { org: string; user: string; id: string; workspace: string; boot: string; messageId: string };
+type Turn = Receipt & { results: DeliveredResult[] | null; message: string; reply: string | null; file_name: string | null; replied_at: Date | null;
   state: string | null; machine: string | null };
 const missing = () => new HttpError(404, "not_found", "Bot conversation not found");
 const changed = () => new HttpError(409, "project_changed", "The selected project changed. Review its repositories.");
 const unavailable = () => new HttpError(409, "bot_delivery_unavailable", "Bot message delivery is unavailable.");
 const stale = () => new HttpError(409, "bot_turn_inactive", "This Bot turn is no longer active.");
-const receipt = (row: Receipt) => ({ id: row.id, ordinal: row.ordinal, sentAt: row.sent_at.toISOString() });
+
 
 function status(row: Turn) {
   if (row.reply !== null) return "answered";
   if (row.state === "failed" || row.state === "completed" || !row.state) return "failed";
   if (row.state === "interrupted" || row.state === "cancelled") return row.state;
+  if (!row.machine || ["failed", "deleting", "deleted"].includes(row.machine)) return "failed";
   return row.machine === "running" ? "working" : "waking";
 }
 
@@ -46,7 +51,7 @@ export class CloudBotConversations {
   constructor(private readonly pool: pg.Pool, private readonly store: CloudV2Store,
     private readonly routes: CloudV2RouteDeps, private readonly profiles: BotRouteDeps) {}
 
-  private async select(org: string, user: string, id: string): Promise<Selection> {
+  async select(org: string, user: string, id: string): Promise<Selection> {
     const bot = await this.profiles.store.get(org, user, id);
     const project = await this.profiles.getProject(org, user, bot.projectId);
     const targets = project.repositories.map(({ repository, repositoryId, defaultBranch, fetchSubmodules }) =>
@@ -54,6 +59,14 @@ export class CloudBotConversations {
     if (!isDeepStrictEqual(targets, bot.repositories)) throw changed();
     await this.profiles.authorize(org, user, targets.map(({ repository, repositoryId }) => ({ repository, repositoryId })));
     return { bot, project };
+  }
+
+  async editProfile(org: string, user: AuthedUser, id: string, patch: Parameters<BotRouteDeps["store"]["update"]>[3]) {
+    const selection = await this.select(org, user.id, id);
+    return this.profiles.store.update(org, user.id, id, patch, async tx => {
+      await checkUser(tx, user);
+      await approvedScope(tx, org, user.id, selection.bot.projectId, selection.project);
+    });
   }
 
   async assignment(workspace: CloudV2Workspace) {
@@ -64,10 +77,9 @@ export class CloudBotConversations {
     requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId), bot);
     if (bot.agent !== parent.agent || bot.fast !== parent.fast || bot.projectId !== workspace.projectId) throw stale();
     await withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, false);
-      const match = await tx.query(`SELECT 1 FROM cloud_v2_bot_turns WHERE bot_id=$1 AND workspace_id=$2 AND chat_id=$3 AND ordinal=1`,
-        [bot.id, workspace.id, parent.chatId]);
-      if (!match.rowCount) throw stale();
+      const state = await this.authorize(tx, selection, false);
+      const target = await binding(tx, bot.id, state);
+      if (state.lifecycle === "archived" || target?.workspace !== workspace.id || target.chat !== parent.chatId) throw stale();
     });
     return bot;
   }
@@ -77,88 +89,266 @@ export class CloudBotConversations {
   private async authorize(tx: Tx, selection: Selection, write: boolean) {
     const { bot, project } = selection;
     await authorizeCloudBotOwner(tx, bot.organizationId, bot.ownerUserId, write);
-    const current = (await tx.query<{ revision: number }>(
-      `SELECT revision FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
+    const current = (await tx.query<BotState>(
+      `SELECT revision,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
       [bot.id, bot.organizationId, bot.ownerUserId])).rows[0];
     if (!current) throw missing();
-    if (write && bot.revision !== current.revision)
-      throw new HttpError(409, "bot_revision_conflict", "This Bot changed. Reload it before sending.");
     await approvedScope(tx, bot.organizationId, bot.ownerUserId, bot.projectId, project);
+    return current;
+  }
+
+  private async provision(tx: Tx, bot: CloudBot, initial: Initial): Promise<Binding> {
+    if (initial.projectId !== bot.projectId || initial.creatorUserId !== bot.ownerUserId || initial.organizationId !== bot.organizationId ||
+        initial.executionRuntime || initial.repositories?.length !== bot.repositories.length || bot.agent === "codex" ||
+        initial.repositories.some((entry, i) => entry.repositoryId !== bot.repositories[i]?.repositoryId)) throw changed();
+    const parent: BotParent = { id: bot.id, chatId: randomUUID(), agent: bot.agent, fast: bot.fast };
+    const created = await this.store.createWorkspace({ ...initial, botParent: parent }, tx);
+    await tx.query("UPDATE cloud_v2_bots SET parent_workspace_id=$2,parent_chat_id=$3 WHERE id=$1", [bot.id, created.id, parent.chatId]);
+    return { workspace: created.id, chat: parent.chatId };
+  }
+
+  private async dispatch(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Binding, item: { id: string; request_id: string; text: string }, automatic = false) {
+    if (!this.routes.promptOutbox || bot.agent === "codex") throw unavailable();
+    await this.store.prompts.enqueue(parent.workspace, user.id, {
+      chatId: parent.chat, userMessageId: item.id, startedAt: Date.now(), agentId: bot.agent, model: bot.model,
+      ...(bot.effort ? { effort: bot.effort } : {}), permissionMode: "plan",
+      prompt: [{ type: "text", text: JSON.stringify({ instructions: bot.instructions, message: item.text }) }],
+    }, user, { tx, botParent: true, botContinuation: automatic, sessionName: bot.name });
+    const result = await tx.query<Receipt>(`INSERT INTO cloud_v2_bot_turns
+      (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message)
+      VALUES($1,coalesce((SELECT max(ordinal) FROM cloud_v2_bot_turns WHERE bot_id=$1),0)+1,$2,$3,$4,$5,$6,$7)
+      RETURNING id,ordinal,sent_at`, [bot.id, item.request_id, item.id, parent.workspace, parent.chat, bot.revision, item.text]);
+    // Lifecycle commands carry the profile revision. Fence a Stop that was
+    // issued on a different client while the preceding turn was still active.
+    await tx.query(`UPDATE cloud_v2_bots SET revision=revision+1,updated_at=clock_timestamp(),advance_after=CASE WHEN EXISTS
+      (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=$1 AND message IS NOT NULL) THEN $2::uuid END
+      WHERE id=$1`, [bot.id, item.id]);
+    return { receipt: receipt(result.rows[0]!) };
   }
 
   async send(org: string, user: AuthedUser, id: string, request: string, text: string) {
     if (!this.routes.promptOutbox) throw unavailable();
     const selection = await this.select(org, user.id, id);
     const { bot } = selection;
-    const prior = async (tx: Tx) => {
-      const row = (await tx.query<Receipt & { message: string }>(
-        "SELECT id,ordinal,sent_at,message FROM cloud_v2_bot_turns WHERE bot_id=$1 AND request_id=$2", [id, request])).rows[0];
-      if (row && row.message !== text)
-        throw new HttpError(409, "idempotency_conflict", "This key was used for a different message.");
-      return row && receipt(row);
-    };
     const previous = await withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, false);
-      const replay = await prior(tx);
-      return { replay, bound: !!(await tx.query("SELECT 1 FROM cloud_v2_bot_turns WHERE bot_id=$1 LIMIT 1", [id])).rowCount };
+      const state = await this.authorize(tx, selection, false);
+      await checkUser(tx, user);
+      return { replay: await replay(tx, id, request, text), bound: await binding(tx, id, state) };
     });
     if (previous.replay) return previous.replay;
-    const agent = requireBotModel(await this.profiles.options(org, user.id), bot);
+    if (bot.lifecycle !== "active") throw inactive();
+    requireBotModel(await this.profiles.options(org, user.id), bot);
     const commit = (initial?: Initial) => withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, true);
-      const replay = await prior(tx);
-      if (replay) return replay;
-      const latest = (await tx.query<{ ordinal: number; chat_id: string; workspace_id: string; state: string | null }>(
-        `SELECT t.ordinal,t.chat_id,t.workspace_id,p.state FROM cloud_v2_bot_turns t
-         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
-         WHERE t.bot_id=$1 ORDER BY t.ordinal DESC LIMIT 1`, [id])).rows[0];
-      if (latest && (!latest.state || !["completed", "interrupted", "failed", "cancelled"].includes(latest.state)))
-        throw new HttpError(409, "bot_busy", "The Bot is already working.");
-      const chatId = latest?.chat_id ?? randomUUID();
-      const parent: BotParent = { id, chatId, agent, fast: bot.fast };
-      let workspaceId = latest?.workspace_id;
-      if (!workspaceId) {
-        if (!initial || initial.projectId !== bot.projectId || initial.creatorUserId !== user.id || initial.organizationId !== org ||
-            initial.executionRuntime || initial.repositories?.length !== bot.repositories.length ||
-            initial.repositories.some((entry, i) => entry.repositoryId !== bot.repositories[i]?.repositoryId)) throw changed();
-        workspaceId = (await this.store.createWorkspace({ ...initial, botParent: parent }, tx)).id;
+      const state = await this.authorize(tx, selection, true);
+      await checkUser(tx, user);
+      const prior = await replay(tx, id, request, text);
+      if (prior) return prior;
+      if (state.lifecycle !== "active") throw inactive();
+      const { parent, turn } = await parentState(tx, bot, state);
+      if (parent && (parent.archived || ["deleted", "deleting", "failed"].includes(parent.state))) throw missingParent();
+      const queue = await pending(tx, id);
+      if (queue.length || busy(turn)) {
+        const result = await append(tx, bot, user, request, text);
+        checkQueueSize([...queue, result.queued]);
+        if (!queue.length && turn && busy(turn)) await tx.query("UPDATE cloud_v2_bots SET advance_after=$2 WHERE id=$1", [id, turn.id]);
+        return result;
       }
-      const userMessageId = randomUUID();
-      const message = JSON.stringify({ instructions: bot.instructions, message: text });
-      await this.store.prompts.enqueue(workspaceId, user.id, {
-        chatId, userMessageId, startedAt: Date.now(), agentId: agent, model: bot.model,
-        ...(bot.effort ? { effort: bot.effort } : {}), permissionMode: "plan",
-        prompt: [{ type: "text", text: message }],
-      }, user, { tx, botParent: true, sessionName: bot.name });
-      const saved = await tx.query<Receipt>(`INSERT INTO cloud_v2_bot_turns
-        (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,ordinal,sent_at`,
-      [id, (latest?.ordinal ?? 0) + 1, request, userMessageId, workspaceId, chatId, bot.revision, text]);
-      return receipt(saved.rows[0]!);
+      if (state.revision !== bot.revision) throw revisionConflict();
+      if (!parent && !initial) throw stale();
+      const target = parent ?? await this.provision(tx, bot, initial!);
+      return this.dispatch(tx, bot, user, target, { id: randomUUID(), request_id: request, text });
     });
     if (previous.bound) return commit();
-    // Resolve the real project and base first. Only the transaction above may
-    // insert a workspace, so a lost response cannot strand an extra machine.
     const result = await createCloudWorkspaceOperations(this.routes).create(user.id,
       { organizationId: org, projectId: bot.projectId, name: "Bot" }, { parent: commit });
     return result.response;
   }
 
+  async queue(org: string, user: AuthedUser, id: string, itemId: string, action: "edit" | "remove" | "send", edit: BotEdit) {
+    const selection = await this.select(org, user.id, id);
+    const { bot } = selection;
+    if (action === "send") requireBotModel(await this.profiles.options(org, user.id), bot);
+    await withSystemTx(this.pool, async tx => {
+      const state = await this.authorize(tx, selection, true);
+      await checkUser(tx, user);
+      if (state.lifecycle === "archived") throw inactive();
+      const queue = await pending(tx, id), item = queue.find(row => row.id === itemId);
+      if (!item) {
+        if (action === "send" && (await tx.query(`SELECT 1 FROM cloud_v2_bot_queue q JOIN cloud_v2_bot_turns t
+          ON t.bot_id=q.bot_id AND t.id=q.id WHERE q.bot_id=$1 AND q.id=$2 AND q.revision=$3`,
+        [id, itemId, edit.expectedRevision])).rowCount) return;
+        throw conflict();
+      }
+      if (item.revision !== edit.expectedRevision) throw conflict();
+      const { parent, turn } = await parentState(tx, bot, state);
+      if (action === "send") {
+        if (state.lifecycle !== "active") throw inactive();
+        if (!parent || parent.archived || ["deleted", "deleting", "failed"].includes(parent.state)) throw missingParent();
+        if (state.revision !== bot.revision) throw revisionConflict();
+        if (busy(turn) || item !== queue[0] || queue.some(row => row.editing)) throw conflict();
+        await retire(tx, id, item);
+        await this.dispatch(tx, bot, user, parent, item);
+        return;
+      }
+      // Completion can commit before the advancement callback takes the Bot lock.
+      // In that window a save, cancel or removal must still hold the queue.
+      if (!busy(turn) || (action === "remove" && queue.length === 1))
+        await tx.query("UPDATE cloud_v2_bots SET advance_after=NULL WHERE id=$1", [id]);
+      if (action === "remove") return retire(tx, id, item);
+      if (edit.text !== undefined) {
+        item.text = edit.text;
+        checkQueueSize(queue);
+      }
+      await tx.query(`UPDATE cloud_v2_bot_queue SET message=coalesce($3,message),editing=coalesce($4,editing),
+        revision=revision+1 WHERE bot_id=$1 AND id=$2`, [id, itemId, edit.text, edit.editing]);
+    });
+  }
+
+  async advance(completion: BotCompletion) {
+    const { org, user, id, messageId } = completion;
+    const armed = await withSystemTx(this.pool, async tx => {
+      await authorizeCloudBotOwner(tx, org, user, false);
+      return (await tx.query("SELECT 1 FROM cloud_v2_bots WHERE id=$1 AND lifecycle='active' AND advance_after=$2", [id, messageId])).rowCount;
+    });
+    if (!armed) return;
+    try {
+      const selection = await this.select(org, user, id);
+      const { bot } = selection;
+      requireBotModel(await this.profiles.options(org, user), bot);
+      await withSystemTx(this.pool, async tx => {
+        const state = await this.authorize(tx, selection, true);
+        if (state.lifecycle !== "active" || state.advance_after !== messageId) return;
+        if (state.revision !== bot.revision) throw revisionConflict();
+        const { parent, turn } = await parentState(tx, bot, state);
+        const queue = await pending(tx, id), first = queue[0];
+        if (!parent || parent.workspace !== completion.workspace || parent.state !== "running" || parent.archived ||
+            parent.boot !== completion.boot || turn?.boot !== parent.boot || turn.id !== messageId || turn.state !== "completed" ||
+            !turn.answered || turn.cancelled || !first || queue.some(row => row.editing)) {
+          await tx.query("UPDATE cloud_v2_bots SET advance_after=NULL WHERE id=$1", [id]);
+          return;
+        }
+        const actor = await queuedOwner(tx, bot, first);
+        await retire(tx, id, first);
+        await this.dispatch(tx, bot, actor, parent, first, true);
+      });
+    } catch (error) {
+      // A revoked login, changed grant or failed preflight leaves the queue
+      // for an explicit Send. Never use another client's session as a substitute.
+      if (!(error instanceof HttpError) || error.status >= 500) throw error;
+      await withSystemTx(this.pool, async tx => {
+        await authorizeCloudBotOwner(tx, org, user, false);
+        await tx.query("UPDATE cloud_v2_bots SET advance_after=NULL WHERE id=$1 AND advance_after=$2", [id, messageId]);
+      });
+    }
+  }
+
+  async lifecycle(org: string, user: AuthedUser, id: string,
+    action: "stop" | "pause" | "resume" | "archive" | "restore" | "recover" | "delete", expected: number) {
+    const selection = await this.select(org, user.id, id);
+    const { bot } = selection;
+    if (bot.revision !== expected) throw revisionConflict();
+    if (action === "recover") {
+      if (!this.routes.promptOutbox) throw unavailable();
+      requireBotModel(await this.profiles.options(org, user.id), bot);
+    }
+    const commit = (initial?: Initial) => withSystemTx(this.pool, async tx => {
+      const state = await this.authorize(tx, selection, true);
+      await checkUser(tx, user);
+      if (state.revision !== expected) throw revisionConflict();
+      const { parent, turn } = await parentState(tx, bot, state);
+      const life = state.lifecycle;
+      if (action === "restore" && life !== "archived" || action === "resume" && life !== "paused" ||
+          action === "pause" && life !== "active" || life === "archived" && action !== "restore" && action !== "delete" ||
+          action === "stop" && !busy(turn) && !state.advance_after)
+        throw new HttpError(409, "bot_lifecycle_conflict", "This action no longer applies. Refresh the Bot.");
+      if (action === "recover") {
+        if (!parent?.recovery)
+          throw new HttpError(409, "bot_recovery_unavailable", "This machine cannot be recovered in its current state.");
+        if (parent.recovery === "replace" && !initial) return { replace: true };
+      }
+      if (parent && parent.state !== "deleted" && parent.state !== "deleting") {
+        if (turn?.epoch && busy(turn) && ["stop", "archive", "delete", "recover"].includes(action))
+          await this.store.prompts.stopChat(tx, parent.workspace, parent.chat, turn.epoch, "user");
+        if (action === "delete" || action === "recover" && parent.recovery === "replace") {
+          await this.store.manage(parent.workspace, "delete", tx => checkUser(tx, user), undefined, tx);
+        } else if (action === "archive") {
+          // The Bot owns archive state. Ordinary workspace unarchive starts a VM.
+          const stopped = await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
+          // Stop cannot claim an allocation in flight before the first boot.
+          // Retire only this unstarted host via the existing cleanup path,
+          // which also catches a late sandbox in recordInitialSandbox.
+          if (stopped.workspace.state === "creating")
+            await this.store.manage(parent.workspace, "delete", tx => checkUser(tx, user), undefined, tx);
+        } else if (action === "recover") {
+          await this.store.recoverBotParentIn(tx, parent.workspace, user.id, id, parent.chat);
+        }
+      }
+      if (action === "delete") {
+        await tx.query("SELECT set_config('app.bot_delete_id',$1,true)", [id]);
+        if (!(await tx.query("DELETE FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3", [id, org, user.id])).rowCount)
+          throw missing();
+        return { ok: true };
+      }
+      if (action === "recover" && parent?.recovery === "replace" && initial) await this.provision(tx, bot, initial);
+      if (action === "archive") await tx.query(`UPDATE cloud_v2_bot_queue SET editing=false,revision=revision+1
+        WHERE bot_id=$1 AND editing AND message IS NOT NULL`, [id]);
+      const next = action === "archive" ? "archived" : action === "pause" || action === "restore" && state.restore_paused ? "paused"
+        : action === "stop" ? life : "active";
+      await tx.query(`UPDATE cloud_v2_bots SET lifecycle=$2,restore_paused=$3,advance_after=NULL,
+        revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [id, next, action === "archive" && life === "paused"]);
+      return { ok: true };
+    });
+    if ((await commit()).replace) {
+      // No provider or GitHub I/O under a database lock. Check the revision
+      // and lost-machine evidence again before swapping the binding.
+      await createCloudWorkspaceOperations(this.routes).create(user.id,
+        { organizationId: org, projectId: bot.projectId, name: "Bot" }, { parent: commit });
+    }
+  }
+
   async history(org: string, user: string, id: string, after: number) {
     const selection = await this.select(org, user, id);
     return withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, false);
-      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.file_name,t.replied_at,p.state,w.state AS machine
+      const state = await this.authorize(tx, selection, false);
+      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN p.cancel_requested THEN 'cancelled' ELSE p.state END AS state,w.state AS machine
         FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
         WHERE t.bot_id=$1 AND t.ordinal>$2 ORDER BY t.ordinal LIMIT 51`, [id, after]);
-      const page = rows.slice(0, 50);
-      const messages = page.flatMap(row => [
+      const pair = (row: Turn) => [
         { id: row.id, role: "user", text: row.message, createdAt: row.sent_at.toISOString(), status: status(row) },
         ...(row.reply === null ? [] : [{ id: row.id + ":reply", role: "bot", text: row.reply, createdAt: row.replied_at!.toISOString(),
+          ...(row.results?.length ? { results: row.results.map(resultSummary) } : {}),
           ...(row.file_name ? { file: { id: row.id, name: row.file_name } } : {}) }]),
-      ]);
-      return { messages, nextAfter: rows.length > page.length ? page.at(-1)!.ordinal : null };
+      ];
+      // Leave room for the editable queue under the desktop's 4 MiB JSON cap.
+      // A page boundary never separates a question from its delivered answer.
+      const messages: ReturnType<typeof pair> = [];
+      let budget = 2 * 1024 * 1024 - 1024, nextAfter: number | null = null;
+      for (const [index, row] of rows.entries()) {
+        const entry = pair(row);
+        budget -= Buffer.byteLength(JSON.stringify(entry));
+        if (index === 50 || budget < 0) {
+          nextAfter = rows[index - 1]!.ordinal;
+          break;
+        }
+        messages.push(...entry);
+      }
+      const queue = (await pending(tx, id)).map(({ request_id: _key, ...item }) => item);
+      const [summary] = (await tx.query(`SELECT lifecycle,${botActivitySql} FROM cloud_v2_bots b WHERE id=$1`, [id])).rows;
+      if (!summary) throw missing();
+      // A failed turn can leave a healthy machine. Only inspect the binding
+      // for failed activity, independently of the requested history page.
+      const recovery = summary.activity === "failed"
+        ? (await parentMachine(tx, selection.bot, state, "read"))?.recovery ?? null : null;
+      return { messages, nextAfter, queue, ...summary, recovery };
+    });
+  }
+
+  async result(org: string, user: string, id: string, resultId: string) {
+    const selection = await this.select(org, user, id);
+    return withSystemTx(this.pool, async tx => {
+      await this.authorize(tx, selection, false);
+      return resolveResult(tx, selection.bot, resultId);
     });
   }
 
@@ -178,11 +368,13 @@ export class CloudBotConversations {
     if (!parent || !identity.creatorUserId || parent.chatId !== input.chatId || !this.routes.promptOutbox) throw stale();
     const selection = await this.select(identity.organizationId, identity.creatorUserId, parent.id);
     await withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, false);
+      const state = await this.authorize(tx, selection, false);
+      const target = await binding(tx, parent.id, state);
+      if (state.lifecycle === "archived" || target?.workspace !== identity.id || target.chat !== input.chatId) throw stale();
       const workspace = await this.store.workerSessionIn(tx, token, bootId);
       if (!workspace || workspace.id !== identity.id || workspace.accessEpoch !== identity.accessEpoch) throw stale();
-      const result = await tx.query<{ delivery_id: string | null; reply: string | null; file_name: string | null; file_markdown: string | null; state: string }>(
-        `SELECT t.delivery_id,t.reply,t.file_name,t.file_markdown,p.state
+      const result = await tx.query<{ message: string; results: DeliveredResult[] | null; delivery_id: string | null; reply: string | null; file_name: string | null; file_markdown: string | null; state: string }>(
+        `SELECT t.message,t.results,t.delivery_id,t.reply,t.file_name,t.file_markdown,p.state
          FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
          JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text AND p.chat_id=t.chat_id::text
          JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id AND c.epoch=p.epoch
@@ -196,12 +388,14 @@ export class CloudBotConversations {
       const name = input.file?.name ?? null, markdown = input.file?.markdown ?? null;
       if (!row) throw stale();
       if (row.reply !== null) {
-        if (row.delivery_id === input.deliveryId && row.reply === input.text && row.file_name === name && row.file_markdown === markdown) return;
+        if (row.delivery_id === input.deliveryId && row.reply === input.text && row.file_name === name && row.file_markdown === markdown &&
+            isDeepStrictEqual(row.results?.map(r => r.reference) ?? [], input.results ?? [])) return;
         throw stale();
       }
       if (row.state !== "dispatching" && row.state !== "accepted") throw stale();
-      await tx.query(`UPDATE cloud_v2_bot_turns SET delivery_id=$2,reply=$3,file_name=$4,file_markdown=$5,replied_at=clock_timestamp()
-        WHERE id=$1`, [input.userMessageId, input.deliveryId, input.text, name, markdown]);
+      const results = await verifyResults(tx, selection.bot, workspace.id, row.message, input.results ?? []);
+      await tx.query(`UPDATE cloud_v2_bot_turns SET delivery_id=$2,reply=$3,file_name=$4,file_markdown=$5,results=$6,replied_at=clock_timestamp()
+        WHERE id=$1`, [input.userMessageId, input.deliveryId, input.text, name, markdown, results.length ? JSON.stringify(results) : null]);
     });
   }
 }

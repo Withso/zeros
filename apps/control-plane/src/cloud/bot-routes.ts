@@ -18,6 +18,9 @@ export type BotRouteDeps = {
   options(organizationId: string, userId: string): Promise<BotAgent[]>;
 };
 
+const revision = z.strictObject({ expectedRevision: z.number().int().positive().max(2_147_483_647) });
+const edit = revision.extend({ text: BotMessageSchema.shape.text.optional(), editing: z.boolean().optional() })
+  .refine(value => value.text !== undefined || value.editing !== undefined);
 const uuid = z.uuid().toLowerCase();
 const createSchema = CloudBotCreateSchema.extend({ projectRevision: z.string().regex(/^[a-f0-9]{64}$/) });
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -59,7 +62,7 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
 
   app.get(root, read, async c => {
     const bots = await deps.store.list(parse(uuid, c.req.param("org")), c.get("user").id);
-    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt }) => ({ id, name, avatar, revision, updatedAt })) });
+    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt, lifecycle, activity }) => ({ id, name, avatar, revision, updatedAt, lifecycle, activity })) });
   });
 
   app.get(`${root}/options`, read, async c => {
@@ -77,13 +80,15 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
   });
 
   app.get(`${root}/:id`, read, async c => {
-    const bot = await deps.store.get(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")));
+    const org = parse(uuid, c.req.param("org")), user = c.get("user").id, id = parse(uuid, c.req.param("id"));
+    const bot = deps.conversations ? (await deps.conversations.select(org, user, id)).bot : await deps.store.get(org, user, id);
     return c.json({ bot: profile(bot) });
   });
 
   app.patch(`${root}/:id`, write, limit, async c => {
     const input = parse(CloudBotUpdateSchema, await c.req.json().catch(() => null));
-    const bot = await deps.store.update(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")), input);
+    const org = parse(uuid, c.req.param("org")), user = c.get("user"), id = parse(uuid, c.req.param("id"));
+    const bot = deps.conversations ? await deps.conversations.editProfile(org, user, id, input) : await deps.store.update(org, user.id, id, input);
     return c.json({ bot: profile(bot) });
   });
   const conversations = deps.conversations;
@@ -93,8 +98,26 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
       const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
       const { text } = parse(BotMessageSchema, await c.req.json().catch(() => null));
       const accepted = await conversations.send(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), key, text);
-      return c.json({ receipt: accepted }, 202);
+      return c.json(accepted, 202);
     });
+    const queue = `${root}/:id/queue/:itemId`;
+    for (const action of ["edit", "remove", "send"] as const) {
+      app.on(action === "send" ? "POST" : action === "edit" ? "PATCH" : "DELETE", action === "send" ? queue + "/send" : queue,
+        write, limit, async c => {
+          const input = parse(action === "edit" ? edit : revision, await c.req.json().catch(() => null));
+          await conversations.queue(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")),
+            parse(uuid, c.req.param("itemId")), action, input);
+          return c.json({ ok: true });
+        });
+    }
+    for (const action of ["stop", "pause", "resume", "archive", "restore", "recover", "delete"] as const) {
+      app.on(action === "delete" ? "DELETE" : "POST", action === "delete" ? `${root}/:id` : `${root}/:id/${action}`,
+        write, limit, async c => {
+          const { expectedRevision } = parse(revision, await c.req.json().catch(() => null));
+          await conversations.lifecycle(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), action, expectedRevision);
+          return c.json({ ok: true });
+        });
+    }
     app.get(messages, read, async c => {
       const after = parse(z.coerce.number().int().min(0).max(2_147_483_647), c.req.query("after") ?? 0);
       return c.json(await conversations.history(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")), after));

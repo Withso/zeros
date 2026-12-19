@@ -1165,9 +1165,9 @@ export class CloudV2Store {
   /** The only shared management entry point. Its caller proves the viewer's
    * source scope and admin role again after the workspace lock; no actor is
    * substituted for the Creator and no start/restart action is accepted. */
-  async manage(id: string, action: "stop" | "archive" | "delete" | "rename", authorize: (tx: Tx) => Promise<void>, title?: string):
+  async manage(id: string, action: "stop" | "archive" | "delete" | "rename", authorize: (tx: Tx) => Promise<void>, title?: string, inside?: Tx):
     Promise<{ workspace: CloudV2Workspace; moved: boolean }> {
-    return withSystemTx(this.pool,async tx => {
+    const apply = async (tx: Tx) => {
       const row = (await tx.query<Row>(`SELECT ${COLUMNS} FROM cloud_v2_workspaces w
         WHERE w.id=$1 AND w.state<>'deleted' FOR UPDATE OF w`,[id])).rows[0];
       if (!row) throw notFound();
@@ -1190,7 +1190,8 @@ export class CloudV2Store {
         attempts=0,next_attempt_at=NULL,updated_at=clock_timestamp() WHERE id=$1 RETURNING ${COLUMNS}`,[id])).rows[0]!;
       await authorize(tx);
       return { workspace: workspace(updated),moved: row.state !== "deleting" };
-    });
+    };
+    return inside ? apply(inside) : withSystemTx(this.pool, apply);
   }
 
   /** Starts a failed workspace that can still run (failure-retry.ts) as an ordinary start would: straight to starting,
@@ -1203,6 +1204,14 @@ export class CloudV2Store {
     if (options.user && execution && await execution.active(id, undefined, userId))
       return this.requestExecutionLifecycle(id, userId, "start", undefined, options.user, false, options.ownership ?? true, { recover: true });
     return this.requestLifecycle(id, userId, "start", { recover: true });
+  }
+
+  async recoverBotParentIn(tx: Tx, id: string, owner: string, botId: string, chat: string) {
+    const row = (await tx.query<Row>(`SELECT ${COLUMNS} FROM cloud_v2_workspaces w
+      WHERE id=$1 AND creator_user_id=$2 AND private_owner_user_id=$2 AND execution_mode<>'active'
+        AND bot_parent->>'id'=$3 AND bot_parent->>'chatId'=$4 FOR UPDATE`, [id, owner, botId, chat])).rows[0];
+    if (!row) throw notFound();
+    await this.lifecycleIntent(tx, id, row, "start", undefined, undefined, { recover: true, cause: "user" });
   }
 
   private async lifecycleIntent(tx: Tx, id: string, current: Row, action: "start" | "stop" | "archive" | "restart", initiator?: string,

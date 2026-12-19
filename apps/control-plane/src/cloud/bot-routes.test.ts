@@ -21,7 +21,7 @@ const input = {
   name: "Scout", projectId: project.id, instructions: "private instructions", agent: "claude", model: "claude-opus-5-5[1m]",
   effort: "high", fast: true, avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
 } as const;
-const bot: CloudBot = { ...input, id, organizationId: org, ownerUserId: user, revision: 1, repositories: project.repositories,
+const bot: CloudBot = { ...input, lifecycle: "active", activity: "idle", id, organizationId: org, ownerUserId: user, revision: 1, repositories: project.repositories,
   createdAt: project.createdAt, updatedAt: project.updatedAt };
 const agents = botAgentChoices({ agentLogins: { claude: true, cursor: true },
   agentModels: { claude: [input.model, "claude-sonnet-5-5[1m]"], cursor: ["default", "claude-opus-5-5"] } });

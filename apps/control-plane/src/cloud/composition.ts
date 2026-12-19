@@ -38,6 +38,7 @@ import { CloudV2SharedBaseResolver, CloudV2SharedBases, CloudV2SharedBaseSweeper
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
+import { CloudBotEvents } from "./bot-events.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
 import { readBotAgents } from "./bot-options.js";
@@ -640,7 +641,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // same flag folds a send's two checks into one statement (routes.ts promptGate).
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
+  const botEvents = projects && v2.botsEnabled ? new CloudBotEvents(pool) : undefined;
   const routes: CloudV2RouteDeps = {
+    ...(botEvents ? { botEvents } : {}),
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
     ...(devChatWrites ? { devChatWrites } : {}),
@@ -812,10 +815,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     historyGzip: v2.historyGzip === true,
     waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
-    channels: ["zeros_cloud_v2_prompts", ...activityChannels],
-    onReady: () => { observer.wakeAll(); promptSignals.wakeAll(); connections?.promptNotifications(true); },
-    onDisconnect: () => { connections?.promptNotifications(false); observer.wakeAll(); promptSignals.wakeAll(); },
+    channels: ["zeros_cloud_v2_prompts", ...activityChannels, ...(botEvents?.channels ?? [])],
+    onReady: () => { botEvents?.wakeAll(); observer.wakeAll(); promptSignals.wakeAll(); connections?.promptNotifications(true); },
+    onDisconnect: () => { botEvents?.wakeAll(); connections?.promptNotifications(false); observer.wakeAll(); promptSignals.wakeAll(); },
     onNotification: notice => {
+      if (botEvents?.channels.includes(notice.channel)) return botEvents.notify(notice.channel, notice.payload);
       if (notice.channel !== "zeros_cloud_v2_prompts") return signalActivity(observer, notice.channel, notice.payload);
       if (!/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) return;
       promptSignals.wake(notice.payload!); connections?.hintPrompts(notice.payload!);

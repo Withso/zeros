@@ -21,6 +21,10 @@ export function validBotPrompt(config: WorkerConfig, chatId: string, agentId: st
 
 const reply = z.strictObject({
   text: z.string().trim().pipe(validText(32768)),
+  results: z.array(z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("session"), chatId: z.uuid() }),
+    z.strictObject({ kind: z.literal("git"), repository: z.string().max(201).regex(/^[\w.-]+\/[\w.-]+$/), revision: z.string().regex(/^[a-f0-9]{40}$/) }),
+  ])).max(10).optional(),
   file: z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/), markdown: validText(65536) }).optional(),
 });
 type Turn = { chatId: string; userMessageId: string; deliveryId: string };
@@ -33,7 +37,7 @@ const read = z.strictObject({ repository: z.string(), path: z.string().min(1).ma
 const descriptions = [
   "List committed project files. Optional repository, path substring and zero-based offset.",
   "Read a listed text file starting at line (one-based). Returns its revision and up to 200 lines.",
-  "Deliver one final answer to this turn's owner with an optional Markdown report. Retry only with identical arguments.",
+  "Deliver one final answer with an optional Markdown report and verified references. Retry only with identical arguments.",
 ];
 const tools = [list, read, reply].map((schema, index) => ({
   name: BOT_TOOLS[index], description: descriptions[index],
@@ -81,6 +85,13 @@ export class BotParentTools implements AgentToolSet {
       signal.throwIfAborted();
       if (name === "ReplyToOwner") {
         const answer = reply.parse(raw);
+        for (const ref of answer.results ?? []) {
+          if (ref.kind !== "git") continue;
+          const scope = this.parent.scope;
+          const index = scope.repositories.findIndex(repo => repo.repository === ref.repository);
+          if (index < 0 || (await files(scope, index, signal)).revision !== ref.revision) throw new Error();
+          this.assertRunning();
+        }
         const intent = JSON.stringify(answer);
         if (this.intent && this.intent !== intent) return result("A different reply was already attempted.", true);
         this.intent = intent;
