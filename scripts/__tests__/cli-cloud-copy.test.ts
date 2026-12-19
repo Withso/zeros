@@ -21,11 +21,13 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
   if (typeof address !== "object" || !address) throw new Error("Expected loopback");
   const issued = new Map<string, FileService>();
   const base = "https://dev-api.zeros.build/p/zd-1234abcd/12345678abcd";
-  let checkpoint: unknown;
+  const checkpoints = new Map<string, unknown>();
+  const locked = new Set<string>();
   let tickets = 0;
   let destinationWrites = 0;
   let loseReply = false;
   let revoked = false;
+  let changeSourceDuringScan = false;
   server.on("connection", (socket, req) => {
     const token = req.headers["sec-websocket-protocol"]?.split(/,\s*/)[1] ?? "";
     const service = issued.get(token);
@@ -36,6 +38,10 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
       if (frame.type === "CONNECTED") return;
       if (frame.op === "file.write") destinationWrites++;
       const result = await service.handle(frame.op, frame.params);
+      if (changeSourceDuringScan && frame.op === "file.read" && frame.params.path === "notes.txt") {
+        changeSourceDuringScan = false;
+        await writeFile(join(source.root, "readme.txt"), "moved on");
+      }
       if (frame.op === "file.write" && loseReply) {
         loseReply = false;
         return socket.terminate();
@@ -47,7 +53,12 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
   const account: VerifiedCliAccount = {
     base, accountId, expiresAt: Date.now() + 60000,
     post: async () => { throw new Error("Unexpected passive device connection"); },
-    mirrorRecord: () => ({ read: () => checkpoint, exists: () => !!checkpoint, write: state => { checkpoint = state; }, release() {} }),
+    mirrorRecord: key => {
+      if (locked.has(key)) throw new Error("Already syncing");
+      locked.add(key);
+      return { read: () => checkpoints.get(key), exists: () => checkpoints.has(key),
+        write: state => { checkpoints.set(key, state); }, release: () => { locked.delete(key); } };
+    },
     async editor(id, connect) {
       if (revoked) throw new Error("Access revoked");
       if (!connect) return { workspace: {
@@ -86,7 +97,7 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
     expect(lines.at(-1)).toMatch(/differs/);
     expect(await readFile(file, "utf8")).toBe("independent edit");
     expect(destinationWrites).toBe(1);
-    expect(JSON.stringify(checkpoint)).not.toContain("new content");
+    expect(JSON.stringify([...checkpoints.values()])).not.toContain("new content");
     const onceMore = () => runCloudCopy(["connect", "--cloud", a, "--preview", "zd-1234abcd/12345678abcd",
       "--to-cloud", b, "--file", "readme.txt", "--once"], {
       out: line => lines.push(line),
@@ -104,11 +115,52 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
     expect(await readFile(file, "utf8")).toBe("after resolution");
     expect(await onceMore()).toBe(0);
     expect(destinationWrites).toBe(2);
+    const notes = "notes.txt";
+    const second = join(target.root, notes);
+    await writeFile(second, "v1");
+    await writeFile(join(source.root, notes), "v1");
+    const copyBoth = () => runCloudCopy(["connect", "--cloud", a, "--preview", "zd-1234abcd/12345678abcd",
+      "--to-cloud", b, "--file", "readme.txt", "--file", notes, "--once"], {
+      out: line => lines.push(line),
+      openEditor: (_, protocols) => new WebSocket("ws://127.0.0.1:" + address.port, protocols),
+    });
+    const before = tickets;
+    expect(await copyBoth()).toBe(0);
+    expect(tickets - before).toBe(2);
+    expect(checkpoints.size).toBe(2);
+    expect(locked.size).toBe(0);
+
+    await writeFile(join(source.root, "readme.txt"), "v2");
+    await writeFile(join(source.root, notes), "v2");
+    await writeFile(second, "independent");
+    expect(await copyBoth()).toBe(1);
+    expect(lines.at(-1)).toMatch(/differs/);
+    expect(destinationWrites).toBe(2);
+    expect(await readFile(file, "utf8")).toBe("after resolution");
+    expect(await readFile(second, "utf8")).toBe("independent");
+    expect(locked.size).toBe(0);
+
+    await writeFile(second, "v1");
+    changeSourceDuringScan = true;
+    expect(await copyBoth()).toBe(1);
+    expect(destinationWrites).toBe(2);
+    expect(await readFile(file, "utf8")).toBe("after resolution");
+    expect(await readFile(second, "utf8")).toBe("v1");
+    await writeFile(join(source.root, "readme.txt"), "v2");
+    loseReply = true;
+    expect(await copyBoth()).toBe(1);
+    expect(locked.size).toBe(0);
+    expect(await copyBoth()).toBe(0);
+    expect(destinationWrites).toBe(4);
+    expect(await readFile(file, "utf8")).toBe("v2");
+    expect(await readFile(second, "utf8")).toBe("v2");
+    expect(await onceMore()).toBe(0);
+    expect(locked.size).toBe(0);
     await writeFile(join(source.root, "readme.txt"), "no access");
     revoked = true;
     expect(await onceMore()).toBe(1);
-    expect(await readFile(file, "utf8")).toBe("after resolution");
-    expect(destinationWrites).toBe(2);
+    expect(await readFile(file, "utf8")).toBe("v2");
+    expect(destinationWrites).toBe(4);
     expect(issued.size).toBe(0);
   } finally {
     for (const client of server.clients) client.terminate();
@@ -149,4 +201,39 @@ it.skipIf(process.platform !== "linux")("distinguishes literal replacement chara
   expect(await service.handle("file.write", { path: "readme.txt", mirrorText: "changed", expectedContent: "\uFFFD" }))
     .toMatchObject({ kind: "error" });
   expect(await readFile(file)).toEqual(Buffer.of(0xff));
+});
+
+it("refuses unsafe, repeated and oversized file lists before opening a login", async () => {
+  const args = ["connect", "--cloud", randomUUID(), "--preview", "zd-1234abcd/12345678abcd",
+    "--to-cloud", randomUUID(), "--file", "a.txt"];
+  vi.mocked(runCliAccount).mockClear();
+  for (const tail of [["--file"], ["--file", "a.txt"], ["--file", "../file"], ["--file", "id_rsa"],
+    ["--once", "--file", "b.txt"], ["--once", "--once"], Array.from({ length: 8 }, (_, i) => ["--file", String(i)]).flat()]) {
+    expect(await runCloudCopy([...args, ...tail], {})).toBe(2);
+  }
+  expect(runCliAccount).not.toHaveBeenCalled();
+});
+
+it("releases earlier file locks if a later bind fails", async () => {
+  const release = vi.fn();
+  const record = vi.fn().mockReturnValueOnce({ exists: () => false, release }).mockImplementation(() => { throw new Error("busy"); });
+  vi.mocked(runCliAccount).mockImplementationOnce(async (_args, _options, run) =>
+    run!({ accountId: randomUUID(), mirrorRecord: record } as unknown as VerifiedCliAccount));
+  expect(await runCloudCopy(["connect", "--cloud", randomUUID(), "--preview", "zd-1234abcd/12345678abcd",
+    "--to-cloud", randomUUID(), "--file", "a", "--file", "b", "--once"], { out: vi.fn() })).toBe(1);
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("attempts every release even if another file lock could not be removed", async () => {
+  const releases = [vi.fn(), vi.fn()];
+  const record = vi.fn();
+  for (const release of releases) {
+    release.mockImplementation(() => { throw new Error("release unavailable"); });
+    record.mockReturnValueOnce({ exists: () => false, release });
+  }
+  vi.mocked(runCliAccount).mockImplementationOnce(async (_args, _options, run) =>
+    run!({ accountId: randomUUID(), mirrorRecord: record, editor: async () => { throw new Error("revoked"); } } as unknown as VerifiedCliAccount));
+  expect(await runCloudCopy(["connect", "--cloud", randomUUID(), "--preview", "zd-1234abcd/12345678abcd",
+    "--to-cloud", randomUUID(), "--file", "a", "--file", "b", "--once"], { out: vi.fn() })).toBe(1);
+  for (const release of releases) expect(release).toHaveBeenCalledOnce();
 });
