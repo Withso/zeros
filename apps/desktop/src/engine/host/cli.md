@@ -4,7 +4,7 @@ These commands run from the source checkout with Node 24 and a frozen dependency
 
 ## Sign in to a Dev preview
 
-Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser.
+Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser. Commands that share a login take turns reading and renewing it, and a command waiting for its phrase does not hold it up. If another zeros command keeps the login busy for more than a few seconds, the command says so; retry once it finishes.
 
 ```sh
 zeros login --preview <slot>/<lease>

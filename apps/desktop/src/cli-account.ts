@@ -3,8 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
 import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
-import { accountVault, hiddenLine } from "./cli-vault";
-import { HostProfileBusyError } from "./engine/host/profile-lock";
+import { accountVault, CliLoginBusyError, hiddenLine, openAccountVault } from "./cli-vault";
 
 const workos = "https://api.workos.com/user_management";
 const audience = "https://dev-api.zeros.build";
@@ -135,28 +134,39 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     throw new Refused("Device code expired. Run login again.");
   }
 
+  const home = deps.home ?? homedir(), name = lease.replace("/", "-");
+  // Prompts and device sign-in run before the vault lock. A command waiting
+  // for its phrase must not block another command's renewal or disconnect.
+  const locked = async <T>(step: (vault: ReturnType<typeof accountVault>) => Promise<T>) => {
+    const vault = await openAccountVault(home, name, wait);
+    try { return await step(vault); } finally { vault.release(); }
+  };
+  let phrase: string, record: z.infer<typeof saved>, id: string;
   try {
-    const vault = accountVault(deps.home ?? homedir(), lease.replace("/", "-"));
-    try {
-      if (command === "login") {
-        if (vault.exists()) throw new Refused("A CLI login already exists. Run whoami or logout first.");
-        const phrase = await secret("Choose a CLI unlock phrase (12 or more characters): ");
-        if (phrase.length < 12 || phrase.length > 1024 || phrase !== await secret("Confirm the phrase: "))
-          throw new Refused("Unlock phrases must match and be 12 to 1024 characters.");
-        const { verified, expired } = await login();
-        try {
-          const account = await identify(verified.accessToken);
-          if (expired() || verified.expiresAt <= now()) throw new Refused("Device code expired. Run login again.");
-          vault.save(phrase, saved.parse({ account, session: verified }));
-        } catch (error) {
-          await revoke(verified.accessToken).catch(() => {});
-          throw error;
-        }
-        out("Signed in to Zeros Dev.");
-        return 0;
+    if (command === "login") {
+      if (await locked(async vault => vault.exists())) throw new Refused("A CLI login already exists. Run whoami or logout first.");
+      const chosen = await secret("Choose a CLI unlock phrase (12 or more characters): ");
+      if (chosen.length < 12 || chosen.length > 1024 || chosen !== await secret("Confirm the phrase: "))
+        throw new Refused("Unlock phrases must match and be 12 to 1024 characters.");
+      const { verified, expired } = await login();
+      try {
+        const account = await identify(verified.accessToken);
+        if (expired() || verified.expiresAt <= now()) throw new Refused("Device code expired. Run login again.");
+        await locked(async vault => {
+          if (vault.exists()) throw new Refused("A CLI login already exists. Run whoami or logout first.");
+          vault.save(chosen, saved.parse({ account, session: verified }));
+        });
+      } catch (error) {
+        await revoke(verified.accessToken).catch(() => {});
+        throw error;
       }
+      out("Signed in to Zeros Dev.");
+      return 0;
+    }
+    if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.");
+    phrase = await secret("CLI unlock phrase: ");
+    const opened = await locked(async vault => {
       if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.");
-      const phrase = await secret("CLI unlock phrase: ");
       const record = saved.parse(vault.open(phrase));
       if (record.session.expiresAt <= now() + RENEW_AHEAD_MS) {
         const prior = record.session;
@@ -178,142 +188,148 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         record.session = session.parse(next.session);
         vault.save(phrase, record);
       }
-      if (command === "logout") {
-        await revoke(record.session.accessToken);
-        vault.remove();
-        out("Signed out of Zeros Dev.");
-        return 0;
-      }
-      const id = await identify(record.session.accessToken);
-      if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.");
-      if (onVerified) {
-        // A long-running command renews its own login. Each renewal takes the
-        // vault lock again, so a rotated refresh token is saved before another
-        // process can present the old one.
-        let live = record.session;
-        let ended: CliLoginEnded | undefined;
-        let renewing: Promise<void> | undefined;
-        const end = (message: string) => (ended = new CliLoginEnded(message));
-        const renew = async () => {
-          let store: ReturnType<typeof accountVault>;
-          try { store = accountVault(deps.home ?? homedir(), lease.replace("/", "-")); } catch (error) {
-            if (error instanceof HostProfileBusyError) throw new CliLoginPending();
-            throw end("CLI login unavailable. Run zeros login again.");
-          }
-          try {
-            if (!store.exists()) throw end("Signed out. Run zeros login again.");
-            let latest: z.infer<typeof saved>;
-            try { latest = saved.parse(store.open(phrase)); } catch { throw end("CLI login changed. Run zeros login again."); }
-            if (latest.account !== id || latest.session.sessionId !== live.sessionId ||
-                latest.session.providerSubject !== live.providerSubject) throw end("CLI login changed. Run zeros login again.");
-            if (latest.session.expiresAt <= now() + RENEW_AHEAD_MS) {
-              const next = await client.refresh({ refreshToken: latest.session.refreshToken,
-                expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
-              if (next.status === "terminal") {
-                store.remove();
-                throw end("Login expired. Run zeros login again.");
-              }
-              if (next.status !== "active") {
-                if (next.replacementRefreshToken) {
-                  latest.session.refreshToken = next.replacementRefreshToken;
-                  store.save(phrase, saved.parse(latest));
-                }
-                throw new CliLoginPending();
-              }
-              latest.session = session.parse(next.session);
-              store.save(phrase, latest);
-            }
-            live = latest.session;
-          } finally { store.release(); }
-        };
-        const access = async () => {
-          if (!ended && now() >= live.expiresAt - RENEW_AHEAD_MS) {
-            renewing ??= renew().finally(() => { renewing = undefined; });
-            // A failed renewal is retried by a later request while the token lasts.
-            await renewing.catch(() => {});
-          }
-          if (ended) throw ended;
-          if (now() >= live.expiresAt - 10_000) throw new CliLoginPending();
-          return live.accessToken;
-        };
-        // Release the login lock before the caller starts a long-lived mirror.
-        // A disconnect or logout in another process needs the same vault.
-        return onVerified({
-          accountId: id,
-          get expiresAt() { return live.expiresAt; },
-          base,
-          async agentRequest(action, input, signal) {
-            if (!["approve", "turn", "revoke"].includes(action)) throw new Error("Unavailable");
-            const token = await access();
-            const timeout = AbortSignal.timeout(action === "turn" ? 85_000 : 15_000);
-            const reply = await request(base + "/v1/remote-agent/" + action, {
-              method: "POST", body: JSON.stringify(input),
-              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-              signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-            });
-            if (!reply.ok || reply.redirected) { await reply.body?.cancel(); throw new Error("Unavailable"); }
-            return json(reply);
-          },
-          async editor(workspaceId, connect, signal) {
-            if (!z.uuid().safeParse(workspaceId).success) throw new Error("Unavailable");
-            const token = await access();
-            const path = "/v1/cloud-v2/workspaces/" + workspaceId;
-            const reply = await request(base + path + (connect ? "/connect?wakePolicy=explicit" : ""), {
-              ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),
-              ...(connect ? { method: "POST", body: JSON.stringify({ wake: false }) } : { method: "GET" }),
-              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-            });
-            if (!reply.ok) {
-              const code = errorCode.safeParse(await json(reply).catch(() => null));
-              throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined);
-            }
-            return json(reply);
-          },
-          mirrorRecord(key) {
-            const storage = accountVault(deps.home ?? homedir(), lease.replace("/", "-"), key);
-            return {
-              exists: storage.exists,
-              read: () => storage.open(phrase),
-              write: data => storage.save(phrase, data),
-              release: storage.release,
-            };
-          },
-          async post(path, body, headers) {
-            if (!/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
-              throw new Error("Invalid Cloud request");
-            const token = await access();
-            const reply = await request(base + path, {
-              method: "POST", body: JSON.stringify(body),
-              headers: { ...headers, authorization: "Bearer " + token, "content-type": "application/json" },
-            });
-            // Only success payloads are JSON contracts. An error keeps its
-            // status, and its route code when present, even if the body is HTML or empty.
-            if (reply.status !== 200) {
-              const code = errorCode.safeParse(await json(reply).catch(() => null));
-              return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }) };
-            }
-            return { status: reply.status, data: await json(reply) };
-          },
-          async relay(action, body) {
-            if (!["reserve", "ticket", "remove"].includes(action)) throw new Error("Unavailable");
-            const token = await access();
-            const reply = await request(base + "/v1/remote-hosts/relay/" + action, {
-              method: "POST", body: JSON.stringify(body),
-              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-            });
-            if (reply.status !== 200 || reply.redirected) {
-              await reply.body?.cancel().catch(() => {});
-              return { status: reply.status, data: null };
-            }
-            return { status: reply.status, data: await json(reply) };
-          },
-        });
-      }
-      out("Zeros Dev account " + id);
+      if (command !== "logout") return record;
+      await revoke(record.session.accessToken);
+      vault.remove();
+      return undefined;
+    });
+    if (!opened) {
+      out("Signed out of Zeros Dev.");
       return 0;
-    } finally { vault.release(); }
+    }
+    record = opened;
+    id = await identify(record.session.accessToken);
+    if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.");
   } catch (error) {
-    out(error instanceof Refused ? error.message : "Could not verify the CLI login. Check the preview, terminal and unlock phrase.");
+    out(error instanceof Refused || error instanceof CliLoginBusyError ? error.message
+      : "Could not verify the CLI login. Check the preview, terminal and unlock phrase.");
     return 1;
   }
+  if (!onVerified) {
+    out("Zeros Dev account " + id);
+    return 0;
+  }
+  // A long-running command renews its own login. Each renewal takes the
+  // vault lock again, so a rotated refresh token is saved before another
+  // process can present the old one.
+  let live = record.session;
+  let ended: CliLoginEnded | undefined;
+  let renewing: Promise<void> | undefined;
+  const end = (message: string) => (ended = new CliLoginEnded(message));
+  const renew = async () => {
+    let store: ReturnType<typeof accountVault>;
+    // Another command holding the lock briefly delays renewal. The current
+    // token still lasts, so a later request retries.
+    try { store = await openAccountVault(home, name, undefined, 8); } catch (error) {
+      if (error instanceof CliLoginBusyError) throw new CliLoginPending();
+      throw end("CLI login unavailable. Run zeros login again.");
+    }
+    try {
+      if (!store.exists()) throw end("Signed out. Run zeros login again.");
+      let latest: z.infer<typeof saved>;
+      try { latest = saved.parse(store.open(phrase)); } catch { throw end("CLI login changed. Run zeros login again."); }
+      if (latest.account !== id || latest.session.sessionId !== live.sessionId ||
+          latest.session.providerSubject !== live.providerSubject) throw end("CLI login changed. Run zeros login again.");
+      if (latest.session.expiresAt <= now() + RENEW_AHEAD_MS) {
+        const next = await client.refresh({ refreshToken: latest.session.refreshToken,
+          expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
+        if (next.status === "terminal") {
+          store.remove();
+          throw end("Login expired. Run zeros login again.");
+        }
+        if (next.status !== "active") {
+          if (next.replacementRefreshToken) {
+            latest.session.refreshToken = next.replacementRefreshToken;
+            store.save(phrase, saved.parse(latest));
+          }
+          throw new CliLoginPending();
+        }
+        latest.session = session.parse(next.session);
+        store.save(phrase, latest);
+      }
+      live = latest.session;
+    } finally { store.release(); }
+  };
+  const access = async () => {
+    if (!ended && now() >= live.expiresAt - RENEW_AHEAD_MS) {
+      renewing ??= renew().finally(() => { renewing = undefined; });
+      // A failed renewal is retried by a later request while the token lasts.
+      await renewing.catch(() => {});
+    }
+    if (ended) throw ended;
+    if (now() >= live.expiresAt - 10_000) throw new CliLoginPending();
+    return live.accessToken;
+  };
+  // The login lock is free while the caller runs. A disconnect or logout in
+  // another process needs the same vault.
+  return onVerified({
+    accountId: id,
+    get expiresAt() { return live.expiresAt; },
+    base,
+    async agentRequest(action, input, signal) {
+      if (!["approve", "turn", "revoke"].includes(action)) throw new Error("Unavailable");
+      const token = await access();
+      const timeout = AbortSignal.timeout(action === "turn" ? 85_000 : 15_000);
+      const reply = await request(base + "/v1/remote-agent/" + action, {
+        method: "POST", body: JSON.stringify(input),
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (!reply.ok || reply.redirected) { await reply.body?.cancel(); throw new Error("Unavailable"); }
+      return json(reply);
+    },
+    async editor(workspaceId, connect, signal) {
+      if (!z.uuid().safeParse(workspaceId).success) throw new Error("Unavailable");
+      const token = await access();
+      const path = "/v1/cloud-v2/workspaces/" + workspaceId;
+      const reply = await request(base + path + (connect ? "/connect?wakePolicy=explicit" : ""), {
+        ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),
+        ...(connect ? { method: "POST", body: JSON.stringify({ wake: false }) } : { method: "GET" }),
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      });
+      if (!reply.ok) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined);
+      }
+      return json(reply);
+    },
+    mirrorRecord(key) {
+      const storage = accountVault(home, name, key);
+      return {
+        exists: storage.exists,
+        read: () => storage.open(phrase),
+        write: data => storage.save(phrase, data),
+        release: storage.release,
+      };
+    },
+    async post(path, body, headers) {
+      if (!/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
+        throw new Error("Invalid Cloud request");
+      const token = await access();
+      const reply = await request(base + path, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { ...headers, authorization: "Bearer " + token, "content-type": "application/json" },
+      });
+      // Only success payloads are JSON contracts. An error keeps its
+      // status, and its route code when present, even if the body is HTML or empty.
+      if (reply.status !== 200) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }) };
+      }
+      return { status: reply.status, data: await json(reply) };
+    },
+    async relay(action, body) {
+      if (!["reserve", "ticket", "remove"].includes(action)) throw new Error("Unavailable");
+      const token = await access();
+      const reply = await request(base + "/v1/remote-hosts/relay/" + action, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      });
+      if (reply.status !== 200 || reply.redirected) {
+        await reply.body?.cancel().catch(() => {});
+        return { status: reply.status, data: null };
+      }
+      return { status: reply.status, data: await json(reply) };
+    },
+  });
 }

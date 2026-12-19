@@ -109,6 +109,39 @@ it("retains the local login on a failed logout and never follows redirects with 
   expect(await run("logout")).toBe(0);
 });
 
+it.each(["login", "whoami"])("leaves the login unlocked while %s waits for its phrase", async command => {
+  const { run, deps, home } = setup();
+  const { accountVault } = await import("../../../cli-vault");
+  if (command === "whoami") expect(await run("login")).toBe(0);
+  let prompts = 0;
+  deps.secret = async () => {
+    prompts++;
+    // Another zeros command, such as a running mirror's renewal, takes the lock meanwhile.
+    accountVault(home, preview.replace("/", "-")).release();
+    return "synthetic phrase for tests";
+  };
+  expect(await run(command)).toBe(0);
+  expect(prompts).toBe(command === "login" ? 2 : 1);
+});
+
+it.each(["released", "held"])("waits briefly for a login another command is using (%s)", async kind => {
+  const { run, deps, home, lines, times } = setup();
+  const { accountVault } = await import("../../../cli-vault");
+  expect(await run("login")).toBe(0);
+  times.length = 0;
+  const held = accountVault(home, preview.replace("/", "-"));
+  onTestFinished(() => { try { held.release(); } catch { /* released by the test */ } });
+  const wait = deps.wait;
+  deps.wait = async ms => {
+    await wait(ms);
+    if (kind === "released" && times.length === 3) held.release();
+  };
+  expect(await run("whoami")).toBe(kind === "held" ? 1 : 0);
+  expect(times).toEqual(Array(kind === "held" ? 19 : 3).fill(250));
+  expect(lines.at(-1)).toEqual(kind === "held" ? "Another zeros command is using this CLI login. Wait for it to finish, then try again."
+    : expect.stringMatching(/^Zeros Dev account /));
+});
+
 async function mirrorFixture() {
   const { run, deps, lines, home, account, session } = setup();
   expect(await run("login")).toBe(0);
