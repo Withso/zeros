@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { Client } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { remoteHostStateOf } from "../connection-state";
@@ -225,7 +225,9 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     }
     await s.sshd.stop();
     expect(s.sshd.sessionProcesses()).toEqual([]);
-    for (const pid of sessions) expect(running(pid), String(pid)).toBe(false);
+    // The marker scan misses a session process still finishing its exit (environment released, not yet a zombie),
+    // so its end is awaited briefly rather than read at once.
+    for (const pid of sessions) await vi.waitFor(() => expect(running(pid), String(pid)).toBe(false), { timeout: 5_000, interval: 50 });
     expect(await attempt.connection.ended).toMatchObject({ kind: expect.any(String) });
     const left = tcpListeners().filter(listener => !before.includes(listener));
     if (REQUIRED) expect(left).toEqual([]);
