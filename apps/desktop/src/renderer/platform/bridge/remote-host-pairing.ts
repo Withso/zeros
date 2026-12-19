@@ -28,6 +28,7 @@ const DirectHostSchema = z.object({
   repositoryLabels: z.record(z.string(), label),
   connected: z.boolean(),
   state: z.string().nullable(),
+  retryAt: time.optional(),
   grant: GrantSchema,
   /** This pairing, opaque (a digest): never the alias itself. */
   pairing: z.string().regex(/^[0-9a-f]{32}$/),

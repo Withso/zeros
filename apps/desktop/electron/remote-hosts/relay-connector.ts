@@ -10,7 +10,7 @@ import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import {
   engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
-  roomNotice, sendLocal, sendPacket, type StreamInfo,
+  RELAY_FEATURES, roomNotice, sendLocal, sendPacket, type StreamInfo,
 } from "../../src/engine/transport/relay-link";
 
 export interface DevConnectorOptions extends TestRelayTarget {
@@ -100,7 +100,7 @@ export class RelayConnector {
     const signature = roomKey.sign(Buffer.from(["zeros.relay.v1/host", address.environment, roomId, slot, nonce, at].join("\0")));
     const proof = Buffer.from(JSON.stringify({ roomId, slot, nonce, at, signature })).toString("base64url");
     const ws = new WebSocket(address.origin.replace(/^http/, "ws") + "/host", {
-      headers: relayHeaders(options, "/host", { Authorization: "Bearer " + proof }), perMessageDeflate: false, followRedirects: false,
+      headers: relayHeaders(options, "/host", { Authorization: "Bearer " + proof, ...RELAY_FEATURES }), perMessageDeflate: false, followRedirects: false,
       maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
     });
     this.ws = ws;
@@ -186,7 +186,7 @@ export class RelayConnector {
       const { roomKey, roomId, token } = this.options;
       this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
       const control = this.open("relay-control.sock", s =>
-        sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch }));
+        sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch, ...(notice.rates ? { rates: notice.rates } : {}) }));
       this.control = control;
       control.once("close", this.stop);
       localFrames(control, frame => {

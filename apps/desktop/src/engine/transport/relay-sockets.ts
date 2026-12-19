@@ -33,6 +33,8 @@ export interface HostLinkOptions {
   roomId: string;
   roomKey: string;
   accept(peer: EngineStream): RelayReceiver;
+  /** Each connector run: whether the room charges this host socket only for its own records. */
+  rates?(split: boolean): void;
 }
 type Question = {
   resolve(pass?: Pass): void;
@@ -112,6 +114,7 @@ export class HostRelaySockets {
         // New on every connector run. Data sockets from a previous run cannot attach.
         const dataToken = randomToken(32);
         this.control = { socket, dataToken, epoch: hello.epoch };
+        this.options.rates?.(hello.rates === "split");
         sendLocal(socket, { kind: "connected", token: dataToken });
         return;
       }

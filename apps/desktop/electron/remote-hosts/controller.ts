@@ -118,6 +118,8 @@ export interface RemoteControllerDeps {
   notices: UncertainSendStore;
   open: OpenCarrier;
   now?: () => number;
+  /** Spreads Connects after the Relay's daily reset. */
+  random?: () => number;
   /** How long a handshake step or a request waits for the host. */
   timeoutMs?: number;
 }
@@ -554,6 +556,8 @@ export class RemoteHostController {
   private readonly dialing = new Map<string, AbortController>();
   private readonly attempts = new Map<string, FrameLink>();
   private readonly readings = new Map<string, RemoteHostStateReading>();
+  /** Relay hosts whose room used its daily allowance: no Connect dials them before the reading's `retryAt`. */
+  private readonly dailyHolds = new Map<string, RemoteHostStateReading & { retryAt: number }>();
   /**
    * Each host's connection generation. Forget moves it on, and every step of
    * an older attempt (signing, storing, publishing, callbacks) checks it
@@ -1017,6 +1021,7 @@ export class RemoteHostController {
     }
     this.disconnect(hostId);
     this.readings.delete(hostId);
+    this.dailyHolds.delete(hostId);
     return true;
   }
 
@@ -1040,6 +1045,7 @@ export class RemoteHostController {
   forget(hostId: string): void {
     this.deps.relay?.invitations.stop({ hostId });
     this.disconnect(hostId);
+    this.dailyHolds.delete(hostId);
     this.retryLeftovers();
     const record = this.deps.store.get(hostId);
     let removed: PairedHost | undefined;
@@ -1113,8 +1119,28 @@ export class RemoteHostController {
 
   private settle(hostId: string, reading: RemoteHostStateReading, generation: number): ConnectOutcome {
     if (generation !== this.generationOf(hostId)) return { ok: false, reading: FORGOTTEN };
-    this.readings.set(hostId, reading);
-    return { ok: false, reading };
+    const settled = this.held(hostId, reading);
+    this.readings.set(hostId, settled);
+    return { ok: false, reading: settled };
+  }
+
+  /**
+   * The Relay's daily allowance returns at 00:00 UTC by the room's clock.
+   * Connects wait until a random point in the ten minutes after it, so hosts
+   * and devices refused together do not all dial at once. The room's own
+   * `resetIn` is used when it gives one, since a skewed local clock would
+   * otherwise dial before the reset and be held a further day. The owner's
+   * Connect is still the only way a connection starts.
+   */
+  private held(hostId: string, reading: RemoteHostStateReading): RemoteHostStateReading {
+    if (reading.state !== "relay-allowance-used" || reading.retryAt !== undefined) return reading;
+    const { resetIn, ...rest } = reading;
+    const day = 86_400_000, now = this.now();
+    const reset = resetIn !== undefined && resetIn > 0 && resetIn <= day ? now + resetIn : (Math.floor(now / day) + 1) * day;
+    const retryAt = reset + Math.floor((this.deps.random ?? Math.random)() * 10 * 60_000);
+    const hold = { ...rest, retryAt };
+    this.dailyHolds.set(hostId, hold);
+    return hold;
   }
 
   /** The admission handshake over a carrier run, signing only while `current` holds. */
@@ -1174,6 +1200,9 @@ export class RemoteHostController {
     const relay = this.deps.relay;
     if ((host.carrier === "relay" && !relay) || !isDeepStrictEqual(host, this.deps.store.get(hostId)))
       return this.settle(hostId, { state: "unreachable", cause: "not-available" }, generation);
+    const hold = this.dailyHolds.get(hostId);
+    if (hold && host.carrier === "relay" && this.now() < hold.retryAt) return this.settle(hostId, hold, generation);
+    this.dailyHolds.delete(hostId);
     let link: FrameLink;
     let ready: Admitted | undefined;
     if (host.carrier === "relay" && relay) {
@@ -1246,7 +1275,7 @@ export class RemoteHostController {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
-        if (current()) this.readings.set(hostId, reading);
+        if (current()) this.readings.set(hostId, this.held(hostId, reading));
       });
       try {
         session.goLive();

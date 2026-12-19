@@ -54,6 +54,10 @@ export async function start(
     }
     export class Room extends Original{
       now(){return this.clock??Date.now();}
+      fetch(req){
+        this.ctx.storage.kv.put("features:"+new URL(req.url).pathname,req.headers.get("X-Relay-Features")??"none");
+        return super.fetch(req);
+      }
       webSocketMessage(ws,data){
         if(data==="simulate-minutes"){
           const first=Date.now();
@@ -86,6 +90,11 @@ export async function start(
         if(kind==="storage"){
           this.ctx.storage.kv.delete("usage");return;
         }
+        if(kind==="daily"||kind==="rollover"){
+          const u=this.ctx.storage.kv.get("usage");
+          this.ctx.storage.kv.put("usage",kind==="daily"?{...u,messages:1000000+u.reservedMessages}:{...u,day:u.day-1});
+          return;
+        }
         const role=kind==="progress"||kind==="stale"?"host":"client";
         const ws=this.ctx.getWebSockets(role)[0];
         const a=ws.deserializeAttachment();
@@ -101,6 +110,7 @@ export async function start(
       async inspect(){
         return {passCount:Array.from(this.ctx.storage.kv.list({prefix:"pass:"})).length,deadline:await this.ctx.storage.getAlarm(),binding:this.ctx.storage.kv.get("binding"),connections:this.ctx.getWebSockets().length,
         usage:this.ctx.storage.kv.get("usage"),
+        features:Object.fromEntries(Array.from(this.ctx.storage.kv.list({prefix:"features:"})).map(([k,v])=>[k.slice(9),v])),
         sizes:this.ctx.getWebSockets().map(ws=>JSON.stringify(ws.deserializeAttachment()).length),
         progress:this.ctx.getWebSockets("host")[0]?.deserializeAttachment()?.progress};
       }

@@ -35,30 +35,47 @@ export const RELAY_SOCKET_RATES = {
   bulk: { messages: 50, burst: 200, bytes: 2 ** 21, capacity: 2 ** 23 },
   control: { messages: 20, burst: 40, bytes: 65536, capacity: 65536 },
 } as const;
-/** The room charges records from both ends of a stream to the host socket's buckets, so each end keeps under half. */
+/** An older room charges records from both ends of a stream to the host socket's buckets, so each end keeps under half. */
 export const RELAY_SHARED_RATE_SHARE = 0.45;
+/** A room that says `rates: "split"` charges each socket only for its own; the rest is headroom for the host's commands. */
+export const RELAY_SPLIT_RATE_SHARE = 0.8;
+
+function paceLimit(lane: Lane, share: number) {
+  const rates = RELAY_SOCKET_RATES[lane];
+  return {
+    messages: rates.messages * share, burst: Math.max(1, Math.floor(rates.burst * share)),
+    bytes: rates.bytes * share,
+    // Never below one largest record, or it could not be sent at all. Only an equally large record from the
+    // other end at the same moment could then reach the room's limit.
+    capacity: Math.max(rates.capacity * share, wireSizeLimit(lane)),
+  };
+}
 
 /**
  * Token buckets mirroring the room's, at a share of its rates. The room closes
  * a stream with "quota" on any miss, so a sender waits for a refill instead.
  */
 export class RelayPace {
-  private readonly lanes: Record<Lane, { at: number; messages: number; bytes: number; limit: { messages: number; burst: number; bytes: number; capacity: number } }>;
+  private readonly lanes: Record<Lane, { at: number; messages: number; bytes: number; limit: ReturnType<typeof paceLimit> }>;
 
   // Empty at first: the room starts a host socket's buckets empty when it replaces a live one, and carries a
   // previous socket's spending over otherwise.
   constructor(share = RELAY_SHARED_RATE_SHARE, private readonly now = () => performance.now()) {
-    const lane = (rates: (typeof RELAY_SOCKET_RATES)[Lane]) => {
-      const limit = {
-        messages: rates.messages * share, burst: Math.max(1, Math.floor(rates.burst * share)),
-        bytes: rates.bytes * share,
-        // Never below one largest record, or it could not be sent at all. Only an equally large record from the
-        // other end at the same moment could then reach the room's limit.
-        capacity: Math.max(rates.capacity * share, wireSizeLimit(rates === RELAY_SOCKET_RATES.bulk ? "bulk" : "control")),
-      };
-      return { at: this.now(), messages: 0, bytes: 0, limit };
+    const at = this.now();
+    this.lanes = {
+      bulk: { at, messages: 0, bytes: 0, limit: paceLimit("bulk", share) },
+      control: { at, messages: 0, bytes: 0, limit: paceLimit("control", share) },
     };
-    this.lanes = { bulk: lane(RELAY_SOCKET_RATES.bulk), control: lane(RELAY_SOCKET_RATES.control) };
+  }
+
+  /** Paces at another share from now on, keeping what is already spent. */
+  setShare(share: number) {
+    for (const lane of ["bulk", "control"] as const) {
+      const bucket = this.refill(lane);
+      bucket.limit = paceLimit(lane, share);
+      bucket.messages = Math.min(bucket.messages, bucket.limit.burst);
+      bucket.bytes = Math.min(bucket.bytes, bucket.limit.capacity);
+    }
   }
 
   private refill(lane: Lane) {
@@ -94,6 +111,12 @@ export class RelayPump {
 
   /** `null` sends without pacing, for a carrier no room meters. */
   constructor(private readonly pace: RelayPace | null = new RelayPace()) {}
+
+  /** The share of the room's rates to pace at, once the room said how it charges this socket. */
+  setShare(share: number) {
+    this.pace?.setShare(share);
+    this.wake();
+  }
 
   add(wire: RelayWire) {
     const id = key(wire.id);
