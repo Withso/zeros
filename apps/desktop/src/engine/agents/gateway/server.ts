@@ -489,8 +489,10 @@ export class McpGateway {
     const abort = new AbortController();
     this.connectionAbort = abort;
     const catalogs = new Map<string, BackendCatalog>();
-    const statuses: GatewayBackendStatus[] = [];
-    for (const b of backends) {
+    // Every backend connects at once: one slow or silent server holds startup
+    // for its own timeout, not the sum of them all. Statuses keep their order.
+    const statuses: (GatewayBackendStatus | undefined)[] = [];
+    const connectOne = async (b: GatewayBackend, index: number): Promise<void> => {
       if (revision !== this.connectionRevision) return;
       let transport: BackendTransport | undefined;
       const observed: { rejection?: OAuthRejection } = {};
@@ -514,14 +516,14 @@ export class McpGateway {
           const headers = this.vault.getHeaders(b.credentialKey ?? canonicalResourceUri(b.url));
           const required = b.headerNames ?? [b.headerName ?? "Authorization"];
           if (required.some(name => !Object.keys(headers).some(key => key.toLowerCase() === name.toLowerCase()))) {
-            statuses.push({
+            statuses[index] = {
               name: b.name,
               url: b.url,
               state: "error",
               toolCount: 0,
               detail: "API key not set — edit the server to add it",
-            });
-            continue;
+            };
+            return;
           }
           transport = this.backendTransport(b, {}, abort.signal);
         } else {
@@ -554,7 +556,7 @@ export class McpGateway {
         const enabled = tools.filter((t) => this.toolMode(b, t) !== "off");
         const icons = reportedServerIcons(client.getServerVersion());
         this.signInProblems.delete(b.name);
-        statuses.push({
+        statuses[index] = {
           name: b.name,
           url: b.url,
           state: "connected",
@@ -562,7 +564,7 @@ export class McpGateway {
           tools: allNames,
           ...readOnlyToolNames(tools),
           ...(icons ? { icons } : {}),
-        });
+        };
       } catch (err) {
         this.connectingClients.delete(client);
         const detail = err instanceof ConnectionTimeoutError || err instanceof ToolDiscoveryError
@@ -577,14 +579,14 @@ export class McpGateway {
         if (ownSignIn && !unauthorized && oauthSignInProblem(err, observed.rejection)) this.signInProblems.set(b.name, signInSignature(b));
         const reason = ownSignIn ? this.signInReason(b) : undefined;
         const needsAuth = unauthorized || reason === "client";
-        statuses.push({
+        statuses[index] = {
           name: b.name,
           url: b.url,
           state: needsAuth ? "needs-auth" : "error",
           toolCount: 0,
           detail: reason === "client" ? "This server needs its own OAuth app. Add its client ID under Advanced client identity." : detail,
           ...(needsAuth && reason ? { reason } : {}),
-        });
+        };
         console.warn(
           `[mcp-gateway] backend "${b.name}" ${needsAuth ? "needs auth" : "failed"}: ${detail}`,
         );
@@ -595,7 +597,8 @@ export class McpGateway {
           /* best-effort */
         }
       }
-    }
+    };
+    await Promise.all(backends.map(connectOne));
     if (revision !== this.connectionRevision) return;
     // Requests see either the retired generation (disconnected) or this whole
     // replacement. Never route old tool metadata into a newly staged client.
@@ -605,7 +608,7 @@ export class McpGateway {
       this.backendClients.set(catalog.backend.name, catalog.client);
     }
     this.backendCatalogs = catalogs;
-    this.statuses = statuses;
+    this.statuses = statuses.filter((status) => status !== undefined);
     this.publishCatalog();
     for (const catalog of catalogs.values()) {
       if (catalog.dirty) void this.refreshBackendCatalog(catalog);
