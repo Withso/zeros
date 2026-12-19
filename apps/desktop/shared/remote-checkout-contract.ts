@@ -80,7 +80,10 @@ const remoteBranch = { branch: publishedBranch, project: publishProject };
 export const checkoutWrites = {
   "git.fetch": empty,
   // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
-  "git.merge": z.strictObject({ mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid }),
+  // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
+  "git.merge": z.strictObject({
+    mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, includeUntracked: z.literal(true).optional(),
+  }),
   // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
   "git.continue": z.strictObject({ kind: z.literal("merge"), expectedTarget: oid, expectedIndexFingerprint: digest }),
   "git.abort": z.strictObject({ kind: abortable, expectedTarget: oid, expectedIndexFingerprint: digest }),
@@ -146,9 +149,11 @@ export const checkoutReadResults = {
 
 export const checkoutWriteResults = {
   // `conflicted`: the merge stopped with HEAD unchanged and these paths unmerged.
+  // `untracked`: refused untouched, because it would overwrite these files Git does not track here, ignored ones included.
   "git.merge": z.union([
     z.strictObject({ state: z.enum(["merged", "dirty", "diverged"]), sha: oid }),
     z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
+    z.strictObject({ state: z.literal("untracked"), sha: oid, paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   ]),
   "git.continue": z.union([
     z.strictObject({ state: z.literal("merged"), sha: oid }),
@@ -189,3 +194,14 @@ export type CheckoutRead = Command<typeof checkoutReads>;
 export type CheckoutWrite = Command<typeof checkoutWrites>;
 
 export class CheckoutUncertain extends Error {}
+
+/** Why the host refused a write before changing anything, when the person can fix it on the host. Recorded as its failure. */
+export const CHECKOUT_REFUSALS = {
+  "git-identity-missing": "This repository has no Git author on the host. Set user.name and user.email in its Git config there, then try again.",
+} as const;
+
+export class CheckoutRefused extends Error {
+  constructor(readonly code: keyof typeof CHECKOUT_REFUSALS) {
+    super(CHECKOUT_REFUSALS[code]);
+  }
+}

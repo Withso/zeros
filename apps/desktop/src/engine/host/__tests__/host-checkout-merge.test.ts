@@ -19,7 +19,9 @@ async function checkout() {
   const root = join(folder, "host");
   const repo = join(folder, "web");
   mkdirSync(repo);
-  const env = { PATH: process.env.PATH, HOME: folder, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  // The fixture's own commits carry an identity whatever the host repository's config says.
+  const env = { PATH: process.env.PATH, HOME: folder, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "test@example.invalid" };
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
   git(repo, "init", "-q", "-b", "main");
   // Host Git never reads a global config: commits take the approved repository's own identity.
@@ -90,9 +92,9 @@ it("stops a diverged merge at its conflicts, shows each side, and records the re
 
   expect(await c.change("git.merge", { ...merge, mode: "ff-only" })).toEqual({ state: "diverged", sha: ours });
   expect(await c.change("git.merge", { ...merge, expectedHead: c.base })).toBeNull();
-  writeFileSync(join(c.path, "untracked.txt"), "in the way\n");
+  writeFileSync(join(c.path, "README.md"), "changed here\n");
   expect(await c.change("git.merge", merge)).toEqual({ state: "dirty", sha: ours });
-  rmSync(join(c.path, "untracked.txt"));
+  c.git(c.path, "checkout", "--", "README.md");
 
   expect(await c.change("git.merge", merge)).toEqual({ state: "conflicted", sha: ours, conflicts: ["shared.txt"], truncated: false });
   expect(c.head()).toBe(ours);
@@ -168,9 +170,11 @@ it("resolves a file deleted on one side by deleting it, and never overwrites an 
   const ours = c.commitIn(c.path, { "doomed.txt": "kept and changed\n", ".gitignore": "secret.txt\nbuild\n" }, "ours");
   writeFileSync(join(c.path, "secret.txt"), "local only\n");
   writeFileSync(join(c.path, "build"), "local build\n");
-  for (const files of [{ "secret.txt": "published\n" }, { "build/out.txt": "published\n" }] as Record<string, string>[]) {
+  for (const [files, paths] of [[{ "secret.txt": "published\n" }, ["secret.txt"]], [{ "build/out.txt": "published\n" }, ["build"]]] as const) {
     const blocked = c.publish({ "doomed.txt": null, ...files });
-    expect(await c.change("git.merge", { mode: "merge", expectedHead: ours, expectedTarget: blocked })).toBeNull();
+    const merge = { mode: "merge", expectedHead: ours, expectedTarget: blocked };
+    expect(await c.change("git.merge", merge)).toEqual({ state: "dirty", sha: ours });
+    expect(await c.change("git.merge", { ...merge, includeUntracked: true })).toEqual({ state: "untracked", sha: ours, paths, truncated: false });
     expect(c.head()).toBe(ours);
     expect((await c.status()).operation).toBeNull();
   }
@@ -218,4 +222,94 @@ it("deletes a tracked file whose timestamps changed while its content did not", 
   expect(await c.change("checkout.delete", { path: "doomed.txt", expectedDigest: sha256("doomed\n") }))
     .toEqual({ path: "doomed.txt", digest: sha256("doomed\n") });
   expect(c.git(c.path, "status", "--porcelain")).toBe("D doomed.txt");
+});
+
+it("merges past untracked files and reports only those the merge would overwrite", async () => {
+  const c = await checkout();
+  writeFileSync(join(c.path, "notes.txt"), "mine\n");
+  writeFileSync(join(c.path, "added.txt"), "mine too\n");
+  const ahead = c.publish({ "added.txt": "added\n", "nested/deep/file.txt": "deep\n" });
+  const ff = { mode: "ff-only", expectedHead: c.base, expectedTarget: ahead };
+  expect(await c.change("git.merge", ff)).toEqual({ state: "dirty", sha: c.base });
+  expect(await c.change("git.merge", { ...ff, includeUntracked: true })).toEqual({ state: "untracked", sha: c.base, paths: ["added.txt"], truncated: false });
+  mkdirSync(join(c.path, "nested"));
+  writeFileSync(join(c.path, "nested", "deep"), "a file where a folder arrives\n");
+  expect(await c.change("git.merge", { ...ff, mode: "merge", includeUntracked: true }))
+    .toEqual({ state: "untracked", sha: c.base, paths: ["added.txt", "nested/deep"], truncated: false });
+  expect(c.head()).toBe(c.base);
+  expect(readFileSync(join(c.path, "added.txt"), "utf8")).toBe("mine too\n");
+
+  rmSync(join(c.path, "added.txt"));
+  rmSync(join(c.path, "nested"), { recursive: true });
+  // Git itself refuses to replace a tracked folder holding an untracked file: nothing changed, so nothing is uncertain.
+  c.commitIn(c.path, { "kept/a.txt": "kept\n" }, "folder");
+  const folder = c.head();
+  const replacing = c.publish({ "kept/a.txt": null, kept: "now a file\n" }, folder);
+  writeFileSync(join(c.path, "kept", "b.txt"), "untracked inside\n");
+  expect(await c.change("git.merge", { ...ff, expectedHead: folder, expectedTarget: replacing, includeUntracked: true })).toBeNull();
+  expect(c.head()).toBe(folder);
+  c.git(c.path, "reset", "-q", "--hard", c.base);
+  rmSync(join(c.path, "kept"), { recursive: true });
+  c.git(c.repo, "update-ref", "refs/remotes/zeros/" + c.workspaceId, ahead);
+  expect(await c.change("git.merge", { ...ff, includeUntracked: true })).toEqual({ state: "merged", sha: ahead });
+  expect(readFileSync(join(c.path, "notes.txt"), "utf8")).toBe("mine\n");
+
+  // Staged or modified tracked files still block, untracked ones beside them do not.
+  const ours = c.commitIn(c.path, { "README.md": "ours\n" }, "ours");
+  const target = c.publish({ "shared.txt": "theirs\n" }, ahead);
+  const merge = { mode: "merge", expectedHead: ours, expectedTarget: target, includeUntracked: true };
+  writeFileSync(join(c.path, "staged.txt"), "staged\n");
+  c.git(c.path, "add", "staged.txt");
+  expect(await c.change("git.merge", merge)).toEqual({ state: "dirty", sha: ours });
+  c.git(c.path, "rm", "-q", "--cached", "staged.txt");
+  const created = await c.change("checkout.create", { path: "created.txt", text: "intent to add\n" }) as { digest: string };
+  expect(await c.change("git.merge", merge)).toEqual({ state: "dirty", sha: ours });
+  await c.change("checkout.delete", { path: "created.txt", expectedDigest: created.digest });
+  const merged = await c.change("git.merge", merge);
+  expect(merged).toEqual({ state: "merged", sha: c.head() });
+  expect(c.git(c.path, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([ours, target]);
+  expect(c.git(c.path, "status", "--porcelain")).toBe("?? notes.txt\n?? staged.txt");
+});
+
+it("lists at most a page of colliding paths and counts the rest", async () => {
+  const c = await checkout();
+  const files = Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`f${String(i).padStart(3, "0")}.txt`, "published\n"]));
+  const ahead = c.publish(files);
+  for (const name of Object.keys(files)) writeFileSync(join(c.path, name), "mine\n");
+  const reply = await c.change("git.merge", { mode: "ff-only", expectedHead: c.base, expectedTarget: ahead, includeUntracked: true });
+  expect(reply).toEqual({ state: "untracked", sha: c.base, paths: Object.keys(files).slice(0, 200), truncated: true });
+});
+
+it("refuses a merge commit without a Git identity on the host, and still fast-forwards", async () => {
+  const c = await checkout();
+  // Without an identity in the repository's config, Git must not invent one from the machine.
+  c.git(c.repo, "config", "user.useConfigOnly", "true");
+  c.git(c.repo, "config", "--unset", "user.name");
+  c.git(c.repo, "config", "--unset", "user.email");
+  const ahead = c.publish({ "added.txt": "added\n" });
+  expect(await c.change("git.merge", { mode: "merge", expectedHead: c.base, expectedTarget: ahead })).toEqual({ state: "merged", sha: ahead });
+
+  writeFileSync(join(c.path, "shared.txt"), "ours\n");
+  c.git(c.path, "commit", "-q", "-am", "ours");
+  const ours = c.head();
+  const clean = c.publish({ "README.md": "theirs\n" }, ahead);
+  const refused = c.change("git.merge", { mode: "merge", expectedHead: ours, expectedTarget: clean });
+  await expect(refused).rejects.toMatchObject({ code: "git-identity-missing" });
+  await expect(refused).rejects.toThrow(/user\.name and user\.email/);
+  expect(c.head()).toBe(ours);
+  expect((await c.status()).operation).toBeNull();
+
+  // A merge stopped at its conflicts is concluded only once an identity is set.
+  const conflicting = c.publish({ "shared.txt": "theirs\n" }, ahead);
+  expect(() => c.git(c.path, "merge", "--no-edit", conflicting)).toThrow();
+  writeFileSync(join(c.path, "shared.txt"), "resolved\n");
+  c.git(c.path, "add", "shared.txt");
+  const continuing = { kind: "merge", expectedTarget: conflicting, expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  await expect(c.change("git.continue", continuing)).rejects.toMatchObject({ code: "git-identity-missing" });
+  expect(c.head()).toBe(ours);
+  expect((await c.status()).operation).toEqual({ kind: "merge", target: conflicting });
+  c.git(c.repo, "config", "user.name", "Fixture");
+  c.git(c.repo, "config", "user.email", "test@example.invalid");
+  expect(await c.change("git.continue", continuing)).toEqual({ state: "merged", sha: c.head() });
+  expect(c.git(c.path, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([ours, conflicting]);
 });

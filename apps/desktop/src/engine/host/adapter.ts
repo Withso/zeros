@@ -26,7 +26,7 @@ import {
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
 import {
-  checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CheckoutUncertain,
+  checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
@@ -286,6 +286,7 @@ const FAILURES = {
   "access-changed": "Access to this workspace changed before the host could run it.",
   "binding-failed": "The host created the workspace but could not record it.",
   "host-operation-failed": "The host could not complete this operation.",
+  ...CHECKOUT_REFUSALS,
 } as const;
 type FailureCode = keyof typeof FAILURES;
 
@@ -303,7 +304,7 @@ class AccessChanged extends HostFailure {
 }
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
-  const code: FailureCode = error instanceof HostFailure ? error.failure : "host-operation-failed";
+  const code: FailureCode = error instanceof HostFailure ? error.failure : error instanceof CheckoutRefused ? error.code : "host-operation-failed";
   return { error: { code, message: FAILURES[code] } };
 };
 

@@ -15,6 +15,7 @@ import {
   RemoteHostController, type CarrierConnection, type ConnectOptions, type OpenCarrier, type RemoteCallResult, type RemoteHostEventView,
   type RemoteHostSession,
 } from "../controller";
+import { CheckoutRefused } from "../../../shared/remote-checkout-contract";
 import { PairedHostStoreError } from "../paired-hosts";
 import {
   hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, type CarrierScript, type DropGate, type TestController,
@@ -812,7 +813,14 @@ describe("what a session learns and delivers", () => {
 
   const head = "1".repeat(40), target = "2".repeat(40), merge = "3".repeat(40), index = "4".repeat(64);
   const stopped = { state: "conflicted", sha: head, conflicts: ["shared.txt"], truncated: false };
+  const untracked = { state: "untracked", sha: head, paths: [".env"], truncated: false };
   it.each([
+    ["git.merge", { mode: "merge", includeUntracked: true }, untracked, true],
+    ["git.merge", { mode: "ff-only", includeUntracked: true }, { ...untracked, paths: [], truncated: true }, true],
+    ["git.merge", { mode: "ff-only", includeUntracked: true }, { state: "dirty", sha: head }, true],
+    ["git.merge", { mode: "merge" }, untracked, false],
+    ["git.merge", { mode: "merge", includeUntracked: true }, { ...untracked, sha: target }, false],
+    ["git.merge", { mode: "merge", includeUntracked: true }, { ...untracked, paths: [] }, false],
     ["git.merge", { mode: "merge" }, { state: "merged", sha: merge }, true],
     ["git.merge", { mode: "ff-only" }, { state: "merged", sha: merge }, false],
     ["git.merge", { mode: "merge" }, stopped, true],
@@ -842,6 +850,22 @@ describe("what a session learns and delivers", () => {
     const params = { ...base, ...change };
     expect((await session.operate(operation, dest, params)).ok).toBe(accepted);
     expect(session.closed).toBe(!accepted);
+  });
+
+  it("settles a merge the host refused for a missing Git identity, with its reason", async () => {
+    const h = await deviceHarness();
+    Object.assign(h.port, { changeCheckout: async () => { throw new CheckoutRefused("git-identity-missing"); } });
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "commit-local"] });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const refused = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index });
+    expect(refused).toMatchObject({
+      ok: false, reason: "failed", error: { code: "git-identity-missing", message: expect.stringMatching(/user\.name and user\.email/) },
+    });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(session.closed).toBe(false);
   });
 
   const status = { indexFingerprint: index, files: [{ path: "shared.txt", index: "U", worktree: "U" }], truncated: false };
