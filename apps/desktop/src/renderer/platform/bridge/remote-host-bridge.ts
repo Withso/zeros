@@ -39,6 +39,8 @@ export interface RemoteHostView {
   repositoryLabels: Record<string, string>;
   connected: boolean;
   state: string | null;
+  /** With `relay-allowance-used`: when a Connect dials again. */
+  retryAt?: number;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
   /** This pairing of the host, opaque; a Forget and a new pairing of the same host give another. */
   pairing: string;

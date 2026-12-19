@@ -194,6 +194,9 @@ export async function routeRequest(req: Request, env: Bindings, path: string) {
     "X-Proof": JSON.stringify(proof),
   });
   if (path !== "/certificate") headers.set("Upgrade", "websocket");
+  // The one feature a room knows. Anything else is dropped, never passed on.
+  if (path !== "/certificate" && req.headers.get("X-Relay-Features") === "split-rates")
+    headers.set("X-Relay-Features", "split-rates");
   return env.ROOMS.getByName(roomId).fetch("https://internal.invalid" + path, {
     headers,
   });

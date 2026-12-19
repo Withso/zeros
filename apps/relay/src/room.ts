@@ -47,6 +47,8 @@ type Host = Base & {
   since: number;
   progress: Progress;
   rates: ReturnType<typeof buckets>;
+  /** Asked for `split-rates`: it may pace to its own buckets. */
+  split?: true;
 };
 type Client = Base & {
   role: "client";
@@ -59,6 +61,10 @@ type Client = Base & {
   generation: number;
   until: number;
   stage: "pending" | "pairing" | "admitted";
+  /** This socket's own buckets. Attachments from before they existed have none until their next record. */
+  rates?: ReturnType<typeof buckets>;
+  /** Asked for `split-rates`: it may pace to its own buckets and is told `quota-daily`. */
+  split?: true;
 };
 type Attachment = Host | Client;
 type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
@@ -265,6 +271,8 @@ export class Room extends DurableObject<Bindings> {
         if (meta(ws).policy !== policy.epoch) end(ws, "paused");
       const path = new URL(req.url).pathname;
       const proof = JSON.parse(req.headers.get("X-Proof")!);
+      // Only a peer that asks gets the extra field and close code: older peers parse room messages strictly.
+      const split = req.headers.get("X-Relay-Features") === "split-rates" ? { split: true as const } : {};
       const now = this.now();
       const base = { slot: r.slot, policy: policy.epoch, epoch: r.epoch };
       if (path === "/certificate") {
@@ -314,6 +322,7 @@ export class Room extends DurableObject<Bindings> {
           since: Date.now(),
           progress,
           rates,
+          ...split,
         };
       } else {
         const pass = proof as Pass;
@@ -388,14 +397,18 @@ export class Room extends DurableObject<Bindings> {
           generation: p.opens + 1,
           stage: "pending",
           until: Math.min(p.exp, now + 15000),
+          // Full, unlike a replaced host's: a client's first record is its handshake.
+          rates: buckets(now),
+          ...split,
         };
       }
       const [peer, ws] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(ws, [attachment.role]);
       ws.serializeAttachment(attachment);
       this.kv.put("binding", { ...r, lastUse: now });
+      const rates = attachment.split ? { rates: "split" } : {};
       if (attachment.role === "host")
-        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce });
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates });
       else {
         const { stream, generation, passId, scope } = attachment;
         send(this.host()!, {
@@ -405,18 +418,19 @@ export class Room extends DurableObject<Bindings> {
           passId,
           scope,
         });
-        send(ws, { kind: "stream", stream, generation });
+        send(ws, { kind: "stream", stream, generation, ...rates });
       }
       await this.schedule();
       return new Response(null, { status: 101, webSocket: peer });
     });
   }
 
-  private closeStream(ws: WebSocket, code: string) {
+  /** `clientCode` replaces `code` for the client only, as for one that cannot read a newer code. */
+  private closeStream(ws: WebSocket, code: string, clientCode = code) {
     const state = meta(ws) as Client;
     const { stream, generation } = state;
     ws.serializeAttachment({ ...state, ended: true });
-    end(ws, code);
+    end(ws, clientCode);
     const host = this.host();
     if (host && state.hostNonce === (meta(host) as Host).nonce)
       send(host, { kind: "ended", stream, generation, code });
@@ -611,14 +625,17 @@ export class Room extends DurableObject<Bindings> {
     if (now >= p.exp || now >= c.until)
       return this.closeStream(client, "pass-expired");
     const lane = advance(c.flow, a.role, c.stage, packet);
+    // Each socket spends its own buckets: a client's records never use up the host's, nor another client's.
+    const rates = a.role === "client" ? (c.rates ??= buckets(now)) : h.rates;
+    if (!lane || !spend(rates[lane], lane, now, packet.byteLength))
+      return this.closeStream(client, "quota");
+    // The room's daily allowance, shared by every socket. It returns at 00:00 UTC.
     if (
-      !lane ||
-      !spend(h.rates[lane], lane, now, packet.byteLength) ||
       !charge(this.usage(), h.progress, now, packet.byteLength, (next) =>
         this.kv.put("usage", next),
       )
     )
-      return this.closeStream(client, "quota");
+      return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
     host.serializeAttachment(h);
     client.serializeAttachment(c);
     (a.role === "client" ? host : client).send(packet);

@@ -15,8 +15,13 @@ export type Route = z.infer<typeof route>;
 export type StreamInfo = z.infer<typeof streamInfo>;
 export const keyOf = (p: Route) => p.stream + ":" + p.generation;
 
+/** A request header naming what this peer can read; the room then says what it does. */
+export const RELAY_FEATURES = { "x-relay-features": "split-rates" } as const;
+/** The room charges each socket only for its own records. */
+const rates = z.literal("split").optional();
+
 export const controlHello = z.strictObject({
-  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(),
+  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(), rates,
 });
 export const dataHello = streamInfo.extend({ kind: z.literal("attach"), token: encoded(32) });
 const stage = route.extend({ kind: z.enum(["pairing-verified", "admitted"]) });
@@ -32,7 +37,7 @@ export const connectorReply = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("refused"), id: uuid }),
 ]);
 export const roomNotice = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid }),
+  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid, rates }),
   z.strictObject({ kind: z.literal("published"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("revoked"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("stored"), generation: z.uint32() }),

@@ -18,6 +18,8 @@ export type RemoteHostConnectionState =
   /** A paired host whose recorded SSH key is missing or can't be read as exactly one key. */
   | "verify-ssh-key"
   | "unreachable"
+  /** The Relay room's daily allowance is used. It returns at 00:00 UTC; a Connect before `retryAt` doesn't dial. */
+  | "relay-allowance-used"
   | "ssh-key-changed"
   | "device-key-changed"
   | "host-not-running"
@@ -47,6 +49,8 @@ export interface RemoteHostStateReading {
   state: RemoteHostConnectionState;
   /** Why, where one state has several sources. Never shown as a different state. */
   cause?: string;
+  /** With `relay-quota-daily`: the earliest a Connect dials again, just after the Relay's 00:00 UTC reset. */
+  retryAt?: number;
 }
 
 /** Revocation is permanent, expiry needs renewal, a grant change needs admission under the current grant. */
@@ -59,6 +63,7 @@ const ACCESS_ENDED: Readonly<Record<RemoteAccessEndedReason, RemoteHostConnectio
 export function remoteHostStateOf(evidence: RemoteHostEvidence, context: RemoteHostContext): RemoteHostStateReading {
   switch (evidence.kind) {
     case "relay-notice":
+      if (evidence.code === "quota-daily") return { state: "relay-allowance-used", cause: "relay-quota-daily" };
       return { state: "unreachable", cause: "relay-" + evidence.code };
     case "relay-unavailable":
     case "relay-disconnected":

@@ -8,14 +8,15 @@ import { encoded, relayContext, verifyCertificate, type RelayCertificate } from 
 import { beginRelay, type RelaySession } from "@zeros/protocol/relay/noise";
 import { passSchema, type Pass } from "@zeros/protocol/relay/passes";
 import { handshakeRecord, readHandshake, type Lane, type StreamId } from "@zeros/protocol/relay/records";
-import { MAX_PACKET, route } from "../../src/engine/transport/relay-link";
-import { decodeRelayFrame, RelayPump, RelayWire, requestLane } from "../../src/engine/transport/relay-wire";
+import { MAX_PACKET, RELAY_FEATURES, route } from "../../src/engine/transport/relay-link";
+import { decodeRelayFrame, RELAY_SPLIT_RATE_SHARE, RelayPump, RelayWire, requestLane } from "../../src/engine/transport/relay-wire";
 import { encodeRemoteFrame } from "../../src/engine/transport/remote-frames";
 
-const stream = route.extend({ kind: z.literal("stream") });
+const stream = route.extend({ kind: z.literal("stream"), rates: z.literal("split").optional() });
 const notice = z.strictObject({
   kind: z.literal("relay-notice"),
-  code: z.enum(["quota", "pass-expired", "pass-revoked", "paused", "replaced", "host-offline", "host-stale", "ended"]),
+  /** `quota-daily`: the room's daily allowance is used until 00:00 UTC. Sent only to a peer that names `split-rates`. */
+  code: z.enum(["quota", "quota-daily", "pass-expired", "pass-revoked", "paused", "replaced", "host-offline", "host-stale", "ended"]),
 });
 export type RelayEvidence =
   | z.infer<typeof notice>
@@ -110,7 +111,7 @@ export async function openDevRelay(
   check(!signal.aborted && mayAct());
   return new Promise<RelayConnection>((resolve, reject) => {
     const ws = new WebSocket(address.replace(/^http/, "ws") + "/stream", {
-      headers: relayHeaders(options, "/stream", headers), perMessageDeflate: false, followRedirects: false, maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
+      headers: relayHeaders(options, "/stream", { ...headers, ...RELAY_FEATURES }), perMessageDeflate: false, followRedirects: false, maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
     });
     let closed = false;
     let admitted = false;
@@ -158,6 +159,7 @@ export async function openDevRelay(
           if (id) return stop(notice.parse(frame));
           const route = stream.parse(frame);
           id = { streamId: Buffer.from(route.stream, "base64url").readBigUInt64BE(), generation: route.generation };
+          if (route.rates === "split") pump.setShare(RELAY_SPLIT_RATE_SHARE);
           check(!signal.aborted && mayAct());
           ws.send(handshakeRecord(id, start.message));
           return;

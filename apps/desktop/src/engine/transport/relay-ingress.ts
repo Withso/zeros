@@ -11,7 +11,7 @@ import { reserveRelayGeneration } from "../host/host-db";
 import { HostRelayAdmission } from "../host/relay-admission";
 import { encodeRemoteFrame } from "./remote-frames";
 import { HostRelaySockets, type EngineStream, type RelayReceiver } from "./relay-sockets";
-import { decodeRelayFrame, RelayPump, RelayWire, requestLane } from "./relay-wire";
+import { decodeRelayFrame, RELAY_SHARED_RATE_SHARE, RELAY_SPLIT_RATE_SHARE, RelayPump, RelayWire, requestLane } from "./relay-wire";
 import type { ControllerListener, ControllerSessionHost } from "./remote-host";
 
 interface Options {
@@ -56,6 +56,7 @@ export class RelayIngress implements ControllerListener {
     this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({
       enabled: true, environment, token, roomId, roomKey, runtimeDir, link: this.options.link, accept: peer => this.accept(peer, host),
+      rates: split => this.pump.setShare(split ? RELAY_SPLIT_RATE_SHARE : RELAY_SHARED_RATE_SHARE),
     });
     this.admission = new HostRelayAdmission({
       enabled: true, environment, db, controllers, broker, now, roomId, signer, invitationKey,
