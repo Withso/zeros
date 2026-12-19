@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, type BigIntStats } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
@@ -87,9 +87,14 @@ const checkpoint = z.strictObject({
   /** The enrollment request in flight, sealed before it is sent, so a run that loses its reply replays it. */
   pending: z.uuid().optional(),
 });
-/** The record before a new folder exists: the folder is created only after the first connection, but a crash in
- * between must still let the next run prove or replay its enrollment. */
-const enrollment = z.strictObject({ device: binding.optional(), pending: z.uuid().optional() });
+/** The physical folder a run created, recorded before the engine saves any state in it. */
+const created = z.strictObject({
+  dev: z.string(), ino: z.string(), birth: z.string(),
+  persistent: z.strictObject({ volumeUuid: z.string(), birthtimeNs: z.string() }).nullable(),
+});
+/** The record before a new folder holds saved state: the folder is created only after the first connection, but a
+ * crash in between must still let the next run prove or replay its enrollment, and resume the folder it created. */
+const enrollment = z.strictObject({ device: binding.optional(), pending: z.uuid().optional(), folder: created.optional() });
 /** The enrollment fields of either record. */
 const proof = z.object(enrollment.shape);
 
@@ -110,6 +115,21 @@ function metadataDigest(folder: string, incoming?: string) {
     } finally { closeSync(fd); }
   }
   return hash.digest("hex");
+}
+
+/** The folder a stopped run created, still holding nothing but the engine's own metadata. */
+function adoptFolder(folder: string, recorded: z.infer<typeof created>) {
+  const layout = hostProfileLayout(folder);
+  assertHostProfileIsolated(layout);
+  assertNoDesktopOverlap(layout, captureDesktopRoots());
+  const stat = lstatSync(folder, { bigint: true });
+  if (process.platform === "win32") assertWindowsStorage(folder, []);
+  else if (stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o077n) throw attention("Mirror folder must be private.");
+  if (!stat.isDirectory() || realpathSync(folder) !== folder || recorded.birth !== stat.birthtimeNs.toString() ||
+      matchRecordedFolder(recorded, folder, stat, systemIdentityPlatform) !== "same" ||
+      readdirSync(folder).some(name => name !== ".zeros-sync" && name !== ".DS_Store"))
+    throw attention("Cloud mirror folder changed. Choose a new folder.");
+  return stat;
 }
 
 function resumeFolder(folder: string, saved: unknown) {
@@ -157,7 +177,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       throw new MirrorError("Another zeros connect is mirroring this folder with this CLI login. Stop it first.", SERVICE_EXIT.retryLater);
     throw error;
   }
-  let root: BigIntStats | undefined, saved: z.infer<typeof enrollment> | undefined;
+  let root: BigIntStats | undefined, adopted = false, saved: z.infer<typeof enrollment> | undefined;
   try {
     // A service resumes its record once it has one; its first start enrolls a new folder.
     if (storage && (persistence === "--resume" || service && storage.exists())) {
@@ -167,7 +187,12 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         throw error;
       }
       const prior = enrollment.safeParse(stored);
-      if (prior.success) requireNewFolder(folder);
+      // A folder this login's run created and stopped in before saving state there is resumed; any other is refused.
+      if (prior.success && prior.data.folder && lstatSync(folder, { throwIfNoEntry: false })) {
+        root = adoptFolder(folder, prior.data.folder);
+        adopted = true;
+      }
+      else if (prior.success) requireNewFolder(folder);
       else root = resumeFolder(folder, stored);
       saved = prior.success ? prior.data : checkpoint.parse(stored);
       if (service && root && !saved.device) throw attention("This mirror's record cannot prove its registration. Choose a new folder.");
@@ -183,13 +208,15 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   }
   // Updates the sealed record as it is now: a seal may have replaced the checkpoint read at start. Until this run
   // seals a folder, the record holds only its enrollment.
-  const resumed = !!root;
+  // An adopted folder has no checkpoint yet: the engine's first state write seals one.
+  const resumed = !!root && !adopted;
   let sealed = resumed;
-  const record = (fields: Partial<z.infer<typeof checkpoint>>) => {
+  const record = (fields: Partial<z.infer<typeof checkpoint>> & Pick<z.infer<typeof enrollment>, "folder">) => {
     if (!storage) return;
     const current = storage.exists() ? storage.read() : {};
+    const prior = enrollment.safeParse(current).data ?? saved;
     const { pending: _, ...rest } = { ...sealed ? checkpoint.parse(current)
-      : { device: (enrollment.safeParse(current).data ?? saved)?.device }, ...fields };
+      : { device: prior?.device, ...prior?.folder && { folder: prior.folder } }, ...fields };
     storage.write(fields.pending ? { ...rest, pending: fields.pending } : rest);
   };
   // The server may commit an enrollment whose reply is lost. `inFlight` is sealed before it is sent, so a later run
@@ -316,7 +343,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       return value;
     };
     let engine: SyncEngine | undefined;
-    let lastDigest = root && storage ? metadataDigest(folder) : undefined;
+    let lastDigest = resumed && storage ? metadataDigest(folder) : undefined;
     let pending = false;
     const seal = (metadata: string, previous?: string) => {
       if (!storage || !root || !current()) throw attention("Cloud mirror folder changed.");
@@ -384,6 +411,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
           if (process.platform === "win32") createPrivateWindowsProfile(folder);
           else mkdirSync(folder, { mode: 0o700 });
           root = lstatSync(folder, { bigint: true });
+          // Before the engine saves anything there, so a run stopped in between resumes this folder.
+          record({ folder: { dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs),
+            persistent: persistentIdentityOf(folder, root, systemIdentityPlatform) } });
         }
         if (!current()) throw attention("Cloud mirror folder changed.");
         if (!engine && resumed && storage) {

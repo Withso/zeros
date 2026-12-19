@@ -1300,6 +1300,41 @@ it("says when Zeros sign-in is briefly unavailable to a one-time command", async
   expect(await runCliAccount(["whoami", "--preview", preview], deps, async () => 0, { service: true })).toBe(75);
 });
 
+it.each([["--service"], ["--resume"]])("resumes a new folder a run created but stopped in before its first state was saved (%s)", async flag => {
+  const { args, deps, runCloudCli, dial, folder, lines, device } = await mirrorFixture();
+  const { existsSync, writeFileSync } = await import("node:fs");
+  const { SyncEngine } = await import("../../../../electron/workspace-sync/engine");
+  const send = deps.send.getMockImplementation()!;
+  const bodies: Array<Record<string, unknown>> = [];
+  let crashed = true;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) bodies.push(JSON.parse(String(init.body)));
+    // The first run's cleanup never lands, as after a crash or a reboot.
+    if (crashed && url.endsWith("/disconnect")) return new Response(null, { status: 503 });
+    return send(url, init);
+  });
+  // The run stops right after it creates the folder, before the engine saves any state there.
+  const open = vi.spyOn(SyncEngine, "open").mockRejectedValueOnce(new Error("killed"));
+  const continuous = args.slice(0, -1);
+  expect(await runCloudCli([...continuous, ...flag === "--service" ? ["--service"] : []], { ...deps, dial })).toBe(1);
+  expect(existsSync(folder)).toBe(true);
+  const stop = new AbortController();
+  crashed = false;
+  expect(await runCloudCli([...continuous, flag], { ...deps, dial, signal: stop.signal, wait: async () => stop.abort() })).toBe(0);
+  open.mockRestore();
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toMatch(/^synthetic host contents/);
+  expect(bodies[1]).toMatchObject({ takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+  expect(lines).not.toContain("Choose a new folder under an existing physical directory.");
+  // A folder someone filled meanwhile is never adopted.
+  const other = await mirrorFixture();
+  const otherOpen = vi.spyOn(SyncEngine, "open").mockRejectedValueOnce(new Error("killed"));
+  expect(await other.runCloudCli([...other.args.slice(0, -1), "--service"], { ...other.deps, dial: other.dial })).toBe(1);
+  otherOpen.mockRestore();
+  writeFileSync(join(other.folder, "planted.txt"), "not ours");
+  expect(await other.runCloudCli([...other.args.slice(0, -1), "--service"], { ...other.deps, dial: other.dial })).toBe(8);
+  expect(other.lines.at(-1)).toBe("Cloud mirror folder changed. Choose a new folder.");
+});
+
 it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
   const { args, deps, runCloudCli, lines } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
