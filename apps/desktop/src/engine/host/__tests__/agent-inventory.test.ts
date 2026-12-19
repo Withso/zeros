@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteAgentsListResultSchema } from "@zeros/protocol/remote-agents";
 import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
@@ -8,18 +8,29 @@ import {
   AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory,
   parseAgentVersion, type HostAgentInventoryOptions,
 } from "../agent-inventory";
-import { trustedExecutable } from "../agent-cli";
+import { searchExecutable } from "../agent-cli";
+import { platformRuntimeTarget } from "../../agents/adapters/codex/binary-resolver";
 import { findAgent } from "../../agents/registry";
 import { antigravityRuntime } from "../../agents/adapters/antigravity/runtime";
 
 const posix = process.platform !== "win32";
+
+/**
+ * A folder with an explicit 0755 at each level it creates, whatever the
+ * umask: many Linux accounts default to 002, which makes new folders group-writable.
+ */
+function folder(path: string) {
+  const created = mkdirSync(path, { recursive: true });
+  if (!created) return;
+  for (let dir = path; dir.length >= created.length; dir = dirname(dir)) chmodSync(dir, 0o755);
+}
 
 /** A home folder with fake provider CLIs: each records its calls in `calls` and answers from its script. */
 function harness(scripts: Partial<Record<string, string>>, options: Partial<HostAgentInventoryOptions> = {}) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-agent-inventory-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const bin = join(home, ".local", "bin");
-  mkdirSync(bin, { recursive: true });
+  folder(bin);
   const calls = join(home, "calls");
   writeFileSync(calls, "");
   const write = (name: string, body: string, dir = bin) => {
@@ -32,8 +43,9 @@ function harness(scripts: Partial<Record<string, string>>, options: Partial<Host
   const log: string[] = [];
   const inventory = new HostAgentInventory({
     home, now: () => clock.now, log: line => log.push(line), managed: () => undefined,
-    // As the host's own search does: an untrusted CLI is not found.
-    locate: async name => Object.hasOwn(scripts, name) && await trustedExecutable(join(bin, name), name) ? join(bin, name) : null,
+    // The host's own search, kept inside this home: no CLI installed on the test machine is found.
+    search: (name, dirs) => searchExecutable(name, dirs.filter(dir => dir.startsWith(home + "/"))),
+    searchPath: async () => "", settings: async () => ({ version: 1, executables: {} }),
     ...options,
   });
   return { home, bin, inventory, clock, log, write, calls: () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) };
@@ -158,7 +170,7 @@ describe("host agent inventory", () => {
     const { inventory } = harness({}, {
       packaged: { cursor: __filename }, policy: () => ({ allowed: { codex: false }, cursorActsWithoutAsking: true }),
       signIn: async () => "configured", platform: "win32",
-      locate: async name => name === "agy" ? __filename : null,
+      search: async name => ({ filename: name === "agy" ? __filename : null, untrusted: false }),
       trusted: async () => true, version: async () => "1.5.23",
     });
     const rows = Object.fromEntries((await inventory.list()).agents.map(row => [row.provider, row]));
@@ -173,3 +185,92 @@ describe("host agent inventory", () => {
 function inventoryOptions(inventory: HostAgentInventory): HostAgentInventoryOptions {
   return (inventory as unknown as { options: HostAgentInventoryOptions }).options;
 }
+
+describe.runIf(posix)("where the host finds a provider CLI", () => {
+  const row = async (inventory: HostAgentInventory, provider: string) =>
+    (await inventory.list()).agents.find(agent => agent.provider === provider)!;
+
+  it("reports a CLI others could change as untrusted-location, never as missing", async () => {
+    const { inventory, bin } = harness({ claude });
+    chmodSync(join(bin, "claude"), 0o775);
+    expect(await row(inventory, "claude")).toMatchObject({ installed: null, runtime: null, unavailable: ["untrusted-location"] });
+    const folder = harness({ claude });
+    chmodSync(folder.bin, 0o777);
+    expect(await row(folder.inventory, "claude")).toMatchObject({ unavailable: ["untrusted-location"] });
+  });
+
+  it("searches the session PATH after the standard folders, and Claude's local install", async () => {
+    const tools = harness({});
+    const npm = join(tools.home, ".npm-global", "bin");
+    folder(npm);
+    tools.write("codex", codex, npm);
+    const local = join(tools.home, ".claude", "local");
+    folder(local);
+    tools.write("claude", claude, local);
+    const inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), searchPath: async () => `${npm}:/usr/bin:/bin` });
+    expect(await row(inventory, "codex")).toMatchObject({ runtime: { source: "installed", version: "0.176.0-alpha.2" }, unavailable: ["signed-out"] });
+    expect(inventory.runtime("claude")?.executable).toBe(join(local, "claude"));
+  });
+
+  it("pins an env-node script with the interpreter the session PATH gives it", async () => {
+    const tools = harness({});
+    const nodeBin = join(tools.home, ".nvm", "bin");
+    folder(nodeBin);
+    // A stand-in node that answers for the script it is given.
+    tools.write("node", 'shift; case "$1" in --version) echo "2.1.341 (Claude Code)";; auth) echo \'{"loggedIn":true}\';; esac', nodeBin);
+    writeFileSync(join(tools.bin, "claude"), "#!/usr/bin/env node\nrequire('./cli.js')\n", { mode: 0o755 });
+    const options = { ...inventoryOptions(tools.inventory), searchPath: async () => `${nodeBin}:/usr/bin:/bin` };
+    const inventory = new HostAgentInventory(options);
+    expect(await row(inventory, "claude")).toMatchObject({ runtime: { version: "2.1.341", supported: true }, signIn: "signed-in", unavailable: [] });
+    expect(inventory.runtime("claude")).toMatchObject({
+      executable: join(tools.bin, "claude"), interpreter: { executable: join(nodeBin, "node"), sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
+
+    // No node on the session PATH: its interpreter is not installed. A node others could change is refused.
+    expect(await row(new HostAgentInventory({ ...options, searchPath: async () => "/nonexistent" }), "claude"))
+      .toMatchObject({ unavailable: ["not-installed"] });
+    chmodSync(join(nodeBin, "node"), 0o777);
+    expect(await row(new HostAgentInventory(options), "claude")).toMatchObject({ unavailable: ["untrusted-location"] });
+  });
+
+  it.runIf(!!platformRuntimeTarget() && process.platform !== "win32")("runs the native binary an npm Codex wrapper would start", async () => {
+    const tools = harness({});
+    const target = platformRuntimeTarget()!;
+    const modules = join(tools.home, ".npm-global", "lib", "node_modules");
+    const wrapper = join(modules, "@openai", "codex");
+    const vendor = join(modules, ...target.packageName.split("/"), "vendor", target.triple, "bin");
+    folder(join(wrapper, "bin"));
+    folder(vendor);
+    writeFileSync(join(wrapper, "package.json"), '{"name":"@openai/codex"}');
+    writeFileSync(join(modules, ...target.packageName.split("/"), "package.json"), `{"name":"${target.packageName}"}`);
+    writeFileSync(join(wrapper, "bin", "codex.js"), "#!/usr/bin/env node\n", { mode: 0o755 });
+    const native = tools.write("codex", codex, vendor);
+    const { symlinkSync } = await import("node:fs");
+    symlinkSync(join(wrapper, "bin", "codex.js"), join(tools.bin, "codex"));
+    expect(await row(tools.inventory, "codex")).toMatchObject({ runtime: { source: "installed", version: "0.176.0-alpha.2" } });
+    expect(tools.inventory.runtime("codex")).toBeUndefined();
+    expect(tools.calls()).toContain("codex --version");
+    const pinned = new HostAgentInventory({ ...inventoryOptions(tools.inventory), signIn: async () => "signed-in" });
+    await pinned.list();
+    expect(pinned.runtime("codex")).toMatchObject({ executable: native });
+    expect(pinned.runtime("codex")?.interpreter).toBeUndefined();
+  });
+
+  it("uses only the CLI the host owner chose, when it is trusted", async () => {
+    const tools = harness({ claude });
+    const chosenDir = mkdtempSync(join(tools.home, "chosen-"));
+    const chosen = tools.write("claude", claude.replace("2.1.341", "2.1.500"), chosenDir);
+    const settings = (path: string) => async () => ({ version: 1 as const, executables: { claude: path } });
+    let inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: settings(chosen) });
+    expect(await row(inventory, "claude")).toMatchObject({ runtime: { source: "override", version: "2.1.500" }, unavailable: [] });
+    inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: settings(join(chosenDir, "missing")) });
+    expect(await row(inventory, "claude")).toMatchObject({ runtime: { source: "override" }, unavailable: ["not-installed"] });
+    chmodSync(chosen, 0o757);
+    inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: settings(chosen) });
+    expect(await row(inventory, "claude")).toMatchObject({ unavailable: ["untrusted-location"] });
+    // Settings anyone else could have written start nothing.
+    inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: async () => { throw new Error("not private"); } });
+    expect((await inventory.list()).agents.every(agent => agent.unavailable[0] === "unverified")).toBe(true);
+  });
+});
+

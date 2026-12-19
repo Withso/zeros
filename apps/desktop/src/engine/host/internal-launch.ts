@@ -6,7 +6,7 @@ import { HostWorkspaceBindings } from "./bindings";
 import { hiddenLine } from "../../cli-vault";
 import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
-import { hostAgentInventory } from "./agent-inventory";
+import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { hostSessions } from "./agent-gateway";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
@@ -239,7 +239,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
             : process.platform === "linux" ? linuxWorkspaceShell("/usr/bin/bwrap") : undefined);
           if (terminal && !shell) throw new Error();
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
-            undefined, undefined, hostAgentInventory(), sessions);
+            undefined, undefined, hostAgentInventory(hostPrivateRoots(repos)), sessions);
         },
       },
     });

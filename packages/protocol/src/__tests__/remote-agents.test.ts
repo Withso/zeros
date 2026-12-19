@@ -69,6 +69,7 @@ describe('agents.list', () => {
       agents: [
         row({ models: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', efforts: ['low', 'high'] }],
           permissionModes: [{ id: 'default', name: 'Ask each time' }, { id: 'plan', name: 'Plan' }] }),
+        row({ provider: 'claude', installed: null, runtime: null, signIn: 'unavailable', unavailable: ['untrusted-location'] }),
         row({ provider: 'cursor', actsWithoutAsking: false, unavailable: ['needs-opt-in'], runtime: { source: 'bundled', version: null, supported: true } }),
         row({ provider: 'antigravity', installed: null, runtime: null, signIn: 'unavailable', unavailable: ['not-installed'] }),
         row({ provider: 'opencode', runtime: { source: 'managed', version: '2.4.4', supported: true }, repinnedAt: NOW - 5, models: [{ id: 'anthropic/claude-haiku', name: 'Haiku' }] }),
