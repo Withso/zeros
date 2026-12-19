@@ -24,7 +24,11 @@ struct PendingSession: View {
                 }
                 .defaultScrollAnchor(.center, for: .alignment)
                 .scrollBounceBehavior(.basedOnSize)
+                // The card and composer take their full height first, and the top scrolls in what is left. Offered half
+                // the screen, as the stack offers each part by default, the card was squeezed at the largest text size
+                // and its words ran up out of it and under Retry (runs 50426178028 and 50445008219).
                 PendingComposerArea(scope: scope, pending: pending)
+                    .layoutPriority(1)
             } else {
                 // The workspace was made but its session can't open here: access ended meanwhile.
                 ContentUnavailableView {
@@ -135,6 +139,9 @@ private struct PendingComposerArea: View {
         VStack(spacing: 8) {
             if pending.running || pending.made || pending.failure != nil || !pending.messages.isEmpty {
                 PendingCard(scope: scope, pending: pending)
+                    // Never squeezed: where the screen is too short for both, the composer's field gives way and
+                    // scrolls its own lines.
+                    .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             if let problem = voice.problem {
