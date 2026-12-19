@@ -1,5 +1,5 @@
 import { createMessage } from "@zeros/protocol/messages";
-import { SYNC_BATCH_CAPABILITY, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_HINT_KIND, SYNC_LIMITS, SyncBootstrapReplySchema, SyncReadBatchReplySchema,
+import { retryAfterMs, SYNC_BATCH_CAPABILITY, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_HINT_KIND, SYNC_LIMITS, SyncBootstrapReplySchema, SyncReadBatchReplySchema,
   SyncReadReplySchema, SyncSnapshotReplySchema, type SyncGrantReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
 import { SyncChangedError, type SyncSource } from "./engine";
 import type { GitHave } from "./git";
@@ -7,7 +7,7 @@ import type { GitHave } from "./git";
 /** Why a sync socket could not be opened. Paused waits for the VM. */
 export class SyncConnectError extends Error {
   /** `detail`: a closed code for the log (dial_<status>, dial_timeout, close_<code>, reply_<CODE>, timeout). */
-  /** `retryAfter`: a refused upgrade's Retry-After in ms, at most five minutes. */
+  /** `retryAfter`: a refused upgrade's Retry-After in ms (retryAfterMs). */
   constructor(readonly kind: "paused" | "update_required" | "not_connected" | "unavailable" | "signed_out" | "access_revoked", readonly detail?: string,
     readonly retryAfter?: number) { super(`Sync connection: ${kind}`); }
 }
@@ -78,9 +78,8 @@ export class DirectSyncConnection implements SyncSource {
       ws.on("unexpected-response", (_request, response) => {
         cleanup();
         const after = response.headers?.["retry-after"];
-        const seconds = typeof after === "string" && /^\d+$/.test(after.trim()) ? Number(after.trim()) : undefined;
         reject(new SyncConnectError("unavailable", `dial_${response.statusCode ?? "refused"}`,
-          seconds === undefined ? undefined : Math.min(Math.max(seconds, 1), 300) * 1000));
+          retryAfterMs(typeof after === "string" ? after : undefined)));
         ws.terminate();
       });
       ws.on("error", () => { cleanup(); reject(new SyncConnectError("unavailable", "dial_error")); });

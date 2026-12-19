@@ -26,7 +26,8 @@ const usage = [
   "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--file <path> ...] [--once]",
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease> [--stored-unlock]",
 ].join("\n");
-type Dependencies = CopyOptions & { dial?: DirectDeps["dial"]; signal?: AbortSignal };
+/** `renewMs`: how often an open sync socket renews its grant (30 seconds; shorter in tests). */
+type Dependencies = CopyOptions & Partial<Pick<DirectDeps, "dial" | "renewMs">> & { signal?: AbortSignal };
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -358,7 +359,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       let disconnected: SyncConnectError | undefined;
       try {
         connection = await DirectSyncConnection.connect({
-          signal, renewMs: 30_000, dial: deps.dial ?? dial,
+          signal, renewMs: deps.renewMs ?? 30_000, dial: deps.dial ?? dial,
           grant: async () => {
             try { return await grant(); }
             catch (error) {

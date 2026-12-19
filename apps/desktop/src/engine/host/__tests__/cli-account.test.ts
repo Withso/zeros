@@ -143,7 +143,7 @@ it.each(["released", "held"])("waits briefly for a login another command is usin
 });
 
 async function mirrorFixture() {
-  const { run, deps, lines, home, account, session } = setup();
+  const { run, deps, lines, home, account, session, setTime } = setup();
   expect(await run("login")).toBe(0);
   const { runCloudCli } = await import("../../../cli-cloud");
   const { EventEmitter } = await import("node:events");
@@ -186,7 +186,7 @@ async function mirrorFixture() {
     throw new Error("unexpected network call");
   });
   const args = ["connect", "--cloud", workspace, "--preview", preview, "--folder", folder, "--once"];
-  return { args, account, deps, workspace, folder, runCloudCli, requests, dial, stop, round: () => round, text, grant, session, lines, device, home };
+  return { args, account, deps, workspace, folder, runCloudCli, requests, dial, stop, round: () => round, text, grant, session, lines, device, home, setTime };
 }
 
 it.each(["once", "continuous"])("connects one explicitly named Cloud workspace and releases its passive device (%s)", async mode => {
@@ -1203,6 +1203,74 @@ it.each([["me", 3600, 300_000], ["device", 7, 7_000], ["grant", 120, 120_000]] a
   expect(lines).toContain(step === "me" ? "Zeros sign-in is temporarily unavailable. Retrying." : "Cloud mirror interrupted. Retrying.");
   // A lost enrollment is replayed, never sent as a new one.
   if (step === "device") expect(bodies[1]).toBe(bodies[0]);
+});
+
+it("renews the login while it waits out a 503 from Zeros longer than the token lasts", async () => {
+  const { args, deps, runCloudCli, dial, folder, session, setTime, grant } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  let clock = 100;
+  const fresh = randomUUID(), presented: string[] = [];
+  deps.now = () => clock;
+  deps.client.refresh.mockImplementation(async () => ({ status: "active", session: { ...session, accessToken: fresh, expiresAt: clock + 300_000 } }));
+  deps.send.mockImplementation(async (url, init) => {
+    const bearer = new Headers(init.headers).get("authorization")!.slice("Bearer ".length);
+    // Zeros refuses a token past its expiry, as Dev does after about five minutes.
+    if (bearer === session.accessToken ? clock >= session.expiresAt : bearer !== fresh) return new Response(null, { status: 401 });
+    if (url.endsWith("/v1/me")) {
+      presented.push(bearer);
+      if (clock < 900_000) return unavailable(300);
+    }
+    if (url.endsWith("/grant")) return Response.json({ ...grant, expiresAt: new Date(clock + 60_000).toISOString() });
+    return send(url, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: "Bearer " + session.accessToken } });
+  });
+  const stop = new AbortController(), waits: number[] = [];
+  expect(await runCloudCli(args.slice(0, -1), { ...deps, dial, signal: stop.signal,
+    wait: async ms => { waits.push(ms); clock += ms; setTime(clock); if (ms === 30_000) stop.abort(); } })).toBe(0);
+  expect(waits.slice(0, 3)).toEqual([300_000, 300_000, 300_000]);
+  expect(presented.at(-1)).toBe(fresh);
+  expect(presented.slice(0, 2)).toEqual([session.accessToken, fresh]);
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toMatch(/^synthetic host contents/);
+});
+
+it("keeps an open sync connection syncing while a grant renewal waits out a 503", async () => {
+  const { args, deps, runCloudCli, folder, lines, grant, text } = await mirrorFixture();
+  const { EventEmitter } = await import("node:events");
+  const { createHash } = await import("node:crypto");
+  const send = deps.send.getMockImplementation()!;
+  let grants = 0, release!: () => void;
+  const renewed = new Promise<void>(resolve => { release = resolve; });
+  deps.send.mockImplementation(async (url, init) => {
+    if (!url.endsWith("/grant")) return send(url, init);
+    // The first renewal finds Zeros unavailable; the next one succeeds.
+    if (++grants === 2) return unavailable(30);
+    if (grants === 3) release();
+    return Response.json(grant);
+  });
+  const frames: unknown[] = [];
+  const bytes = Buffer.from(text), entry = { path: "readme.txt", size: bytes.length, mode: 420, mtimeMs: 1,
+    sha256: createHash("sha256").update(bytes).digest("hex") };
+  const dial = vi.fn(() => {
+    const events = new EventEmitter();
+    queueMicrotask(() => events.emit("open"));
+    return Object.assign(events, {
+      readyState: 1, close: () => { events.emit("close", 1000); }, terminate: () => { events.emit("close", 1006); },
+      send: (raw: string) => {
+        const req = JSON.parse(raw);
+        if (req.t === "renew") return void frames.push(req);
+        const reply = (result: unknown) => events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: req.id, source: "engine", result }), false);
+        if (req.op === "sync.snapshot") return reply({ full: [entry], seq: 1, epoch: randomUUID() });
+        // The read answers only after both renewals, so the pull spans them on one socket.
+        void renewed.then(() => reply({ bytes: bytes.length, base64: bytes.toString("base64") }));
+      },
+    });
+  });
+  const stop = new AbortController();
+  expect(await runCloudCli(args.slice(0, -1), { ...deps, dial: dial as never, renewMs: 5, signal: stop.signal,
+    wait: async () => stop.abort() })).toBe(0);
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text);
+  expect(dial).toHaveBeenCalledOnce();
+  expect(frames).toContainEqual({ t: "renew", grant: grant.grant });
+  expect(lines).not.toContain("Cloud mirror interrupted. Retrying.");
 });
 
 it("waits out a 503 from the sync connection as its Retry-After says, then keeps mirroring", async () => {

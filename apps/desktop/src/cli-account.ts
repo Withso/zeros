@@ -4,6 +4,7 @@ import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
 import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { retryAfterMs } from "@zeros/protocol/workspace-sync";
 import {
   accountVault, CliLoginBusyError, CliVaultBusyError, hiddenLine, loadStoredVaultKey, openAccountVault, removeVaultKey, storedVaultKey,
   storeVaultKey, VAULT_KEY_PROTECTION, type VaultUnlock,
@@ -56,12 +57,9 @@ export class CliRequestRefused extends Error {
   /** `retryAfter`: how long the server asked to wait, in ms, at most five minutes. */
   constructor(readonly status: number, readonly code?: string, readonly retryAfter?: number) { super("Unavailable"); }
 }
-/** A reply's Retry-After, in seconds or as a date, in ms between 1 second and 5 minutes; absent or unreadable gives undefined. */
+/** A reply's Retry-After as a wait in ms (see retryAfterMs). */
 export function retryAfter(reply: Response, now = Date.now()): number | undefined {
-  const value = reply.headers.get("retry-after")?.trim();
-  if (!value) return undefined;
-  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
-  return Number.isFinite(ms) ? Math.min(Math.max(ms, 1_000), 300_000) : undefined;
+  return retryAfterMs(reply.headers.get("retry-after"), now);
 }
 const RENEW_AHEAD_MS = 60_000;
 /** 401 codes that end a sign-in. Any other 401, including `unauthorized`, which the control plane also returns when it
@@ -150,15 +148,9 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID },
     fetch: (input, init) => request(String(input), init ?? {}),
   });
-  const identify = async (access: string) => {
-    let reply = await request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
-    for (let attempt = 0; reply.status === 503 && options.waitForZeros; attempt++) {
-      if (!attempt) out("Zeros sign-in is temporarily unavailable. Retrying.");
-      const delay = retryAfter(reply, now()) ?? [1_000, 3_000, 10_000, 30_000, 60_000][Math.min(attempt, 4)]!;
-      await reply.body?.cancel().catch(() => {});
-      await wait(delay);
-      reply = await request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
-    }
+  const me = (access: string) => request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
+  /** The Zeros account `/v1/me` confirmed, or a refusal with its service exit code. */
+  const confirmed = async (reply: Response) => {
     if (reply.status === 503) throw new Refused("Zeros sign-in is temporarily unavailable. Retry shortly.", SERVICE_EXIT.retryLater);
     if (!reply.ok) {
       const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
@@ -167,6 +159,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     }
     return z.object({ user: z.object({ id: z.string().uuid() }) }).parse(await json(reply)).user.id;
   };
+  const identify = async (access: string) => confirmed(await me(access));
   const revoke = async (access: string) => {
     const reply = await request(base + "/v1/auth/sessions/end-current", {
       method: "POST", headers: { authorization: "Bearer " + access },
@@ -293,43 +286,52 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       if (!loaded.ok) throw new Refused(loaded.message, unlockExitCode(loaded));
       phrase = loaded.key;
     } else phrase = await secret("CLI unlock phrase: ");
-    const opened = await locked(async vault => {
-      if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
-      const record = saved.parse(vault.open(phrase));
-      if (record.session.expiresAt <= now() + RENEW_AHEAD_MS) {
-        const prior = record.session;
-        const next = await client.refresh({ refreshToken: prior.refreshToken, expectedSubject: prior.providerSubject,
-          expectedSessionId: prior.sessionId });
-        if (next.status === "terminal") {
-          vault.remove();
-          throw new Refused("Login expired. Run zeros login again.", SERVICE_EXIT.needsSignIn);
-        }
-        if (next.status !== "active") {
-          // WorkOS can rotate the refresh token even if verification is
-          // temporarily unavailable. Keep the original account binding.
-          if (next.replacementRefreshToken) {
-            prior.refreshToken = next.replacementRefreshToken;
-            vault.save(phrase, saved.parse(record));
+    // A long-running caller waits out a 503 from Zeros. Each attempt opens the login again, renewing a token near
+    // expiry, so a wait longer than the token's life never presents a lapsed one. The lock is held only while opening.
+    for (let attempt = 0; ; attempt++) {
+      const opened = await locked(async vault => {
+        if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
+        const record = saved.parse(vault.open(phrase));
+        if (deadline(record.session) <= now() + RENEW_AHEAD_MS) {
+          const prior = record.session;
+          const next = await client.refresh({ refreshToken: prior.refreshToken, expectedSubject: prior.providerSubject,
+            expectedSessionId: prior.sessionId });
+          if (next.status === "terminal") {
+            vault.remove();
+            throw new Refused("Login expired. Run zeros login again.", SERVICE_EXIT.needsSignIn);
           }
-          throw new Refused("Unable to refresh this login. Retry later.", SERVICE_EXIT.retryLater);
+          if (next.status !== "active") {
+            // WorkOS can rotate the refresh token even if verification is
+            // temporarily unavailable. Keep the original account binding.
+            if (next.replacementRefreshToken) {
+              prior.refreshToken = next.replacementRefreshToken;
+              vault.save(phrase, saved.parse(record));
+            }
+            throw new Refused("Unable to refresh this login. Retry later.", SERVICE_EXIT.retryLater);
+          }
+          record.session = session.parse(next.session);
+          received(record.session.accessToken);
+          vault.save(phrase, record);
         }
-        record.session = session.parse(next.session);
-        received(record.session.accessToken);
-        vault.save(phrase, record);
+        if (command !== "logout") return record;
+        await revoke(record.session.accessToken);
+        try { keyed = !!storedVaultKey(home, name, deps.store); } catch { keyed = true; }
+        vault.remove();
+        return undefined;
+      });
+      if (!opened) {
+        await forgetKey(keyed);
+        out("Signed out of Zeros Dev.");
+        return 0;
       }
-      if (command !== "logout") return record;
-      await revoke(record.session.accessToken);
-      try { keyed = !!storedVaultKey(home, name, deps.store); } catch { keyed = true; }
-      vault.remove();
-      return undefined;
-    });
-    if (!opened) {
-      await forgetKey(keyed);
-      out("Signed out of Zeros Dev.");
-      return 0;
+      record = opened;
+      const reply = await me(record.session.accessToken);
+      if (reply.status !== 503 || !options.waitForZeros) { id = await confirmed(reply); break; }
+      if (!attempt) out("Zeros sign-in is temporarily unavailable. Retrying.");
+      const delay = retryAfter(reply, now()) ?? [1_000, 3_000, 10_000, 30_000, 60_000][Math.min(attempt, 4)]!;
+      await reply.body?.cancel().catch(() => {});
+      await wait(delay);
     }
-    record = opened;
-    id = await identify(record.session.accessToken);
     if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.", SERVICE_EXIT.needsSignIn);
   } catch (error) {
     out(error instanceof Refused || error instanceof CliLoginBusyError || error instanceof CliVaultBusyError || error instanceof SealedKeyStoreError
