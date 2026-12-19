@@ -170,7 +170,8 @@ it("uses a new reservation on reissue, and a delayed release cannot remove a rep
   expect((await ledger.reserve(owner, id(), key())).status).toBe("room-limit");
   expect(await ledger.remove(owner, roomId, slot)).toBe("removed");
   expect(await register(a.headers)).toBe(401);
-  const replacement = await ticket(owner, roomId);
+  // A removed room's ID stays reserved for its own key.
+  const replacement = await ticket(owner, roomId, a.pair);
   expect(await register(replacement.headers)).toBe(201);
   expect(await ledger.remove(owner, roomId, slot)).toBe("refused");
   expect(await register(replacement.headers)).toBe(204);
@@ -237,7 +238,7 @@ it.each(["binding", "deleting"])(
       "room-limit",
     );
     expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe("removed");
-    const next = await ticket(a.owner, a.roomId);
+    const next = await ticket(a.owner, a.roomId, a.pair);
     expect(await register(next.headers)).toBe(201);
   },
 );
@@ -267,7 +268,7 @@ it("releases a slot after losing the deletion response, even if a different owne
   });
   await db.exec("UPDATE slots SET state='deleting'");
   await room.removeIfOwned(first.owner, first.slot);
-  const next = await ticket(key(), first.roomId);
+  const next = await ticket(key(), first.roomId, first.pair);
   expect(await register(next.headers)).toBe(201);
   expect(await first.ledger.remove(first.owner, first.roomId, first.slot)).toBe("removed");
   expect(await register(first.headers)).toBe(401);

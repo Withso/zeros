@@ -12,14 +12,15 @@ import {
 export const passSchema = z.strictObject({
   roomId: encoded(16),
   passId: encoded(16),
-  scope: z.enum(["pairing", "session", "reentry"]),
+  // `recovery` outlives a room's re-registration: only its host restores it into the new room.
+  scope: z.enum(["pairing", "session", "reentry", "recovery"]),
   exp: z.int().positive(),
   epoch: z.int().positive(),
   signature: encoded(64),
 });
 export type Pass = Readonly<z.infer<typeof passSchema>>;
 const hour = 3_600_000;
-const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day };
+const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day, recovery: 365 * day };
 
 // The room retains a sequence on the authenticated host socket. Each
 // publication consumes one number, including across hibernation. A new
@@ -122,7 +123,7 @@ export class PassBook {
       this.revoke(pass.passId);
       throw new Error("pairing-exhausted");
     }
-    if (pass.scope === "reentry") {
+    if (pass.scope === "reentry" || pass.scope === "recovery") {
       m.attempts = m.attempts.filter((t) => t > now - hour);
       if (m.active || m.attempts.length >= 6)
         throw new Error("reentry-limited");

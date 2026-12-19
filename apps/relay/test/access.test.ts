@@ -98,10 +98,10 @@ it("blocks an old host after replacement and removes all passes on owner deletio
   expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe("absent");
 });
 
-it.each(["pairing", "reentry"] as const)(
+it.each(["pairing", "reentry", "recovery"] as const)(
   "counts %s uses through a restart and limits simultaneous attempts",
   async (scope) => {
-    const a = await setup();
+    const a = await setup({ recovery: scope === "recovery" });
     const pass = await a.publish(a.book.issue(scope, Date.now()));
     const limit = scope === "pairing" ? 4 : 6;
     for (let i = 0; i < limit; i++) {

@@ -31,7 +31,7 @@ function read(data: Uint8Array | null) {
 }
 async function connect(
   s: Setup,
-  scope: "session" | "pairing" | "reentry" = "session",
+  scope: "session" | "pairing" | "reentry" | "recovery" = "session",
 ) {
   const pass = await s.publish(s.book.issue(scope, Date.now()));
   const c = await open("/stream", pass);
@@ -213,12 +213,14 @@ it.each([
   });
 });
 
-it("keeps re-entry at the introduction budget and limits verified pairing to one", async () => {
-  const s = await setup();
-  const a = await connect(s, "reentry");
-  a.command("admitted");
-  expect(await a.c.json()).toMatchObject({ code: "quota" });
-  expect(await s.host.json()).toMatchObject({ kind: "ended" });
+it("keeps re-entry and recovery at the introduction budget and limits verified pairing to one", async () => {
+  const s = await setup({ recovery: true });
+  for (const scope of ["reentry", "recovery"] as const) {
+    const a = await connect(s, scope);
+    a.command("admitted");
+    expect(await a.c.json()).toMatchObject({ code: "quota" });
+    expect(await s.host.json()).toMatchObject({ kind: "ended" });
+  }
   const p = await connect(s, "pairing");
   p.command("pairing-verified");
   expect(await s.host.json()).toMatchObject({ kind: "pairing-verified" });
