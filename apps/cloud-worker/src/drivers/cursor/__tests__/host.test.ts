@@ -165,11 +165,13 @@ it("drops every ambient Cursor credential source except the selected login", () 
   expect(env).toEqual({ CURSOR_API_KEY: "selected", CURSOR_BACKEND_URL: "http://127.0.0.1:1", PATH: "/bin" });
 });
 
-it.each([undefined, "native-agent"])("reinstalls the parent system role and MCP-only tools on open or resume (%s)", async nativeSessionId => {
-  const f = fixture();
-  await f.host.open({ cwd: "/fixture", model: "default", modeId: "plan", botParent: true, nativeSessionId,
-    mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
-  expect(f.calls[0]?.options).toMatchObject({ tools: ["mcp"], systemPrompt: expect.stringContaining("ReplyToOwner"),
-    local: { settingSources: [] } });
-  await f.host.dispose();
-});
+it.each([[undefined, true], ["native-agent", true], [undefined, "projectless"], ["native-agent", "projectless"]] as const)(
+  "reinstalls the parent system role and MCP-only tools on open or resume (%s, %s)", async (nativeSessionId, botParent) => {
+    const f = fixture();
+    await f.host.open({ cwd: "/fixture", model: "default", modeId: "plan", botParent, nativeSessionId,
+      mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
+    expect(f.calls[0]?.options).toMatchObject({ tools: ["mcp"], systemPrompt: expect.stringContaining("ReplyToOwner"),
+      local: { settingSources: [] } });
+    expect(f.calls[0]?.options).toMatchObject({ systemPrompt: botParent === "projectless" ? expect.stringContaining("ListProjects") : expect.not.stringContaining("ListProjects") });
+    await f.host.dispose();
+  });

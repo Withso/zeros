@@ -9,7 +9,9 @@ import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, rece
 import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
 import { botActivitySql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
-import { BotResultsSchema, resolveResult, resultSummary, verifyResults, type DeliveredResult } from "./bot-results.js";
+import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
+import { mapBounded } from "./source-authority.js";
+import type { BotSource, SourceRead } from "./bot-source.js";
 import type { BotRouteDeps } from "./bot-routes.js";
 import type { CloudProject } from "./projects.js";
 import type { CloudV2RouteDeps } from "./routes.js";
@@ -28,7 +30,8 @@ export const BotReplySchema = z.strictObject({
   }).optional(),
 });
 type Reply = z.infer<typeof BotReplySchema>;
-type Selection = { bot: CloudBot; project: CloudProject };
+type ContextSource = Omit<SourceRead, "revision">;
+type Selection = { bot: CloudBot; project?: CloudProject };
 type Initial = Parameters<CloudV2Store["createWorkspace"]>[0];
 export type BotCompletion = { org: string; user: string; id: string; workspace: string; boot: string; messageId: string };
 type Turn = Receipt & { results: DeliveredResult[] | null; message: string; reply: string | null; file_name: string | null; replied_at: Date | null;
@@ -53,6 +56,10 @@ export class CloudBotConversations {
 
   async select(org: string, user: string, id: string): Promise<Selection> {
     const bot = await this.profiles.store.get(org, user, id);
+    if (bot.projectId === null) {
+      if (bot.repositories.length) throw changed();
+      return { bot };
+    }
     const project = await this.profiles.getProject(org, user, bot.projectId);
     const targets = project.repositories.map(({ repository, repositoryId, defaultBranch, fetchSubmodules }) =>
       ({ repository, repositoryId, defaultBranch, fetchSubmodules }));
@@ -65,7 +72,7 @@ export class CloudBotConversations {
     const selection = await this.select(org, user.id, id);
     return this.profiles.store.update(org, user.id, id, patch, async tx => {
       await checkUser(tx, user);
-      await approvedScope(tx, org, user.id, selection.bot.projectId, selection.project);
+      if (selection.project) await approvedScope(tx, org, user.id, selection.project.id, selection.project);
     });
   }
 
@@ -75,12 +82,15 @@ export class CloudBotConversations {
     const selection = await this.select(workspace.organizationId, workspace.creatorUserId, parent.id);
     const { bot } = selection;
     requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId), bot);
-    if (bot.agent !== parent.agent || bot.fast !== parent.fast || bot.projectId !== workspace.projectId) throw stale();
-    await withSystemTx(this.pool, async tx => {
+    if (bot.agent !== parent.agent || bot.fast !== parent.fast || bot.projectId !== (workspace.projectId ?? null) ||
+        (bot.projectId === null) !== !!parent.projectless) throw stale();
+    const sources = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       const target = await binding(tx, bot.id, state);
       if (state.lifecycle === "archived" || target?.workspace !== workspace.id || target.chat !== parent.chatId) throw stale();
+      return this.contextSources(tx, bot, workspace.id);
     });
+    await this.checkContext(bot, sources);
     return bot;
   }
 
@@ -93,12 +103,12 @@ export class CloudBotConversations {
       `SELECT revision,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
       [bot.id, bot.organizationId, bot.ownerUserId])).rows[0];
     if (!current) throw missing();
-    await approvedScope(tx, bot.organizationId, bot.ownerUserId, bot.projectId, project);
+    if (project) await approvedScope(tx, bot.organizationId, bot.ownerUserId, project.id, project);
     return current;
   }
 
   private async provision(tx: Tx, bot: CloudBot, initial: Initial): Promise<Binding> {
-    if (initial.projectId !== bot.projectId || initial.creatorUserId !== bot.ownerUserId || initial.organizationId !== bot.organizationId ||
+    if ((initial.projectId ?? null) !== bot.projectId || initial.creatorUserId !== bot.ownerUserId || initial.organizationId !== bot.organizationId ||
         initial.executionRuntime || initial.repositories?.length !== bot.repositories.length || bot.agent === "codex" ||
         initial.repositories.some((entry, i) => entry.repositoryId !== bot.repositories[i]?.repositoryId)) throw changed();
     const parent: BotParent = { id: bot.id, chatId: randomUUID(), agent: bot.agent, fast: bot.fast };
@@ -160,7 +170,7 @@ export class CloudBotConversations {
     });
     if (previous.bound) return commit();
     const result = await createCloudWorkspaceOperations(this.routes).create(user.id,
-      { organizationId: org, projectId: bot.projectId, name: "Bot" }, { parent: commit });
+      { organizationId: org, ...(bot.projectId ? { projectId: bot.projectId } : {}), name: "Bot" }, { parent: commit });
     return result.response;
   }
 
@@ -302,13 +312,13 @@ export class CloudBotConversations {
       // No provider or GitHub I/O under a database lock. Check the revision
       // and lost-machine evidence again before swapping the binding.
       await createCloudWorkspaceOperations(this.routes).create(user.id,
-        { organizationId: org, projectId: bot.projectId, name: "Bot" }, { parent: commit });
+        { organizationId: org, ...(bot.projectId ? { projectId: bot.projectId } : {}), name: "Bot" }, { parent: commit });
     }
   }
 
   async history(org: string, user: string, id: string, after: number) {
     const selection = await this.select(org, user, id);
-    return withSystemTx(this.pool, async tx => {
+    const { page, sources } = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN p.cancel_requested THEN 'cancelled' ELSE p.state END AS state,w.state AS machine
         FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
@@ -340,60 +350,181 @@ export class CloudBotConversations {
       // for failed activity, independently of the requested history page.
       const recovery = summary.activity === "failed"
         ? (await parentMachine(tx, selection.bot, state, "read"))?.recovery ?? null : null;
-      return { messages, nextAfter, queue, ...summary, recovery };
+      const through = nextAfter ?? rows.at(-1)?.ordinal;
+      const sources = through ? await this.contextSources(tx, selection.bot, undefined, through) : [];
+      return { page: { messages, nextAfter, queue, ...summary, recovery }, sources };
     });
+    await this.checkContext(selection.bot, sources);
+    return page;
   }
 
   async result(org: string, user: string, id: string, resultId: string) {
     const selection = await this.select(org, user, id);
+    const { bot } = selection;
+    const projectId = bot.projectId === null ? await withSystemTx(this.pool, async tx => {
+      await this.authorize(tx, selection, false);
+      return (await savedResult(tx, bot, resultId)).projectId;
+    }) : undefined;
+    const project = projectId ? await this.project(bot, projectId) : undefined;
     return withSystemTx(this.pool, async tx => {
       await this.authorize(tx, selection, false);
-      return resolveResult(tx, selection.bot, resultId);
+      return resolveResult(tx, bot, resultId, project);
     });
   }
 
   async file(org: string, user: string, id: string, turn: string) {
     const selection = await this.select(org, user, id);
-    return withSystemTx(this.pool, async tx => {
+    const { file, sources } = await withSystemTx(this.pool, async tx => {
       await this.authorize(tx, selection, false);
-      const row = (await tx.query<{ name: string; markdown: string }>(`SELECT file_name AS name, file_markdown AS markdown
+      const row = (await tx.query<{ workspace_id: string; ordinal: number; name: string; markdown: string }>(
+        `SELECT workspace_id,ordinal,file_name AS name,file_markdown AS markdown
         FROM cloud_v2_bot_turns WHERE bot_id=$1 AND id=$2 AND file_name IS NOT NULL`, [id, turn])).rows[0];
       if (!row) throw missing();
-      return row;
+      const sources = await this.contextSources(tx, selection.bot, row.workspace_id, row.ordinal);
+      return { file: { name: row.name, markdown: row.markdown }, sources };
     });
+    await this.checkContext(selection.bot, sources);
+    return file;
+  }
+
+  // A resumed provider can quote any preceding read, even in a plain-text reply
+  // with no references. A replacement workspace starts a fresh provider session.
+  private async contextSources(tx: Tx, bot: CloudBot, workspace?: string, through?: number): Promise<ContextSource[]> {
+    if (bot.projectId !== null) return [];
+    const { rows } = await tx.query<ContextSource>(
+      `SELECT DISTINCT r."projectId",r.repository,r."repositoryId"
+       FROM cloud_v2_bot_turns t CROSS JOIN LATERAL jsonb_to_recordset(t.source_reads)
+         AS r("projectId" text, repository text, "repositoryId" text)
+       WHERE t.bot_id=$1 AND ($2::uuid IS NULL OR t.workspace_id=$2) AND ($3::int IS NULL OR t.ordinal<=$3)`,
+      [bot.id, workspace ?? null, through ?? null]);
+    return rows;
+  }
+
+  private async checkContext(bot: CloudBot, sources: ContextSource[], extra: Iterable<string> = []) {
+    const ids = new Set([...sources.map(source => source.projectId), ...extra]);
+    const projects = await mapBounded([...ids].sort(), 3, id => this.project(bot, id));
+    for (const source of sources) {
+      const project = projects.find(p => p.id === source.projectId);
+      if (!project?.repositories.some(r => r.repositoryId === source.repositoryId && r.repository === source.repository)) throw changed();
+    }
+    return projects;
+  }
+
+  private async project(bot: CloudBot, id: string) {
+    const project = await this.profiles.getProject(bot.organizationId, bot.ownerUserId, id);
+    await this.allow(bot, project);
+    return project;
+  }
+
+  private async allow(bot: CloudBot, project: CloudProject) {
+    if (bot.projectId !== null || project.organizationId !== bot.organizationId || !project.repositories.length ||
+        (project.level === "personal" && project.ownerUserId !== bot.ownerUserId)) throw missing();
+    await this.profiles.authorize(bot.organizationId, bot.ownerUserId,
+      project.repositories.map(({ repository, repositoryId }) => ({ repository, repositoryId })));
+  }
+
+  async source(identity: CloudV2WorkerSession, token: string, bootId: string, input: BotSource) {
+    if (!identity.botParent?.projectless || !identity.creatorUserId) throw stale();
+    const selection = await this.select(identity.organizationId, identity.creatorUserId, identity.botParent.id);
+    const { bot } = selection, { query } = input;
+    if (bot.projectId !== null) throw stale();
+    const current = (project?: CloudProject, read?: SourceRead) => withSystemTx(this.pool, async tx => {
+      const row = await this.delivery(tx, selection, identity, token, bootId, input, !!read);
+      if (row.reply !== null || !["dispatching", "accepted"].includes(row.state)) throw stale();
+      const reads = row.source_reads ?? [];
+      if (read && project) {
+        await approvedScope(tx, bot.organizationId, bot.ownerUserId, read.projectId, project);
+        const prior = reads.find(r => r.projectId === read.projectId && r.repository === read.repository);
+        if (prior) {
+          if (!isDeepStrictEqual(prior, read)) throw changed();
+        } else {
+          if (reads.length >= 32) throw unavailable();
+          await tx.query("UPDATE cloud_v2_bot_turns SET source_reads=$2 WHERE id=$1", [input.userMessageId, JSON.stringify([...reads, read])]);
+        }
+      }
+      return reads;
+    });
+    const reads = await current();
+    if (query.kind === "projects") {
+      const projects = await this.profiles.listProjects(bot.organizationId, bot.ownerUserId);
+      const allowed = await mapBounded(projects, 3, async project => {
+        try {
+          await this.allow(bot, project);
+          return { id: project.id, name: project.name, repositories: project.repositories.map(r => r.repository) };
+        } catch (error) {
+          if (error instanceof HttpError && [403, 404, 409].includes(error.status)) return null;
+          throw error;
+        }
+      });
+      await current();
+      const visible = allowed.filter(p => p !== null), start = query.offset ?? 0;
+      return { projects: visible.slice(start, start + 20), total: visible.length };
+    }
+    const project = await this.project(bot, query.projectId);
+    const target = project.repositories.find(r => r.repository === query.repository);
+    if (!target) throw missing();
+    const { repository, repositoryId, defaultBranch } = target;
+    const prior = reads.find(r => r.projectId === project.id && r.repository === repository);
+    if (prior && prior.repositoryId !== repositoryId) throw changed();
+    const result = await this.profiles.readSource(bot, { repository, repositoryId, defaultBranch }, query, prior?.revision,
+      async () => { await current(); });
+    await this.allow(bot, project);
+    await current(project, { projectId: project.id, repository, repositoryId, revision: result.revision });
+    return result;
+  }
+
+  private async delivery(tx: Tx, selection: Selection, identity: CloudV2WorkerSession, token: string, bootId: string,
+    input: Pick<Reply, "chatId" | "userMessageId" | "deliveryId">, lock = true) {
+    const parent = identity.botParent;
+    if (!parent || !identity.creatorUserId || parent.chatId !== input.chatId || !this.routes.promptOutbox) throw stale();
+    const state = await this.authorize(tx, selection, false);
+    const target = await binding(tx, parent.id, state);
+    if (state.lifecycle === "archived" || target?.workspace !== identity.id || target.chat !== input.chatId) throw stale();
+    const workspace = await this.store.workerSessionIn(tx, token, bootId);
+    if (!workspace || workspace.id !== identity.id || workspace.accessEpoch !== identity.accessEpoch) throw stale();
+    const result = await tx.query<{ source_reads: SourceRead[] | null; message: string; results: DeliveredResult[] | null; delivery_id: string | null; reply: string | null; file_name: string | null; file_markdown: string | null; state: string }>(
+      `SELECT t.source_reads,t.message,t.results,t.delivery_id,t.reply,t.file_name,t.file_markdown,p.state
+       FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
+       JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text AND p.chat_id=t.chat_id::text
+       JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id AND c.epoch=p.epoch
+       WHERE t.bot_id=$1 AND t.id=$2 AND t.chat_id=$3 AND t.workspace_id=$4 AND p.delivery_id=$5
+       AND w.worker_boot_id=$6 AND p.worker_boot_id=w.worker_boot_id AND w.access_epoch=$7 AND p.access_epoch=w.access_epoch
+       AND w.state='running' AND w.archived_at IS NULL AND NOT p.cancel_requested
+       AND w.creator_user_id=$8 AND w.bot_parent->>'id'=$1::text
+       ${lock ? "FOR UPDATE OF w,p,t" : ""}`, [parent.id, input.userMessageId, input.chatId, workspace.id, input.deliveryId,
+      bootId, workspace.accessEpoch, identity.creatorUserId]);
+    const row = result.rows[0];
+    if (!row) throw stale();
+    return row;
   }
 
   async reply(identity: CloudV2WorkerSession, token: string, bootId: string, input: Reply) {
     const parent = identity.botParent;
     if (!parent || !identity.creatorUserId || parent.chatId !== input.chatId || !this.routes.promptOutbox) throw stale();
     const selection = await this.select(identity.organizationId, identity.creatorUserId, parent.id);
+    const { bot } = selection;
+    const evidence = bot.projectId === null ? await withSystemTx(this.pool, async tx => {
+      const row = await this.delivery(tx, selection, identity, token, bootId, input, false);
+      if (row.reply !== null) return;
+      const sessions = await resultProjects(tx, bot, row.message, input.results ?? []);
+      const sources = await this.contextSources(tx, bot, identity.id);
+      return { reads: row.source_reads ?? [], sessions, sources };
+    }) : undefined;
+    // Remote authorization happens outside the delivery lock. A simultaneous
+    // source read cannot add a project to the answer without a fresh check.
+    const projects = evidence ? await this.checkContext(bot, evidence.sources, evidence.sessions.values()) : [];
     await withSystemTx(this.pool, async tx => {
-      const state = await this.authorize(tx, selection, false);
-      const target = await binding(tx, parent.id, state);
-      if (state.lifecycle === "archived" || target?.workspace !== identity.id || target.chat !== input.chatId) throw stale();
-      const workspace = await this.store.workerSessionIn(tx, token, bootId);
-      if (!workspace || workspace.id !== identity.id || workspace.accessEpoch !== identity.accessEpoch) throw stale();
-      const result = await tx.query<{ message: string; results: DeliveredResult[] | null; delivery_id: string | null; reply: string | null; file_name: string | null; file_markdown: string | null; state: string }>(
-        `SELECT t.message,t.results,t.delivery_id,t.reply,t.file_name,t.file_markdown,p.state
-         FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
-         JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text AND p.chat_id=t.chat_id::text
-         JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id AND c.epoch=p.epoch
-         WHERE t.bot_id=$1 AND t.id=$2 AND t.chat_id=$3 AND t.workspace_id=$4 AND p.delivery_id=$5
-         AND w.worker_boot_id=$6 AND p.worker_boot_id=w.worker_boot_id AND w.access_epoch=$7 AND p.access_epoch=w.access_epoch
-         AND w.state='running' AND w.archived_at IS NULL AND NOT p.cancel_requested
-         AND w.creator_user_id=$8 AND w.bot_parent->>'id'=$1::text
-         FOR UPDATE OF w,p,t`, [parent.id, input.userMessageId, input.chatId, workspace.id, input.deliveryId,
-        bootId, workspace.accessEpoch, identity.creatorUserId]);
-      const row = result.rows[0];
+      const row = await this.delivery(tx, selection, identity, token, bootId, input);
       const name = input.file?.name ?? null, markdown = input.file?.markdown ?? null;
-      if (!row) throw stale();
       if (row.reply !== null) {
         if (row.delivery_id === input.deliveryId && row.reply === input.text && row.file_name === name && row.file_markdown === markdown &&
             isDeepStrictEqual(row.results?.map(r => r.reference) ?? [], input.results ?? [])) return;
         throw stale();
       }
       if (row.state !== "dispatching" && row.state !== "accepted") throw stale();
-      const results = await verifyResults(tx, selection.bot, workspace.id, row.message, input.results ?? []);
+      if (bot.projectId === null && (!evidence || !isDeepStrictEqual(evidence.reads, row.source_reads ?? []))) throw stale();
+      const results = await verifyResults(tx, bot, identity.id, row.message, input.results ?? [],
+        evidence ? { ...evidence, projects } : undefined);
       await tx.query(`UPDATE cloud_v2_bot_turns SET delivery_id=$2,reply=$3,file_name=$4,file_markdown=$5,results=$6,replied_at=clock_timestamp()
         WHERE id=$1`, [input.userMessageId, input.deliveryId, input.text, name, markdown, results.length ? JSON.stringify(results) : null]);
     });

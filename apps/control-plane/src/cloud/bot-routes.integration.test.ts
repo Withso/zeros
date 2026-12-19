@@ -17,6 +17,25 @@ database("Cloud Bot identity before compute", () => {
     expect((await f.call(`/v1/cloud-v2/organizations/${f.organizationId}/bots`)).status).toBe(404);
   });
 
+  it("accepts a first message in an organization with no projects", async () => {
+    f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
+    const { creator, organizationId: org } = f;
+    await f.login(creator, "cursor");
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    expect(await new CloudProjects(pool).list(org, creator.id)).toEqual([]);
+    const body = { name: "Scout", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } };
+    const key = () => ({ "Idempotency-Key": randomUUID() });
+    const created = await f.call(base, "POST", body, creator, key());
+    expect(created.status).toBe(201);
+    const { bot } = await created.json();
+    const path = base + "/" + bot.id + "/messages";
+    expect((await f.call(path, "POST", { text: "Hello" }, creator, key())).status).toBe(202);
+    expect((await f.call(path, "GET", undefined, f.viewer)).status).toBe(404);
+    expect(await (await f.call(path)).json()).toMatchObject({ messages: [{ role: "user", text: "Hello" }] });
+    expect(await new CloudProjects(pool).list(org, creator.id)).toEqual([]);
+  });
+
   it("creates one private profile against a real project and connection without starting another workspace", async () => {
     f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
     const { creator, organizationId: org } = f;

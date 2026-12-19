@@ -2192,3 +2192,73 @@ describe("a wake failure every workspace shares", () => {
     expect(f.compute.fork).not.toHaveBeenCalled();
   });
 });
+
+describe("project-independent Bot parent", () => {
+  const home = (state: CloudV2Workspace["state"], extra: Partial<CloudV2LifecycleWorkspace> = {}) =>
+    workspace(state, { botParent: { id: WS, chatId: PENDING, agent: "cursor", fast: false, projectless: true },
+      privateOwnerUserId: "u", computerBuildId: "base", repository: "bot", branch: "bot", baseBranch: "bot", ...extra });
+
+  it("authorizes the private binding and boots the clean base without requesting any repository material", async () => {
+    const row = home("creating"), authorizeWorkspace = vi.fn(async () => {});
+    const prepare = vi.fn(async () => null), remoteHead = vi.fn(async () => "c".repeat(40)), prepareRepository = vi.fn();
+    const f = setup([row], { authorizeWorkspace, remoteHead, prepareRepository, readyCopies: { prepare, fetchBase: vi.fn() } });
+    await f.lifecycle.tick();
+    expect(authorizeWorkspace.mock.calls).toEqual([[row], [row]]);
+    expect(f.compute.create).toHaveBeenCalledWith(expect.objectContaining({ from: "cv2-alpha-org-1", key: WS }));
+    expect(prepare).not.toHaveBeenCalled();
+    expect(remoteHead).not.toHaveBeenCalled();
+    expect(prepareRepository).not.toHaveBeenCalled();
+    expect(f.store.setBaseCommit).not.toHaveBeenCalled();
+    expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+  });
+
+  it("refuses a mixed source binding before creating a machine", async () => {
+    const f = setup([home("creating", { projectId: WS })], { authorizeWorkspace: vi.fn() });
+    await f.lifecycle.tick();
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+  });
+
+  it("resumes with the channel pin and rechecks the Bot assignment", async () => {
+    const row = home("starting", { boatSandboxId: "bx_home" });
+    const authorizeWorkspace = vi.fn(), previousRuntimeSha256 = "c".repeat(64);
+    const f = setup([row], { authorizeWorkspace, previousRuntimeSha256 });
+    await f.lifecycle.tick();
+    expect(authorizeWorkspace.mock.calls).toEqual([[row], [row]]);
+    expect(f.compute.resume).toHaveBeenCalledWith("bx_home");
+    const install = vi.mocked(f.compute.exec).mock.calls[0]![1];
+    expect(install).toContain(runtime);
+    expect(install).not.toContain(previousRuntimeSha256);
+    expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+  });
+
+  it("does not deliver credentials if the binding is revoked during boot", async () => {
+    const authorizeWorkspace = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("revoked"));
+    const f = setup([home("creating")], { authorizeWorkspace });
+    await f.lifecycle.tick();
+    expect(f.compute.create).toHaveBeenCalledOnce();
+    expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+  });
+
+  it("leaves confirmed disk loss to Bot recovery without fetching a repository or silently replacing a session", async () => {
+    const f = setup([home("starting", { boatSandboxId: "bx_home" })], { authorizeWorkspace: vi.fn(), checkpoints: checkpointsFake() });
+    const missing = new CloudProviderError("provider_not_found", "gone", false, { httpStatus: 404 });
+    vi.mocked(f.compute.resume).mockRejectedValue(missing);
+    vi.mocked(f.compute.inspect).mockRejectedValue(missing);
+    await f.lifecycle.tick();
+    expect(f.compute.inspect).toHaveBeenCalledTimes(2);
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["starting"], "failed", { errorCode: "sandbox_missing", revoke: true,
+      expectedSandboxId: "bx_home", stopGeneration: "2" });
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.compute.fork).not.toHaveBeenCalled();
+  });
+
+  it("stops and revokes without building a repository checkpoint", async () => {
+    const checkpoints = checkpointsFake();
+    const f = setup([home("stopping", { boatSandboxId: "bx_home" })], { checkpoints });
+    await f.lifecycle.tick();
+    expect(f.stopWorker).toHaveBeenCalledOnce();
+    expect(checkpoints.storage.uploadUrl).not.toHaveBeenCalled();
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["stopping"], "stopped", expect.objectContaining({ revoke: true }));
+  });
+});

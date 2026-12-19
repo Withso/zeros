@@ -103,11 +103,11 @@ export function useBotHistory(scope: BotsScope | null, botId: string | null) {
   );
 }
 
-export function useBotOptions(scope: BotsScope | null, projectId: string | null) {
+export function useBotOptions(scope: BotsScope | null) {
   return useRecoveringRead(
     optionsCache,
-    scope && projectId ? JSON.stringify([scope.userId, scope.organizationId, projectId]) : null,
-    (key) => { const [, org, project] = parseKey(key); return getBotOptions(org, project!); },
+    scope ? scopeKey(scope) : null,
+    (key) => { const [, org] = parseKey(key); return getBotOptions(org); },
     { maxAgeMs: 30_000 },
   );
 }

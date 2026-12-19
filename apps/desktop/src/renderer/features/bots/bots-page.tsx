@@ -263,7 +263,6 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       <BotCreator
         scope={scope}
-        organizationName={organizationName}
         open={active && nav.creator}
         onOpenChange={(open) => updateBotsNav(key, { creator: open })}
         onCreated={onCreated}

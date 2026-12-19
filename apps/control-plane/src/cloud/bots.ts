@@ -41,7 +41,7 @@ const name = z.string().trim().min(1).max(40).regex(/^[^\p{Cc}\p{Cs}]+$/u);
 const instructions = z.string().max(32_768).refine(value => !value.includes("\0") && !/\p{Cs}/u.test(value)).nullable();
 export const CloudBotCreateSchema = z.strictObject({
   name, avatar: CloudBotAvatarSchema, instructions: instructions.default(null),
-  projectId: z.uuid().toLowerCase(), agent: CloudV2AgentSchema,
+  projectId: z.uuid().toLowerCase().optional(), agent: CloudV2AgentSchema,
   model: z.string().min(1).max(256).regex(/^[a-zA-Z0-9_.:/[\]-]+$/),
   effort: z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/).nullable().default(null),
   fast: z.boolean().default(false),
@@ -55,7 +55,8 @@ export type CloudBotUpdate = z.infer<typeof CloudBotUpdateSchema>;
 type Repository = Pick<CloudProjectRepository, "repository" | "repositoryId" | "defaultBranch" | "fetchSubmodules">;
 export type BotLifecycle = "active" | "paused" | "archived";
 export type BotActivity = "idle" | "waking" | "working" | "sleeping" | "failed";
-export type CloudBot = CloudBotCreate & {
+export type CloudBot = Omit<CloudBotCreate, "projectId"> & {
+  projectId: string | null;
   lifecycle: BotLifecycle; activity: BotActivity;
   id: string; organizationId: string; ownerUserId: string; repositories: Repository[];
   revision: number; createdAt: string; updatedAt: string;
@@ -70,7 +71,7 @@ const uuid = z.uuid();
 
 type Row = {
   lifecycle: BotLifecycle; activity: BotActivity;
-  id: string; org_id: string; owner_user_id: string; project_id: string; repositories: Repository[];
+  id: string; org_id: string; owner_user_id: string; project_id: string | null; repositories: Repository[];
   name: string; instructions: string | null; avatar: CloudBotAvatar; agent: CloudBot["agent"];
   model: string; effort: string | null; fast: boolean; revision: number; created_at: Date; updated_at: Date;
 };
@@ -134,20 +135,21 @@ export async function approvedScope(tx: Tx, org: string, user: string, projectId
 export class CloudBots {
   constructor(private readonly pool: pg.Pool) {}
 
-  async create(organizationId: string, userId: string, requestId: string, input: CloudBotCreate, project: CloudProject): Promise<CloudBot> {
+  async create(organizationId: string, userId: string, requestId: string, input: CloudBotCreate, project?: CloudProject): Promise<CloudBot> {
     const parsed = CloudBotCreateSchema.safeParse(input);
     if (!parsed.success || !cloudBotRequestKey.safeParse(requestId).success) throw invalid();
     const settings = parsed.data;
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, true);
-      const repositories = await approvedScope(tx, organizationId, userId, settings.projectId, project);
+      if (settings.projectId !== project?.id) throw invalid();
+      const repositories = project ? await approvedScope(tx, organizationId, userId, project.id, project) : [];
       const hash = createHash("sha256").update(JSON.stringify({ settings, repositories })).digest("hex");
       const scope = [organizationId, userId, requestId];
       const inserted = await tx.query<Row>(`INSERT INTO cloud_v2_bots AS b
         (org_id,owner_user_id,request_id,request_hash,id,project_id,repositories,name,instructions,avatar,agent,model,effort,fast)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
         ON CONFLICT (org_id,owner_user_id,request_id) DO NOTHING RETURNING ${columns}`,
-      [...scope, hash, randomUUID(), settings.projectId, JSON.stringify(repositories), settings.name, settings.instructions,
+      [...scope, hash, randomUUID(), settings.projectId ?? null, JSON.stringify(repositories), settings.name, settings.instructions,
         settings.avatar, settings.agent, settings.model, settings.effort, settings.fast]);
       if (inserted.rows[0]) return bot(inserted.rows[0]);
 

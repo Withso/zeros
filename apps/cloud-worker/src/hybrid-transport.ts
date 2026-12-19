@@ -1,4 +1,4 @@
-import type { BotReply } from "./bot-parent";
+import type { BotReply, BotSource } from "./bot-parent";
 import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
@@ -299,6 +299,9 @@ export class HybridTransport implements Transport {
   }
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
+  }
+  botSource(body: BotSource, signal: AbortSignal): Promise<unknown> {
+    return this.request("bot-source", body, signal, 60_000);
   }
   async botReply(body: BotReply, signal: AbortSignal): Promise<void> {
     const response = await this.request("bot-reply", body, signal);
@@ -830,7 +833,7 @@ export class HybridTransport implements Transport {
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
         ...(encoded === undefined ? {} : { body: encoded }), redirect: "error", signal: controller.signal,
       });
-      if (!response.ok || (path === "bot-reply" && response.status !== 200)) {
+      if (!response.ok || ((path === "bot-reply" || path === "bot-source") && response.status !== 200)) {
         let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
           loginRequiredFrom: "self" | "creator" | undefined;
         if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || decodesContext(path)) {

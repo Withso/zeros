@@ -1229,7 +1229,7 @@ export class Agents {
         const instructions = parent ? undefined : await this.instructions?.().catch(() => undefined);
         this.assertCurrent(route);
         const native = await driver.open({ ...(parent ? {
-          botParent: true as const, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,
+          botParent: parent.projectless ? "projectless" : true, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,
           fast: parent.fast, modeId: "plan", mcpServers: route.workspaceTools!.servers,
         } : { ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
           ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),

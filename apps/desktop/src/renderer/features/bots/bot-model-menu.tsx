@@ -1,6 +1,6 @@
 // The Bot's model in one compact menu: Agent, Model and Effort rows show
 // their values and open checked submenus; Fast is a switch. Only what the
-// project's options offer can be picked, and a row that does not apply stays
+// organization offers can be picked, and a row that does not apply stays
 // in place, disabled, with the reason as its description.
 
 import { useId, type ReactNode } from "react";
@@ -55,7 +55,7 @@ export function BotModelMenu({
   const effortWhy = effortLevels.length === 0 ? `${label} chooses its own effort.` : null;
   const fastModels = options.agents.flatMap((entry) => entry.models.filter((item) => item.supportsFast).map((item) => item.label));
   const fastWhy = model?.supportsFast ? null
-    : fastModels.length ? `Fast is available on ${fastModels.join(", ")} only.` : "Fast isn’t available for this project.";
+    : fastModels.length ? `Fast is available on ${fastModels.join(", ")} only.` : "Fast isn’t available in this organization.";
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger disabled={disabled} aria-label={triggerLabel} data-bot-model-trigger="" className={triggerClassName}>

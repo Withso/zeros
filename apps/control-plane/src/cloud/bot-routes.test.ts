@@ -52,6 +52,20 @@ describe("private Cloud Bot routes", () => {
     expect((await api.create(input, "create")).status).toBe(404);
   });
 
+  it("offers models and creates without selecting or authorizing a project", async () => {
+    const api = setup();
+    const { projectId: _id, ...settings } = input;
+    const response = await api.request(base + "/options");
+    expect(await response.json()).toEqual({ agents });
+    expect((await api.create(settings, "home")).status).toBe(201);
+    expect(api.store.create).toHaveBeenCalledWith(org, user, "home", settings, undefined);
+    expect((await api.create(input, "missing-revision")).status).toBe(400);
+    expect((await api.create({ ...settings, projectRevision: "a".repeat(64) }, "missing-project")).status).toBe(400);
+    expect(api.getProject).not.toHaveBeenCalled();
+    expect(api.authorize).not.toHaveBeenCalled();
+    expect(api.store.create).toHaveBeenCalledTimes(1);
+  });
+
   it("offers only connected, pre-session models after checking every project repository", async () => {
     const api = setup();
     const response = await api.choices();

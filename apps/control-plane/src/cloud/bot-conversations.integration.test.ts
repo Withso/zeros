@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import pg from "pg";
+import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { CloudProjects } from "./projects.js";
@@ -46,6 +47,105 @@ database("private Bot conversations", () => {
     expect(response.status).toBe(201);
     return base + "/" + (await response.json()).bot.id + "/messages";
   }
+
+  it("creates an empty parent, pins authorized project reads to its active turn and checks links again", async () => {
+    const { creator, organizationId: org } = f;
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    const options = await f.call(base + "/options");
+    expect(await options.json()).toEqual({ agents: expect.any(Array) });
+    const permitted = f.cp.routes.bots!.authorize;
+    const auth = vi.spyOn(f.cp.routes.bots!, "authorize");
+    const response = await f.call(base, "POST", {
+      name: "Independent", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
+    }, creator, { "Idempotency-Key": randomUUID() });
+    expect(response.status).toBe(201);
+    const { bot } = await response.json();
+    expect(bot.projectId).toBeNull();
+    path = base + "/" + bot.id + "/messages";
+    const sessionId = randomUUID();
+    await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [f.workspace.id, projectId]);
+    await f.cp.store.prompts.enqueue(f.workspace.id, creator.id, { ...f.prompt(), chatId: sessionId }, creator, { sessionName: "Review" });
+    const message = "Compare the two projects and link " + sessionId;
+    const first = await send(message);
+    expect(first.status).toBe(202);
+    expect((await send(message)).status).toBe(202);
+    const rows = await pool.query("SELECT id,project_id,source_repositories FROM cloud_v2_workspaces WHERE bot_parent->>'id'=$1", [bot.id]);
+    expect(rows.rows).toEqual([{ id: expect.any(String), project_id: null, source_repositories: [] }]);
+    const { id } = rows.rows[0];
+    const boot = randomUUID(), token = await f.cp.store.rotateWorkerToken(id);
+    const features = f.features + ",bot-parent-v1,agent-interactions-v1";
+    const hello = { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) };
+    expect((await f.worker("hello", hello, { boot, token, features })).status).toBe(409);
+    const worker = (endpoint: string, data: unknown) => f.worker(endpoint, data, { boot, token, features: features + ",bot-projects-v1" });
+    const ready = await worker("hello", hello);
+    expect(ready.status).toBe(200);
+    const { config } = await ready.json();
+    expect(config.botParent.projectless).toBe(true);
+    expect(config.workspace).toEqual({ id, organizationId: org, checkoutPath: "/home/user/bot", repository: "bot", branch: "bot", baseBranch: "bot", repositories: [] });
+    expect(auth).not.toHaveBeenCalled();
+    const [{ deliveryId, payload: { userMessageId, chatId } }] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const delivery = { deliveryId, userMessageId };
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    const dispatchId = randomUUID();
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
+    const query = (query: unknown) => worker("bot-source", { ...delivery, chatId, query });
+    const projects = { kind: "projects" };
+    const repository = "example/project", revision = "a".repeat(40);
+    expect(await (await query(projects)).json()).toEqual({ total: 1, projects: [{ id: projectId, name: "Review", repositories: [repository] }] });
+    const second = { repository: "example/mobile", repositoryId: "43" };
+    const mobile = await new CloudProjects(pool).create(org, creator.id, { name: "Mobile", level: "organization", repositories: [second] });
+    auth.mockImplementation(async (orgId, userId, targets) => {
+      if (targets.some(r => r.repositoryId === second.repositoryId)) throw new HttpError(403, "access_denied", "Access denied");
+      return permitted(orgId, userId, targets);
+    });
+    expect(await (await query(projects)).json()).toMatchObject({ total: 1, projects: [{ id: projectId }] });
+    const files = { kind: "files", projectId, repository };
+    const mobileFiles = { ...files, projectId: mobile.id, repository: second.repository };
+    expect((await query(mobileFiles)).ok).toBe(false);
+    auth.mockImplementation(permitted);
+    expect(await (await query(projects)).json()).toMatchObject({ total: 2 });
+    expect((await query({ ...files, projectId: randomUUID() })).ok).toBe(false);
+    expect((await query({ ...files, repository: "example/other" })).ok).toBe(false);
+    const read = vi.spyOn(f.cp.routes.bots!, "readSource").mockResolvedValue({ repository, revision, paths: ["file.ts"], total: 1 });
+    const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified", file: { name: "report.md", markdown: "Checked" }, results: [
+      { kind: "git", repository, revision }, { kind: "git", repository: second.repository, revision }, { kind: "session", chatId: sessionId },
+    ] });
+    expect((await answer()).ok).toBe(false);
+    expect((await query(files)).status).toBe(200);
+    expect((await query(files)).status).toBe(200);
+    expect(read.mock.calls[1]?.[3]).toBe(revision);
+    read.mockResolvedValueOnce({ repository: second.repository, revision, paths: ["App.swift"], total: 1 });
+    expect((await query(mobileFiles)).status).toBe(200);
+    auth.mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await answer()).ok).toBe(false);
+    expect((await answer()).status).toBe(200);
+    expect((await query(files)).ok).toBe(false);
+    const results = (await history()).messages.at(-1).results;
+    const link = root() + "/results/" + results[0].id;
+    expect((await f.call(link)).ok).toBe(true);
+    expect(await (await f.call(root() + "/results/" + results[2].id)).json()).toMatchObject({ kind: "session", chatId: sessionId });
+    const report = path + "/" + userMessageId + "/file";
+    expect((await f.call(report)).ok).toBe(true);
+    expect((await worker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).ok).toBe(true);
+    expect((await send("Summarize your findings", randomUUID())).status).toBe(202);
+    const [next] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const followUp = { deliveryId: next.deliveryId, userMessageId: next.payload.userMessageId };
+    expect((await worker("prompts/ack", followUp)).ok).toBe(true);
+    expect((await worker("prompts/begin", { ...followUp, dispatchId: randomUUID() })).ok).toBe(true);
+    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary" });
+    auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
+    expect((await f.call(link)).ok).toBe(false);
+    const configuration = () => f.worker("config", undefined, { token, boot, features: features + ",bot-projects-v1", method: "GET" });
+    expect((await configuration()).status).toBe(403);
+    expect((await summarize()).status).toBe(403);
+    expect((await f.call(report)).status).toBe(403);
+    expect((await f.call(path)).status).toBe(403);
+    auth.mockImplementation(permitted);
+    expect((await configuration()).status).toBe(200);
+    expect((await summarize()).ok).toBe(true);
+    expect((await f.call(path)).ok).toBe(true);
+  });
 
   it("creates one private parent, session and prompt under simultaneous first sends", async () => {
     expect((await f.call(path)).status).toBe(200);

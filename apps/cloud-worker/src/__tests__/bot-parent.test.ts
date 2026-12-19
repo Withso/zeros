@@ -1,8 +1,10 @@
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { BotParentTools, type BotReply } from "../bot-parent";
+import { BotSourceSchema } from "../../../control-plane/src/cloud/bot-source";
+import { BotParentTools, prepareBotHome, type BotReply, type BotSource } from "../bot-parent";
 import { WorkspaceToolsMcp } from "../mcp/workspace-tools";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 
@@ -63,9 +65,120 @@ describe("parent execution grant", () => {
     await writeFile(join(root, "extra.txt"), "untracked");
     await writeFile(join(root, "readme.txt"), "changed on disk");
     const repository = "fixture/repo";
+    expect((await call("ListProjects", {})).isError).toBe(true);
+    expect((await call("ListProjectFiles", { projectId: randomUUID(), repository })).isError).toBe(true);
     for (const path of ["../readme.txt", "/etc/passwd", "public.txt", ...privateFiles, ".git/config", "extra.txt"])
       expect((await call("ReadProjectFile", { repository, path })).isError).toBe(true);
     expect((await call("ReadProjectFile", { repository: "other/repo", path: "readme.txt" })).isError).toBe(true);
     expect((await call("ReadProjectFile", { repository, path: "readme.txt" })).content[0].text).toContain("initial");
   });
+});
+
+describe("projectless parent", () => {
+  const projectId = randomUUID(), repository = "fixture/repo", path = "README.md";
+  const revision = "a".repeat(40), commit = { kind: "git", repository, revision };
+  const projects = { projects: [{ id: projectId, name: "Example", repositories: [repository] }], total: 1 };
+  const listing = { repository, revision, paths: [path], total: 1 };
+  const file = { repository, revision, path, line: 2, totalLines: 2, text: "Hello" };
+  const answer = { text: "Done", results: [commit] };
+  function grant() {
+    const send = vi.fn(async () => {}), source = vi.fn(async (_body: BotSource, _signal: AbortSignal): Promise<unknown> => projects);
+    const running = vi.fn(() => {});
+    const tools = new BotParentTools({ directory: "/fixture", mcp: new WorkspaceToolsMcp(), send, source }, turn, running, running);
+    const controller = new AbortController();
+    const call = (name: string, args: unknown) => tools.callTool(name, args, controller.signal);
+    return { tools, call, source, send, running, controller };
+  }
+
+  it("binds strict, paginated queries to the live delivery and returns each result directly", async () => {
+    const { tools, source, call, controller } = grant();
+    expect(tools.listTools().map(tool => tool.name)).toEqual(["ListProjects", "ListProjectFiles", "ReadProjectFile", "ReplyToOwner"]);
+    for (const [name, kind, args, output] of [
+      ["ListProjects", "projects", { offset: 0 }, projects],
+      ["ListProjectFiles", "files", { projectId, repository, contains: "README", offset: 0 }, listing],
+      ["ReadProjectFile", "read", { projectId, repository, path, line: 2 }, file],
+    ] as const) {
+      source.mockResolvedValueOnce(output);
+      const response = await call(name, args);
+      expect(response.isError).toBe(false);
+      expect(JSON.parse(response.content[0].text)).toEqual(output);
+      const body = { ...turn, query: { kind, ...args } };
+      expect(source).toHaveBeenLastCalledWith(body, controller.signal);
+      expect(BotSourceSchema.parse(source.mock.calls.at(-1)![0])).toEqual(body);
+    }
+  });
+
+  it("rejects invalid arguments before transport and never lets the model supply the operation or delivery", async () => {
+    const { call, source } = grant();
+    for (const args of [{ chatId: turn.chatId }, { kind: "projects" }, { offset: -1 }, { offset: 1.5 }])
+      expect((await call("ListProjects", args)).isError).toBe(true);
+    for (const args of [{ repository }, { projectId }, { projectId: "bad", repository }, { projectId, repository, contains: "x".repeat(257) },
+      { projectId, repository, offset: -1 }, { projectId, repository, kind: "projects" }])
+      expect((await call("ListProjectFiles", args)).isError).toBe(true);
+    for (const invalid of ["../repo", "fixture/.", "x".repeat(101) + "/repo", "fixture/" + "x".repeat(101)]) {
+      const args = { projectId, repository: invalid };
+      expect(BotSourceSchema.safeParse({ ...turn, query: { kind: "files", ...args } }).success).toBe(false);
+      expect((await call("ListProjectFiles", args)).isError).toBe(true);
+    }
+    for (const extra of [{ line: 0 }, { path: "" }, { path: "x".repeat(1025) }, { deliveryId: turn.deliveryId }, { offset: 1 }])
+      expect((await call("ReadProjectFile", { projectId, repository, path, ...extra })).isError).toBe(true);
+    expect(source).not.toHaveBeenCalled();
+  });
+
+  it("accepts only exact repository and revision pairs observed in this turn, including earlier pages", async () => {
+    const { source, send, call } = grant();
+    await call("ListProjects", {});
+    expect((await call("ReplyToOwner", answer)).isError).toBe(true);
+    source.mockResolvedValueOnce(listing).mockResolvedValueOnce({ ...file, revision: "b".repeat(40) });
+    await call("ListProjectFiles", { projectId, repository });
+    await call("ReadProjectFile", { projectId, repository, path, line: 2 });
+    for (const ref of [{ ...commit, repository: "fixture/other" }, { ...commit, revision: "c".repeat(40) }])
+      expect((await call("ReplyToOwner", { ...answer, results: [ref] })).isError).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect((await call("ReplyToOwner", { ...answer, results: [commit, { ...commit, revision: "b".repeat(40) }] })).isError).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await grant().call("ReplyToOwner", answer)).isError).toBe(true);
+  });
+
+  it("redacts credentials in remote text before returning it to a provider", async () => {
+    const { source, call } = grant();
+    source.mockResolvedValueOnce({ ...file, text: "Bearer syntheticvalue" });
+    const output = await call("ReadProjectFile", { projectId, repository, path, line: 2 });
+    expect(JSON.parse(output.content[0].text).text).toBe("Bearer [redacted]");
+  });
+
+  it("checks the live turn again before returning a read or crediting its revision", async () => {
+    const { source, call, running } = grant();
+    source.mockImplementationOnce(async () => {
+      running.mockImplementationOnce(() => { throw new Error("Retired"); });
+      return listing;
+    });
+    expect((await call("ListProjectFiles", { projectId, repository })).isError).toBe(true);
+    expect((await call("ReplyToOwner", answer)).isError).toBe(true);
+  });
+
+  it("does not surface or credit malformed, mismatched or cancelled results", async () => {
+    const { source, send, call, controller } = grant();
+    for (const invalid of [listing, { ...file, repository: "fixture/other" }, { ...file, path: "other" }, { ...file, token: "unexpected" }]) {
+      source.mockResolvedValueOnce(invalid);
+      expect((await call("ReadProjectFile", { projectId, repository, path, line: 2 })).isError).toBe(true);
+    }
+    expect((await call("ReplyToOwner", answer)).isError).toBe(true);
+    source.mockImplementationOnce(async () => { controller.abort(); return listing; });
+    expect((await call("ListProjectFiles", { projectId, repository })).isError).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+it("opens only an empty Bot home on first boot and wake, refusing links and existing contents", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-home-"));
+  try {
+    const home = join(directory, "bot"), link = join(directory, "link");
+    await prepareBotHome(home);
+    await prepareBotHome(home);
+    await symlink(home, link);
+    await expect(prepareBotHome(link)).rejects.toThrow();
+    await writeFile(join(home, "file"), "unexpected");
+    await expect(prepareBotHome(home)).rejects.toThrow();
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

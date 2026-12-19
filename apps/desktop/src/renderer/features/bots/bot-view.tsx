@@ -259,8 +259,17 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = editing ? "Finish editing first" : undefined;
-  const recoveryProjects = useBotProjects(scope, recovery === "replace");
-  const projectName = recoveryProjects.data?.projects.find((entry) => entry.id === profile.data?.projectId)?.name ?? null;
+  // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
+  // project; a confirmed project-free Bot never reads the project list.
+  const projectScope = profile.data ? profile.data.projectId : undefined;
+  const recoveryProjects = useBotProjects(scope, recovery === "replace" && typeof projectScope === "string");
+  const projectName = typeof projectScope === "string"
+    ? recoveryProjects.data?.projects.find((entry) => entry.id === projectScope)?.name ?? null
+    : null;
+  // Until the scope is known, keep the checkout warning and hold replacement.
+  const scopeReason = recovery === "replace" && projectScope === undefined
+    ? (profile.readError ? `Couldn’t load ${name}’s details` : `Loading ${name}’s details`)
+    : undefined;
   const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: true }));
   const rowHandlers = {
     editingId: editing?.id ?? null,
@@ -304,7 +313,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         title={recovery === "replace" ? `${name}’s machine can’t be restored` : `${name}’s machine stopped`}
         lead={<ServerCrash className="text-yellow-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
         detail={recovery === "replace"
-          ? `Messages and delivered files stay readable. The old checkout and its uncommitted files can’t be recovered. Recovery starts a new Cloud machine${projectName ? ` for ${projectName}` : ""}.`
+          ? projectScope !== null
+            ? `Messages and delivered files stay readable. The old checkout and its uncommitted files can’t be recovered. Recovery starts a new Cloud machine${projectName ? ` for ${projectName}` : ""}.`
+            : "Messages and delivered files stay readable. Recovery starts a new Cloud machine."
           : undefined}
         rows={queueRows}
         action={{
@@ -312,7 +323,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           icon: "retry",
           primary: recovery === "replace",
           busy: busy === "recover",
-          disabledReason: editingReason,
+          disabledReason: editingReason ?? scopeReason,
           onClick: () => void runAction("recover"),
         }}
         {...rowHandlers}
@@ -370,7 +381,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           </IconButton>
         </Tooltip>
       </div>
-      <BotIdentity scope={scope} profile={profile.data} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
+      <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
       {firstLoad ? (
         history.readError ? (
           <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6">
@@ -442,10 +453,12 @@ function blockerAction(
 }
 
 /** The page identity: a still portrait and the name pill, which opens the
- * Bot's project, machine and model. */
-function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelText }: {
+ * Bot's machine and model, and a legacy Bot's project. */
+function BotIdentity({ scope, profile, profileError, onRetryProfile, name, avatar, activity, lifecycle, modelText }: {
   scope: BotsScope;
   profile: BotProfile | undefined;
+  profileError: unknown;
+  onRetryProfile: () => void;
   name: string;
   avatar: BotSummary["avatar"];
   activity: BotSummary["activity"];
@@ -453,8 +466,10 @@ function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelT
   modelText: string;
 }) {
   const [open, setOpen] = useState(false);
-  const projects = useBotProjects(scope, open);
-  const project = profile ? projects.data?.projects.find((entry) => entry.id === profile.projectId) : undefined;
+  const legacyProjectId = typeof profile?.projectId === "string" ? profile.projectId : null;
+  const projects = useBotProjects(scope, open && legacyProjectId !== null);
+  const project = legacyProjectId ? projects.data?.projects.find((entry) => entry.id === legacyProjectId) : undefined;
+  const projectFailed = !!legacyProjectId && projects.data === undefined && !!projects.readError;
   const machine = lifecycle === "archived" ? "Archived"
     : activity === "waking" ? "Waking up"
       : activity === "working" || activity === "idle" ? "Awake"
@@ -469,16 +484,30 @@ function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelT
             {name}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="center" className="w-72 p-3" data-bot-details="">
+        <PopoverContent align="center" className="flex w-72 flex-col gap-2 p-3" data-bot-details="">
+          {!profile && (profileError ? (
+            <div data-bot-profile-retry="">
+              <BotRetryLine cause="Couldn’t load details" onRetry={onRetryProfile} small className="px-0" />
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 py-0.5" aria-busy="true" aria-label={`Loading ${name}’s details`} data-bot-profile-loading="">
+              <SkeletonLine className="w-40" />
+            </div>
+          ))}
           <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-2 text-xs leading-4.5">
-            <DetailRow label="Project" value={project?.name ?? (projects.data === undefined && open ? "" : "Unavailable")} />
-            <DetailRow
-              label="Repositories"
-              value={project ? project.repositories.map((repository) => repository.repository).join(", ") : ""}
-            />
+            {legacyProjectId !== null && (
+              <>
+                <DetailRow label="Project" value={project?.name ?? (projects.data === undefined && !projectFailed && open ? "" : "Unavailable")} />
+                <DetailRow
+                  label="Repositories"
+                  value={project ? project.repositories.map((repository) => repository.repository).join(", ") : ""}
+                />
+              </>
+            )}
             <DetailRow label="Machine" value={`Cloud · ${machine}`} />
             <DetailRow label="Model" value={modelText} />
           </dl>
+          {projectFailed && <BotRetryLine cause="Couldn’t load the project" onRetry={projects.refresh} small className="px-0" />}
         </PopoverContent>
       </Popover>
     </div>

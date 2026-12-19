@@ -131,6 +131,13 @@ it("accepts only a strict top-level parent binding and leaves ordinary configura
   const botParent = { chatId, fast: false };
   expect(CloudV2ControlFrameSchema.parse(config)).toEqual(config);
   expect(CloudV2ControlFrameSchema.parse({ ...config, botParent })).toEqual({ ...config, botParent });
+  const home = { ...config, botParent: { ...botParent, projectless: true }, workspace: {
+    ...config.workspace, repository: "bot", checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [],
+  } };
+  expect(CloudV2ControlFrameSchema.parse(home)).toEqual(home);
+  for (const invalid of [{ ...home, botParent }, { ...home, botParent: undefined }, { ...home, workspace: config.workspace },
+    { ...home, workspace: { ...home.workspace, setup: "echo no" } }])
+    expect(CloudV2ControlFrameSchema.safeParse(invalid).success).toBe(false);
   for (const invalid of [{ chatId }, { chatId: "chat", fast: false }, { ...botParent, fast: 1 }, { ...botParent, owner: chatId }])
     expect(CloudV2ControlFrameSchema.safeParse({ ...config, botParent: invalid }).success).toBe(false);
 });

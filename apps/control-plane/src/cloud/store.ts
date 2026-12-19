@@ -48,7 +48,10 @@ export type CloudV2WorkspaceState =
   | "creating" | "running" | "stopping" | "stopped" | "starting" | "deleting" | "deleted" | "failed";
 
 export type CloudV2InstalledRepository = { repository: string; defaultBranch: string | null };
-export type BotParent = { id: string; chatId: string; agent: "claude" | "cursor"; fast: boolean };
+export type BotParent = { id: string; chatId: string; agent: "claude" | "cursor"; fast: boolean; projectless?: true };
+// An empty scope must never fall back to a repository image, even if its build pin changed while waiting.
+const CLEAN_BOT_BASE = `b.base_only AND b.source_policy_version=2 AND b.recipe->'repositories'='[]'::jsonb
+  AND b.source_targets='[]'::jsonb AND b.snapshot_deleted_at IS NULL AND b.cleanup_requested_at IS NULL`;
 type CreateWorkspace = {
   botParent?: BotParent;
   devFixture?: true | { peerOf: string };
@@ -508,7 +511,7 @@ const DAY_MS = 24 * 60 * 60_000;
  * changed since, or this stop's retries are exhausted, or 12 days after the archive. Over alias w.
  * It reads the raw probe, not a suspect archive's marker (stop_archive_failed_generation): a backup forks that same
  * archive, so it could not add what the archive lacks, and a clean probe already found nothing off GitHub. */
-const FINAL_BACKUP_PENDING_SQL = sql`(w.archived_at IS NOT NULL AND w.archived_at > clock_timestamp() - interval '12 days'
+const FINAL_BACKUP_PENDING_SQL = sql`((w.bot_parent @> '{"projectless":true}') IS NOT TRUE AND w.archived_at IS NOT NULL AND w.archived_at > clock_timestamp() - interval '12 days'
   AND w.checkpoint_stop_generation IS DISTINCT FROM w.stop_generation
   AND NOT (w.backup_probe = 'clean' AND w.backup_probe_generation = w.stop_generation
     AND w.changed_since_stop_generation IS DISTINCT FROM w.stop_generation)
@@ -521,6 +524,7 @@ export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; wi
            (checkpoint_retry_fork IS NOT NULL AND state NOT IN ('deleting','deleted')
              AND coalesce(checkpoint_retry_at, '-infinity') <= clock_timestamp())
            OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending
+             AND (w.bot_parent @> '{"projectless":true}') IS NOT TRUE
              AND checkpoint_stop_generation IS DISTINCT FROM stop_generation
              -- Retention S3: an archive's final backup counts its 12 days from the archive, and goes first.
              AND (coalesce(stopped_at, updated_at) > clock_timestamp() - make_interval(secs => ${input.windowMs}::double precision / 1000)
@@ -893,6 +897,18 @@ export class CloudV2Store {
   }
 
   private async insertWorkspace(tx: Tx, input: CreateWorkspace, createKey?: string): Promise<CloudV2Workspace> {
+    let parent = input.botParent;
+    if (parent && input.projectId === undefined) {
+      if (input.repositories?.length !== 0 || !input.computerBuildId || input.repository !== "bot" ||
+          input.branch !== "bot" || input.baseBranch !== "bot" || input.checkoutFolder || input.folder ||
+          input.sourceRepositoryId !== undefined || input.readableRepositoryIds || input.submodules || input.pendingSource ||
+          input.sourceExisting || input.executionRuntime || input.runtimeCanary || input.devFixture || input.env ||
+          input.workspaceTokenCreate || input.createdBySessionId || input.initialPrompt || createKey)
+        throw new HttpError(409, "bot_binding_changed", "Invalid Bot workspace binding.");
+      parent = { ...parent, projectless: true };
+    } else if (parent?.projectless || input.repositories?.length === 0) {
+      throw new HttpError(409, "invalid_request", "Invalid workspace source.");
+    }
     const pending = input.pendingSource === true;
     if (pending && (!input.computerBuildId || input.sourceRepositoryId !== undefined || input.runtimeCanary || input.executionRuntime || Object.keys(input.env ?? {}).length))
       throw new Error("A pending create needs a Computer build and no verified source");
@@ -932,7 +948,16 @@ export class CloudV2Store {
         { retryAfterSeconds: budget.retry_after });
     }
     let privateOwner: string | null = null, projectId: string | null = null;
-    if (input.projectId) {
+    if (parent?.projectless) {
+      const build = await tx.query(`SELECT b.id FROM cloud_v2_computer_builds b
+        WHERE b.id=$1 AND b.org_id=$2 AND ${CLEAN_BOT_BASE}
+          AND (b.state IN ('queued','building') OR (b.state='succeeded' AND EXISTS (
+            SELECT 1 FROM cloud_v2_computers c WHERE c.org_id=b.org_id AND c.active_build_id=b.id AND c.snapshot_name=b.snapshot_id)))
+        FOR SHARE OF b`, [input.computerBuildId, input.organizationId]);
+      if (!build.rowCount) throw new HttpError(409, "cloud_computer_changed", "The Cloud Computer changed. Create the workspace again.");
+      privateOwner = input.creatorUserId;
+      scope = [];
+    } else if (input.projectId) {
       // Checked under the create's own transaction: a project the creator may use
       // (the organization's, or their own while personal projects are allowed),
       // holding exactly these repositories in this order, and a live base that holds no repository's source.
@@ -967,14 +992,14 @@ export class CloudV2Store {
       `INSERT INTO cloud_v2_workspaces (id, org_id, creator_user_id, name, repository, branch, base_branch, state, computer_build_id, source_repositories, source_pending, api_access, created_by_session_id, execution_initiator_user_id, execution_intent_id, execution_mode, private_owner_user_id, project_id, checkout_path, folder, base_commit, waiting_for_base_at, source_existing, bot_parent)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'creating', $8, $9::text[], $10,
          $19::jsonb IS NULL AND coalesce((SELECT workspace_api_access FROM cloud_api_access_settings WHERE org_id=$2 AND user_id=$3),true), $11, $3, gen_random_uuid(), $12, $13, $14,
-         $15, $16, $17, CASE WHEN $14::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id=$8 AND b.state IN ('queued','building','failed','cancelled'))
+         $15, $16, $17, CASE WHEN ($14::uuid IS NOT NULL OR $19::jsonb IS NOT NULL) AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id=$8 AND b.state IN ('queued','building','failed','cancelled'))
            THEN clock_timestamp() END, $18, $19) RETURNING ${COLUMNS}`,
       [input.id, input.organizationId, input.creatorUserId, input.name, input.repository, input.branch,
         input.baseBranch, input.computerBuildId,
         pending ? null : (scope ?? [{ repository: input.repository }]).map(source => source.repository.toLowerCase()), pending, input.createdBySessionId ?? null,
         executionRuntime ? "active" : "legacy", privateOwner, projectId,
         projectId ? input.checkoutFolder ?? null : null, projectId && (input.repositories?.length ?? 0) > 1 ? input.folder ?? null : null,
-        projectId ? input.repositories?.[0]?.baseCommit ?? null : null, input.sourceExisting === true, input.botParent ?? null],
+        projectId ? input.repositories?.[0]?.baseCommit ?? null : null, input.sourceExisting === true, parent ?? null],
     )).rows[0]!;
     if (!pending && sourceRepositoryId !== undefined) await this.bindSources(tx, workspace(row), sourceRepositoryId, scope, input.env);
     // The trigger made the first repository's row from the workspace's; it gets
@@ -2796,7 +2821,8 @@ export class CloudV2Store {
       `SELECT w.org_id, w.computer_build_id, w.repository, w.source_repositories, b.snapshot_id, b.source_policy_version, b.recipe
        FROM cloud_v2_workspaces w LEFT JOIN cloud_v2_computer_builds b ON b.id=w.computer_build_id AND b.org_id=w.org_id
          AND b.state='succeeded' AND b.source_policy_version IN (2,3) AND b.snapshot_deleted_at IS NULL AND b.cleanup_requested_at IS NULL
-       WHERE w.id=$1`, [workspaceId]));
+       WHERE w.id=$1 AND ((w.bot_parent @> '{"projectless":true}') IS NOT TRUE OR
+         (w.project_id IS NULL AND w.source_repositories='{}'::text[] AND ${CLEAN_BOT_BASE}))`, [workspaceId]));
     const row = rows[0];
     if (!row) return null;
     if (!row.computer_build_id) {

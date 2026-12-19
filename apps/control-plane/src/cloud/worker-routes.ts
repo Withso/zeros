@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
+import { BotSourceSchema } from "./bot-source.js";
 import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "./bot-conversations.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -56,7 +57,7 @@ import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
-  botConversations?: Pick<CloudBotConversations, "reply" | "assignment" | "advance">;
+  botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
   providerStop?: Pick<ProviderStopCheck, "afterWake">;
@@ -258,12 +259,17 @@ async function session(c: Context, deps: CloudV2WorkerRouteDeps, privateBoot = f
   credentialVerified(c);
   return { token, bootId, workspace };
 }
+function supportsParent(features: ReadonlySet<string>, parent: NonNullable<CloudV2WorkerSession["botParent"]>) {
+  return features.has("bot-parent-v1") && features.has("agent-interactions-v1") &&
+    (!parent.projectless || features.has("bot-projects-v1"));
+}
+
 /** `current`: the session this request has just read or bound (hello's bind, the config route's own session read), used as
  * the first attempt's snapshot instead of reading it again. */
 async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string, current?: CloudV2WorkerSession): Promise<ConfigFrame> {
   assertLegacyMaterial(workspace);
   const active = workspace.executionMode === "active";
-  if (workspace.botParent && (active || !deps.botConversations || !features.has("bot-parent-v1") || !features.has("agent-interactions-v1")))
+  if (workspace.botParent && (active || !deps.botConversations || !supportsParent(features, workspace.botParent)))
     throw new HttpError(409, "worker_runtime_mismatch", "Bot delivery requires a compatible runtime.");
   if (active && !features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
   let fence: Promise<CloudV2WorkerSession | null> | undefined = current ? Promise.resolve(current) : currentSession(deps, token, bootId, handoff);
@@ -308,9 +314,10 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       if (setupScript !== undefined && !features.has("repository-setup-v1"))
         throw new HttpError(409, "cloud_repository_setup_runtime_required", "Update the cloud runtime before opening this workspace.");
       // A workspace of several repositories needs a worker that holds them all.
-      if (repositories && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
+      if (repositories && !before.botParent?.projectless && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
         throw new HttpError(409, "cloud_repositories_runtime_required", "Update the cloud runtime before opening this workspace.");
       return { ...legacy, workspace: { ...workspaceConfig, ...(primaryBehavior ? { behavior: primaryBehavior } : {}),
+        ...(before.botParent?.projectless ? { repositories: [] } : {}),
         ...(root && repositories ? { root, repositories: repositories.map(entry => ({ ...entry,
           behavior: workerBehavior(entry.behavior, supports),
           ...(features.has("github-pr-v1") ? {} : { github: undefined }),
@@ -337,7 +344,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has(CHECKOUT_FAILURE_CAUSE_FEATURE) ? { checkoutFailureCause: 1 } : {}),
         ...(deps.checkoutUpstream && features.has(CHECKOUT_UPSTREAM_FEATURE) ? { checkoutUpstream: 1 } : {}),
         ...(!before.botParent && !active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
-        ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
+        ...(!before.botParent?.projectless && features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
         ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
@@ -548,6 +555,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     app.route("/",local);
   }
+  if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-source`, bodyLimit({ maxSize: 16 * 1024 }), async c => {
+    const { token, bootId, workspace } = await session(c, deps);
+    if (!workspace.botParent?.projectless || !supportsParent(workerFeatures(c), workspace.botParent)) throw unauthorized();
+    c.header("Cache-Control", "no-store");
+    return c.json(await deps.botConversations!.source(workspace, token, bootId, await body(c, BotSourceSchema)));
+  });
   if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-reply`, bodyLimit({ maxSize: 640 * 1024 }), async c => {
     const { token, bootId, workspace } = await session(c, deps);
     const input = await body(c, BotReplySchema);
@@ -588,7 +601,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     // A wake may start the release's previous pin from disk; never in place of
     // a canary, activation, creation or recovery pin.
-    const previous = channel && input.runtimeSha256 === deps.previousRuntimeSha256;
+    const previous = channel && !identity?.botParent?.projectless && input.runtimeSha256 === deps.previousRuntimeSha256;
     const outdated = async () => {
       // A start whose worker is refused installs the pin on its next step, now.
       await deps.store.refuseWorkerRuntime?.(token);
@@ -599,7 +612,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw await outdated();
     if (deps.promptOutbox && !(c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()).includes("prompt-outbox-v1"))
       throw await outdated();
-    if (identity?.botParent && (!features.has("bot-parent-v1") || !features.has("agent-interactions-v1"))) throw await outdated();
+    if (identity?.botParent && !supportsParent(features, identity.botParent)) throw await outdated();
     const recoveryCapable = workerFeatures(c).has(CLOUD_RECOVERY_QUIESCE_FEATURE);
     if (identity?.recoveryAttemptId && (!deps.recovery || !await deps.recovery.hello(token, input.bootId, input.runtimeSha256, recoveryCapable, identity.recoveryAttemptId)))
       throw unauthorized();
@@ -951,7 +964,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     auth ??= await session(c, deps);
     assertLegacyMaterial(auth.workspace);
-    if (auth.workspace.botParent && input.purpose === "gh")
+    if (auth.workspace.botParent && (auth.workspace.botParent.projectless || input.purpose === "gh"))
       throw new HttpError(403, "github_access_denied", "This operation is unavailable.");
     let granted: { token: string; expiresAt: number };
     try {
@@ -971,6 +984,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.post(`${CLOUD_V2_WORKER_API}/github-checkout`, async c => {
     const auth = await session(c, deps);
+    if (auth.workspace.botParent?.projectless) throw unauthorized();
     if (!deps.githubCheckout) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
     const input = await body(c, CloudGithubCheckoutSchema);
     await deps.githubCheckout(auth.token, auth.bootId, input);
@@ -989,6 +1003,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (bucket.tokens < 1) throw new HttpError(429, "rate_limited", "Too many pull request reports.");
     bucket.tokens -= 1;
     const auth = await session(c, deps);
+    if (auth.workspace.botParent?.projectless) throw unauthorized();
     const input = await body(c, z.object({ repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
       contextId: z.uuid().optional() }).strict());
     assertLegacyMaterial(auth.workspace);
@@ -1046,7 +1061,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         // A queued prompt may have waited through a project or account change.
         // Check after the claim commits, before returning any text to the worker.
         if (auth.workspace.botParent && read.prompts.length) {
-          if (!deps.botConversations || !features.has("bot-parent-v1")) throw unauthorized();
+          if (!deps.botConversations || !supportsParent(features, auth.workspace.botParent)) throw unauthorized();
           try {
             await deps.botConversations.assignment(auth.workspace);
           } catch (error) {

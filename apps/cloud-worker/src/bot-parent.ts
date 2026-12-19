@@ -1,13 +1,20 @@
 import { execFile } from "node:child_process";
+import { lstat, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
-import { BOT_TOOLS } from "./drivers/bot-parent";
+import type { PROJECT_TOOLS } from "./drivers/bot-parent";
 import type { AgentToolSet } from "./mcp/agent-tools";
 import type { WorkspaceToolsMcp } from "./mcp/workspace-tools";
 import type { ContentBlock } from "@zeros/protocol/agent-events";
 import type { WorkerConfig, WorkspaceScope } from "./workspace/scope";
+
+export async function prepareBotHome(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  if (!(await lstat(path)).isDirectory() || (await readdir(path)).length)
+    throw new Error("Bot home must be an empty directory.");
+}
 
 const validText = (limit: number) => z.string().min(1).max(limit).refine(value => !value.includes("\0") && !/\p{Cs}/u.test(value));
 const request = z.strictObject({ instructions: z.string().nullable(), message: z.string().trim().min(1) });
@@ -19,30 +26,62 @@ export function validBotPrompt(config: WorkerConfig, chatId: string, agentId: st
   try { return request.safeParse(JSON.parse(prompt[0].text)).success; } catch { return false; }
 }
 
+const sourceRepository = z.string().max(201).regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/)
+  .refine(value => value.split("/").every(part => part !== "." && part !== ".."));
+const revisionId = z.string().regex(/^[a-f0-9]{40}$/);
 const reply = z.strictObject({
   text: z.string().trim().pipe(validText(32768)),
   results: z.array(z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("session"), chatId: z.uuid() }),
-    z.strictObject({ kind: z.literal("git"), repository: z.string().max(201).regex(/^[\w.-]+\/[\w.-]+$/), revision: z.string().regex(/^[a-f0-9]{40}$/) }),
+    z.strictObject({ kind: z.literal("git"), repository: z.string().max(201).regex(/^[\w.-]+\/[\w.-]+$/), revision: revisionId }),
   ])).max(10).optional(),
   file: z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/), markdown: validText(65536) }).optional(),
 });
 type Turn = { chatId: string; userMessageId: string; deliveryId: string };
 export type BotReply = Turn & z.infer<typeof reply>;
-export type BotParent = { directory: string; scope: WorkspaceScope; mcp: WorkspaceToolsMcp; send(body: BotReply, signal: AbortSignal): Promise<void> };
+export type BotParent = { directory: string; mcp: WorkspaceToolsMcp; send(body: BotReply, signal: AbortSignal): Promise<void> } &
+  ({ scope: WorkspaceScope; source?: never } | { scope?: never; source(body: BotSource, signal: AbortSignal): Promise<unknown> });
 
 const list = z.strictObject({ repository: z.string().optional(), contains: z.string().max(256).optional(),
   offset: z.number().int().nonnegative().optional() });
 const read = z.strictObject({ repository: z.string(), path: z.string().min(1).max(1024), line: z.number().int().positive().optional() });
-const descriptions = [
-  "List committed project files. Optional repository, path substring and zero-based offset.",
-  "Read a listed text file starting at line (one-based). Returns its revision and up to 200 lines.",
-  "Deliver one final answer with an optional Markdown report and verified references. Retry only with identical arguments.",
+const projects = list.pick({ offset: true });
+const projectRepository = { projectId: z.uuid(), repository: sourceRepository };
+const projectFiles = list.extend(projectRepository);
+const projectRead = read.extend(projectRepository);
+function sourceQuery(name: string, raw: unknown) {
+  switch (name) {
+    case "ListProjects": return { kind: "projects" as const, ...projects.parse(raw) };
+    case "ListProjectFiles": return { kind: "files" as const, ...projectFiles.parse(raw) };
+    case "ReadProjectFile": return { kind: "read" as const, ...projectRead.parse(raw) };
+    default: throw new Error();
+  }
+}
+export type BotSource = Turn & { query: ReturnType<typeof sourceQuery> };
+
+const count = z.number().int().nonnegative();
+const projectPage = z.strictObject({ total: count, projects: z.array(z.strictObject({
+  id: z.uuid(), name: z.string(), repositories: z.array(sourceRepository),
+})) });
+const filePage = z.strictObject({ repository: sourceRepository, revision: revisionId, total: count, paths: z.array(read.shape.path).max(100) });
+const fileText = z.strictObject({ repository: sourceRepository, revision: revisionId, path: read.shape.path,
+  line: z.number().int().positive(), totalLines: count, text: z.string().max(32768).transform(redactLogSecrets) });
+
+function tool(name: typeof PROJECT_TOOLS[number], schema: z.ZodObject, description: string) {
+  return { name, description, inputSchema: { ...z.toJSONSchema(schema, { io: "input" }), type: "object" as const } };
+}
+const deliver = tool("ReplyToOwner", reply, "Deliver one final answer with an optional Markdown report and verified references. Retry only with identical arguments.");
+const tools = [
+  tool("ListProjectFiles", list, "List committed project files. Optional repository, path substring and zero-based offset."),
+  tool("ReadProjectFile", read, "Read a listed text file starting at line (one-based). Returns its revision and up to 200 lines."),
+  deliver,
 ];
-const tools = [list, read, reply].map((schema, index) => ({
-  name: BOT_TOOLS[index], description: descriptions[index],
-  inputSchema: { ...z.toJSONSchema(schema, { io: "input" }), type: "object" as const },
-}));
+const projectTools = [
+  tool("ListProjects", projects, "List accessible projects with their IDs and repository names. Optional zero-based offset."),
+  tool("ListProjectFiles", projectFiles, "List committed paths in a project repository. Optional path substring and zero-based offset."),
+  tool("ReadProjectFile", projectRead, "Read a listed text file from a project repository starting at line (one-based). Returns bounded text and its revision."),
+  deliver,
+];
 const exec = promisify(execFile);
 
 // Only regular blobs from the worker-selected commit. A model path never enters a Git
@@ -67,17 +106,19 @@ async function files(scope: WorkspaceScope, index: number, signal: AbortSignal) 
   return { repository, revision, entries, git };
 }
 
+const revisionKey = (ref: { repository: string; revision: string }) => ref.repository + "@" + ref.revision;
 const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], isError });
 
 export class BotParentTools implements AgentToolSet {
   readonly includesReview = false;
+  private readonly seen = new Set<string>();
   private intent?: string;
   private pending?: Promise<void>;
   private delivered = false;
   constructor(private readonly parent: BotParent, private readonly turn: Turn, readonly assertCurrent: () => void,
     private readonly assertRunning: () => void) {}
 
-  listTools() { return tools; }
+  listTools() { return this.parent.source ? projectTools : tools; }
 
   async callTool(name: string, raw: unknown, signal: AbortSignal) {
     try {
@@ -87,6 +128,10 @@ export class BotParentTools implements AgentToolSet {
         const answer = reply.parse(raw);
         for (const ref of answer.results ?? []) {
           if (ref.kind !== "git") continue;
+          if (this.parent.source) {
+            if (!this.seen.has(revisionKey(ref))) throw new Error();
+            continue;
+          }
           const scope = this.parent.scope;
           const index = scope.repositories.findIndex(repo => repo.repository === ref.repository);
           if (index < 0 || (await files(scope, index, signal)).revision !== ref.revision) throw new Error();
@@ -102,6 +147,18 @@ export class BotParentTools implements AgentToolSet {
         }
         this.assertRunning();
         return result("Delivered.");
+      }
+      if (this.parent.source) {
+        const query = sourceQuery(name, raw);
+        const response = await this.parent.source({ ...this.turn, query }, signal);
+        this.assertRunning();
+        signal.throwIfAborted();
+        if (query.kind === "projects") return result(JSON.stringify(projectPage.parse(response)));
+        const page = query.kind === "files" ? filePage.parse(response) : fileText.parse(response);
+        if (page.repository !== query.repository || ("path" in page && (query.kind !== "read" || page.path !== query.path || page.line !== (query.line ?? 1))))
+          throw new Error();
+        this.seen.add(revisionKey(page));
+        return result(JSON.stringify(page));
       }
       if (name !== "ListProjectFiles" && name !== "ReadProjectFile") throw new Error();
       const input = name === "ListProjectFiles" ? list.parse(raw) : read.parse(raw);

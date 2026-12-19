@@ -1,5 +1,5 @@
 import { emptyFs } from "@cursor/sdk";
-import { BOT_PARENT_ROLE, requireBotGrant } from "../bot-parent";
+import { botParentRole, requireBotGrant } from "../bot-parent";
 import { cursorSdkMode, cursorAutoReview } from "@zeros/protocol/agent-events";
 import type { HostErrorDetail, HostEvent, NativeAgent, NativeRun, NativeSDK, OpenParams, PromptParams } from "./native-types";
 import { CURSOR_INTERACTIVE_MESSAGE, CURSOR_VERSION } from "./native-types";
@@ -65,7 +65,7 @@ export class CursorHost {
     if (params.botParent) requireBotGrant(params);
     const options = params.botParent ? {
       cwd: params.cwd, model, apiKey: this.apiKey, mode: "plan" as const, mcpServers: params.mcpServers,
-      systemPrompt: BOT_PARENT_ROLE, tools: ["mcp"],
+      systemPrompt: botParentRole(params.botParent), tools: ["mcp"],
       local: { cwd: params.cwd, settingSources: [], fs: emptyFs(), enableAgentRetries: false },
     } : { cwd: params.cwd, model, apiKey: this.apiKey, mode: cursorSdkMode(params.modeId ?? "agent"),
       ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),

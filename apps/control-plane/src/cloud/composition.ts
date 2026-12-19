@@ -38,6 +38,8 @@ import { CloudV2SharedBaseResolver, CloudV2SharedBases, CloudV2SharedBaseSweeper
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
+import { revokeGithubInstallationToken } from "../github-installation-tokens.js";
+import { readBotSource } from "./bot-source.js";
 import { CloudBotEvents } from "./bot-events.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
@@ -420,6 +422,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return target;
   };
   const authorizeSource: typeof github.authorizeSource = async (workspace, options) => {
+    if (workspace.botParent?.projectless) { await botAssignment(workspace); return; }
     if (isDevFixture(workspace)) { await fixtureRun(workspace); return; }
     return github.authorizeSource(workspace, options);
   };
@@ -427,6 +430,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const runtimeUpdates = new RuntimeAdoption({ handoffs: runtimeHandoffs, store, compute, runtimeForWorkspace,
     drainActive: () => buildDrainActive(pool), logger: console, liveUpdates: v2.runtimeLiveUpdates !== false });
   const continueSource: typeof github.continueSource = async (workspace, proof) => {
+    if (workspace.botParent?.projectless) {
+      await botAssignment(workspace);
+      return { recheckAt: Date.now() + 60_000 };
+    }
     if (isDevFixture(workspace)) {
       const run = await fixtureRun(workspace);
       return { recheckAt: Math.min(run.expiresAt, Date.now() + 60_000) };
@@ -515,6 +522,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       const login = await logins(bot.ownerUserId, bot.organizationId, agent);
       const agents = await cloudV2AgentConfig({ [agent]: login }, proxyBase, async () => { throw executionWorkerRequired(); });
       if (!agents[agent]) throw new HttpError(409, "bot_model_unavailable", "Reconnect the Bot's agent.");
+      if (workspace.botParent.projectless) return {
+        t: "config", botParent: { chatId, fast, projectless: true }, agents, loginRevision: workspace.loginRevision,
+        agentInteractions: 1, promptOutbox: 1, pushSignals: 1,
+        workspace: {
+          id: workspace.id, organizationId: workspace.organizationId, repository: "bot",
+          checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [],
+        },
+      };
       const { layout, primary, baseCommit } = await withSystemTx(pool, async tx => ({
         layout: await workerRepositories(tx, workspace, { forked: false }),
         primary: await github.identities.primary(workspace, tx),
@@ -659,6 +674,23 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(projects && v2.botsEnabled ? { bots: {
       store: new CloudBots(pool),
+      listProjects: (org, user) => projects.list(org, user),
+      readSource: async (bot, target, query, revision, check) => {
+        if (!config.github) throw new HttpError(503, "github_unavailable", "GitHub is unavailable.");
+        const { repository, repositoryId } = target;
+        const { token, expiresAt } = await github.token({ organizationId: bot.organizationId, userId: bot.ownerUserId },
+          { repository, repositoryId }, "read", "sync", check);
+        try {
+          // The installation grant is bound to one repository. Intermediate Git objects stay here.
+          // The turn and project are checked again before any bytes reach the worker.
+          const http = new CloudGithubHttp({ apiBaseUrl: config.github.apiBaseUrl, token, assertCurrent: async () => {
+            if (Date.now() >= expiresAt) throw new HttpError(409, "github_authorization_expired", "Try the project read again.");
+          } });
+          return await readBotSource(http, target, query, revision);
+        } finally {
+          await revokeGithubInstallationToken(fetch, config.github, token).catch(() => {});
+        }
+      },
       getProject: (org: string, user: string, id: string) => projects.get(org, user, id),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
         github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }),

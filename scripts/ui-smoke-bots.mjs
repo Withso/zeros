@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 
 export async function runBotsSmoke({ page, harnessBase, check }) {
+  const shots = process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR;
   const organizationId = "11111111-1111-4111-8111-111111111111";
   const ownerUserId = "55555555-5555-4555-8555-555555555555";
   const root = `/v1/cloud-v2/organizations/${organizationId}`;
@@ -9,7 +10,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const bot = {
     id: randomUUID(), name: "Scout", lifecycle: "active", revision: 2, activity: "working",
     avatar: { version: 1, type: "droid", color: "#8f7df2", shading: "plastic", glowColor: "#9fe8ff" },
-    updatedAt: time, createdAt: time, organizationId, ownerUserId, projectId: randomUUID(),
+    updatedAt: time, createdAt: time, organizationId, ownerUserId, projectId: null,
     instructions: null, agent: "cursor", model: "default", effort: null, fast: false,
   };
   const base = `${root}/bots/${bot.id}`;
@@ -17,12 +18,19 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const pending = { id: randomUUID(), revision: 1, editing: false, text: "Check retries." };
   const queueItems = [pending];
   const writes = [];
+  const reads = [];
+  const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
+    { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
+  ] }] };
   let endPoll;
   const closed = new Promise(resolve => { endPoll = resolve; });
   const route = async request => {
     const req = request.request();
-    const path = new URL(req.url()).pathname;
+    const url = new URL(req.url());
+    const path = url.pathname;
     if (req.method() === "GET") {
+      reads.push(path + url.search);
+      if (path === root + "/bots/options") return request.fulfill({ json: options });
       if (path === root + "/bots") return request.fulfill({ json: { bots: [bot] } });
       if (path === root + "/cloud-projects") return request.fulfill({ json: { projects: [], personalAllowed: true, canCreateOrganization: true } });
       if (path === base) return request.fulfill({ json: { bot } });
@@ -36,6 +44,12 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return request.abort();
     }
     writes.push({ path, body: req.postDataJSON() });
+    if (path === root + "/bots" && req.method() === "POST") {
+      const body = req.postDataJSON();
+      return request.fulfill({ json: { bot: {
+        ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
+      } } });
+    }
     if (path === base + "/stop" && req.method() === "POST") {
       bot.activity = "idle";
       bot.revision++;
@@ -85,6 +99,34 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-bot-turn-retry]")).toBeVisible();
     await expect(page.locator('[data-bot-pending="recovery"]')).toHaveCount(0);
     check("A failed request on a healthy machine offers a retry without replay on load", writes.length === 1);
+
+    // A Bot without a project names none and never reads the project list.
+    await page.locator("[data-bot-name-pill]").click();
+    await expect(page.locator("[data-bot-details] dt")).toHaveText(["Machine", "Model"]);
+    if (shots) {
+      await page.locator("[data-bot-details]").evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)));
+      await page.screenshot({ path: `${shots}/bots-identity.png` });
+    }
+    await page.keyboard.press("Escape");
+    check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
+
+    // New Bot loads organization options at once and has no project picker.
+    await page.locator("[data-bots-new]").first().click();
+    const creator = page.locator("[data-bots-creator]");
+    await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
+    await expect(creator.locator("[data-bots-project-trigger]")).toHaveCount(0);
+    await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
+    await expect(creator).not.toContainText(/project/i);
+    await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
+    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
+    expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
+    await creator.locator("[data-bots-create]").click();
+    await expect(creator).toHaveCount(0);
+    const created = writes.find(write => write.path === root + "/bots");
+    expect(created?.body).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
+    expect(Object.keys(created?.body ?? {}).filter(key => key.startsWith("project"))).toEqual([]);
+    check("New Bot is created without a project, a project read or a picker",
+      !reads.some(read => read.includes("/cloud-projects")));
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);

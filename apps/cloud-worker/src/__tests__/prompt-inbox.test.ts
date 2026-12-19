@@ -1,3 +1,6 @@
+import * as parent from "../bot-parent";
+import { GithubBroker } from "../credentials/github";
+import * as identity from "../credentials/git-identity";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
@@ -1111,7 +1114,7 @@ it("prompt-begin-ack-v1: a delivery the fallback ack finds cancelled never reach
 
 it.each(["claude", "cursor"] as const)("admits only the configured %s Bot turn and delivers solely via its live private grant", async agentId => {
   const f = await repositoryFixture(), chatId = randomUUID();
-  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}) });
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}), botSource: vi.fn(async () => ({})) });
   const drivers: FakeDriver[] = [];
   const setupRunner = vi.fn(async () => { throw new Error("Unexpected setup"); });
   const worker = new CloudWorker({ directory: f.state, transport: relay, homeDirectory: f.directory, setupRunner,
@@ -1155,8 +1158,10 @@ it.each(["claude", "cursor"] as const)("admits only the configured %s Bot turn a
     expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"]);
     const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
     expect((await call("CallWorkspaceTool", { operation: "workspace.create" })).isError).toBe(true);
+    expect((await call("ListProjects", {})).isError).toBe(true);
     expect(JSON.stringify(await call("ListProjectFiles", {}))).toContain("readme.txt");
     expect(JSON.stringify(await call("ReadProjectFile", { repository: "fixture/repo", path: "readme.txt" }))).toContain("initial");
+    expect(relay.botSource).not.toHaveBeenCalled();
     expect((await call("ReplyToOwner", { text: "fake", chatId })).isError).toBe(true);
     expect(relay.botReply).not.toHaveBeenCalled();
     const answer = { text: "Ready", file: { name: "report.md", markdown: "# Evidence" } };
@@ -1199,4 +1204,66 @@ it.each(["shared", "codex", "multiple", "no delivery"] as const)("refuses a %s p
     agents: kind === "codex" ? config.agents : { cursor: { apiKey: "fixture" }, ...(kind === "multiple" ? config.agents : {}) } }))
     .rejects.toThrow();
   expect(prepareCheckout).not.toHaveBeenCalled();
+});
+
+const botHome = {
+  ...config, workspace: { ...config.workspace, repository: "bot", checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [] },
+  botParent: { chatId: randomUUID(), fast: false, projectless: true }, promptOutbox: 1, agentInteractions: 1,
+  agents: { claude: { apiKey: "fixture-parent-agent" } },
+};
+
+it("runs a projectless Bot turn without checkout, setup, Git or GitHub credentials", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-projectless-"));
+  directories.push(directory);
+  const prepare = parent.prepareBotHome, home = join(directory, "bot");
+  const prepared = vi.spyOn(parent, "prepareBotHome").mockImplementation(() => prepare(home));
+  const broker = vi.spyOn(GithubBroker.prototype, "start"), gitIdentity = vi.spyOn(identity, "configureGitIdentity");
+  const unexpected = vi.fn(async (): Promise<never> => { throw new Error("Unexpected repository operation"); });
+  const projectId = randomUUID(), repository = "fixture/repo", revision = "a".repeat(40);
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}),
+    botSource: vi.fn(async () => ({ repository, revision, paths: ["README.md"], total: 1 })) });
+  const driver = new FakeDriver();
+  const worker = new CloudWorker({ directory, transport: relay, homeDirectory: directory, drivers: { claude: () => driver },
+    prepareCheckout: unexpected, cloneCheckout: unexpected, setupRunner: unexpected, workspaceServices: { run: unexpected } });
+  workers.push(worker); worker.start();
+  await relay.receive(botHome);
+  await relay.receive({ ...botHome, loginRevision: "1" });
+  expect(prepared).toHaveBeenCalledWith("/home/user/bot");
+  expect(await readdir(home)).toEqual([]);
+  const chatId = botHome.botParent.chatId, first = delivery(randomUUID(), chatId, "0", "1", "claude");
+  first.payload.prompt[0].text = JSON.stringify({ instructions: null, message: "What does the project do?" });
+  Object.assign(first.payload, { permissionMode: "plan", model: "claude-haiku-4-5" });
+  relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => driver.prompts.length).toBe(1);
+  expect(driver.opened).toMatchObject({ botParent: "projectless", modeId: "plan" });
+  const server = driver.opened!.mcpServers!.zeros_workspace;
+  const client = new Client({ name: "bot-test", version: "1" });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["ListProjects", "ListProjectFiles", "ReadProjectFile", "ReplyToOwner"]);
+    const turn = { chatId, userMessageId: first.payload.userMessageId, deliveryId: first.deliveryId };
+    const answer = { text: "Done", results: [{ kind: "git", repository, revision }] };
+    const reply = () => client.callTool({ name: "ReplyToOwner", arguments: answer });
+    expect((await reply()).isError).toBe(true);
+    expect(relay.botReply).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: "ListProjectFiles", arguments: { projectId, repository } })).isError).toBe(false);
+    expect(relay.botSource).toHaveBeenCalledWith({ ...turn, query: { kind: "files", projectId, repository } }, expect.any(AbortSignal));
+    expect((await reply()).isError).toBe(false);
+    expect(relay.botReply).toHaveBeenCalledWith({ ...turn, ...answer }, expect.any(AbortSignal));
+    driver.complete();
+    await until(() => relay.calls.some(call => call.op === "outcome")).toBe(true);
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(broker).not.toHaveBeenCalled();
+    expect(gitIdentity).not.toHaveBeenCalled();
+    await expect(relay.receive({ ...botHome, workspace: config.workspace, botParent: { chatId, fast: false } })).rejects.toThrow();
+  } finally { await client.close(); }
+});
+
+it("refuses a projectless binding without a source transport", async () => {
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}) });
+  const directory = await mkdtemp(join(tmpdir(), "zeros-projectless-"));
+  directories.push(directory);
+  const worker = new CloudWorker({ directory, transport: relay });
+  workers.push(worker); worker.start();
+  await expect(relay.receive(botHome)).rejects.toThrow(/source/i);
 });

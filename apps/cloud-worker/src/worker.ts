@@ -19,6 +19,7 @@ import { createMessage, type BridgeMessage, type ClientOperationFailure } from "
 import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
 import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
+import { prepareBotHome } from "./bot-parent";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import type { TimingObserver } from "./agent-timings";
@@ -821,6 +822,8 @@ export class CloudWorker {
       if (received.actingUser || received.bootstrapContextId || Object.keys(received.agents).length !== 1 ||
           !(received.agents.claude || received.agents.cursor))
         throw new Error("Bot parent requires one supported creator login.");
+      if (received.botParent.projectless && !this.options.transport.botSource)
+        throw new Error("Projectless Bot parent requires source access.");
       if (!received.promptOutbox || !received.agentInteractions || !this.options.transport.botReply || !this.options.transport.promptRequest)
         throw new Error("Bot parent requires private delivery.");
       received = { ...received, api: undefined, mcpServers: [], codeReview: undefined, localCommands: undefined,
@@ -842,7 +845,7 @@ export class CloudWorker {
     this.acting = config.actingUser === 1;
     this.environmentReloadEnabled = !this.acting && config.environmentReload === 1 && !!this.options.transport.environmentUpdates;
     // The Dev fixture's GitHub is its assigned broker, not api.github.com: its PR reads stay on the relay.
-    this.directGithubEnabled = !this.acting && config.directGithub === 1 && !config.workspace.devFixture;
+    this.directGithubEnabled = !config.botParent?.projectless && !this.acting && config.directGithub === 1 && !config.workspace.devFixture;
     if (this.acting && this.contexts) {
       await this.environmentMutation?.catch(() => {});
       const sweep = this.options.bootClean, workspaceRoot = config.workspace.checkoutPath;
@@ -882,7 +885,7 @@ export class CloudWorker {
     this.appliedSections = undefined;
     this.githubUserTokensEnabled = config.githubUserTokens === 1;
     if (this.options.workspaceId && config.workspace.id !== this.options.workspaceId) throw new Error("Workspace identity changed.");
-    const scope = new WorkspaceScope(config.workspace);
+    const scope = new WorkspaceScope(config.workspace, { projectless: config.botParent?.projectless });
     this.fixture = config.workspace.devFixture;
     // A public one needs no token and gets none: its fetch can't ask, and Git never names it here.
     this.submoduleRepositories = new Set(config.workspace.submodules?.filter(entry => !entry.public).map(entry => entry.repository.toLowerCase()));
@@ -904,7 +907,7 @@ export class CloudWorker {
     this.notifyUserEnabled = config.notifyUser === 1;
     const planReviewChanged = this.planReviewAvailable !== (config.agentInteractions === 1);
     this.planReviewAvailable = config.agentInteractions === 1;
-    if (!changed || changed.includes("gitIdentity") || changed.includes("gitIdentitySource")) {
+    if (!config.botParent?.projectless && (!changed || changed.includes("gitIdentity") || changed.includes("gitIdentitySource"))) {
       // Activated with a Creator: the VM-wide managed identity is the Creator's; open contexts follow (identity.ts).
       await configureGitIdentity(this.options.homeDirectory ?? homedir(), config.gitIdentity, { managed: config.gitIdentitySource === "creator" });
       this.commitIdentities.configure(config.gitIdentitySource, config.gitIdentity ?? null);
@@ -1019,7 +1022,9 @@ export class CloudWorker {
     const unsubscribers: Array<() => void> = [];
     let published = false;
     try {
-      await this.github.start();
+      const projectless = config.botParent?.projectless;
+      if (projectless) await prepareBotHome(scope.root);
+      else await this.github.start();
       if (this.disposed || this.stopping) return false;
       // Activated: checkout and setup run as the persisted starter, from the bootstrap lease; no Creator fallback.
       // Activated with no bootstrap context: only an existing checkout may start (a later process on a boot whose
@@ -1030,7 +1035,7 @@ export class CloudWorker {
         ? await this.contexts.bootstrapLease(config.bootstrapContextId).catch(error => { throw tagged(error, "bootstrap_lease_refused"); }) : undefined;
       const bootstrapEnvironment = bootstrap && { git: this.contextGit(bootstrap.contextId, bootstrap.gitIdentity), zeros: { ZEROS_EXECUTION_CONTEXT: bootstrap.contextId } };
       const asStarter = <T>(work: () => T): T => bootstrapEnvironment ? operationEnvironment.run(bootstrapEnvironment, work) : work();
-      const checking = measureStartup("worker_checkout", () => this.options.runtimeResume ? Promise.resolve(undefined)
+      const checking = measureStartup("worker_checkout", () => projectless || this.options.runtimeResume ? Promise.resolve(undefined)
         : asStarter(async () => {
           // An active create's control plane leaves the clone to the starter: a ready copy's fork may lack the first
           // checkout too, and it is cloned here like any later one (nothing when it is there).
@@ -1065,7 +1070,7 @@ export class CloudWorker {
       if (this.disposed || this.stopping) return false;
       if (config.environment && !this.options.transport.reportEnvironment) throw new EnvironmentSeedError("cloud_environment_runtime_required");
       // Activated: the legacy seed journal belongs to boot-clean's removal, never to seeding.
-      try { if (config.actingUser !== 1) await seedEnvironment(scope, this.options.directory, config.environment, this.environmentLifetime.signal); }
+      try { if (!projectless && config.actingUser !== 1) await seedEnvironment(scope, this.options.directory, config.environment, this.environmentLifetime.signal); }
       catch (error) {
         if (error instanceof EnvironmentSeedError && config.environment && !this.environmentLifetime.signal.aborted)
           await this.options.transport.reportEnvironment?.({ versionId: config.environment.versionId, sequence: 1, state: "failed", errorCode: error.code }, this.environmentLifetime.signal);
@@ -1087,7 +1092,7 @@ export class CloudWorker {
       // it, so the next boot repeats the forced replacement (the safe direction).
       let restoredHistoryDelivered = false, restoredSetupAdmitted = false;
       const settleRestoreMarker = async () => {
-        if (!restored || !restoredHistoryDelivered || !(restoredSetupAdmitted || setup?.selected() === false)) return;
+        if (!restored || !restoredHistoryDelivered || !(projectless || restoredSetupAdmitted || setup?.selected() === false)) return;
         await rm(restoreMarker, { force: true }).catch(() => {});
       };
       // Before setup starts, so a restart mid-setup still holds new turns.
@@ -1142,7 +1147,7 @@ export class CloudWorker {
       this.mcpOffHere = config.mcpOffHere ?? [];
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
-      const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);
+      const currentGitEnvironment = () => projectless ? {} : this.workspaceGitEnvironment(config.workspace.repository);
       const parentDirectory = join(this.options.directory, "parent-provider");
       if (config.botParent) await mkdir(parentDirectory, { recursive: true, mode: 0o700 });
       agents = new Agents(store, rootScope, this.options.drivers ?? {
@@ -1177,7 +1182,8 @@ export class CloudWorker {
             } } } : {}),
           ...(this.notifyUserEnabled && this.notifyUserService ? { notifyUser: { notify: (request, signal) => this.notifyUserService!.notify(input.executionId, request, signal) } } : {}),
           ...(reviews!.enabled ? { review: reviews!.tools(input) } : {}) })), application, !!this.options.runtimeResume, workspaceApi,
-        config.botParent ? { scope, directory: parentDirectory, mcp: this.workspaceMcp,
+        config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
+          ...(projectless ? { source: this.options.transport.botSource!.bind(this.options.transport) } : { scope }),
           send: (body, signal) => this.options.transport.botReply!(body, signal) } : undefined);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
@@ -1230,7 +1236,7 @@ export class CloudWorker {
       }), store.onError((chatId) => {
         this.options.onError?.("storage"); void agents!.closeChat(chatId).catch(() => {});
       }));
-      setup = new WorkspaceSetup({ directory: this.options.directory, workspace: config.workspace, gitEnvironment: this.gitEnvironment, application,
+      if (!projectless) setup = new WorkspaceSetup({ directory: this.options.directory, workspace: config.workspace, gitEnvironment: this.gitEnvironment, application,
         unborn: checkout?.unborn,
         signal: this.environmentLifetime.signal,
         recordNoop: holdTurns,
@@ -1267,7 +1273,7 @@ export class CloudWorker {
       if (this.options.memoryWatchdog && process.platform === "linux" && process.getuid) this.startWatchdog(this.options.memoryWatchdog.runtimeRoots, process.getuid());
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
-      void setup.reportCurrent();
+      void setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
@@ -1283,7 +1289,7 @@ export class CloudWorker {
         }
       });
       if (holdTurns && config.botParent) await releaseRecoveryTurnHold(this.options.directory);
-      else if (holdTurns) {
+      else if (holdTurns && setup) {
         this.turnsHeld = true;
         // Only success or a confirmed no-op releases; failed/interrupted keep the hold (the control plane keeps the
         // original VM and names the condition).
@@ -1740,7 +1746,7 @@ export class CloudWorker {
       requests: this.activeMutations > 0,
       agents: this.agents?.runtimeBusy ?? null,
       terminals: this.terminals?.runtimeBusy ?? null,
-      setup: this.setup?.busy ?? null,
+      setup: this.scope?.repositories.length === 0 ? false : this.setup?.busy ?? null,
       checkout: this.checkoutRefresh ? this.checkoutRefresh.runtimeBusy ?? null : false,
       configuration: !this.scope || !this.online || this.configurations > 0 || this.disposed || !!this.stopping ||
         this.acceptedConfigurationRevision !== this.configurationRevision,

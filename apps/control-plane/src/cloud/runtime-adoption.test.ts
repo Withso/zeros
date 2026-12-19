@@ -72,9 +72,17 @@ describe("live runtime updates", () => {
     const adoption = new RuntimeAdoption({ handoffs: handoffs as unknown as RuntimeHandoffStore, store, compute,
       runtimeForWorkspace: async () => ({ sha256: "b".repeat(64), url: async () => "https://fixture.example.test/runtime.tar.gz" }),
       ...(liveUpdates === undefined ? {} : { liveUpdates }) });
-    return { adoption, handoffs, compute, prepared };
+    return { adoption, handoffs, compute, prepared, workspace };
   }
   const prepare = { op: "prepare", instanceId: randomUUID(), revision: "1", generation: 1 } as const;
+
+  it("keeps a projectless parent on its boot pin until wake", async () => {
+    const f = subject();
+    Object.assign(f.workspace, { botParent: { projectless: true } });
+    expect(await f.adoption.request(TOKEN, BOOT, prepare)).toEqual({ status: "unavailable" });
+    expect(f.handoffs.prepare).not.toHaveBeenCalled();
+    expect(f.compute.execLong).not.toHaveBeenCalled();
+  });
 
   it("offers a running worker on an older pin its target by default", async () => {
     const f = subject();
