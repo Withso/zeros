@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -91,11 +91,18 @@ describe.skipIf(process.platform === "win32")("a trusted CLI location", () => {
     chmodSync(file, 0o777 & ~umask);
     return file;
   }
-  /** The account's primary group as getent would list it, alone or with another member. */
-  const source = (members: string): PrivateGroupSource => ({
-    platform: "linux", uid: process.getuid!(), gid: process.getgid!(), user: "ada",
-    getent: database => database === "group" ? `ada:x:${process.getgid!()}:${members}\n` : `ada:x:${process.getuid!()}:${process.getgid!()}::/home/ada:/bin/sh\n`,
-  });
+  /**
+   * Linux group facts for the group the CLI's files got, as the account's
+   * primary group alone or with another member. Injected, so it runs on macOS
+   * too, where new files take their folder's group (usually the shared `staff`).
+   */
+  const source = (file: string, members: string): PrivateGroupSource => {
+    const gid = statSync(file).gid;
+    return {
+      platform: "linux", uid: process.getuid!(), gid, user: "ada",
+      getent: database => database === "group" ? `ada:x:${gid}:${members}\n` : `ada:x:${process.getuid!()}:${gid}::/home/ada:/bin/sh\n`,
+    };
+  };
 
   it("accepts folders made under umask 022", async () => {
     expect(await trustedExecutable(installed(0o022), "claude", () => false)).toBe(true);
@@ -103,13 +110,15 @@ describe.skipIf(process.platform === "win32")("a trusted CLI location", () => {
 
   it("accepts group-writable folders under umask 002 when the group is this account's own", async () => {
     const file = installed(0o002);
-    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, source("")))).toBe(true);
+    const own = source(file, "");
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, own))).toBe(true);
     // Other-writable is never accepted.
     chmodSync(file, 0o777);
-    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, source("")))).toBe(false);
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, own))).toBe(false);
   });
 
   it("refuses group-writable folders when the group has another member", async () => {
-    expect(await trustedExecutable(installed(0o002), "claude", stat => groupWriteIsPrivate(stat, source("ada,mallory")))).toBe(false);
+    const file = installed(0o002);
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, source(file, "ada,mallory")))).toBe(false);
   });
 });
