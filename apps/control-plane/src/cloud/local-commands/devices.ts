@@ -214,8 +214,10 @@ export class CloudLocalDevices {
       await localUserAuthority(tx, user, true);
       if (previous) {
         if (previous.cli_mirror_workspace_id !== workspaceId || previous.provider_session_id !== user.authentication.sessionId) throw changed();
+        // A replay returns the registration that request made while it is unrevoked, even after its link lapsed (a
+        // computer off past the sync window): the reply grants nothing, and the next grant still checks the link.
         if (previous.registration_request_id === input.requestId) {
-          if (previous.revoked_at || !previous.connected || previous.name !== name) throw changed();
+          if (previous.revoked_at || previous.name !== name) throw changed();
           return { deviceId, registrationId: previous.registration_id, instanceId: previous.instance_id };
         }
         const proven = input.takeover?.registrationId === previous.registration_id && input.takeover.instanceId === previous.instance_id;

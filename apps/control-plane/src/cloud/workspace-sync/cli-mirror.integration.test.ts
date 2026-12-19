@@ -130,6 +130,33 @@ suite("Dev CLI mirror enrollment", () => {
     expect((await f.grant(mirror.headers)).status).toBe(409);
   });
 
+  it("answers a replayed relink with its registration after the link lapsed again, without reviving the link", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    await lapse();
+    const requestId = randomUUID();
+    // The relink commits, but its reply is lost, and the computer stays off past the sync window.
+    const relinked = await bound(await enroll({ requestId, ...proof(mirror.device), relink: true }));
+    await lapse();
+    const replayed = await bound(await enroll({ requestId, ...proof(mirror.device), relink: true }));
+    expect(replayed.device).toEqual(relinked.device);
+    const lapsed = await f.grant(replayed.headers);
+    expect(lapsed.status).toBe(403); expect(await code(lapsed)).toBe("sync_link_lapsed");
+    // The replayed registration then proves itself to relink as usual.
+    const renewed = await bound(await enroll({ ...proof(replayed.device), relink: true }));
+    expect((await f.grant(renewed.headers)).status).toBe(200);
+  });
+
+  it("never replays an enrollment after Disconnect, even past the sync window", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const requestId = randomUUID();
+    await bound(await enroll({ requestId }));
+    await lapse();
+    expect((await f.call(f.path + "/sync/device/disconnect", "POST", {})).status).toBe(204);
+    const replay = await enroll({ requestId });
+    expect(replay.status).toBe(409); expect(await code(replay)).toBe("device_registration_changed");
+  });
+
   it.each(["disconnect", "app-disconnect", "wrong-proof", "other-login", "no-proof"] as const)("never relinks a mirror after a real end (%s)", async end => {
     f = await syncFixture(pool, { preview: true });
     const mirror = await bound(await enroll({}));
