@@ -1,15 +1,17 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { expect, it, onTestFinished } from "vitest";
-import { relayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
+import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { accountVault } from "../../../src/cli-vault";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import { RELAY_HOST_USAGE, RELAY_REMOVE_USAGE, removeRelayRoom, runRelayHost } from "../../../src/engine/host/relay-host";
 import { internalController } from "../internal-controller";
+import type { TestRelayTarget } from "../relay-target";
 import { fixtureSealing } from "./controller-fixtures";
 
 const LEASE = "zd-1/0123456789ab";
@@ -33,14 +35,18 @@ function terminal() {
 }
 
 // A Dev preview issues staging tickets, so the local Relay runs the staging
-// environment with that issuer's keys and a run window.
-async function setup() {
-  const issuer = relayIssuer(randomBytes(32), "staging");
-  await mf.dispose();
-  await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
-    RUN_UNTIL: String(Date.now() + 10 * 60_000) });
-  const port = Number((await mf.ready).port);
-  const target = { account: { origin: "http://127.0.0.1:" + port } };
+// environment with that issuer's keys and a run window. `live` is a staging
+// Worker already serving this issuer's keys.
+async function setup(live?: { issuer: RelayIssuer; origin: string }) {
+  const issuer = live?.issuer ?? relayIssuer(randomBytes(32), "staging");
+  let origin = live?.origin;
+  if (!live) {
+    await mf.dispose();
+    await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
+      RUN_UNTIL: String(Date.now() + 10 * 60_000) });
+    origin = "http://127.0.0.1:" + Number((await mf.ready).port);
+  }
+  const target: TestRelayTarget = { account: { origin: origin! } };
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "relay-host-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "profile"), repo = join(dir, "repo"), home = join(dir, "home");
@@ -91,7 +97,7 @@ async function setup() {
     });
     return { done, stop: () => { stop.abort(); return done; } };
   }
-  const base = ["--relay", "http://127.0.0.1:" + port, "--profile", root];
+  const base = ["--relay", origin!, "--profile", root];
   const remove = (args: string[]) => removeRelayRoom(args, {
     secret: async () => HOST_PHRASE, out: line => output.push(line), err: line => errors.push(line),
     account: { home, secret: async () => CLI_PHRASE, send },
@@ -100,16 +106,16 @@ async function setup() {
   const reserveElsewhere = async () => {
     const request = issuer.request("reserve", issuer.owner(accountId), randomBytes(16).toString("base64url"),
       generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!);
-    const reply = await fetch("http://127.0.0.1:" + port + "/issuer/reserve", { method: "POST", body: request.body,
+    const reply = await fetch(origin + "/issuer/reserve", { method: "POST", body: request.body,
       headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": request.proof } });
     expect(await reply.json()).toMatchObject({ status: "issued" });
   };
-  return { port, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output,
+  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output,
     setStaff: (value: boolean) => { staff = value; } };
 }
 
-it("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
-  const w = await setup();
+/** Provision, pair, edit, refuse a mismatched code, then resume without the login. */
+async function pairAndResume(w: Awaited<ReturnType<typeof setup>>) {
   const owner = terminal();
   const first = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo,
     "--grant", "read,edit,create-workspace"], { lines: owner.lines });
@@ -164,11 +170,42 @@ it("brings a signed-in host online through Relay, pairs a controller and resumes
   }, { timeout: 30_000, interval: 1000 }).toMatchObject({ ok: true, result: { text: "from peer" } });
   expect(w.calls.length).toBe(calls);
   expect(await second.stop()).toBe(0);
+}
+
+it("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
+  await pairAndResume(await setup());
 }, 120_000);
+
+// The operator CLI deploys the staging Worker's ordinary entry with a fresh
+// issuer's public keys and republishes it disabled when stopped. Needs the
+// operator's access and duration reading in the environment.
+it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through the staging Worker's account entry", async () => {
+  const issuer = relayIssuer(randomBytes(32), "staging");
+  const stage = spawn(process.execPath, ["--import", "tsx", join(__dirname, "../../../../relay/test/staging-cli.ts"), "--account"], {
+    env: { ...process.env, RELAY_STAGING_ISSUER_REQUEST_KEY: issuer.publicKeys.request,
+      RELAY_STAGING_ISSUER_TICKET_KEY: issuer.publicKeys.ticket },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = new Promise<number | null>(resolve => stage.once("exit", resolve));
+  const lines = createInterface({ input: stage.stdout! })[Symbol.asyncIterator]();
+  try {
+    const started = await lines.next();
+    const { origin } = JSON.parse(started.done ? "{}" : started.value) as { origin?: string };
+    if (!origin) throw new Error("The staging Worker did not start.");
+    const w = await setup({ issuer, origin });
+    await pairAndResume(w);
+    expect(await w.remove([...w.base, "--preview", LEASE])).toBe(0);
+  } finally {
+    stage.kill("SIGINT");
+    expect(await exited).toBe(0);
+  }
+  const done = await lines.next();
+  expect(done.done ? null : JSON.parse(done.value)).toEqual({ disabled: true });
+}, 600_000);
 
 it("needs host init, the profile's phrase, a preview login and a staff account before reserving", async () => {
   const w = await setup();
-  expect(await w.run(["--relay", "http://127.0.0.1:" + w.port]).done).toBe(2);
+  expect(await w.run(["--relay", w.origin]).done).toBe(2);
   expect(w.errors.pop()).toBe(RELAY_HOST_USAGE);
   for (const args of [["--relay", "https://example.com"], ["--relay", "http://localhost:1"], ["--grant", "everything"],
     ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"]])
@@ -202,7 +239,7 @@ it("frees the account's room only while the host is stopped", async () => {
 
   const other = join(w.dir, "other");
   await w.init(other);
-  const otherBase = ["--relay", "http://127.0.0.1:" + w.port, "--profile", other, "--preview", LEASE];
+  const otherBase = ["--relay", w.origin, "--profile", other, "--preview", LEASE];
   await w.reserveElsewhere();
   await w.reserveElsewhere();
   expect(await w.run(otherBase).done).toBe(1);

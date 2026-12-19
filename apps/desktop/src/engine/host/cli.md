@@ -115,7 +115,7 @@ With `--repository` the run prints a pairing invitation for one device, valid fo
 
 To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. A later start with `--preview` reserves a new room and needs new pairings.
 
-To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. The endpoint is loopback only. The normal account, window, role and feature gates still apply. Release builds reject this option.
+To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. For hosts that reserved rooms through the staging Worker's account entry, set `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` instead. A build pins exactly one of them. The normal account, window, role and feature gates still apply. Release builds reject both options.
 
 ## Resume a verified Dev Cloud mirror
 
