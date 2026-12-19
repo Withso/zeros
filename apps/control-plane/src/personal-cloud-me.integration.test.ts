@@ -32,6 +32,20 @@ d("the Personal row in /v1/me", () => {
     return actor;
   }
 
+  it("tells a desktop login when its sign-in ends, and no other kind of session", async () => {
+    const user = await person();
+    expect(await (await app.request("/v1/me")).json()).not.toHaveProperty("session");
+    actor = { ...user, authentication: { ...user.authentication, clientKind: "desktop" } };
+    expect((await (await app.request("/v1/me")).json() as { session: unknown }).session).toEqual({ expiresAt: null });
+    const ends = new Date(Date.UTC(2027, 2, 1, 12));
+    await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+      VALUES('workos',$1,$2,$3,'desktop','active',$4)`, [user.authentication.sessionId, user.identity.subject, user.id, ends]);
+    expect((await (await app.request("/v1/me")).json() as { session: unknown }).session).toEqual({ expiresAt: ends.toISOString() });
+    // Another person's session never answers with its end.
+    actor = { ...actor, id: (await person()).id };
+    expect((await (await app.request("/v1/me")).json() as { session: unknown }).session).toEqual({ expiresAt: null });
+  });
+
   it("is byte-identical to before with the switch off, with or without Pro", async () => {
     const user = await person();
     configureCloudPersonal(pool, false);
