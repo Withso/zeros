@@ -277,6 +277,8 @@ export class OrganizationMcpRuntime {
         backends.push({ name: server.name, transport: server.transport, url: server.url,
           auth: server.auth === "oauth" ? "oauth" : "header", source: "user",
           disabledTools: server.disabled_tools,
+          // The account it signs in as, for the Ask card (B10). Display only.
+          ...(server.account ? { account: server.account } : {}),
           ...(toolPermissions ? { toolPermissions } : {}),
           ...(memberToolPermissions ? { memberToolPermissions } : {}),
           authorizationKey: JSON.stringify([generation, resolved.accountId, admission.id, createHash("sha256").update(JSON.stringify(server)).digest("hex")]),

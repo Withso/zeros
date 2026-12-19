@@ -74,10 +74,14 @@ it("names the server in the chat's sign-in note", async () => {
   expect(JSON.stringify(f.relay.frames)).not.toContain(CLOUD_MCP_TOOL_CALL_CODE);
 });
 
-it("tells the chat once, with the removed code, when the agent calls a server removed in Customize (D39)", async () => {
-  const f = await setup("claude", true);
+it.each([
+  ["claude", (server: string) => ({ title: `mcp__${server}__search`, kind: "other" as const, rawInput: { query: "x" } })],
+  // As the cloud Cursor driver writes the row: a bare providerIdentifier and toolName, titled by the tool.
+  ["cursor", (server: string) => ({ title: "MCP search", kind: "mcp" as const, rawInput: { providerIdentifier: server, toolName: "search", args: { query: "x" } } })],
+] as const)("tells a %s chat once, with the removed code, when the agent calls a server removed in Customize (D39)", async (agentId, row) => {
+  const f = await setup(agentId, true);
   const driver = f.drivers[0]!, call = (id: string, server: string) => {
-    driver.emit({ sessionUpdate: "tool_call", toolCallId: id, title: `mcp__${server}__search`, kind: "other", status: "in_progress", rawInput: { query: "x" } });
+    driver.emit({ sessionUpdate: "tool_call", toolCallId: id, ...row(server), status: "in_progress" });
     driver.emit({ sessionUpdate: "tool_call_update", toolCallId: id, status: "failed" });
   };
   call("t1", `Old_docs_${removedId.replaceAll("-", "")}`);

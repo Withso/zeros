@@ -970,7 +970,10 @@ export class RemoteHostTransport {
     // event carries prompt details or advances the owner's cursor.
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
-    return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: eventForSession(entry.event, session.structuredRefusals) });
+    // An event this session's version has no form for is skipped like one it can't see.
+    const event = eventForSession(entry.event, session.structuredRefusals);
+    if (!event) return false;
+    return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }
 
   /** A grant changed: sessions admitted under the old one close at once, and its buffered events go. */

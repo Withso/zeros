@@ -7,7 +7,7 @@ import { hiddenLine } from "../../cli-vault";
 import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory } from "./agent-inventory";
-import { hostSessionGateway } from "./agent-gateway";
+import { hostSessions } from "./agent-gateway";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
@@ -218,6 +218,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
     const phrase = await ask("Host unlock phrase: ");
     if (phrase.length < 12 || phrase.length > 1024) throw new Error();
+    const sessions = hostSessions();
     return await runHostCli(args.slice(0, 3), {
       ...deps,
       launch: {
@@ -228,6 +229,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
           const unlock = hostUnlockKey(phrase, id.profileId);
           try {
             const keys = protectedHostKeys(db, unlock, "resume");
+            sessions.tripwire.addHostKeys({ unlock, store: keys.store });
             keys.invitationKey.fill(0);
             return { store: keys.store };
           } finally { unlock.fill(0); }
@@ -237,7 +239,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
             : process.platform === "linux" ? linuxWorkspaceShell("/usr/bin/bwrap") : undefined);
           if (terminal && !shell) throw new Error();
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
-            undefined, undefined, hostAgentInventory(), hostSessionGateway);
+            undefined, undefined, hostAgentInventory(), sessions);
         },
       },
     });

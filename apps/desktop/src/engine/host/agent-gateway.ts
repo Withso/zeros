@@ -1,5 +1,6 @@
 import { AgentGateway } from "../agents/gateway";
-import type { HostSessionEvents, HostSessionGateway } from "./agent-sessions";
+import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from "./agent-sessions";
+import { HostCredentialTripwire } from "./credential-sources";
 
 export type HostGatewayFactory = (input: {
   /** The host profile: the gateway's root for the host account's own provider configuration. */
@@ -21,3 +22,17 @@ export const hostSessionGateway: HostGatewayFactory = ({ profileRoot, privateRoo
   personAnswersPermissions: true,
   hostPolicy: { privateRoots },
 });
+
+/**
+ * What a host composes its providers' sessions from: the gateway, and the
+ * credential tripwire its launch path has already given the host's own keys.
+ */
+export interface HostSessionsOptions {
+  gateway: HostGatewayFactory;
+  tripwire: HostSessionTripwire;
+}
+
+/** The sessions a launch path composes: the Local gateway, and a tripwire that already reads the provider logins and environment. */
+export function hostSessions(tripwire: HostCredentialTripwire = new HostCredentialTripwire()): HostSessionsOptions & { tripwire: HostCredentialTripwire } {
+  return { gateway: hostSessionGateway, tripwire };
+}

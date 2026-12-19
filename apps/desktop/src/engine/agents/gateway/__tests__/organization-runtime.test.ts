@@ -64,6 +64,15 @@ describe("organisation MCP admission on Local", () => {
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway"]);
     await runtime.reset();
   });
+  it("names the account each sign-in server signs in as, for the chat's Ask card (B10)", async () => {
+    const { runtime, backends } = setup([
+      { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth", account: "ada@acme.example" },
+      { id: two, name: "sentry", transport: "http", url: "https://example.test/sentry", auth: "header" },
+    ]);
+    await runtime.resolve("workspace", {});
+    expect(backends().map(backend => [backend.name, backend.account])).toEqual([["linear", "ada@acme.example"], ["sentry", undefined]]);
+    await runtime.reset();
+  });
   it("gives the gateway the member's own rules beside the admin's, and leaves out a command server with rules of theirs it can't apply (U9)", async () => {
     const { runtime, backends } = setup([
       { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth",

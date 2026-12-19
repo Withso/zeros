@@ -17,7 +17,7 @@ export function permissionText(
   roots: { checkout: string; home: string; platform?: NodeJS.Platform },
   max: number,
 ): string {
-  const project = projector(roots);
+  const project = hostPathProjector(roots);
   const { toolCall } = request;
   const raw = record(toolCall.rawInput);
   const title = toolCall.title?.trim() ?? "";
@@ -102,7 +102,7 @@ function commandText(value: unknown): string | null {
 }
 
 /** `root` becomes `.` and `home` becomes `~` where a whole path segment starts with them. */
-function projector({ checkout, home, platform = process.platform }: { checkout: string; home: string; platform?: NodeJS.Platform }) {
+export function hostPathProjector({ checkout, home, platform = process.platform }: { checkout: string; home: string; platform?: NodeJS.Platform }) {
   const windows = platform === "win32";
   const separators = windows ? "[\\\\/]" : "/";
   const replacements = [[checkout, "."], [home, "~"]]

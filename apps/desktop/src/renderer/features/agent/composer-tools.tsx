@@ -284,8 +284,9 @@ function ToolsPopover({
       <PopoverContent
         side="top"
         align="end"
-        // The one scroll owner: the old 320px list cap plus the header.
-        className="w-80 p-3 max-h-[min(24rem,var(--radix-popover-content-available-height))]"
+        // 360px as Cust-MCP-Chat #3 draws it; the one scroll owner: the old
+        // 320px list cap plus the header.
+        className="w-90 p-3 max-h-[min(24rem,var(--radix-popover-content-available-height))]"
         aria-labelledby={titleId}
         data-composer-tools=""
         onEscapeKeyDown={() => {
