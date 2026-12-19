@@ -82,7 +82,7 @@ import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
 import { describeDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
-  ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
+  ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
   "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_DIR", "GIT_INDEX_FILE",
 ];
 let savedEnv: Record<string, string | undefined>;
@@ -109,6 +109,17 @@ afterEach(() => {
 // Git for Windows runs hooks and uploadpack through sh, which drops backslashes, and
 // reads a backslash in a config value as an escape.
 const posixPath = (file: string) => file.replaceAll("\\", "/");
+
+// Windows refuses to open an existing hidden file for writing with "w", and Git for Windows hides `.git`.
+function overwrite(file: string, bytes: Buffer | string) {
+  const fd = fs.openSync(file, "r+");
+  try {
+    fs.ftruncateSync(fd, 0);
+    fs.writeSync(fd, typeof bytes === "string" ? Buffer.from(bytes) : bytes, 0, undefined, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /** Git run by the test itself, with no personal configuration at all. */
 function git(cwd: string, ...args: string[]): string {
@@ -183,6 +194,11 @@ function world() {
   expect(fs.existsSync(contacted)).toBe(true);
   fs.rmSync(contacted);
   process.env.HOME = home;
+  // Windows takes the home folder and app data from these, not HOME.
+  if (onWindows) {
+    process.env.USERPROFILE = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+  }
   delete process.env.XDG_CONFIG_HOME;
   const homeBefore = snapshot(home);
 
@@ -751,7 +767,7 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
       }],
       ["the folder stays, but Git now names it another worktree", b => {
         const gitFile = path.join(b.checkout, ".git");
-        fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+        overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
         return () => expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: "changed in place\n", [b.sibling]: "sibling change\n" });
       }],
       ["the folder stays, but its worktree registration moves to another branch", b => {
@@ -891,18 +907,18 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     const readDiff = port.readDiff.bind(b.port);
     port.readDiff = async (...args) => {
       const read = await readDiff(...args);
-      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
       return read;
     };
     expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
     port.readDiff = readDiff;
-    fs.writeFileSync(gitFile, own);
+    overwrite(gitFile, own);
     expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
     // Once the edit's ownership proof has returned.
     const owned = port.ownedCheckout.bind(b.port);
     port.ownedCheckout = async (...args) => {
       const proof = await owned(...args);
-      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
       return proof;
     };
     const providerRequestId = await b.editRequest();
@@ -1072,7 +1088,7 @@ describe("host Git is offline", () => {
     git(w.remote, "config", "uploadpack.allowFilter", "true");
     const partial = path.join(w.t, "partial");
     git(w.t, "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${w.remote}`, partial);
-    git(partial, "config", "remote.origin.uploadpack", path.join(w.t, "upload-pack"));
+    git(partial, "config", "remote.origin.uploadpack", posixPath(path.join(w.t, "upload-pack")));
     return partial;
   }
 
@@ -1112,7 +1128,8 @@ describe("host Git is offline", () => {
     expect(env.GIT_DIR).toBeUndefined();
     expect(env.GIT_ALLOW_PROTOCOL).toBe("");
     expect(runGitProbeSync(w.repo, "rev_parse", ["config", "--get", "zeros.envcanary"], { expectedExitCodes: [1] })).toBe("");
-    expect(runGitProbeSync(w.repo, "rev_parse", ["rev-parse", "--show-toplevel"]).trim()).toBe(w.repo);
+    // Git for Windows prints forward slashes.
+    expect(path.resolve(runGitProbeSync(w.repo, "rev_parse", ["rev-parse", "--show-toplevel"]).trim())).toBe(w.repo);
     expect((await runFile("git", ["config", "--get", "zeros.envcanary"], { cwd: w.repo }).then(r => r.stdout, () => "")).trim()).toBe("");
   });
 

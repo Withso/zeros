@@ -10,7 +10,7 @@ import { RealHostEnginePort } from "../engine-port";
 import { publishBinding } from "../publish-branch";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
-import { profileRoot } from "./profile-fixtures";
+import { profileRoot, windowsTimeout } from "./profile-fixtures";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -44,6 +44,9 @@ async function checkout() {
   const env = { PATH: process.env.PATH, HOME: folder, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "test@example.invalid" };
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
+  // Paths go on stdin: thousands of them overflow the Windows command line.
+  const gitPaths = (cwd: string, paths: string[], ...args: string[]) =>
+    execFileSync("git", [...args, "--pathspec-from-file=-", "--pathspec-file-nul"], { cwd, encoding: "utf8", env, input: paths.join("\0") }).trim();
   git(repo, "init", "-q", "-b", "main");
   // Host Git never reads a global config: commits take the approved repository's own identity.
   git(repo, "config", "user.name", "Fixture");
@@ -80,12 +83,12 @@ async function checkout() {
   const commitIn = (cwd: string, files: Record<string, string | null>, message: string) => {
     const removed = Object.keys(files).filter(name => files[name] === null);
     const written = Object.keys(files).filter(name => files[name] !== null);
-    if (removed.length) git(cwd, "rm", "-q", "--", ...removed);
+    if (removed.length) gitPaths(cwd, removed, "rm", "-q");
     for (const name of written) {
       mkdirSync(dirname(join(cwd, name)), { recursive: true });
       writeFileSync(join(cwd, name), files[name]!);
     }
-    if (written.length) git(cwd, "add", "--", ...written);
+    if (written.length) gitPaths(cwd, written, "add");
     git(cwd, "commit", "-q", "-m", message);
     return git(cwd, "rev-parse", "HEAD");
   };
@@ -156,7 +159,7 @@ it("stops a diverged merge at its conflicts, shows each side, and records the re
   expect(c.git(c.path, "status", "--porcelain")).toBe("");
   expect((await c.status()).operation).toBeNull();
   expect(await c.change("git.continue", { ...continuing, expectedIndexFingerprint: resolved.indexFingerprint })).toBeNull();
-});
+}, windowsTimeout(60_000));
 
 it("aborts only the operation and index the controller reviewed", async () => {
   const c = await checkout();
