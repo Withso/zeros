@@ -13,7 +13,7 @@ import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { groupWriteIsPrivate } from "../private-group";
 import { openHostProfile } from "../start";
-import { createPrivateWindowsProfile } from "../windows-profile";
+import { profileRoot as privateRoot } from "./profile-fixtures";
 
 vi.mock("../private-group", async load => {
   const real = await load<typeof import("../private-group")>();
@@ -42,15 +42,7 @@ const onWindows = process.platform === "win32";
 const posixOnly = it.skipIf(onWindows);
 const windowsOnly = it.runIf(onWindows);
 
-/**
- * A profile root as the host expects it. On Windows the host never creates
- * one: it must already exist with a private access list, as `host init`
- * makes it. Elsewhere the host creates it.
- */
-function profileRoot(root = path.join(temp(), "profile")) {
-  if (onWindows) createPrivateWindowsProfile(root);
-  return root;
-}
+const profileRoot = (root = path.join(temp(), "profile")) => privateRoot(root);
 
 /** A refused open left no trace: no root, or on Windows, where the root exists first, no runtime folder. */
 const untouched = (root: string) => !fs.existsSync(onWindows ? path.join(root, "runtime") : root);
