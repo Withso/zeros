@@ -63,6 +63,9 @@ public actor AuthSession {
     /// Told when a refresh checks the saved sign-in, whichever asked for it: a read can check it before the app's own
     /// check comes round again.
     private var checked: (@Sendable () -> Void)?
+    /// The session (`sid`) of the sign-in the server last turned down in this run, beside the mark in the vault: should
+    /// the Keychain not keep that mark, a Try again in this run still opens nothing from the saved copy.
+    private var refusedSession: String?
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
                 savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
@@ -364,7 +367,7 @@ public actor AuthSession {
               // checked, so it doesn't keep this one from its saved copy.
               let record = try? vault.read(), let bound = record.active, record.unbound == nil, record.cleanup.isEmpty,
               // One the server turned down stays closed, at this launch and any later one, until a check lets it in.
-              bound.refused != true,
+              bound.refused != true, refusedSession != bound.sid,
               let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
               // Nothing changed the sign-in while the saved copy was read.
               terminal == nil, !transitioning, current == nil,
@@ -567,10 +570,9 @@ public actor AuthSession {
                 }
                 try await cache.activate(bound.account)
             }
-            if bound.refused != nil {
-                // Checked, the sign-in opens on the saved copy again when the server can't be reached.
-                try? changeRefused(of: bound, to: nil)
-            }
+            // Checked, the sign-in opens on the saved copy again when the server can't be reached.
+            if refusedSession == bound.sid { refusedSession = nil }
+            if bound.refused != nil { try? changeRefused(of: bound, to: nil) }
             publish(reply, hints, me)
             return Access(value: reply.access_token, expiry: Date(timeIntervalSince1970: hints.exp), me: me)
         }
@@ -581,6 +583,7 @@ public actor AuthSession {
                 // Kept for Try again, the sign-in the server turned down opens nothing from the saved copy, after a
                 // relaunch without a connection too, until a check lets it in. It is kept before the refresh ends,
                 // so nothing reads the saved sign-in in between.
+                refusedSession = bound.sid
                 try? changeRefused(of: bound, to: true)
                 throw AuthFailure.refused
             }

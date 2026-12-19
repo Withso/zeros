@@ -10,12 +10,15 @@ private final class TestVault: AuthVault, @unchecked Sendable {
     private var interrupt = false
     private var readsBeforeFailure: Int?
     private var failures = 0
+    private var failingWrites = false
     var empty: Bool { lock.withLock { stored == nil } }
     /// The reads that failed as `failRead(after:)` asked.
     var failedReads: Int { lock.withLock { failures } }
     func interruptNextWrite() { lock.withLock { interrupt = true } }
     /// The read after the next `count` fails, once, as the Keychain can.
     func failRead(after count: Int) { lock.withLock { readsBeforeFailure = count } }
+    /// Writes fail and keep nothing until this is turned off, as the Keychain can.
+    func failWrites(_ on: Bool) { lock.withLock { failingWrites = on } }
     func read() throws -> AuthRecord? {
         try lock.withLock {
             if let left = readsBeforeFailure {
@@ -27,6 +30,7 @@ private final class TestVault: AuthVault, @unchecked Sendable {
     }
     func write(_ record: AuthRecord?) throws {
         try lock.withLock {
+            if failingWrites { throw AuthFailure.storage }
             stored = record
             if interrupt { interrupt = false; throw AuthFailure.storage }
         }
@@ -1240,6 +1244,27 @@ struct NativeAuthTests {
         let offline = h.actor(savedIdentity: saved)
         await #expect(throws: AuthFailure.unavailable) { _ = try await offline.restore() }
         #expect(await offline.restoreSaved() != nil)
+    }
+
+    /// The Keychain couldn't keep the refusal: a Try again in the same run still opens nothing from the saved copy.
+    @Test func aRefusalTheKeychainCouldNotKeepStillKeepsThisRunOffTheSavedCopy() async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        await h.script.setNetwork(false)
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        #expect(await relaunched.restoreSaved() != nil)
+        await h.script.setNetwork(true)
+        await h.script.refuseGrants(.forbidden)
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.refused) { _ = try await relaunched.verify() }
+        h.vault.failWrites(false)
+        #expect(try h.vault.read()?.active?.refused == nil)
+
+        await h.script.setNetwork(false)
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        #expect(await relaunched.restoreSaved() == nil)
     }
 
     /// A read that reaches the server checks the saved sign-in as the app's own check would: the app hears of it at
