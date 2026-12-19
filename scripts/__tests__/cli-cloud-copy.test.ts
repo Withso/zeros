@@ -302,17 +302,21 @@ it("renews a shared workspace's editor sockets in place, without an interruption
   expect(lines.filter(line => /interrupted|resumed/.test(line))).toEqual([]);
 });
 
-it("reconnects quietly when the relay ends an editor socket at its token's end", async () => {
+it.each(["lasted", "brief"] as const)("reconnects quietly only when the relay ends a lasting editor socket at its token's end (%s)", async kind => {
   const { args, connects, sockets, openEditor } = sharedCopyFixture(() => {});
   const stop = new AbortController(), lines: string[] = [], waits: number[] = [];
+  let clock = Date.now();
   const code = await runCloudCopy(args, { out: line => lines.push(line), openEditor: openEditor as never, signal: stop.signal,
+    now: () => clock,
     wait: async ms => {
       waits.push(ms);
+      if (kind === "lasted") clock += ms;
       if (waits.length === 1) for (const socket of sockets) socket.emit("close", 1013, Buffer.from("token_expired"));
       if (waits.length === 3) stop.abort();
     } });
   expect(code).toBe(0);
   expect(waits).toEqual([30_000, 1_000, 30_000]);
   expect(connects).toHaveLength(4);
-  expect(lines.filter(line => /interrupted|resumed/.test(line))).toEqual([]);
+  expect(lines.filter(line => /interrupted|resumed/.test(line))).toEqual(kind === "lasted" ? []
+    : ["Cloud file sync interrupted. Retrying.", "Cloud file sync resumed."]);
 });

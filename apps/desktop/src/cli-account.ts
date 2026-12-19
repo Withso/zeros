@@ -37,6 +37,11 @@ export class CliRequestRefused extends Error {
   constructor(readonly status: number, readonly code?: string) { super("Unavailable"); }
 }
 const RENEW_AHEAD_MS = 60_000;
+/** 401 codes that end a sign-in. Any other 401, including `unauthorized`, which the control plane also returns when it
+ * cannot refresh its signing keys, may pass: the caller retries. */
+const ENDED_CODES = new Set(["session_revoked", "account_deleted", "account_suspended", "identity_superseded",
+  "session_identity_mismatch", "email_unverified", "reauthentication_required"]);
+const LOGIN_ENDED = "Zeros ended this CLI login. Run zeros logout, then zeros login.";
 /** The access token's issue time, from a token the WorkOS client already verified. */
 function issuedAt(token: string) {
   try {
@@ -116,7 +121,10 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     const reply = await request(base + "/v1/auth/sessions/end-current", {
       method: "POST", headers: { authorization: "Bearer " + access },
     });
-    if (reply.status !== 204) throw new Refused("Could not confirm sign-out. Retry logout.");
+    if (reply.status === 204) return;
+    // A sign-in Zeros already ended needs no revocation.
+    const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
+    if (!code?.success || !ENDED_CODES.has(code.data.error.code)) throw new Refused("Could not confirm sign-out. Retry logout.");
   };
   async function login(): Promise<{ verified: WorkOSDesktopSession; expired: () => boolean }> {
     const elapsed = deps.now ?? (() => performance.now());
@@ -285,24 +293,35 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (now() >= deadline(live) - 10_000) throw new CliLoginPending();
     return live;
   };
-  // A 401 can mean the token lapsed early by the server's clock. Renew once and retry once; a refusal after that is
-  // the caller's to handle. At most one forced renewal a minute.
-  let forcedAt = -Infinity;
+  // A 401 can mean the token lapsed early by the server's clock: renew once (at most once a minute) and retry once.
+  // A 401 that still follows ends the login only for a code that says so; otherwise the caller retries later.
+  let forcedAt = -Infinity, refusing = false;
+  const refused = async (reply: Response) => {
+    const code = errorCode.safeParse(await json(reply).catch(() => null));
+    if (code.success && ENDED_CODES.has(code.data.error.code)) throw end(LOGIN_ENDED);
+    if (!refusing) out("Zeros refused a fresh sign-in token. Retrying.");
+    refusing = true;
+    return new CliLoginPending();
+  };
   const authorized = async (send: (token: string, expiresAt: number) => Promise<Response>) => {
     const { accessToken: token, expiresAt } = await access();
-    const reply = await send(token, expiresAt);
-    if (reply.status !== 401 || now() - forcedAt < 60_000) return reply;
-    await reply.body?.cancel().catch(() => {});
-    await renewing?.catch(() => {});
-    if (!ended && live.accessToken === token) {
-      forcedAt = now();
-      renewing ??= renew(true).finally(() => { renewing = undefined; });
-      await renewing.catch(() => {});
+    let reply = await send(token, expiresAt);
+    if (reply.status === 401 && now() - forcedAt >= 60_000) {
+      await reply.body?.cancel().catch(() => {});
+      await renewing?.catch(() => {});
+      if (!ended && live.accessToken === token) {
+        forcedAt = now();
+        renewing ??= renew(true).finally(() => { renewing = undefined; });
+        await renewing.catch(() => {});
+      }
+      if (ended) throw ended;
+      if (live.accessToken === token) throw new CliLoginPending();
+      const next = await access();
+      reply = await send(next.accessToken, next.expiresAt);
     }
-    if (ended) throw ended;
-    if (live.accessToken === token) throw new CliLoginPending();
-    const next = await access();
-    return send(next.accessToken, next.expiresAt);
+    if (reply.status === 401) throw await refused(reply);
+    refusing = false;
+    return reply;
   };
   // The login lock is free while the caller runs. A disconnect or logout in
   // another process needs the same vault.

@@ -140,8 +140,11 @@ async function editor(account: VerifiedCliAccount, workspace: string, deps: Copy
   };
   signal.addEventListener("abort", close, { once: true });
   socket.on("error", () => close());
+  // Only a socket that lasted is replaced quietly: a relay that ends each new socket at once is a normal
+  // interruption, with its backoff, never a silent loop of fresh tickets.
+  const opened = now();
   socket.on("close", (code, reason) => {
-    if (code === 1013 && String(reason) === "token_expired") failure ??= new Transient(false, true);
+    if (code === 1013 && String(reason) === "token_expired" && now() - opened >= 30_000) failure ??= new Transient(false, true);
     close();
   });
   socket.on("message", (bytes, binary) => {

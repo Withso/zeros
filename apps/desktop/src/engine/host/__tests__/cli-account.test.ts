@@ -987,7 +987,9 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
   ]);
   expect(lines.filter(line => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))).toEqual([]);
   expect(lines).not.toContain("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
-it.each(["post", "editor", "refused"] as const)("renews once and retries once when Zeros refuses the token (%s)", async kind => {
+});
+
+it.each(["post", "editor"] as const)("renews once and retries once when Zeros refuses the token (%s)", async kind => {
   const { run, deps, account, session } = setup();
   const { runCliAccount, CliRequestRefused } = await import("../../../cli-account");
   expect(await run("login")).toBe(0);
@@ -998,7 +1000,7 @@ it.each(["post", "editor", "refused"] as const)("renews once and retries once wh
     if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
     const bearer = new Headers(init.headers).get("authorization")!;
     bearers.push(bearer);
-    if (kind === "refused" || bearer === "Bearer " + session.accessToken) return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+    if (bearer === "Bearer " + session.accessToken) return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
     return Response.json(kind === "editor" ? { ok: true } : { url: "https://worker.example.test/" });
   });
   const workspace = randomUUID();
@@ -1006,7 +1008,7 @@ it.each(["post", "editor", "refused"] as const)("renews once and retries once wh
     if (kind === "editor") return verified.editor(workspace, false).then(() => 0, error => error instanceof CliRequestRefused ? error.status : -1);
     return (await verified.post("/v1/cloud-v2/workspaces/" + workspace + "/sync/grant", {})).status;
   });
-  expect(outcome).toBe(kind === "refused" ? 401 : kind === "editor" ? 0 : 200);
+  expect(outcome).toBe(kind === "editor" ? 0 : 200);
   expect(deps.client.refresh).toHaveBeenCalledTimes(1);
   expect(bearers).toEqual(["Bearer " + session.accessToken, "Bearer " + renewed.accessToken]);
 });
@@ -1045,4 +1047,49 @@ it("binds a renewal ticket to its editor instance under a newer login token", as
   expect(sent.map(headers => [headers.get("authorization"), headers.get("x-zeros-client-features"), headers.get("x-zeros-client-instance")])).toEqual([
     ["Bearer " + session.accessToken, "client-token-rollover-v1", instance], ["Bearer " + renewed.accessToken, "client-token-rollover-v1", instance]]);
   expect(presented).toEqual([session.expiresAt, renewed.expiresAt]);
+});
+
+it.each(["unauthorized", "session_revoked"] as const)("retries a fresh token Zeros refuses, and ends only a login Zeros ended (%s)", async code => {
+  const { run, deps, account, session, lines } = setup();
+  const { runCliAccount, CliLoginEnded, CliLoginPending } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: renewed })) as never);
+  let refusals = 0;
+  deps.send.mockImplementation(async url => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    if (code === "session_revoked" || ++refusals <= 3) return Response.json({ error: { code } }, { status: 401 });
+    return Response.json({});
+  });
+  const grant = "/v1/cloud-v2/workspaces/" + randomUUID() + "/sync/grant";
+  const outcomes = await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) results.push(await verified.post(grant, {}).then(reply => String(reply.status),
+      error => error instanceof CliLoginEnded ? "ended" : error instanceof CliLoginPending ? "pending" : "other"));
+    return results as never;
+  }) as unknown as string[];
+  expect(outcomes).toEqual(code === "unauthorized" ? ["pending", "pending", "200"] : ["ended", "ended", "ended"]);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(1);
+  expect(lines.filter(line => line === "Zeros refused a fresh sign-in token. Retrying.")).toHaveLength(code === "unauthorized" ? 1 : 0);
+  if (code === "session_revoked") {
+    // The login Zeros ended signs out without a revocation it cannot confirm.
+    expect(await run("logout")).toBe(0);
+    expect(await run("whoami")).toBe(1);
+    expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
+  }
+});
+
+it("keeps a continuous mirror running through fresh-token refusals", async () => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  let grants = 0;
+  deps.send.mockImplementation(async (url, init) => url.endsWith("/grant") && ++grants <= 2
+    ? Response.json({ error: { code: "unauthorized" } }, { status: 401 }) : send(url, init));
+  const stop = new AbortController(), waits: number[] = [];
+  const code = await runCloudCli(args.slice(0, -1), { ...deps, dial, signal: stop.signal,
+    wait: async ms => { await deps.wait(ms); waits.push(ms); if (ms === 30_000) stop.abort(); } });
+  expect(code).toBe(0);
+  expect(waits).toEqual([1_000, 3_000, 30_000]);
+  expect(lines.filter(line => line === "Zeros refused a fresh sign-in token. Retrying.")).toHaveLength(1);
+  expect(lines).toContain("Cloud mirror connected. Press Ctrl+C to stop.");
 });
