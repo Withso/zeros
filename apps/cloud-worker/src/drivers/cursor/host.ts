@@ -1,5 +1,5 @@
 import { emptyFs } from "@cursor/sdk";
-import { botParentRole, requireBotGrant } from "../bot-parent";
+import { requireBotGrant } from "../bot-parent";
 import { cursorSdkMode, cursorAutoReview } from "@zeros/protocol/agent-events";
 import type { HostErrorDetail, HostEvent, NativeAgent, NativeRun, NativeSDK, OpenParams, PromptParams } from "./native-types";
 import { CURSOR_INTERACTIVE_MESSAGE, CURSOR_VERSION } from "./native-types";
@@ -64,8 +64,9 @@ export class CursorHost {
     const native = record ? { localModelCatalog: [record] } : undefined;
     if (params.botParent) requireBotGrant(params);
     const options = params.botParent ? {
-      cwd: params.cwd, model, apiKey: this.apiKey, mode: "plan" as const, mcpServers: params.mcpServers,
-      systemPrompt: botParentRole(params.botParent), tools: ["mcp"],
+      // No `systemPrompt`: Cursor enables it per account and otherwise rejects the first send (SDK 1.5.6). The
+      // driver carries the parent role in-band on every turn; these options alone bound what the agent can do.
+      cwd: params.cwd, model, apiKey: this.apiKey, mode: "plan" as const, mcpServers: params.mcpServers, tools: ["mcp"],
       local: { cwd: params.cwd, settingSources: [], fs: emptyFs(), enableAgentRetries: false },
     } : { cwd: params.cwd, model, apiKey: this.apiKey, mode: cursorSdkMode(params.modeId ?? "agent"),
       ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
