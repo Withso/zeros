@@ -1247,7 +1247,8 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutWrites, operation)) {
       const request = { operation, params } as CheckoutWrite;
       this.assertAccess(session, "read", target, workspaceId);
-      const switching = operation === "git.checkoutBranch" || operation === "git.merge";
+      const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
+        operation === "git.abort";
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&

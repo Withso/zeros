@@ -5,9 +5,9 @@ import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSyn
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
-import { GitError } from "../git/errors";
 import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
+import { abortInProgress, concludeMerge, mergeIncoming } from "./checkout-merge";
 import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
@@ -529,26 +529,17 @@ export class RealHostEnginePort implements HostEnginePort {
           return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
         }
-        if (request.operation === "git.merge") {
-          if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
-          const { expectedHead, expectedTarget } = request.params;
-          const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
-          const incoming = "refs/remotes/zeros/" + scope.workspaceId;
-          if (await read("rev-parse", "--verify", "HEAD") !== expectedHead ||
-              await read("rev-parse", "--verify", incoming) !== expectedTarget) return null;
-          if (await read("status", "--porcelain=v1", "--untracked-files=normal"))
-            return { state: "dirty", sha: expectedHead };
-          try { await read("merge-base", "--is-ancestor", expectedHead, expectedTarget); }
-          catch (error) {
-            if (error instanceof GitError && error.context?.exitCode === 1)
-              return { state: "diverged", sha: expectedHead };
-            throw error;
-          }
-          await runGit(proof.path, ["merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", expectedTarget],
-            { beforeSpawn, timeoutMs: 30_000 });
-          if (await read("rev-parse", "--verify", "HEAD") !== expectedTarget || !this.stillOwned(proof))
-            throw new CheckoutUncertain();
-          return { state: "merged", sha: expectedTarget };
+        if (request.operation === "git.merge" || request.operation === "git.continue" || request.operation === "git.abort") {
+          let result;
+          if (request.operation === "git.merge") {
+            if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
+            const branch = "zeros/" + scope.workspaceId;
+            result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
+              `Merge remote-tracking branch '${branch}'`, beforeSpawn);
+          } else if (request.operation === "git.continue") result = await concludeMerge(proof.path, request.params, beforeSpawn);
+          else result = await abortInProgress(proof.path, request.params, beforeSpawn);
+          if (dispatched && !this.stillOwned(proof)) throw new CheckoutUncertain();
+          return result;
         }
         if (request.operation === "git.checkoutBranch") {
           const { name, expectedHead, expectedTarget } = request.params;
@@ -719,7 +710,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const index = worktreeIndexIdentity(proof);
     if (!index) return "refused";
     try {
-      if (!(await trackedFiles(root, [relative])).includes(relative)) return "refused";
+      if (!(await trackedFiles(root, [relative], true)).includes(relative)) return "refused";
     } catch {
       return "refused";
     }
