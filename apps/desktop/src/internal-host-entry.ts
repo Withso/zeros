@@ -23,7 +23,8 @@ async function main(args: string[]) {
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
   console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, agents or host.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal].\n" +
-    "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.");
+    "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
+    "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.");
   return action === "--help" ? 0 : 2;
 }
 

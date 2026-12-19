@@ -82,7 +82,7 @@ describe("Local launcher lock ownership", { timeout: 30_000 }, () => {
     const root = directory();
     fs.writeFileSync(
       lockPath(root),
-      JSON.stringify({ pid: process.pid, slug: "old", token: "old-boot" }),
+      JSON.stringify({ pid: process.ppid, slug: "old", token: "old-boot" }),
     );
     let entered = false;
     const code = await runLocalDevelopment({
@@ -106,7 +106,7 @@ describe("Local launcher lock ownership", { timeout: 30_000 }, () => {
   });
   it("keeps a live owner when its command line cannot be read", async () => {
     const root = directory();
-    fs.writeFileSync(lockPath(root), JSON.stringify({ pid: process.pid, slug: "old", token: "unknown-command" }));
+    fs.writeFileSync(lockPath(root), JSON.stringify({ pid: process.ppid, slug: "old", token: "unknown-command" }));
     pidProbe.mode = "failed";
     let entered = false;
     await expect(runLocalDevelopment({
@@ -124,7 +124,7 @@ describe("Local launcher lock ownership", { timeout: 30_000 }, () => {
       fs.writeFileSync(
         lockPath(root),
         JSON.stringify({
-          pid: process.pid,
+          pid: process.ppid,
           slug: "old",
           token: "exited-before-ps",
         }),

@@ -1,13 +1,14 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import path from "node:path";
 import { issueCertificate, randomToken } from "@zeros/protocol/relay/credentials";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { clockSkew } from "../../../src/engine/host/relay-retry";
 import { HostRelaySockets, type EngineStream } from "../../../src/engine/transport/relay-sockets";
 import { sendLocal } from "../../../src/engine/transport/relay-link";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { RelayConnector, registerDevRoom } from "../relay-connector";
+import { RelayConnector, RelayRefusedError, registerDevRoom } from "../relay-connector";
 import { mf, ticket } from "../../../../../apps/relay/test/harness";
 import { signed, open, request } from "../../../../../apps/relay/test/client";
 
@@ -81,6 +82,30 @@ it("accepts only the active launch token and never opens a relay endpoint by def
   await expect(server.issue("session")).rejects.toThrow();
   await server.stop();
   expect(fs.readdirSync(location("."))).toEqual([]);
+});
+
+it("says why Relay refused the host: a room it no longer knows, a refused proof, and the Relay's clock", async () => {
+  const { options, roomTicket } = await fixture();
+  const refusal = (attempt: Promise<unknown>) => attempt.then(() => null, (error: unknown) => error);
+  const unknown = await refusal(RelayConnector.connect({ ...options, roomId: randomToken(16) }));
+  expect(unknown).toBeInstanceOf(RelayRefusedError);
+  expect(unknown).toMatchObject({ status: 410, notice: "room-unknown" });
+  await registerDevRoom(options, roomTicket);
+  const proof = await refusal(RelayConnector.connect({ ...options, slot: randomToken(16) }));
+  expect(proof).toMatchObject({ status: 401, notice: undefined });
+  // Relay's Date header has whole seconds; this clock and the local Relay's are the same one.
+  const { skewMs } = proof as RelayRefusedError;
+  expect(skewMs).toBeGreaterThanOrEqual(0);
+  expect(skewMs).toBeLessThan(2000);
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 60_000 });
+  try {
+    const behind = await refusal(RelayConnector.connect(options));
+    expect(behind).toMatchObject({ status: 401 });
+    expect(clockSkew((behind as RelayRefusedError).skewMs)).toBe("behind");
+  } finally { vi.useRealTimers(); }
+  const connector = await RelayConnector.connect(options);
+  connector.stop();
+  await connector.ended;
 });
 
 it("keeps the signing key with Electron, waits for room acknowledgements and routes records by stream generation", async () => {

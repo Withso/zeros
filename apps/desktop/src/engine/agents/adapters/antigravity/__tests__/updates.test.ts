@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { enrichAntigravityUpdate } from "../updates";
+import { enrichAntigravityUpdate, markAntigravityMcpCall } from "../updates";
+import { mcpToolIdentity } from "../../../../../../shared/mcp-tool-identity";
 
 const nativeId = "13500da3-bfbf-4fe3-9fa1-4917c165cfbd";
 const home = "/fixture/home";
@@ -71,5 +72,33 @@ describe("Antigravity tool enrichment", () => {
     enrichAntigravityUpdate(update, nativeId, home);
     expect(update).toMatchObject({ kind: "subagent", title: "Review notes" });
     expect(update).not.toHaveProperty("childSessionId");
+  });
+
+  it("marks an MCP call by the server it reached, so its row reads as one and a failure earns the chat's notice (B1)", () => {
+    const servers = ["zeros-gateway", "fixture", "fixture-http"];
+    const gateway = {
+      sessionUpdate: "tool_call",
+      name: "mcp_zeros-gateway_Linear__list_issues",
+      kind: "other",
+      title: "Run mcp_zeros-gateway_Linear__list_issues",
+      rawInput: { team: "ZER" },
+    };
+    markAntigravityMcpCall(gateway, servers);
+    expect(gateway).toMatchObject({ kind: "mcp", title: "mcp__zeros-gateway__Linear__list_issues", rawInput: { team: "ZER" } });
+    expect(mcpToolIdentity({ toolKind: gateway.kind, title: gateway.title, rawInput: gateway.rawInput })).toEqual({ server: "Linear", tool: "list_issues" });
+    // A server it reaches directly, by the longest name this chat gave it.
+    const direct = { sessionUpdate: "tool_call_update", name: "mcp_fixture-http_who_am_i", kind: "other", status: "failed" };
+    markAntigravityMcpCall(direct, servers);
+    expect(mcpToolIdentity({ toolKind: direct.kind, title: (direct as { title?: string }).title })).toEqual({ server: "fixture-http", tool: "who_am_i" });
+    // A name no server of this chat has, and other tools, stay as they are.
+    for (const update of [
+      { sessionUpdate: "tool_call", name: "mcp_other_tool", kind: "other", title: "Run mcp_other_tool" },
+      { sessionUpdate: "tool_call", name: "read_file", kind: "read", title: "Read notes.md" },
+      { sessionUpdate: "agent_message_chunk", name: "mcp_fixture_x" },
+    ]) {
+      const before = structuredClone(update);
+      markAntigravityMcpCall(update, servers);
+      expect(update).toEqual(before);
+    }
   });
 });

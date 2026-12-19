@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export class LockBusyError extends Error {
@@ -40,6 +41,94 @@ function readRegularFileWithStat(file) {
   }
 }
 
+const LINUX_BOOT_ID = "/proc/sys/kernel/random/boot_id";
+let machineBootCache;
+
+/** This boot of the machine: Linux's boot_id, or macOS's boot session UUID. Null where there is none. */
+function machineBoot() {
+  if (machineBootCache !== undefined) return machineBootCache;
+  machineBootCache = null;
+  try {
+    if (process.platform === "linux") machineBootCache = fs.readFileSync(LINUX_BOOT_ID, "utf8").trim() || null;
+    else if (process.platform === "darwin")
+      machineBootCache = execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], { encoding: "utf8", timeout: 2000 }).trim() || null;
+  } catch {
+    machineBootCache = null;
+  }
+  return machineBootCache;
+}
+
+/** A Linux process's start time in clock ticks since boot (field 22 of /proc/<pid>/stat), or null. */
+function linuxStartTicks(pid) {
+  if (process.platform !== "linux") return null;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** What identifies `pid`'s run beyond its number, as a lock records it for its owner. */
+export function lockOwnerIdentity(pid = process.pid) {
+  return { machineBoot: machineBoot(), started: linuxStartTicks(pid) };
+}
+
+/** When a live process started, in epoch ms, where that is cheap to ask; null otherwise. */
+function processStartedAt(pid) {
+  try {
+    if (process.platform === "darwin") {
+      const text = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, env: { LC_ALL: "C", PATH: "/usr/bin:/bin" } }).trim();
+      const at = Date.parse(text);
+      return Number.isFinite(at) ? at : null;
+    }
+    if (process.platform === "win32" && /^[a-z]:\\windows$/i.test(process.env.SystemRoot ?? "")) {
+      const shell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const text = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command",
+        `(Get-Process -Id ${Number(pid)}).StartTime.ToUniversalTime().ToString('o')`], { encoding: "utf8", timeout: 10_000, windowsHide: true }).trim();
+      const at = Date.parse(text);
+      return Number.isFinite(at) ? at : null;
+    }
+  } catch {
+    // Unknown: the owner stays live.
+  }
+  return null;
+}
+
+/** Room for the wall clock being stepped, as it often is just after boot. */
+const CLOCK_MARGIN_MS = 120_000;
+
+/**
+ * Whether the run a lock record names still exists. The PID alone is not
+ * enough: after a power loss or a container restart the same number is
+ * likely alive again as an unrelated process, or as this one. So a record
+ * of another boot, or of a process that started after the record was
+ * written, names a run that has ended. Anything unknown stays live, so a
+ * second owner is never admitted.
+ */
+export function ownerAlive(owner) {
+  const pid = owner?.pid;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return activeLockTokens.has(owner.token);
+  if (!pidAlive(pid)) return false;
+  if ("machineBoot" in owner) {
+    const boot = machineBoot();
+    if (typeof owner.machineBoot === "string" && boot !== null && owner.machineBoot !== boot) return false;
+    if (typeof owner.started === "string") {
+      const live = linuxStartTicks(pid);
+      if (live !== null) return live === owner.started;
+    }
+  } else if (Number.isFinite(owner.at) && owner.at < Date.now() - os.uptime() * 1000 - CLOCK_MARGIN_MS) {
+    // Written before this boot by a build that recorded no identity.
+    return false;
+  }
+  if (Number.isFinite(owner.at)) {
+    const started = processStartedAt(pid);
+    if (started !== null && started > owner.at + CLOCK_MARGIN_MS) return false;
+  }
+  return true;
+}
+
 export function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -63,7 +152,7 @@ export function launcherOwnerClassifier(markers, incompleteMessage, invalidMessa
   return ({ owner }) => {
     if (!owner) throw new Error(incompleteMessage);
     if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0) throw new Error(invalidMessage);
-    if (!pidAlive(owner.pid)) return "stale";
+    if (!ownerAlive(owner)) return "stale";
     let command;
     try {
       command = readCommand(owner.pid);
@@ -98,7 +187,7 @@ export function acquireExclusiveLock({
   const stem = path.basename(file, ".lock");
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const token = randomUUID();
-  const body = JSON.stringify({ ...record, pid: process.pid, token, at: Date.now() });
+  const body = JSON.stringify({ ...record, pid: process.pid, token, at: Date.now(), ...lockOwnerIdentity() });
   const read = () => {
     const held = readRegularFileWithStat(file);
     if (held === null) return null;
@@ -135,14 +224,14 @@ export function acquireExclusiveLock({
     const snapshot = read();
     if (!snapshot) continue;
     if (heldByThisProcess(snapshot.owner) || classify(snapshot) !== "stale")
-      throw new LockBusyError(busyMessage);
+      throw new LockBusyError(typeof busyMessage === "function" ? busyMessage(snapshot.owner) : busyMessage);
     const generation = createHash("sha256").update(snapshot.raw).digest("hex");
     const recovery = path.join(directory, `recovery-${generation}.lock`);
     let fd;
     for (let fenceAttempt = 0; fenceAttempt < 3; fenceAttempt++) {
       try {
         fd = fs.openSync(recovery, "wx", 0o600);
-        fs.writeSync(fd, JSON.stringify({ pid: process.pid }));
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), ...lockOwnerIdentity() }));
         break;
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
@@ -160,11 +249,11 @@ export function acquireExclusiveLock({
           const abandoned = fence.stat;
           let fenceOwner = null;
           try {
-            fenceOwner = JSON.parse(fence.raw)?.pid ?? null;
+            fenceOwner = JSON.parse(fence.raw) ?? null;
           } catch {
             fenceOwner = null;
           }
-          if (Number.isSafeInteger(fenceOwner) && fenceOwner > 0 ? pidAlive(fenceOwner) : Date.now() - abandoned.mtimeMs <= 30_000) break;
+          if (Number.isSafeInteger(fenceOwner?.pid) && fenceOwner.pid > 0 ? ownerAlive(fenceOwner) : Date.now() - abandoned.mtimeMs <= 30_000) break;
           if (read()?.raw !== snapshot.raw) continue acquire;
           const current = fs.statSync(recovery);
           if (current.ino === abandoned.ino && current.mtimeMs === abandoned.mtimeMs)
@@ -204,7 +293,7 @@ export function lockOwnerState(file) {
   try {
     const owner = JSON.parse(raw);
     if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0) return "unknown";
-    return pidAlive(owner.pid) ? "live" : "absent";
+    return ownerAlive(owner) ? "live" : "absent";
   } catch {
     return "unknown";
   }

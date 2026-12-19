@@ -64,6 +64,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
   } as Config;
   const cp = createCloudV2(config, pool, { relay: options.relay ?? false, lifecycle: options.lifecycle ?? false }, undefined, options.listenerPool ?? pool)!;
+  if (options.botsEnabled && !preview) for (const actor of seed.actors.values()) actor.staffRole = "developer";
   const app = new Hono();
   const assembled = createApp({ ...config, auth: workosTestAuth(), workos: null }, pool, { from: null, apiKey: null } as never);
   app.onError((assembled as unknown as { errorHandler: ErrorHandler }).errorHandler);

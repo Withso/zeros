@@ -20,7 +20,7 @@ import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned, remoteRequest } from "./host-process-fixtures";
 import { openSqlite } from "../../db/sqlite";
 import { hostStateDbFile } from "../profile";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
 import {
   remoteComparisonCode, signRemotePairConfirm, signRemotePairRequest, verifyRemotePairOffer, verifyRemotePairVerdict,
@@ -28,6 +28,10 @@ import {
 } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-keys";
 import { readHostDeviceKey } from "../device-key-store";
+
+// POSIX paths, /dev/null, FIFOs and profiles without a private Windows access
+// list: Windows covers the admin channel in host-admin-windows.test.ts.
+const posixOnly = describe.skipIf(process.platform === "win32");
 
 const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR", "ZEROS_HOST_DEVICE_ADMISSION"];
 const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
@@ -131,7 +135,7 @@ async function adminExchange(socketPath: string, frames: unknown[]): Promise<{ r
   return { results, closed };
 }
 
-describe("zeros host arguments", () => {
+posixOnly("zeros host arguments", () => {
   it("accepts only its own grammar", () => {
     expect(parseHostArgs(["start", "--profile", "/tmp/p"])).toEqual({ kind: "start", profile: "/tmp/p" });
     expect(parseHostArgs(["status", "--profile", "/tmp/p", "--json"])).toEqual({ kind: "status", profile: "/tmp/p", json: true });
@@ -157,7 +161,7 @@ describe("zeros host arguments", () => {
   });
 });
 
-describe("zeros host start and the admin channel", () => {
+posixOnly("zeros host start and the admin channel", () => {
   it("keeps the same host and profile ids across restarts, with a new boot id each run", async () => {
     const profile = markFixtureProfile(tempProfile());
     const first = await startHost(profile);
@@ -283,7 +287,7 @@ describe("zeros host start and the admin channel", () => {
   });
 });
 
-describe("zeros host administers only the profile it names", () => {
+posixOnly("zeros host administers only the profile it names", () => {
   async function grantsOf(profile: string): Promise<RemoteGrant[]> {
     const listed = await callHostAdmin(profile, { op: "grants.list" });
     if (!listed.ok || !("grants" in listed)) throw new Error("no grants");
@@ -361,7 +365,7 @@ describe("zeros host administers only the profile it names", () => {
   });
 });
 
-describe("workspace commands on the admin channel", () => {
+posixOnly("workspace commands on the admin channel", () => {
   it("answers a removal however long it takes, and finishes it before the channel stops", async () => {
     const profile = tempProfile();
     provision(profile);
@@ -407,20 +411,69 @@ describe("workspace commands on the admin channel", () => {
     } finally { await channel.stop(); }
   });
 
-  it("refuses workspace commands on a host whose engine cannot remove checkouts", async () => {
+  it("takes requests that prove the token, as on Windows, and refuses a reply without the proof", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const status = { profileRoot: layout.root } as HostStatus;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => status, idleMs: 300 });
+    await channel.start();
+    const paths = hostAdminPaths(layout.runtimeDir);
+    const token = fs.readFileSync(paths.tokenFile, "utf8");
+    try {
+      expect(await callHostAdmin(layout.root, { op: "status" }, 5_000, { prove: true })).toEqual({ ok: true, status });
+      // A proof made with another token, or a token sent next to a proof, closes the connection.
+      const nonce = "a".repeat(32);
+      for (const frame of [
+        { type: "admin", id: "a", nonce, profileRoot: layout.root, op: "status", mac: "0".repeat(64) },
+        { type: "admin", id: "a", token, nonce, profileRoot: layout.root, op: "status" },
+      ]) expect(await adminExchange(paths.socketPath, [frame])).toEqual({ results: [], closed: true });
+      // The MAC covers the frame in the order it was signed: the same keys in another order are refused.
+      const signed = { type: "admin", id: "b", nonce, profileRoot: layout.root, op: "status" };
+      const mac = createHmac("sha256", token).update("zeros.host-admin.v1/request\0" + JSON.stringify(signed)).digest("hex");
+      expect((await adminExchange(paths.socketPath, [{ ...signed, mac }])).results).toHaveLength(1);
+      const reordered = { op: "status", profileRoot: layout.root, nonce, id: "b", type: "admin", mac };
+      expect(await adminExchange(paths.socketPath, [reordered])).toEqual({ results: [], closed: true });
+      // A connection that sends nothing receives nothing and is closed when idle.
+      const idle = net.createConnection(paths.socketPath);
+      const received: Buffer[] = [];
+      idle.on("data", chunk => received.push(chunk));
+      await new Promise(resolve => idle.once("close", resolve));
+      expect(received).toEqual([]);
+    } finally { await channel.stop(); }
+
+    // Something else listening under the channel's name cannot answer for the host.
+    fs.writeFileSync(paths.tokenFile, token, { mode: 0o600 });
+    const impostor = net.createServer(socket => socket.on("data", () =>
+      socket.write(encodeRemoteFrame({ type: "result", id: "1", result: { ok: true, stopping: true }, proof: "0".repeat(64) }))));
+    await new Promise<void>(resolve => impostor.listen(paths.socketPath, resolve));
+    fs.chmodSync(paths.socketPath, 0o600);
+    try {
+      await expect(callHostAdmin(layout.root, { op: "stop" }, 5_000, { prove: true }))
+        .rejects.toThrow("Something other than this profile's host answered.");
+      // Without the proof the CLI has only the socket's owner and mode to go on, as before.
+      expect(await callHostAdmin(layout.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
+    } finally {
+      await new Promise(resolve => impostor.close(resolve));
+      fs.rmSync(paths.tokenFile, { force: true });
+    }
+  });
+
+  it("refuses workspace and Relay pairing commands on a host that cannot answer them", async () => {
     const profile = tempProfile();
     provision(profile);
     const layout = hostProfileLayout(profile);
     const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => ({}) as HostStatus });
     await channel.start();
     try {
-      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 }] as const)
+      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 },
+        { op: "relay.invite" }, { op: "relay.review" }, { op: "relay.refuse", invitationId: "A".repeat(22) }] as const)
         expect(await callHostAdmin(layout.root, op)).toEqual({ ok: false, reason: "not-available" });
     } finally { await channel.stop(); }
   });
 });
 
-describe("zeros host start cleanup and status", () => {
+posixOnly("zeros host start cleanup and status", () => {
   it("drains controllers and releases the profile even when closing the admin channel fails", async () => {
     const profile = tempProfile();
     const { identity, issued } = provision(profile);
@@ -482,7 +535,7 @@ function downgradeToVersion3(profile: string): void {
   }
 }
 
-describe("host identity across the schema 4 upgrade", () => {
+posixOnly("host identity across the schema 4 upgrade", () => {
   it("keeps a populated schema 3 profile's ids, so its grants still authenticate and its receipts replay", async () => {
     const { profile, identity, issued } = provisioned();
     const first = await startHost(profile);
@@ -536,7 +589,7 @@ describe("host identity across the schema 4 upgrade", () => {
   });
 });
 
-describe("host identity", () => {
+posixOnly("host identity", () => {
   it("is recorded once, never changes, and refuses a different seed", () => {
     const profile = tempProfile();
     const opened = openHostProfile({ root: profile });
@@ -556,7 +609,7 @@ describe("host identity", () => {
   });
 });
 
-describe("host controllers across the schema 5 rebuild", () => {
+posixOnly("host controllers across the schema 5 rebuild", () => {
   it("keeps a populated schema 4 profile's credentials, epochs, revocation and receipts through real startup", async () => {
     const { profile, identity, issued } = provisioned();
     const opened = openHostProfile({ root: profile });
@@ -603,7 +656,7 @@ describe("host controllers across the schema 5 rebuild", () => {
   });
 });
 
-describe("zeros host pairing review and repositories", () => {
+posixOnly("zeros host pairing review and repositories", () => {
   async function review(profile: string, answers: string[]) {
     const out: string[] = [];
     const err: string[] = [];

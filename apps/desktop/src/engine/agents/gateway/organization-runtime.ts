@@ -66,6 +66,19 @@ export function organizationRepositoryOfOrigin(originUrl: string): string {
   return `${repository.owner}/${repository.repo}`;
 }
 
+/** The repository a checkout resolves for, from its origin as Customize reads it (`git config --get
+ * remote.origin.url`, electron/ipc/commands/git.ts): the configured value, before a `url.<base>.insteadOf`
+ * rewrite, so a mirror or proxy rewrite can't hide the repository Customize lists servers for (B4). */
+export async function checkoutOriginRepository(repoRoot: string, git: (args: string[]) => Promise<{ stdout: string }>): Promise<string> {
+  let origin: string;
+  try {
+    ({ stdout: origin } = await git(["-C", repoRoot, "config", "--get", "remote.origin.url"]));
+  } catch {
+    throw new McpCheckoutNotOnGitHubError();
+  }
+  return organizationRepositoryOfOrigin(origin.trim());
+}
+
 /** This computer's servers for the same chat (D91): its sign-in servers join
  * the workspace's gateway, and every name it holds is its own. `off`: the
  * names it holds turned off. */
@@ -86,6 +99,9 @@ export interface OrganizationMcpDelivery {
    * generated name, by that name: "Linear · Acme" as the control plane labels
    * the organization's copy (D21), "Linear · This computer" (D49). */
   labels?: ReadonlyMap<string, string>;
+  /** Each delivered Zeros server's id, by the name it runs under, for the
+   * chat's notices (B9). */
+  ids?: ReadonlyMap<string, string>;
   /** Organization and Myself servers this person's Used in leaves out of the
    * repository, by name, for the chat's Tools list (U6). */
   offHere?: readonly string[];
@@ -291,6 +307,7 @@ export class OrganizationMcpRuntime {
       }
     }
     delivery.labels = labels;
+    delivery.ids = new Map(resolved.servers.map(server => [server.name, server.id]));
     const delivered = new Set(resolved.servers.map(server => server.name.toLowerCase()));
     const offHere = [...new Set((resolved.omitted ?? []).filter(server => server.reason === "excluded" && !delivered.has(server.name.toLowerCase()))
       .map(server => server.name))];

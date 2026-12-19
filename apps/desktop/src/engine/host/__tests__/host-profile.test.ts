@@ -11,7 +11,13 @@ import { userSettingsDir } from "../../settings/files";
 import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostLedgerMarkerFile, hostProfileEnv, hostProfileLayout } from "../profile";
 import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
+import { groupWriteIsPrivate } from "../private-group";
 import { openHostProfile } from "../start";
+
+vi.mock("../private-group", async load => {
+  const real = await load<typeof import("../private-group")>();
+  return { ...real, groupWriteIsPrivate: vi.fn(real.groupWriteIsPrivate) };
+});
 
 const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR"];
 let savedEnv: Record<string, string | undefined>;
@@ -32,7 +38,7 @@ afterEach(() => {
 });
 
 function temp(prefix = "zeros-host-profile-") {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   dirs.push(dir);
   return dir;
 }
@@ -161,10 +167,34 @@ describe("paths inside a host profile", () => {
     expect(fs.existsSync(path.join(root, "runtime"))).toBe(false);
   });
 
+  it.runIf(process.platform !== "win32")("accepts group write only from the user's private group, and names the fix otherwise", () => {
+    const root = path.join(temp(), "profile");
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    fs.chmodSync(root, 0o770);
+    vi.mocked(groupWriteIsPrivate).mockReturnValue(false);
+    try {
+      expect(() => openHostProfile({ root })).toThrow(`The host profile path ${root} is writable by other users. Run chmod 700 ${root}, then try again.`);
+      vi.mocked(groupWriteIsPrivate).mockReturnValue(true);
+      openHostProfile({ root }).release();
+      // Write for everyone is refused whatever the group.
+      fs.chmodSync(path.join(root, "data"), 0o772);
+      expect(() => openHostProfile({ root })).toThrow(/data is writable by other users\. Run chmod 700 /);
+    } finally { vi.mocked(groupWriteIsPrivate).mockReset(); }
+  });
+
   it("refuses a folder owned by another user", () => {
     const root = path.join(temp(), "profile");
     fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
     expect(() => assertHostProfilePathsSafe(hostProfileLayout(root), { uid: (process.getuid?.() ?? 0) + 1 })).toThrow(/another user/);
+  });
+
+  it("names the real path when the profile is checked under another name", () => {
+    const real = path.join(temp(), "profile");
+    fs.mkdirSync(real, { mode: 0o700 });
+    const link = path.join(temp(), "alias");
+    fs.symlinkSync(real, link, "junction");
+    expect(() => assertHostProfilePathsSafe(hostProfileLayout(link)))
+      .toThrow(`The host profile path ${link} must be given by its real path: use ${real}.`);
   });
 
   it("follows a link only at the root and owns the real folder", () => {

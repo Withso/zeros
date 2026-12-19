@@ -1,7 +1,7 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
-import { RemoteAgentsListParamsSchema } from "@zeros/protocol/remote-agents";
+import { RemoteAgentsListParamsSchema, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 
 /**
  * The parameters the remote host accepts for each operation and read it
@@ -36,8 +36,11 @@ const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lo
 const text = (max: number) => z.string().max(max);
 const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
 
-/** Agents the host may start. Gate 1 runs only the offline fixture. */
-const HostAgentSchema = z.enum(["fixture"]);
+/** Providers whose own sessions a host runs. Antigravity and Cursor follow once their host posture lands. */
+export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode"] as const satisfies readonly RemoteAgentProvider[];
+
+/** Agents a chat or workspace may name: the offline fixture, or a provider whose sessions the host runs. */
+const HostAgentSchema = z.enum(["fixture", ...HOST_SESSION_PROVIDERS]);
 
 const EmptyParams = z.object({}).strict();
 

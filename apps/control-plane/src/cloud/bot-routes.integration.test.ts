@@ -53,6 +53,37 @@ database("Cloud Bot identity before compute", () => {
     expect(await (await f.call(path)).json()).toMatchObject({ messages: promptDelivery ? [{ role: "user", text: "Hello" }] : [] });
   });
 
+  it("answers only engineers outside hosted previews", async () => {
+    f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
+    const { creator, organizationId: org } = f;
+    await f.login(creator, "cursor");
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    const key = () => ({ "Idempotency-Key": randomUUID() });
+    const settings = { name: "Scout", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } };
+    const { bot } = await (await f.call(base, "POST", settings, creator, key())).json();
+    const own = `${base}/${bot.id}`;
+    const requests: [string, string, unknown?][] = [[base, "GET"], [base + "/options", "GET"], [base, "POST", settings], [own, "GET"],
+      [own, "PATCH", { expectedRevision: 1, name: "Atlas" }], [own + "/messages", "GET"], [own + "/messages", "POST", { text: "Hello" }],
+      [own + "/events", "GET"], [`${own}/results/${randomUUID()}`, "GET"], [own + "/pause", "POST", { expectedRevision: 1 }],
+      [own, "DELETE", { expectedRevision: 1 }]];
+    for (const path of [own, own + "/messages", own + "/events"]) expect((await f.call(path)).status).toBe(200);
+    const saved = () => pool.query("SELECT name,lifecycle,revision FROM cloud_v2_bots WHERE org_id=$1", [org]).then(result => result.rows);
+    const before = await saved();
+    for (const staffRole of [null, "support_admin"] as const) {
+      creator.staffRole = staffRole;
+      for (const [path, method, body] of requests) {
+        const response = await f.call(path, method, body, creator, method === "POST" ? key() : {});
+        expect([path, method, response.status]).toEqual([path, method, 404]);
+        expect(await response.json()).toEqual({ error: { code: "not_found", message: "Not found" } });
+      }
+    }
+    expect(await saved()).toEqual(before);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns t JOIN cloud_v2_bots b ON b.id=t.bot_id WHERE b.org_id=$1", [org])).rowCount).toBe(0);
+    creator.staffRole = "platform_owner";
+    expect((await f.call(own)).status).toBe(200);
+  });
+
   it("accepts a first message in an organization with no projects", async () => {
     f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
     const { creator, organizationId: org } = f;

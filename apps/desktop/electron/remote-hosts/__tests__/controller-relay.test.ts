@@ -10,7 +10,7 @@ import { pairWithHarness, profileText, socketCarrier, testController, type Carri
 import { relayFixture } from "./relay-fixture";
 
 async function setup(script: CarrierScript = {}, rotateSoon = false) {
-  const { h, port, connector, authority, restartConnector, publish } = await relayFixture(rotateSoon);
+  const { h, port, connector, authority, restartConnector, publish, forget } = await relayFixture(rotateSoon);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
@@ -27,7 +27,7 @@ async function setup(script: CarrierScript = {}, rotateSoon = false) {
     if (!result.ok) throw new Error("connect failed: " + result.reading.state + "/" + result.reading.cause);
     return result.session;
   };
-  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, publish };
+  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, publish, forget };
 }
 
 it("adds Relay explicitly over SSH, recovers a lost create result and returns to SSH with one pairing", async () => {
@@ -96,6 +96,18 @@ it("never opens SSH when Relay goes offline, and lets the same owner select SSH"
   expect(c.open.opened).toBe(opened);
   expect(c.select("ssh")).toBe(true);
   expect((await c.connect()).principal).toEqual(session.principal);
+});
+
+it("reads a room Relay no longer knows as expired, and opens nothing else", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect();
+  expect(await c.forget()).toBe("removed");
+  expect(await session.ended).toMatchObject({ state: "unreachable" });
+  const opened = c.open.opened;
+  expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-room-expired" } });
+  expect(c.open.opened).toBe(opened);
 });
 
 it("rejects a damaged SSH request without issuing passes", async () => {

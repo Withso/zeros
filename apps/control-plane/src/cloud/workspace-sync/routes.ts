@@ -16,7 +16,9 @@ export function createCloudWorkspaceSyncRoutes(sync: CloudWorkspaceSync, mirrors
     const limit = bodyLimit({ maxSize: 1024, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) });
     app.use(path + "*", async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
     app.post(path, rateLimit("cli-mirror-start", 20, 60_000), limit, async c => {
-      const input = await localBody(c, z.strictObject({ requestId: z.string().uuid(), platform: z.enum(["darwin", "linux", "win32"]) }));
+      const input = await localBody(c, z.strictObject({ requestId: z.string().uuid(), platform: z.enum(["darwin", "linux", "win32"]),
+        takeover: z.strictObject({ registrationId: z.string().uuid(), instanceId: z.string().uuid() }).optional(), relink: z.literal(true).optional() })
+        .refine(value => !value.relink || value.takeover));
       return c.json(await mirrors.enrollMirror(c.get("user"), localUuid(c.req.param("id")!).toLowerCase(), input));
     });
     app.post(path + "/disconnect", rateLimit("cli-mirror-stop", 40, 60_000), limit, async c => {

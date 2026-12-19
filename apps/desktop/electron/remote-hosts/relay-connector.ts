@@ -25,6 +25,23 @@ export interface DevConnectorOptions extends TestRelayTarget {
 }
 const unavailable = () => new Error("relay-unavailable");
 
+/**
+ * The Relay answered the host's connection with an HTTP status instead of
+ * opening it. `skewMs` is this computer's clock minus the Relay's `Date`
+ * header, when it sent one; the header has whole seconds only.
+ */
+export class RelayRefusedError extends Error {
+  constructor(readonly status: number, readonly notice: string | undefined, readonly skewMs: number | undefined) {
+    super("relay-refused");
+  }
+}
+
+function refusalOf(status: number | undefined, notice: unknown, date: unknown) {
+  const relayTime = typeof date === "string" ? Date.parse(date) : NaN;
+  const known = typeof notice === "string" && /^[a-z-]{1,32}$/.test(notice) ? notice : undefined;
+  return new RelayRefusedError(status ?? 0, known, Number.isFinite(relayTime) ? Date.now() - relayTime : undefined);
+}
+
 function endpoint(options: DevConnectorOptions) {
   if (options.enabled !== true || options.signal.aborted ||
       !encoded(32).safeParse(options.token).success ||
@@ -69,6 +86,7 @@ export class RelayConnector {
   private heartbeat?: NodeJS.Timeout;
   private missed = 0;
   private stopped = false;
+  private refusal?: RelayRefusedError;
   private readonly ws: WebSocket;
   private readonly ready = completion();
   private readonly finished = completion();
@@ -88,6 +106,11 @@ export class RelayConnector {
     this.ws = ws;
     const deadline = setTimeout(this.stop, 6_000);
     ws.on("error", this.stop);
+    ws.once("unexpected-response", (_request, response) => {
+      this.refusal = refusalOf(response.statusCode, response.headers["x-relay-notice"], response.headers.date);
+      response.destroy();
+      this.stop();
+    });
     ws.once("close", () => {
       clearTimeout(deadline);
       this.stop();
@@ -132,7 +155,7 @@ export class RelayConnector {
     this.stopped = true;
     this.options.signal.removeEventListener("abort", this.stop);
     clearInterval(this.heartbeat);
-    this.ready.reject(unavailable());
+    this.ready.reject(this.refusal ?? unavailable());
     this.control?.destroy();
     for (const { socket } of this.links.values()) socket.destroy();
     this.links.clear();

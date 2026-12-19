@@ -6,8 +6,10 @@ import type { McpGatewayCaller, McpGatewayCallers } from "./gateway/callers";
 import { McpToolApprovals } from "./gateway/tool-approvals";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import { mcpServerEnvironment } from "./mcp-process-env";
+import { mcpGatewayServerKey, type McpNoticeNames } from "../../../shared/mcp-tool-identity";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
 import { McpCheckoutNotOnGitHubError, organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
+import { McpHostRefusal } from "./gateway/host-control";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { materializeMcpServerRegistration, unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -1395,6 +1397,12 @@ const ORGANIZATION_MCP_UNAVAILABLE: UnavailableMcpServer = {
   name: "Organization and Myself servers",
   detail: "Zeros couldn't load your organization's and Myself servers, so this chat started with This computer's only. Check you're online and signed in, then start a new chat.",
 };
+/** The same row when GitHub didn't confirm access to the chat's repository,
+ * which the organization's servers resolve for (B11). */
+const ORGANIZATION_MCP_NO_GITHUB_ACCESS: UnavailableMcpServer = {
+  name: ORGANIZATION_MCP_UNAVAILABLE.name,
+  detail: "GitHub couldn't confirm your access to this repository, so this chat started with This computer's servers only. Check Settings → GitHub, then start a new chat.",
+};
 
 /** Stamp the resolved worktree path into the spawn env as `ZEROS_WORKTREE_PATH`
  *  — the same idiomatic signal Zeros already sets for terminals and git hooks
@@ -1703,6 +1711,10 @@ export class AgentGateway {
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
   /** Labels for the execution's servers that run under a generated name (D21, D49). */
   private readonly executionMcpLabels = new Map<string, ReadonlyMap<string, string>>();
+  /** How the execution's chat notices name its servers (B9): This computer
+   * servers renamed beside a Zeros one, by their saved name, and each Zeros
+   * server's id, by the name it runs under. */
+  private readonly executionMcpNoticeNames = new Map<string, { renamed?: ReadonlyMap<string, string>; ids?: ReadonlyMap<string, string> }>();
   /** Servers this person's Used in leaves out of the execution's repository,
    * by name, that the chat's Tools list shows as Off for this repository (U6). */
   private readonly executionMcpOffHere = new Map<string, readonly string[]>();
@@ -4406,7 +4418,8 @@ export class AgentGateway {
         );
         // A checkout with no GitHub origin has no repository to resolve Used in
         // for: a workspace this Mac owns quietly keeps This computer's servers.
-        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError)) unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
+        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError))
+          unavailable.push(error instanceof McpHostRefusal && error.code === "github_access" ? ORGANIZATION_MCP_NO_GITHUB_ACCESS : ORGANIZATION_MCP_UNAVAILABLE);
         this.recordMcpOffHere(executionId, local.offHere);
         const endpoint = local.gatewayBackends.length > 0 && this.scopedMcpGateway
           ? await this.scopedMcpGateway(mainRepoRoot ?? cwd, local.gatewayBackends)
@@ -4423,6 +4436,7 @@ export class AgentGateway {
       if (executionId) {
         if (delivery.labels?.size) this.executionMcpLabels.set(executionId, delivery.labels);
         else this.executionMcpLabels.delete(executionId);
+        this.executionMcpNoticeNames.set(executionId, { ...(delivery.renamed?.size ? { renamed: delivery.renamed } : {}), ...(delivery.ids?.size ? { ids: delivery.ids } : {}) });
       }
       this.recordMcpOffHere(executionId, [...(local.offHere ?? []), ...(delivery.offHere ?? [])]);
       const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
@@ -6511,6 +6525,7 @@ export class AgentGateway {
     this.executionToMainRepoRoot.delete(sessionId);
     this.executionUnavailableMcp.delete(sessionId);
     this.executionMcpLabels.delete(sessionId);
+    this.executionMcpNoticeNames.delete(sessionId);
     this.executionMcpOffHere.delete(sessionId);
     this.mcpCallers?.revoke(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
@@ -7392,6 +7407,26 @@ export class AgentGateway {
       requireLiveRoute: true,
     });
     return { adapter, port: resolveAgentCapabilityPorts(adapter).sessionTools };
+  }
+
+  /** How this execution's chat notices name a server it reached by gateway
+   * key (B9): the label its Tools list shows, a renamed This computer
+   * server's saved name, and a Zeros server's id. */
+  mcpNoticeNames(executionId: string): McpNoticeNames | undefined {
+    const labels = this.executionMcpLabels.get(executionId);
+    const { renamed, ids } = this.executionMcpNoticeNames.get(executionId) ?? {};
+    if (!labels?.size && !renamed?.size && !ids?.size) return undefined;
+    const byKey = <T>(names: Iterable<[string, T]> | undefined, serverKey: string) => {
+      for (const [name, value] of names ?? []) if (mcpGatewayServerKey(name) === serverKey) return { name, value };
+      return undefined;
+    };
+    return (serverKey) => {
+      const label = byKey(labels, serverKey)?.value;
+      const localName = byKey([...(renamed ?? [])].map(([saved, running]) => [running, saved] as [string, string]), serverKey)?.value;
+      const serverId = byKey(ids, serverKey)?.value;
+      return label || localName || serverId
+        ? { ...(label ? { label } : {}), ...(localName ? { localName } : {}), ...(serverId ? { serverId } : {}) } : undefined;
+    };
   }
 
   async readSessionTools(

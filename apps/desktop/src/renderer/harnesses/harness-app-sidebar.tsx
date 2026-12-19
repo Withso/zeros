@@ -265,7 +265,7 @@ Object.assign(window, {
       role: "owner" as const, defaultTeamId: id, workspaceCapabilities: { local: true, cloud: true },
       teamCapabilities: { multiple: false as const, canCreate: false as const },
     }));
-    const membership = { user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test", displayName: "Fixture", staffRole: null }, organizations, teams: organizations };
+    const membership = { user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test", displayName: "Fixture", staffRole: params.get("bots") === "engineer" ? "developer" as const : null }, organizations, teams: organizations };
     controlPlane.me = async () => membership;
     acceptOrganizationSnapshot(membership);
     const fixtures = [

@@ -251,6 +251,15 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
   if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
+  if (deps.bots?.internalOnly) {
+    // support_admin is account recovery, not engineering access.
+    const root = "/v1/cloud-v2/organizations/:org/bots";
+    for (const path of [root, `${root}/*`]) app.use(path, async (c, next) => {
+      const role = c.get("user").staffRole;
+      if (role !== "developer" && role !== "platform_owner") throw new HttpError(404, "not_found", "Not found");
+      await next();
+    });
+  }
   if (deps.bots) app.route("/", createBotRoutes(deps.bots));
   if (deps.botEvents && deps.bots?.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>

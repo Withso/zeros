@@ -5,11 +5,14 @@ import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
 import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
+import type { RelayPairingAdmin } from "./admin";
+import { describeHost, HostAdminChannel } from "./admin-channel";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
 import { hostAgentInventory } from "./agent-inventory";
+import { hostSessionGateway } from "./agent-gateway";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
@@ -20,7 +23,7 @@ import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
-import { hostServeSteps, serveHost } from "./serve";
+import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
 const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
@@ -106,19 +109,19 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
       const agents = hostAgentInventory();
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents);
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents, hostSessionGateway);
       }
       if (process.platform === "win32") {
         if (options.agent?.commands) throw new Error("Agent commands unavailable");
         return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents);
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents, hostSessionGateway);
       }
       if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents);
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, hostSessionGateway);
       const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
       return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents);
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, hostSessionGateway);
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
@@ -147,6 +150,30 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     }
     return {};
   };
+  const relay: RelayPairingAdmin = {
+    invite: async () => ingress.authority.invite(await ingress.publish()),
+    review: () => ingress.authority.review(),
+    approve(pairingId, code, input) {
+      const offer = ingress.authority.review();
+      if (offer?.state !== "connected" || offer.pairingId !== pairingId || !offer.confirmed) return "not-confirmed";
+      try { return ingress.authority.approve(pairingId, code, input); }
+      catch {
+        ingress.authority.cancel(offer.invitationId);
+        return "refused";
+      }
+    },
+    refuse: invitationId => ingress.authority.cancel(invitationId),
+  };
+  let requestStop!: () => void;
+  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
+  const startedAt = Date.now();
+  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
+  const channel = new HostAdminChannel({
+    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
+    status: () => describeHost({
+      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel.socketPath,
+    }),
+  });
   let active: Promise<void> | undefined;
   function receive(value: unknown) {
     if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;
@@ -167,12 +194,17 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     if (process.connected) {
       process.on("message", receive);
       const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
+      // The terminal still administers the host when the channel cannot open. The cause can name a path, so it is not shown.
+      await channel.start().catch(() => {
+        process.stderr.write("Commands from other terminals are unavailable for this host. Use this terminal, or stop the host first.\n");
+      });
       reply(id, { ok: true, identity: service.profile.identity });
-      await ended;
+      await Promise.race([ended, stopRequested]);
     }
     return 0;
   } finally {
     process.off("message", receive);
+    await channel.stop();
     link.close();
     await active;
     await service.stop();

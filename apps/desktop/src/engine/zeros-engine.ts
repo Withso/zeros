@@ -10,7 +10,7 @@ import { repositoryScriptEnv } from "./git/setup-hooks";
 import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
+import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -862,15 +862,7 @@ export class ZerosEngine {
       const organizationId = row.organizationId ?? (deviceOwned ? getLocalChatMcpOrganizationId() : null);
       return { organizationId, ...(deviceOwned ? { deviceOwned } : {}), placement: row.placement, repoRoot: row.repoRoot, path: row.path };
     },
-    repository: async repoRoot => {
-      let origin: string;
-      try {
-        ({ stdout: origin } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 }));
-      } catch {
-        throw new McpCheckoutNotOnGitHubError();
-      }
-      return organizationRepositoryOfOrigin(origin.trim());
-    },
+    repository: repoRoot => checkoutOriginRepository(repoRoot, args => runFile("git", args, { maxBufferBytes: 4096 })),
     gateway: async (key, backends, force) => {
       const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
@@ -7871,7 +7863,8 @@ export class ZerosEngine {
       if (changed.length === 0) return;
       // Recorded before the renderer can ask: it lists the chat's notices
       // when it sees this failed row (or a script's failed MCP call).
-      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m);
+      const names = changed.some((m) => m.kind === "tool" && (m.status === "failed" || m.status === "completed")) ? this.agents?.mcpNoticeNames(sessionId) : undefined;
+      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m, names);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,

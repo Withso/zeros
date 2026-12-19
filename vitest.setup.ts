@@ -42,6 +42,11 @@ if (process.platform === "darwin" && os.tmpdir().length > 20) {
   process.env.TMPDIR = "/tmp";
 }
 
+// Fedora, RHEL and usergroups setups start shells with umask 002, which makes
+// every folder a test creates group-writable. Tests that need group write set
+// it explicitly, so the suites behave the same whatever shell started them.
+if (process.platform !== "win32") process.umask(0o022);
+
 // Give each test file its own Zeros app-data directory.
 //
 // Without ZEROS_DATA_DIR, zerosDataDir() is the machine-wide app-data directory

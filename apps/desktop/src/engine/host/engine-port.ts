@@ -29,6 +29,8 @@ import type {
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
+import type { HostGatewayFactory } from "./agent-gateway";
+import { HostAgentSessions, isHostSessionProvider } from "./agent-sessions";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import type { HostRepositories } from "./repositories";
 
@@ -54,8 +56,9 @@ const chatView = (row: ChatRow): HostChatView => ({
 /**
  * The real engine behind the host adapter for the gate 1 proof: worktrees are
  * created by the engine's own create path with repository automation off,
- * chats are scoped to one workspace's folder. Only a host composition can
- * substitute a tool-free agent for the offline fixture.
+ * chats are scoped to one workspace's folder. Turns run on the offline fixture
+ * unless the host composition supplies a text provider, or its agent inventory
+ * and a gateway for the providers' own sessions.
  */
 export class RealHostEnginePort implements HostEnginePort {
   readonly provider: FixtureProvider;
@@ -67,6 +70,8 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly uploads: HostCheckoutUploads | null;
   /** The agents this host can run; absent when the host runs none of the providers' own agents. */
   readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
+  /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
+  private readonly sessions: HostAgentSessions | null;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -77,10 +82,15 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly terminals?: HostTerminals,
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
     private readonly publishing?: PublishBinding,
-    agents?: HostAgentInventory,
+    private readonly agents?: HostAgentInventory,
+    gateway?: HostGatewayFactory,
   ) {
     if (agents) this.listAgents = params => agents.list(params);
     const profile = repositories.profileRoot;
+    this.sessions = agents && gateway && !textTurns
+      ? new HostAgentSessions(events => gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
+        provider => agents.runtime(provider), emit)
+      : null;
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -113,7 +123,7 @@ export class RealHostEnginePort implements HostEnginePort {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
     baseBranch?: string; prompt?: string; agentId?: string;
   }) {
-    if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT)
+    if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
@@ -123,6 +133,8 @@ export class RealHostEnginePort implements HostEnginePort {
       kind: "code",
       placement: "local",
       automation: "off",
+      // A compatibility marker the checkout proof requires of every host-made
+      // workspace, whichever agent its chats run: each chat names its own.
       agentId: FIXTURE_AGENT,
       preparedId: input.nativeWorkspaceId,
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
@@ -371,21 +383,45 @@ export class RealHostEnginePort implements HostEnginePort {
   ): Promise<HostChatClaim> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) throw new HostEnginePortError("Workspace not found.");
+    if (this.sessions) return this.upsertSessionChat(ws.path, chat);
     if (this.textTurns === null) throw new HostEnginePortError("No provider configured.");
     const agentId = this.textTurns?.agentId ?? FIXTURE_AGENT;
     if (chat.agentId !== undefined && chat.agentId !== agentId)
       throw new HostEnginePortError(this.textTurns ? "The host selected a different agent." : "This host runs the fixture agent only.");
+    return this.saveChat(ws.path, chat, () => agentId, this.textTurns ? agentId : "Fixture");
+  }
+
+  /**
+   * A chat of the providers' own sessions: a new one names its provider, and
+   * a saved one keeps the agent it was created with. Whether the provider can
+   * run now is checked when a turn starts.
+   */
+  private upsertSessionChat(folder: string, chat: { chatId: string; title?: string; agentId?: string }): HostChatClaim {
+    if (chat.agentId !== undefined && !isHostSessionProvider(chat.agentId))
+      throw new HostEnginePortError("This host doesn't run that agent.");
+    return this.saveChat(folder, chat, existing => {
+      const agentId = existing?.agentId ?? chat.agentId;
+      if (!agentId) throw new HostEnginePortError("Choose an agent for this chat.");
+      if (chat.agentId !== undefined && chat.agentId !== agentId) throw new HostEnginePortError("The chat belongs to another agent.");
+      return agentId;
+    });
+  }
+
+  private saveChat(
+    folder: string, chat: { chatId: string; title?: string }, agentFor: (existing: ChatRow | null) => string, agentName?: string,
+  ): HostChatClaim {
     const now = this.now();
     // One immediate transaction reads the stored row, decides, and writes. The
     // host builds the whole row: nothing a controller sends picks the folder,
     // extra directories, provider binding or permission posture.
-    const claim = upsertChatIfOwnedOrAbsent(chat.chatId, ws.path, (existing): ChatRow => {
+    const claim = upsertChatIfOwnedOrAbsent(chat.chatId, folder, (existing): ChatRow => {
+      const agentId = agentFor(existing);
       if (existing && existing.agentId !== agentId) throw new HostEnginePortError("The chat belongs to another agent.");
       return {
         id: chat.chatId,
-        folder: ws.path,
+        folder,
         agentId,
-        agentName: this.textTurns ? agentId : "Fixture",
+        agentName: agentName ?? existing?.agentName ?? agentId,
         model: null,
         effort: "",
         permissionMode: existing?.permissionMode ?? "default",
@@ -409,6 +445,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
+    if (this.sessions) return this.startSessionTurn(this.sessions, input);
     if (this.textTurns === null) return false;
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId)
       throw new HostEnginePortError("That chat belongs to another workspace.");
@@ -433,14 +470,51 @@ export class RealHostEnginePort implements HostEnginePort {
     return true;
   }
 
+  /**
+   * A turn of the chat's provider, in the workspace's managed checkout. It
+   * starts and continues only while its owner holds Run agent, Read, Edit and
+   * Terminal and the checkout stays the one proven: with native tools, an
+   * answered prompt runs anything the host account can.
+   */
+  private async startSessionTurn(sessions: HostAgentSessions, input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
+    if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId)
+      throw new HostEnginePortError("That chat belongs to another workspace.");
+    const provider = getChat(input.chatId)?.agentId;
+    // A chat an earlier fixture host saved stays readable; nothing runs it here.
+    if (!isHostSessionProvider(provider)) return false;
+    const repositoryId = input.scope?.repositoryId;
+    if (!repositoryId || !input.mayRunCommand) return false;
+    const proof = await this.ownedCheckout(input.nativeWorkspaceId, repositoryId);
+    if (!proof) return false;
+    // Detection is cached; it runs here only when it never has, or is due again.
+    await this.agents?.list().catch(() => undefined);
+    const mayRunCommand = input.mayRunCommand;
+    return sessions.start({
+      chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
+      prompt: input.prompt, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
+      authorize: () => input.authorize() && mayRunCommand() && this.stillInPlace(proof),
+    });
+  }
+
   async cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }> {
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId) return { cancelled: false };
+    if (this.sessions) return { cancelled: this.sessions.cancel(input.chatId, input.turnId) };
     if (this.textTurns) return { cancelled: this.textTurns.cancel(input.chatId, input.turnId) };
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
   }
 
   async stopTurns(): Promise<void> {
-    await Promise.all([this.textTurns?.stop(), this.terminals?.stop()]);
+    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop()]);
+  }
+
+  /** Folders whose executables a session's PATH never includes: the profile and every repository, retired ones too. */
+  private privateRoots(): readonly string[] {
+    const profile = this.repositories.profileRoot;
+    try {
+      return [profile, ...this.repositories.list().map(row => row.root)];
+    } catch {
+      return [profile];
+    }
   }
 
   async terminal(native: string, repository: string, scope: HostTerminalScope,
@@ -455,6 +529,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
+    if (this.sessions?.owns(input.providerRequestId)) return this.sessions.answer(input.providerRequestId, input.kind, input.response);
     return this.provider.answer(input.providerRequestId, input.kind, input.response);
   }
 

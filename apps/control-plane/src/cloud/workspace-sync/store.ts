@@ -30,7 +30,7 @@ type Route = { access_epoch: string; login_revision: string; stop_generation: st
   state: string; archived: boolean; source_pending: boolean; capable: boolean | null; context_capable: boolean; terminal_capable: boolean | null; blocked: boolean;
   /** Read only with CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED, for a terminal, read or Design grant: the boot advertised direct-grant-life-v1. */
   life_capable?: boolean | null;
-  connected: boolean; connected_at: string | null; check_in_due: boolean; device_current: boolean; session_current: boolean; execution_mode: string;
+  connected: boolean; lapsed: boolean; connected_at: string | null; check_in_due: boolean; device_current: boolean; session_current: boolean; execution_mode: string;
   /** Set for a workspace of several repositories. */
   folder: string | null };
 
@@ -83,7 +83,8 @@ export class CloudWorkspaceSync {
         ${kind !== "sync" && this.grantLife ? "w.worker_boot_id=ANY(w.grant_life_boot_ids) AS life_capable," : ""}
         EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs h WHERE h.workspace_id=w.id
           AND h.token_hash=w.worker_token_hash AND h.sandbox_id=w.boat_sandbox_id AND h.state IN ('committed','activating','rolling_back')) AS blocked,
-        coalesce(${syncLinkLive("c", "d.registration_id")},false) AS connected,${checkIn ? `coalesce(${syncCheckInDue("c")},false)` : "false"} AS check_in_due,
+        coalesce(${syncLinkLive("c", "d.registration_id")},false) AS connected,
+        d.cli_mirror_workspace_id IS NOT NULL AND coalesce(c.disconnected_at IS NULL AND c.registration_id=d.registration_id,false) AS lapsed,${checkIn ? `coalesce(${syncCheckInDue("c")},false)` : "false"} AS check_in_due,
         c.connected_at::text,d.revoked_at IS NULL AND d.provider_session_id=$6 AND d.registration_id=$4 AND d.instance_id=$5 AS device_current,
         EXISTS (SELECT 1 FROM auth_sessions s JOIN user_identities i ON i.user_id=s.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub
           JOIN users u ON u.id=s.user_id WHERE s.user_id=$2 AND s.provider='workos' AND s.provider_session_id=$6
@@ -100,7 +101,10 @@ export class CloudWorkspaceSync {
       if (!row.device_current) throw new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
       // A connected-Mac row is written by this same session and device registration (devices.ts connectRow), so for a
       // terminal it adds no factor beyond the checks above. Sync writes to this Mac and keeps requiring the link.
-      if (!row.connected && kind === "sync") throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
+      if (!row.connected && kind === "sync") throw row.lapsed
+        // Only a CLI mirror learns this apart from an ended link: it may renew its own link (enrollMirror `relink`).
+        ? new HttpError(403, "sync_link_lapsed", "This mirror's sync link lapsed")
+        : new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
       if (checkIn && kind === "sync" && row.check_in_due) await this.devices.checkInSync(tx, user, binding, workspaceId);
       return { row, refusal: refusal(row, kind) };
     };

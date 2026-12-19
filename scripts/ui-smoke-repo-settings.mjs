@@ -252,7 +252,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await expect(resourceSummary).toBeChecked();
   // The recorded Design canvas is an experiment staff opt into.
   await expect(page.getByRole("switch", { name: "Draw Design frames from recordings", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(3);
+  await expect(page.getByRole("switch", { name: "Show Bots", exact: true })).toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(4);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();
@@ -261,7 +262,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await page.evaluate(() => window.repoSettingsSetInternal(false));
   await expect(internal).toHaveCount(0);
   await expect(resourceSummary).toHaveCount(0);
-  check("Internal offers Copy logs, default-on Resource summary and default-off Recorded Design canvas, preserves the toggle and closes on staff revocation", true);
+  check("Internal offers Copy logs, default-on Resource summary and Bots and default-off Recorded Design canvas, preserves the toggle and closes on staff revocation", true);
 
   // A joined project page as an owner and a member of an organization with the
   // repository in both places, and for a repository only on the Cloud Computer.
