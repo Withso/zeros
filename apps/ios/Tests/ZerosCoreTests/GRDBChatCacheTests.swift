@@ -202,4 +202,78 @@ struct GRDBChatCacheTests {
         try await cache.save(queue, for: left)
         #expect(Set(try await cache.chatsWithSends(account)) == [left, stayed])
     }
+
+    /// The saved copy outlives a relaunch, so the app can open on it offline, and leaves with the account.
+    @Test func savedReadsSurviveARelaunchAndLeaveWithTheAccount() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let person = ChatCacheKey.Account(environment: "alpha", accountID: "person")
+        let other = ChatCacheKey.Account(environment: "alpha", accountID: "other")
+        let identity = Data("{\"user\":1}".utf8), list = Data("[\"w1\"]".utf8), detail = Data("{\"id\":\"w1\"}".utf8)
+        let readAt = Date(timeIntervalSince1970: 1_790_000_000)
+        do {
+            let cache = GRDBChatCache(directory: root)
+            #expect(try await cache.savedRead("identity", in: .account, of: person) == nil)
+            try await cache.save([SavedReadChange("identity", in: .account, value: identity),
+                                  SavedReadChange("list", in: .organization("Org"), value: list),
+                                  SavedReadChange("document", in: .workspace(organizationID: "Org", workspaceID: "W1"), value: detail),
+                                  SavedReadChange("document", in: .workspace(organizationID: "Org", workspaceID: "w2"), value: list)],
+                                 of: person, at: readAt)
+        }
+        let reopened = GRDBChatCache(directory: root)
+        #expect(try await reopened.savedRead("identity", in: .account, of: person) == SavedRead(value: identity, savedAt: readAt))
+        #expect(try await reopened.savedRead("identity", in: .account, of: other) == nil)
+        // Ids match in any letter case, as the account stream and reads spell them differently.
+        #expect(try await reopened.savedRead("list", in: .organization("org"), of: person)?.value == list)
+        #expect(try await reopened.savedRead("document", in: .workspace(organizationID: "org", workspaceID: "w1"), of: person)?.value
+                == detail)
+        #expect(try await reopened.savedReads("document", inWorkspacesOf: "ORG", of: person).mapValues(\.value)
+                == ["w1": detail, "w2": list])
+        #expect(try await reopened.savedReads("list", inWorkspacesOf: "org", of: person).isEmpty)
+        #expect(try await reopened.savedRead("list", in: .account, of: person) == nil)
+        try await reopened.save([SavedReadChange("list", in: .organization("ORG"), value: nil)], of: person, at: readAt)
+        #expect(try await reopened.savedRead("list", in: .organization("Org"), of: person) == nil)
+        try await reopened.purge(person)
+        await #expect(throws: ChatCacheError.accountPurged) { _ = try await reopened.savedRead("identity", in: .account, of: person) }
+        try await reopened.activate(person)
+        #expect(try await reopened.savedRead("identity", in: .account, of: person) == nil)
+        #expect(try await reopened.savedReads("document", inWorkspacesOf: "org", of: person).isEmpty)
+    }
+
+    /// When access to a workspace or an organization ends, its saved copy goes with its chats, and the same fences
+    /// refuse a late save until access is confirmed again. The account's own reads stay.
+    @Test func endingAccessErasesTheSavedCopyAndFencesLateSaves() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let account = ChatCacheKey.Account(environment: "alpha", accountID: "person")
+        let removed = SavedReadScope.workspace(organizationID: "stayed", workspaceID: "W1")
+        let kept = SavedReadScope.workspace(organizationID: "stayed", workspaceID: "w2")
+        let leftWorkspace = SavedReadScope.workspace(organizationID: "Left", workspaceID: "w3")
+        let value = Data("saved".utf8), at = Date(timeIntervalSince1970: 1)
+        try await cache.save([SavedReadChange("identity", in: .account, value: value)]
+                             + [SavedReadScope.organization("stayed"), .organization("Left"), removed, kept, leftWorkspace]
+                                .map { SavedReadChange("read", in: $0, value: value) }, of: account, at: at)
+
+        try await cache.purge(ChatCacheKey.Workspace(account: account, organizationID: "STAYED", workspaceID: "w1"))
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.savedRead("read", in: removed, of: account) }
+        // A save on its way when access ended keeps the rest of its changes.
+        try await cache.save([SavedReadChange("read", in: removed, value: value), SavedReadChange("later", in: kept, value: value)],
+                             of: account, at: at)
+        #expect(try await cache.savedRead("later", in: kept, of: account)?.value == value)
+        #expect(try await cache.savedReads("read", inWorkspacesOf: "stayed", of: account).keys.sorted() == ["w2"])
+        try await cache.activate(ChatCacheKey.Workspace(account: account, organizationID: "stayed", workspaceID: "W1"))
+        #expect(try await cache.savedRead("read", in: removed, of: account) == nil)
+
+        try await cache.purgeOrganizations(of: account, keeping: ["Stayed"])
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.savedRead("read", in: .organization("left"), of: account) }
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.savedReads("read", inWorkspacesOf: "LEFT", of: account) }
+        try await cache.save([SavedReadChange("read", in: leftWorkspace, value: value)], of: account, at: at)
+        #expect(try await cache.savedRead("read", in: .organization("stayed"), of: account)?.value == value)
+        #expect(try await cache.savedRead("read", in: kept, of: account)?.value == value)
+        #expect(try await cache.savedRead("identity", in: .account, of: account)?.value == value)
+
+        // Invited back: the organization's saved copy starts empty.
+        try await cache.purgeOrganizations(of: account, keeping: ["stayed", "left"])
+        #expect(try await cache.savedRead("read", in: .organization("Left"), of: account) == nil)
+        #expect(try await cache.savedRead("read", in: leftWorkspace, of: account) == nil)
+    }
 }

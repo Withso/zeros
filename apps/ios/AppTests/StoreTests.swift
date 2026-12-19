@@ -1537,7 +1537,7 @@ struct StoreTests {
 @MainActor private final class ReadSwitch { var on = true }
 
 /// The in-memory store, except that a send queue's saves can wait, and the next one can then fail.
-private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal {
+private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal, SavedReadJournal {
     private let base = GRDBChatCache.inMemory()
     private var holding = false
     private var failing = false
@@ -1587,6 +1587,16 @@ private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJ
     }
     func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) async throws {
         try await base.save(preference: value, named: name, account: account)
+    }
+    func savedRead(_ name: String, in scope: SavedReadScope, of account: ChatCacheKey.Account) async throws -> SavedRead? {
+        try await base.savedRead(name, in: scope, of: account)
+    }
+    func savedReads(_ name: String, inWorkspacesOf organizationID: String,
+                    of account: ChatCacheKey.Account) async throws -> [String: SavedRead] {
+        try await base.savedReads(name, inWorkspacesOf: organizationID, of: account)
+    }
+    func save(_ changes: [SavedReadChange], of account: ChatCacheKey.Account, at date: Date) async throws {
+        try await base.save(changes, of: account, at: date)
     }
 }
 

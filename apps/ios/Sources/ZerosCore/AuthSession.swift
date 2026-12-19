@@ -56,24 +56,34 @@ public actor AuthSession {
     private var terminal: AuthFailure?
     private var cursor: Int64?
     private var unboundAccess: String?
+    /// Who this iPhone's saved sign-in belongs to, from the saved copy, while it can't be checked with the server.
+    /// Reads refresh it first, and the first refresh that reaches the server checks it.
+    private var saved: CloudMeResponse?
+    private let savedIdentity: @Sendable (ChatCacheKey.Account) async -> CloudMeResponse?
+    /// Told when a refresh checks the saved sign-in, whichever asked for it: a read can check it before the app's own
+    /// check comes round again.
+    private var checked: (@Sendable () -> Void)?
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
+                savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
                 signedOut: @escaping @Sendable () async -> Void) {
         let network = NativeAuthNetwork()
         self.init(config: config, vault: KeychainAuthVault(group: accessGroup), cache: cache,
                   send: network.send, events: network.events, now: Date.init, sleep: { seconds in
                       try await Task.sleep(for: .seconds(seconds))
-                  }, signedOut: signedOut)
+                  }, savedIdentity: savedIdentity, signedOut: signedOut)
     }
 
     init(config: NativeAuthConfig, vault: any AuthVault, cache: any ChatCache, send: @escaping @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse),
          events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
          now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
+         savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
          signedOut: @escaping @Sendable () async -> Void = {}) {
         wire = NativeAuthWire(config: config, send: send, sleep: sleep)
         self.vault = vault
         self.cache = cache
         self.now = now
+        self.savedIdentity = savedIdentity
         self.signedOut = signedOut
         self.events = events
     }
@@ -104,7 +114,7 @@ public actor AuthSession {
 
     /// How and when this device signed in, while it is signed in.
     public func signIn() -> AuthSignIn? {
-        guard current != nil, let bound = try? vault.read()?.active else { return nil }
+        guard current != nil || saved != nil, let bound = try? vault.read()?.active else { return nil }
         return AuthSignIn(method: bound.method, since: bound.since)
     }
 
@@ -200,6 +210,17 @@ public actor AuthSession {
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
     }
 
+    /// Before the sign-in opened on the saved copy is checked, a read's check as well as `verify`'s: the owed sign-out
+    /// of every session of the person signed in here goes first, as at launch, since landing after the check it would
+    /// end this sign-in too. Whatever checks it meanwhile shares that try, and a read that fails fails the check rather
+    /// than count as nothing owed.
+    private func sendOwedSignOutsBeforeCheck() async throws {
+        let record = try vault.read()
+        guard let person = record?.active?.sub, owingSignOutEverywhere(in: record).contains(person) else { return }
+        let send = everywhereSends[person] ?? sendOwedSignOutsEverywhere(of: person)
+        guard await send.value else { throw AuthFailure.storage }
+    }
+
     /// Finishes once the sign-outs a launch is sending have each had their try.
     func owedSignOutsSent() async {
         while let running = everywhereSends.values.first { _ = await running.value }
@@ -223,8 +244,8 @@ public actor AuthSession {
     }
 
     /// Starts the tries at the owed sign-outs not already on their way. One of every session of the person signed in
-    /// here is never among them: landing once that sign-in is restored, it would end it too, so it only goes first.
-    /// In the background, a read that fails leaves them all owed for the next launch.
+    /// here is never among them: landing once that sign-in is restored or checked, it would end it too, so it only
+    /// goes first. In the background, a read that fails leaves them all owed for the next launch.
     private func sendOwedSignOutsLater() {
         let record = try? vault.read()
         let signedIn = record?.active?.sub ?? record?.unbound?.sub
@@ -285,7 +306,8 @@ public actor AuthSession {
         let reply: TokenReply
         do {
             reply = try await rotate(bound, retry: false)
-        } catch let failure as AuthFailure where failure == .invalidGrant || failure == .binding {
+        } catch let failure as AuthFailure where failure == .invalidGrant || failure == .binding || failure == .refused {
+            // A refused refresh is an answer too, as it is at sign-out: asking again at the next launch hears it again.
             return true
         } catch let error as AuthHTTPError where !error.isTransient {
             return true
@@ -333,6 +355,58 @@ public actor AuthSession {
         try vault.write(record.empty ? nil : record)
     }
 
+    /// After `restore` couldn't reach the server: this iPhone's saved sign-in, named by the saved copy of who it belongs
+    /// to, so the app can open on what it saved. Nothing here is checked: the next read refreshes the sign-in first, and
+    /// an answer turning it down then ends it as it would have ended the launch.
+    public func restoreSaved() async -> CloudMeResponse? {
+        guard terminal == nil, !transitioning, current == nil, flight == nil,
+              // A sign-out still owed is for a session already gone from this iPhone. It is sent once this sign-in is
+              // checked, so it doesn't keep this one from its saved copy.
+              let record = try? vault.read(), let bound = record.active, record.unbound == nil, record.cleanup.isEmpty,
+              // One the server turned down stays closed, at this launch and any later one, until a check lets it in.
+              bound.refused != true,
+              let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
+              // Nothing changed the sign-in while the saved copy was read.
+              terminal == nil, !transitioning, current == nil,
+              (try? vault.read())?.active?.account == bound.account else { return nil }
+        saved = me
+        return me
+    }
+
+    /// `action` runs once a refresh checks the saved sign-in, a read's as well as `verify`'s.
+    public func whenChecked(_ action: @escaping @Sendable () -> Void) { checked = action }
+
+    /// Checks a sign-in restored from the saved copy with the server, sharing a refresh a read already started.
+    /// Answers who it belongs to now.
+    public func verify() async throws -> CloudMeResponse {
+        if let terminal { throw terminal }
+        let me: CloudMeResponse
+        if let current {
+            me = current.me
+        } else {
+            guard saved != nil else { throw AuthFailure.signedOut }
+            _ = try await savedAccess()
+            guard let current else { throw AuthFailure.signedOut }
+            me = current.me
+        }
+        // The launch that opened on the saved copy couldn't send the sign-outs still owed. Now the server answers.
+        sendOwedSignOutsLater()
+        return me
+    }
+
+    /// One try, without the backoff a checked sign-in's refresh waits out: offline, a read falls back to the saved
+    /// copy at once, and the app checks again later on its own schedule.
+    private func savedAccess() async throws -> AuthAccess {
+        try await sendOwedSignOutsBeforeCheck()
+        do { return try await refreshedAccess(retry: false) }
+        catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
+        catch AuthFailure.refused {
+            // The server turned the saved sign-in down: reads stop asking it, and the app hears at once.
+            endSaved()
+            throw AuthFailure.refused
+        }
+    }
+
     private func saveActive(_ bound: BoundRefresh) throws {
         var record = try vault.read() ?? AuthRecord()
         record.active = bound
@@ -366,9 +440,30 @@ public actor AuthSession {
         guard started == generation else { throw AuthFailure.signedOut }
     }
 
+    /// Who the sign-in belongs to couldn't be read. Out of reach, or answered only for now, it stays unknown; any other
+    /// answer is about the sign-in, not about what a read asked for, and reaches the read as one.
+    private nonisolated static func signInFailure(_ error: any Error) -> any Error {
+        switch error {
+        case is AuthFailure, is CancellationError: error
+        case let error as AuthHTTPError: error.isTransient ? AuthFailure.unavailable : AuthFailure.refused
+        case is URLError: AuthFailure.unavailable
+        default: AuthFailure.refused
+        }
+    }
+
+    /// The saved sign-in was checked, either way: nothing opens on the saved copy any more, and the app hears of it.
+    private func endSaved() {
+        guard saved != nil else { return }
+        saved = nil
+        checked?()
+        checked = nil
+    }
+
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
         let expiry = Date(timeIntervalSince1970: hints.exp)
         current = Access(value: reply.access_token, expiry: expiry, me: me)
+        endSaved()
+        checked = nil
         needsRefresh = false
         wake?.cancel()
         let delay = expiry.timeIntervalSince(now()) - 60
@@ -386,7 +481,12 @@ public actor AuthSession {
 
     public func access() async throws -> AuthAccess {
         if let terminal { throw terminal }
-        guard !transitioning, let current else { throw AuthFailure.signedOut }
+        guard !transitioning else { throw AuthFailure.signedOut }
+        guard let current else {
+            // A sign-in restored from the saved copy has no access yet: its first refresh checks it.
+            guard saved != nil else { throw AuthFailure.signedOut }
+            return try await savedAccess()
+        }
         if needsRefresh || flight != nil || current.expiry.timeIntervalSince(now()) <= 60 {
             return try await refreshedAccess()
         }
@@ -400,24 +500,23 @@ public actor AuthSession {
         return try await refreshedAccess()
     }
 
-    private func refreshedAccess() async throws -> AuthAccess {
+    private func refreshedAccess(retry: Bool = true) async throws -> AuthAccess {
         let started = generation
-        let fresh = try await refresh()
+        let fresh = try await refresh(retry: retry)
         if let terminal { throw terminal }
         guard started == generation, !transitioning, current?.value == fresh.value else { throw AuthFailure.signedOut }
         return AuthAccess(generation: started, bearer: fresh.value)
     }
 
-    private func refresh() async throws -> Access {
+    private func refresh(retry: Bool = true) async throws -> Access {
         if let flight { return try await flight.value }
         guard let bound = try vault.read()?.active else { throw AuthFailure.signedOut }
         let started = generation
         needsRefresh = true
-        let task = Task { () throws -> Access in
-            defer { flight = nil }
+        func check() async throws -> Access {
             try checkRotation(started)
             let reply: TokenReply
-            do { reply = try await rotate(bound) }
+            do { reply = try await rotate(bound, retry: retry) }
             catch AuthFailure.invalidGrant {
                 try checkRotation(started)
                 try await forget(bound, pending: nil)
@@ -448,23 +547,53 @@ public actor AuthSession {
                     try await forget(next, pending: nil)
                     throw AuthFailure.clientDisabled
                 } catch let refusal as AuthHTTPError where refusal.status == 401 {
-                    if try await wire.snapshotConfirmsRevocation(fresh: reply.access_token) {
+                    // The server answered who the sign-in is with a refusal. Only a revocation it confirms ends the
+                    // sign-in here; either way it is an answer, not being offline.
+                    let revoked: Bool
+                    do { revoked = try await wire.snapshotConfirmsRevocation(fresh: reply.access_token) }
+                    catch AuthFailure.unavailable { revoked = false }
+                    catch { throw Self.signInFailure(error) }
+                    if revoked {
                         try await forget(next, pending: nil)
                         throw AuthFailure.signedOut
                     }
-                    throw AuthFailure.unavailable
+                    throw AuthFailure.refused
                 } catch AuthFailure.binding {
                     try? await wire.revoke(reply.access_token, scope: .current)
                     try await forget(next, pending: nil)
                     throw AuthFailure.binding
+                } catch {
+                    throw Self.signInFailure(error)
                 }
                 try await cache.activate(bound.account)
+            }
+            if bound.refused != nil {
+                // Checked, the sign-in opens on the saved copy again when the server can't be reached.
+                try? changeRefused(of: bound, to: nil)
             }
             publish(reply, hints, me)
             return Access(value: reply.access_token, expiry: Date(timeIntervalSince1970: hints.exp), me: me)
         }
+        let task = Task { () throws -> Access in
+            defer { flight = nil }
+            do { return try await check() }
+            catch AuthFailure.refused {
+                // Kept for Try again, the sign-in the server turned down opens nothing from the saved copy, after a
+                // relaunch without a connection too, until a check lets it in. It is kept before the refresh ends,
+                // so nothing reads the saved sign-in in between.
+                try? changeRefused(of: bound, to: true)
+                throw AuthFailure.refused
+            }
+        }
         flight = task
         return try await task.value
+    }
+
+    /// Marks the saved sign-in as turned down by the server, or not, on a fresh read, while it is still this one.
+    private func changeRefused(of bound: BoundRefresh, to refused: Bool?) throws {
+        try changeVault { record in
+            if record.active?.sid == bound.sid { record.active?.refused = refused }
+        }
     }
 
     public func socketClosed(_ code: Int, using issued: AuthAccess) async throws {
@@ -557,7 +686,7 @@ public actor AuthSession {
     public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute) async throws -> Data {
         guard let url = source.url, url.scheme == "https", url.host == wire.config.api.host,
               url.port == nil, url.user == nil, url.password == nil, url.path.hasPrefix("/v1/"),
-              owner.environment == wire.config.environment, owner.accountID == current?.me.user.id
+              owner.environment == wire.config.environment, owner.accountID == (current?.me ?? saved)?.user.id
         else { throw AuthFailure.binding }
         var issued = try await access()
         for attempt in 0...1 {
@@ -605,6 +734,7 @@ public actor AuthSession {
                     try changeVault { $0.unbound = rotated }
                     result = await revoke(reply.access_token, scope: scope)
                 } catch AuthFailure.invalidGrant { result = scope == .current ? .revoked : .refused }
+                catch AuthFailure.refused { result = .refused }
                 catch { result = .transient }
             }
             let unheard = result == .transient ? owed(unbound, scope: scope) : nil
@@ -631,6 +761,10 @@ public actor AuthSession {
             catch AuthFailure.invalidGrant {
                 try await forget(bound, pending: nil)
                 return scope == .current ? .revoked : .refused
+            } catch AuthFailure.refused {
+                // An answer, so trying again at the next launch would only hear it again.
+                try await forget(bound, pending: nil)
+                return .refused
             } catch {
                 try await forget(bound, pending: scope)
                 return .owed
@@ -671,6 +805,8 @@ public actor AuthSession {
         wake?.cancel()
         wake = nil
         current = nil
+        saved = nil
+        checked = nil
         cursor = nil
         terminal = nil
         generation = UUID()

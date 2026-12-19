@@ -33,6 +33,11 @@ private final class TestVault: AuthVault, @unchecked Sendable {
     }
 }
 
+/// How the provider turns a refresh down: an unknown client, a refusal, or a reply that isn't a token.
+enum GrantRefusal: Sendable { case client, forbidden, garbled }
+/// How the account read fails after a refresh: a refusal, or a reply that isn't an account.
+enum MeFailure: Sendable { case forbidden, garbled }
+
 private actor Script {
     let client = UUID().uuidString
     let sid = UUID().uuidString
@@ -57,6 +62,12 @@ private actor Script {
     var otherAccount = false
     var refuseMe = false
     var disabledClient = false
+    /// How the provider turns refreshes down; nil answers them.
+    var grantRefusal: GrantRefusal?
+    func refuseGrants(_ how: GrantRefusal?) { grantRefusal = how }
+    /// How /v1/me fails; nil answers it.
+    var meFailure: MeFailure?
+    func failMe(_ how: MeFailure?) { meFailure = how }
     var upgrade = false
     /// Refresh tokens of sessions signed out earlier whose sign-outs are still owed: the provider answers each once,
     /// beside the sign-in's own, for the person signed in here or for `person`.
@@ -106,6 +117,9 @@ private actor Script {
         substitutedSID = sid; substitutedSub = sub; otherAccount = account
     }
     func setLimit(_ count: Int) { rateLimits = count }
+    /// No connection: every request fails before it reaches a server.
+    var noNetwork = false
+    func setNetwork(_ reachable: Bool) { noNetwork = !reachable }
     func slept(_ seconds: TimeInterval) { delays.append(seconds) }
     func expectChallenge(_ value: String?) { challenge = value }
 
@@ -114,6 +128,7 @@ private actor Script {
     }
 
     func send(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if noNetwork { throw URLError(.notConnectedToInternet) }
         #expect(req.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/1.2.3")
         let url = try #require(req.url)
         let body = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: String]
@@ -134,6 +149,9 @@ private actor Script {
                 headers["Retry-After"] = "11"
                 break
             }
+            if grantRefusal == .client { status = 401; json = ["error": "invalid_client"]; break }
+            if grantRefusal == .forbidden { status = 403; json = ["error": "forbidden"]; break }
+            if grantRefusal == .garbled { json = ["unexpected": true]; break }
             let owed = body?["grant_type"] == "refresh_token" && body?["refresh_token"].map { owedRefreshes.remove($0) != nil } == true
             if body?["grant_type"] == "refresh_token" {
                 let matches = owed || body?["refresh_token"] == rotation
@@ -165,6 +183,8 @@ private actor Script {
                 break
             }
             if refuseMe { status = 401; break }
+            if meFailure == .forbidden { status = 403; json = ["error": ["code": "forbidden"]]; break }
+            if meFailure == .garbled { json = ["unexpected": true]; break }
             json = ["user": ["id": otherAccount ? UUID().uuidString : account, "email": wrongEmail ? "other@example.invalid" : "fixture@example.invalid"],
                     "capabilities": ["createOrganization": false, "pro": false], "workspaceAccess": "membership",
                     "organizations": [], "teams": []]
@@ -197,6 +217,9 @@ private actor Script {
                 headers["Retry-After"] = "30"
             default: break
             }
+        case "/v1/cloud-v2/workspaces":
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer " + lastAccess)
+            json = ["workspaces": []]
         case "/v1/auth/sessions/revoke-others":
             deletes += 1
         default: Issue.record("Unexpected route"); status = 404
@@ -211,9 +234,26 @@ private struct Harness {
     let vault = TestVault()
     let cache = GRDBChatCache.inMemory()
     func actor(now: @escaping @Sendable () -> Date = Date.init,
-               events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil) -> AuthSession {
+               events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
+               savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil }) -> AuthSession {
         AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: script.client),
-                    vault: vault, cache: cache, send: script.send, events: events, now: now, sleep: { await script.slept($0) })
+                    vault: vault, cache: cache, send: script.send, events: events, now: now, sleep: { await script.slept($0) },
+                    savedIdentity: savedIdentity)
+    }
+
+    /// Who the saved copy says this iPhone's sign-in belongs to.
+    func savedMe(_ id: String) -> CloudMeResponse {
+        let json = #"{"user":{"id":"\#(id)","email":"fixture@example.invalid"},"workspaceAccess":"membership","#
+            + #""organizations":[],"teams":[],"capabilities":{"createOrganization":false,"pro":false}}"#
+        return try! JSONDecoder().decode(CloudMeResponse.self, from: Data(json.utf8))
+    }
+
+    /// A read of this account's workspaces, as Home makes.
+    func list(_ session: AuthSession, account: String? = nil) async throws -> Data {
+        let request = URLRequest(url: NativeAuthConfig(channel: .alpha, version: "1.2.3", clientID: script.client).api
+            .appending(path: "v1/cloud-v2/workspaces"))
+        return try await session.cloudRead(request, owner: .init(environment: "alpha", accountID: account ?? script.account),
+                                           route: .list)
     }
 
     func callback(_ start: URL, matching: Bool = true, fields: String? = nil) throws -> URL {
@@ -251,6 +291,20 @@ private struct Harness {
         try await login(session)
         await script.owe(try #require(try vault.read()?.pending.first?.bound.refresh))
         await script.configure()
+    }
+
+    /// The same, then a launch with no connection opening on the saved copy, and the connection back.
+    func openOnTheSavedCopyOwingSignOutEverywhere() async throws -> AuthSession {
+        try await signInOwingSignOutEverywhere(actor())
+        await script.setNetwork(false)
+        let account = script.account, me = savedMe(account)
+        let relaunched = actor(savedIdentity: { owner in owner.accountID == account ? me : nil })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        await relaunched.owedSignOutsSent()
+        #expect(await relaunched.restoreSaved()?.user.id == account)
+        #expect(try vault.read()?.pending.map(\.scope) == [.all], "still owed while offline")
+        await script.setNetwork(true)
+        return relaunched
     }
 
     func wasPurged() async -> Bool {
@@ -631,6 +685,23 @@ struct NativeAuthTests {
         #expect(await h.script.revokes == (refused ? 2 : 1))
     }
 
+    /// A provider that turns the owed sign-out's refresh down has answered, as it would have at sign-out: the app stops
+    /// sending it instead of trying again at every launch.
+    @Test(arguments: [GrantRefusal.client, .forbidden, .garbled])
+    func anUnheardSignOutStopsOnceTheProviderTurnsItsRefreshDown(_ how: GrantRefusal) async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        await h.script.configure()
+        await h.script.refuseGrants(how)
+        let grants = await h.script.grants
+        #expect(try await h.launch() == nil)
+        #expect(h.vault.empty)
+        #expect(try await h.launch() == nil)
+        #expect(await h.script.grants == grants + 1, "an answer isn't asked again at the next launch")
+    }
+
     /// A server slow to answer an owed sign-out never holds the app at its opening screen: the launch ends first and the
     /// sign-out is sent after it. The refresh token it was rotated to is kept before it is sent, so a launch cut short
     /// there leaves the next one a token the provider still takes.
@@ -995,5 +1066,300 @@ struct NativeAuthTests {
         #expect(try await h.launch() == nil)
         #expect(await h.script.revokes == (status == 401 ? 2 : 3))
         #expect(h.vault.empty)
+    }
+
+    /// Offline at launch (Access board, Opening the app): the saved sign-in opens on the saved copy, unchecked, and the
+    /// first refresh that reaches the server checks it, shared by the reads and the check that wait for it.
+    @Test func offlineAtLaunchOpensOnTheSavedCopyAndChecksItOnceOnline() async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.setNetwork(false)
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { owner in owner.accountID == account ? h.savedMe(account) : nil })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        // Nothing is shown or read before the saved copy is asked for.
+        await #expect(throws: AuthFailure.binding) { _ = try await h.list(relaunched) }
+        #expect(await relaunched.restoreSaved()?.user.id == account)
+        #expect(await relaunched.signIn()?.method == "GoogleOAuth")
+        let told = Tally()
+        await relaunched.whenChecked { told.add() }
+        let grants = await h.script.grants, waits = await h.script.delays.count
+        await #expect(throws: AuthFailure.unavailable) { _ = try await h.list(relaunched) }
+        #expect(await h.script.grants == grants, "an offline refresh never reaches the provider")
+        #expect(await h.script.delays.count == waits, "an offline read of the saved copy tries once and doesn't wait")
+        await #expect(throws: AuthFailure.binding) { _ = try await h.list(relaunched, account: UUID().uuidString) }
+        #expect(try h.vault.read()?.active != nil)
+
+        #expect(told.count == 0, "nothing checked the sign-in while offline")
+        await h.script.setNetwork(true)
+        async let read = h.list(relaunched)
+        let me = try await relaunched.verify()
+        _ = try await read
+        #expect(me.user.id == account)
+        #expect(await h.script.grants == grants + 1, "the read and the check share one refresh")
+        #expect(told.count == 1, "the app hears of the check once, whichever refresh made it")
+        _ = try await relaunched.access()
+        #expect(await h.script.grants == grants + 1)
+        #expect(await !h.wasPurged())
+    }
+
+    /// The session ended elsewhere while the phone was offline: the first answer signs this iPhone out and erases the
+    /// saved copy, as it would have at launch.
+    @Test func aSavedSignInThatEndedElsewhereSignsOutOnceTheServerAnswers() async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.setNetwork(false)
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        #expect(await relaunched.restoreSaved() != nil)
+        await h.script.configure(invalid: true)
+        await h.script.setNetwork(true)
+        await #expect(throws: AuthFailure.invalidGrant) { _ = try await relaunched.verify() }
+        #expect(try h.vault.read()?.active == nil)
+        #expect(await h.wasPurged())
+        await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.access() }
+        await #expect(throws: AuthFailure.binding) { _ = try await h.list(relaunched) }
+        #expect(await relaunched.restoreSaved() == nil)
+    }
+
+    /// Only this iPhone's own saved sign-in opens on a saved copy, and only one saved for the account it belongs to.
+    @Test(arguments: [0, 1, 2]) func aSavedCopyNeedsTheSignInItWasSavedFor(case kind: Int) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        let account = h.script.account
+        if kind == 2 { _ = try await h.actor().signOut(.current) }
+        await h.script.setNetwork(false)
+        let relaunched = h.actor(savedIdentity: { _ in kind == 0 ? nil : h.savedMe(kind == 1 ? UUID().uuidString : account) })
+        _ = try? await relaunched.restore()
+        #expect(await relaunched.restoreSaved() == nil)
+        await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.verify() }
+        await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.access() }
+    }
+
+    /// A refresh the provider turns down, other than for a used refresh token, is an answer and not an outage: neither a
+    /// launch nor the check from the saved copy takes it for being offline, and the sign-in stays for Try again.
+    @Test(arguments: [false, true], [GrantRefusal.client, .forbidden, .garbled])
+    func aRefusedRefreshIsNotBeingOffline(fromSavedCopy: Bool, how: GrantRefusal) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        if fromSavedCopy {
+            await h.script.setNetwork(false)
+            await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+            #expect(await relaunched.restoreSaved() != nil)
+            await h.script.setNetwork(true)
+        }
+        await h.script.refuseGrants(how)
+        let grants = await h.script.grants, waits = await h.script.delays.count
+        if fromSavedCopy {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.verify() }
+        } else {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.restore() }
+        }
+        #expect(await h.script.grants == grants + 1, "an answer is not retried")
+        #expect(await h.script.delays.count == waits)
+        #expect(try h.vault.read()?.active != nil)
+        #expect(await !h.wasPurged())
+        if fromSavedCopy {
+            // Turned down, the saved sign-in no longer opens anything, so nothing asks the provider again.
+            await #expect(throws: AuthFailure.binding) { _ = try await h.list(relaunched) }
+            await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.verify() }
+            #expect(await h.script.grants == grants + 1)
+        }
+    }
+
+    /// The refresh passed but who the sign-in belongs to couldn't be read: an answer about the sign-in, never being
+    /// offline, at launch or from the saved copy. A 401 the server doesn't confirm as a revocation is one too.
+    @Test(arguments: [false, true], [0, 1, 2])
+    func anAccountReadThatFailsIsAnAnswerAboutTheSignIn(fromSavedCopy: Bool, kind: Int) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        if fromSavedCopy {
+            await h.script.setNetwork(false)
+            await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+            #expect(await relaunched.restoreSaved() != nil)
+            await h.script.setNetwork(true)
+        }
+        switch kind {
+        case 0: await h.script.failMe(.forbidden)
+        case 1: await h.script.failMe(.garbled)
+        default:
+            await h.script.rejectMe()
+            await h.script.configure(answers: ["ok"])
+        }
+        if fromSavedCopy {
+            await #expect(throws: AuthFailure.refused) { _ = try await h.list(relaunched) }
+        } else {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.restore() }
+        }
+        #expect(try h.vault.read()?.active != nil)
+        #expect(await !h.wasPurged())
+    }
+
+    /// A sign-in the server turned down, its refresh or who it belongs to, at launch or from the saved copy, is kept
+    /// for Try again but opens nothing from the saved copy, after a relaunch without a connection too, until a check
+    /// lets it in.
+    @Test(arguments: [false, true], [false, true])
+    func aRefusedSignInStaysOffTheSavedCopyUntilACheckLetsItIn(fromSavedCopy: Bool, accountRead: Bool) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        let account = h.script.account
+        let saved: @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in h.savedMe(account) }
+        let relaunched = h.actor(savedIdentity: saved)
+        if fromSavedCopy {
+            await h.script.setNetwork(false)
+            await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+            #expect(await relaunched.restoreSaved() != nil)
+            await h.script.setNetwork(true)
+        }
+        if accountRead { await h.script.failMe(.forbidden) } else { await h.script.refuseGrants(.forbidden) }
+        if fromSavedCopy {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.verify() }
+        } else {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.restore() }
+        }
+        #expect(try h.vault.read()?.active != nil)
+
+        // Try again with no connection, at once or after a relaunch.
+        await h.script.setNetwork(false)
+        for retry in [relaunched, h.actor(savedIdentity: saved)] {
+            await #expect(throws: AuthFailure.unavailable) { _ = try await retry.restore() }
+            #expect(await retry.restoreSaved() == nil)
+        }
+
+        // Once a check lets it in, a launch with no connection opens on the saved copy again.
+        await h.script.setNetwork(true)
+        await h.script.refuseGrants(nil)
+        await h.script.failMe(nil)
+        #expect(try await h.actor(savedIdentity: saved).restore()?.user.id == account)
+        await h.script.setNetwork(false)
+        let offline = h.actor(savedIdentity: saved)
+        await #expect(throws: AuthFailure.unavailable) { _ = try await offline.restore() }
+        #expect(await offline.restoreSaved() != nil)
+    }
+
+    /// A read that reaches the server checks the saved sign-in as the app's own check would: the app hears of it at
+    /// once, and nothing asks the provider again.
+    @Test(arguments: [false, true]) func aReadChecksTheSavedSignIn(refused: Bool) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.setNetwork(false)
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        #expect(await relaunched.restoreSaved() != nil)
+        let told = Tally()
+        await relaunched.whenChecked { told.add() }
+        await h.script.setNetwork(true)
+        if refused { await h.script.refuseGrants(.client) }
+        let grants = await h.script.grants
+        if refused {
+            await #expect(throws: AuthFailure.refused) { _ = try await h.list(relaunched) }
+            await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.verify() }
+        } else {
+            _ = try await h.list(relaunched)
+            #expect(try await relaunched.verify().user.id == account)
+        }
+        #expect(told.count == 1)
+        #expect(await h.script.grants == grants + 1)
+    }
+
+    /// The provider turning the refresh down at sign-out is an answer: signing out everywhere says the other devices
+    /// weren't signed out, rather than promising it for later, and nothing is left to retry at the next launch.
+    @Test func aRefusedRefreshAtSignOutIsRefusedNotOwed() async throws {
+        let h = Harness(), clock = LoginClock()
+        let s = h.actor(now: clock.now)
+        try await h.login(s)
+        clock.advance(3_650)
+        await h.script.refuseGrants(.client)
+        #expect(try await s.signOutOutcome(.all) == .refused)
+        #expect(h.vault.empty)
+        #expect(await h.wasPurged())
+    }
+
+    /// Signing out from the saved copy works offline: this iPhone signs out at once and the server hears it later.
+    @Test func signingOutFromTheSavedCopyWorksOffline() async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.setNetwork(false)
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        _ = try? await relaunched.restore()
+        #expect(await relaunched.restoreSaved() != nil)
+        #expect(try await relaunched.signOutOutcome(.current) == .owed)
+        #expect(try h.vault.read()?.active == nil)
+        #expect(try h.vault.read()?.pending.count == 1)
+        #expect(await h.wasPurged())
+        await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.verify() }
+    }
+
+    /// A sign-out the server hasn't heard yet is for a session already gone from this iPhone. It doesn't keep the next
+    /// sign-in from opening on its saved copy offline, and it is sent as soon as that sign-in is checked online.
+    @Test func anOwedSignOutLeavesTheNextSignInItsSavedCopyAndIsSentOnceOnline() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.current) == .owed)
+        await h.script.owe(h.script.rotation)
+        await h.script.configure()
+        try await h.login(s)
+        await h.script.setNetwork(false)
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { owner in owner.accountID == account ? h.savedMe(account) : nil })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        await relaunched.owedSignOutsSent()
+        #expect(await relaunched.restoreSaved()?.user.id == account)
+        #expect(try h.vault.read()?.pending.count == 1, "still owed while offline")
+        let revokes = await h.script.revokes
+        await h.script.setNetwork(true)
+        #expect(try await relaunched.verify().user.id == account)
+        await relaunched.owedSignOutsSent()
+        #expect(await h.script.revokes == revokes + 1)
+        #expect(await h.script.revokeScopes.last == "current")
+        #expect(try h.vault.read()?.pending.isEmpty == true)
+        #expect(try h.vault.read()?.active != nil)
+    }
+
+    /// Opened on the saved copy, the first read that reaches the server sends the owed sign-out of every session of the
+    /// person signed in here before it checks the sign-in, as the launch would have, and the check after the read doesn't
+    /// send it again: landing after either, it would end the sign-in just checked.
+    @Test func aReadOfTheSavedCopySendsTheOwedSignOutBeforeItChecksTheSignIn() async throws {
+        let h = Harness()
+        let relaunched = try await h.openOnTheSavedCopyOwingSignOutEverywhere()
+        let revokes = await h.script.revokes, grants = await h.script.grants
+        await h.script.holdRevokes(true)
+        let read = Task { try await h.list(relaunched) }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        #expect(await h.script.grants == grants + 1, "only the owed sign-out's token was refreshed so far")
+        await h.script.holdRevokes(false)
+        await h.script.releaseRevokes()
+        _ = try await read.value
+        #expect(await h.script.revokes == revokes + 1)
+        #expect(await h.script.revokeScopes.last == "all")
+        _ = try await relaunched.verify()
+        await relaunched.owedSignOutsSent()
+        #expect(await h.script.revokes == revokes + 1, "the check after the read didn't send it again")
+        #expect(try h.vault.read()?.pending.isEmpty == true)
+    }
+
+    /// Checking the sign-in the saved copy opened on, the same holds: wherever a read fails, the check passes only once
+    /// the owed sign-out of every session had its try, and never sends it after.
+    @Test(arguments: 0..<16) func noFailedReadLetsACheckGoBeforeTheSignOutItWaitsFor(failing read: Int) async throws {
+        let h = Harness()
+        let relaunched = try await h.openOnTheSavedCopyOwingSignOutEverywhere()
+        let revokes = await h.script.revokes
+        h.vault.failRead(after: read)
+        let checked = (try? await relaunched.verify()) != nil
+        let first = await h.script.revokes - revokes
+        await relaunched.owedSignOutsSent()
+        if checked {
+            #expect(first == 1, "the sign-out went before the sign-in was checked")
+            #expect(await h.script.revokes - revokes == first, "nothing went after it")
+        }
+        if read == 15 { #expect(h.vault.failedReads == 0, "the reads tried cover the whole check") }
     }
 }
