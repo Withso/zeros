@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 
 import { cn } from "@/renderer/shared/ui/cn";
@@ -9,7 +9,7 @@ import {
   AVATAR_COLORS,
   MECH_TYPES,
   PLUSH_TYPES,
-  avatarWithShape,
+  avatarDefaults,
   type AvatarColor,
   type AvatarType,
   type BotAvatarConfig,
@@ -185,22 +185,27 @@ export interface AvatarShapeGridProps {
   className?: string;
 }
 
-/** Every shape as a still tile; the current avatar is its own tile. Picking
- * one keeps texture choices where they apply and resets what belongs to the
- * other kind. */
+/** Every shape as a still tile; the current avatar is its own tile. Each
+ * shape keeps its own look: an edit changes only the selected shape, and a
+ * shape picked again returns with the edits it had. An untouched shape is
+ * its defaults in its tile's colour. */
 export function AvatarShapeGrid({ value, onChange, seed, className }: AvatarShapeGridProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const tiles = useMemo<{ type: AvatarType; color: AvatarColor | null }[]>(
-    () => (seed === undefined ? AVATAR_SHAPE_ORDER.map((type) => ({ type, color: null })) : shuffledShapes(seed)),
-    [seed],
+  // Unseeded tiles take the colour the grid opened with, so later edits never recolour them.
+  const [startColor] = useState<AvatarColor>(value.color);
+  const [edits, setEdits] = useState<ReadonlyMap<AvatarType, BotAvatarConfig>>(() => new Map([[value.type, value]]));
+  if (edits.get(value.type) !== value) setEdits(new Map(edits).set(value.type, value));
+  const tiles = useMemo<{ type: AvatarType; color: AvatarColor }[]>(
+    () => (seed === undefined ? AVATAR_SHAPE_ORDER.map((type) => ({ type, color: startColor })) : shuffledShapes(seed)),
+    [seed, startColor],
   );
   const options = useMemo<AvatarOption[]>(
     () => tiles.map(({ type, color }) => ({
       value: type,
       label: shapeName(type),
-      avatar: type === value.type ? value : avatarWithShape(color ? { ...value, color } : value, type),
+      avatar: type === value.type ? value : edits.get(type) ?? avatarDefaults(type, color),
     })),
-    [tiles, value],
+    [edits, tiles, value],
   );
   const pick = useCallback((type: string) => {
     const option = options.find((o) => o.value === type);

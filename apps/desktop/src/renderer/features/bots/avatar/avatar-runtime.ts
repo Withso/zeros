@@ -16,9 +16,10 @@ import {
   type Ctx,
 } from "./avatar-paint";
 
-export type AvatarMotion = "still" | "waking" | "working" | "sleeping" | "failed";
+/** `idle` is the lively loop for a portrait the owner is choosing; saved Bots use the other states. */
+export type AvatarMotion = "still" | "idle" | "waking" | "working" | "sleeping" | "failed";
 
-const POSE: Record<AvatarMotion, AvatarPose> = { still: "idle", waking: "idle", working: "working", sleeping: "sleeping", failed: "failed" };
+const POSE: Record<AvatarMotion, AvatarPose> = { still: "idle", idle: "idle", waking: "idle", working: "working", sleeping: "sleeping", failed: "failed" };
 const BLEND_FRAMES = 18;
 const STILL_BUDGET_MS = 8;
 const PORTRAIT_LIMIT = 160;
@@ -108,7 +109,7 @@ function stillKey(slot: Slot, px: number): string {
 
 function classify(slot: Slot): void {
   if (!slot.look) return;
-  const animate = (slot.motion === "waking" || slot.motion === "working") && !reducedMotion();
+  const animate = (slot.motion === "idle" || slot.motion === "waking" || slot.motion === "working") && !reducedMotion();
   if (animate) {
     stills.delete(slot);
     moving.add(slot);

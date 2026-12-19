@@ -120,11 +120,25 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
     if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
+
+    // Only the large preview moves; a colour edit stays with its shape across a switch away and back.
+    await expect(creator.locator("[data-bots-creator-stage] canvas")).toHaveAttribute("data-motion", "idle");
+    await expect(creator.locator("[data-slot='avatar-tile'] canvas:not([data-motion='still'])")).toHaveCount(0);
+    const shapes = creator.locator("[role='radiogroup'][aria-label='Shape']");
+    const home = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
+    const swatch = creator.locator("[role='radiogroup'][aria-label='Colour'] [role='radio'][aria-checked='false']").first();
+    const color = await swatch.getAttribute("value");
+    await swatch.click();
+    await shapes.locator("[role='radio'][aria-checked='false']").first().click();
+    await shapes.locator(`[role='radio'][data-value='${home}']`).click();
+    await expect(shapes.locator("[role='radio'][aria-checked='true']")).toHaveAttribute("data-value", home);
     await creator.locator("[data-bots-create]").click();
     await expect(creator).toHaveCount(0);
     const created = writes.find(write => write.path === root + "/bots");
     expect(created?.body).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
     expect(Object.keys(created?.body ?? {}).filter(key => key.startsWith("project"))).toEqual([]);
+    expect(created?.body.avatar).toMatchObject({ type: home, color });
+    check("New Bot animates only its preview and keeps each shape's edits", true);
     check("New Bot is created without a project, a project read or a picker",
       !reads.some(read => read.includes("/cloud-projects")));
   } finally {

@@ -98,7 +98,7 @@ describe("BotAvatar motion", () => {
     expect(paint.calls.length).toBeLessThanOrEqual(6);
   });
 
-  it.each(["waking", "working"] as const)("animates while %s", async (motion) => {
+  it.each(["waking", "working", "idle"] as const)("animates while %s", async (motion) => {
     await render(avatar(motion));
     expect(avatarRuntimeSnapshot().moving).toBe(1);
     runFrame(1000);
@@ -116,6 +116,24 @@ describe("BotAvatar motion", () => {
     runFrame();
     expect(avatarRuntimeSnapshot().moving).toBe(0);
     expect(paint.calls).toHaveLength(1);
+  });
+
+  it("reduced motion draws the idle preview still", async () => {
+    reduced = true;
+    await render(avatar("idle"));
+    runFrame();
+    runFrame();
+    expect(avatarRuntimeSnapshot().moving).toBe(0);
+    expect(paint.calls).toHaveLength(1);
+    expect(frames).toHaveLength(0);
+  });
+
+  it("pauses the idle loop while the document is hidden", async () => {
+    await render(avatar("idle"));
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    runFrame();
+    expect(paint.calls).toHaveLength(0);
+    expect(frames).toHaveLength(0);
   });
 
   it("reduced motion draws busy Bots still", async () => {
