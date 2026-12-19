@@ -383,6 +383,11 @@ describe("McpGateway (networking)", () => {
     expect(await text("bad__ok")).toMatch(/bad is unavailable/);
     expect(await text("bad__ok")).not.toMatch(/unknown tool/);
     expect(await text("gone__ok")).toMatch(/unknown tool: gone__ok/);
+    // A server that left with the account or organization says so (D91),
+    // until a backend of its name runs here again.
+    gw.withdrawForAccountChange(["gone", "good"]);
+    expect(await text("gone__ok")).toMatch(/^.*gone stopped because your account or organization changed\. Start a new chat to use it\.$/);
+    expect(await text("good__nope")).toMatch(/good doesn't offer nope/);
   });
 
   it("supports ephemeral ports (port 0) — url reports the OS-assigned port (#3 per-repo gateways)", async () => {

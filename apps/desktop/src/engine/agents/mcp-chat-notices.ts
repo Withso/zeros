@@ -22,8 +22,11 @@ export interface McpChatNoticePayload {
   serverId?: string;
 }
 
-type FailureKind = "sign-in" | "key-rejected" | "missing-tool" | "failed";
+type FailureKind = "account-changed" | "sign-in" | "key-rejected" | "missing-tool" | "failed";
 
+/** The server left with the account or organization (D91): the organization
+ * runtime's sign-in refuses it and the gateway answers a call to it so. */
+const ACCOUNT_CHANGED = /account or (?:workspace|organization) changed/i;
 /** Copy the gateway (gateway/server.ts) and MCP clients use when a server's
  * sign-in is gone. */
 const SIGN_IN = /needs sign-in|needs authentication|\b401\b|unauthori[sz]ed|authorization (?:expired|was revoked)|mcp_auth_required|invalid_token/i;
@@ -38,6 +41,7 @@ const MISSING_TOOL = /unknown tool|no such tool/i;
 const SERVER_FAILED = /MCP error -3200[01]\b|connection closed|not connected|lost its connection|ECONNREFUSED|ECONNRESET|fetch failed|timed? ?out|HTTP 5\d\d|could not start|server (?:is )?unavailable|is unavailable right now|could not reach this MCP server/i;
 
 export function classifyMcpToolFailure(text: string): FailureKind | null {
+  if (ACCOUNT_CHANGED.test(text)) return "account-changed";
   if (KEY_REJECTED.test(text)) return "key-rejected";
   if (SIGN_IN.test(text)) return "sign-in";
   if (MISSING_TOOL.test(text)) return "missing-tool";
@@ -91,7 +95,8 @@ function noteMcpCallFailure(chatId: string, server: string, errorText: string, n
   const localKey = name?.localName ? sanitizeServerName(name.localName) : serverKey;
   let reason: McpChatNoticeReason;
   let payload: McpChatNoticePayload = { serverName: (name?.label ?? server).slice(0, 128), ...(name?.serverId ? { serverId: name.serverId } : {}) };
-  if (kind === "sign-in") reason = "sign-in-needed";
+  if (kind === "account-changed") reason = "account-changed";
+  else if (kind === "sign-in") reason = "sign-in-needed";
   else if (kind === "key-rejected") reason = "key-rejected";
   else {
     const removed = removedLocalMcpServer(localKey);
@@ -116,7 +121,7 @@ function noteMcpCallFailure(chatId: string, server: string, errorText: string, n
 const chatId = z.string().min(1).max(256);
 const noticeKey = z.object({
   serverKey: z.string().min(1).max(512),
-  reason: z.enum(["sign-in-expired", "sign-in-needed", "key-rejected", "failed", "removed"]),
+  reason: z.enum(["sign-in-expired", "sign-in-needed", "key-rejected", "failed", "removed", "account-changed"]),
 }).strict();
 export const mcpChatNoticesListSchema = z.object({ chatId }).strict();
 export const mcpChatNoticesAckSchema = z.object({ chatId, keys: z.array(noticeKey).min(1).max(64) }).strict();

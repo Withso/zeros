@@ -27,13 +27,14 @@ function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<str
     allowTool: vi.fn(async (_input: { organizationId: string; serverId: string; tool: string; readOnly?: boolean }, _accountId: string, _signal?: AbortSignal) => {}),
   };
   const removeGateway = vi.fn(async () => {});
+  const withdraw = vi.fn((_key: string, _names: readonly string[]) => {});
   let statuses: GatewayBackendStatus[] = [];
   const runtime = new OrganizationMcpRuntime({ host, workspace: () => workspace,
-    repository: async () => "example/repo", removeGateway,
+    repository: async () => "example/repo", removeGateway, withdraw,
     statuses: key => key === "organization:workspace" ? statuses : undefined,
     gateway: async (_key, values, force) => { backends = values; forced.push(force); return { url: "http://127.0.0.1:1234/mcp", authorization: `Bearer ${"a".repeat(43)}` }; },
   });
-  return { runtime, host, removeGateway, backends: () => backends, forced, setStatuses: (value: GatewayBackendStatus[]) => { statuses = value; },
+  return { runtime, host, removeGateway, withdraw, backends: () => backends, forced, setStatuses: (value: GatewayBackendStatus[]) => { statuses = value; },
     switchAccount: () => generation++, setWorkspace: (value: McpWorkspaceIdentity) => { workspace = value; } };
 }
 describe("organisation MCP admission on Local", () => {
@@ -232,6 +233,8 @@ describe("organisation MCP admission on Local", () => {
       await fixture.runtime.accountChanged();
       expect(fixture.removeGateway).not.toHaveBeenCalled();
       expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/mine"]]);
+      // A chat that still calls the organization's server is told why.
+      expect(fixture.withdraw).toHaveBeenCalledWith("organization:workspace", ["linear"]);
       await expect(organization.authorization!(false)).rejects.toThrow(/account or workspace/);
 
       // This computer's changes still reach it, and removing the workspace stops it.
@@ -244,10 +247,26 @@ describe("organisation MCP admission on Local", () => {
       expect(fixture.forced).toHaveLength(calls);
     });
 
-    it("stops the gateway when This computer has no sign-in servers left for it", async () => {
+    it("keeps a gateway with no servers, so a running chat's call to the organization's server says why", async () => {
       const fixture = fixtureFor();
       await fixture.runtime.resolve("workspace", {}, undefined, registry([]));
       await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      expect(fixture.withdraw).toHaveBeenCalledWith("organization:workspace", ["linear"]);
+      expect(fixture.names()).toEqual([]);
+      // This computer's refresh keeps it, and removing the workspace stops it.
+      await fixture.runtime.refreshLocal(async () => registry([]));
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      await fixture.runtime.remove("workspace");
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+    });
+
+    it("stops the gateway when neither the organization nor This computer ran a server in it", async () => {
+      const fixture = setup([]);
+      fixture.setWorkspace(personal(one));
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([]));
+      await fixture.runtime.accountChanged();
+      expect(fixture.withdraw).not.toHaveBeenCalled();
       expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
     });
 

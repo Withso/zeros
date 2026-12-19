@@ -47,6 +47,8 @@ export class ScopedMcpGateways {
     if (this.stopped) throw new Error("MCP runtime is shutting down.");
     if (this.entries.get(root)?.gateway !== gateway) throw new Error("This MCP project was removed. Reopen the session.");
   }
+  /** An open gateway's servers that left with the account or organization (D91). */
+  withdraw(root: string, names: readonly string[]): void { this.entries.get(root)?.gateway.withdrawForAccountChange(names); }
   roots(): string[] { return [...this.entries.keys()]; }
   /** One open gateway's per-backend statuses, without opening one. */
   statuses(root: string): readonly GatewayBackendStatus[] | undefined { return this.entries.get(root)?.gateway.getStatuses(); }

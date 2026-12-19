@@ -870,6 +870,7 @@ export class ZerosEngine {
     },
     removeGateway: key => this.scopedMcpGateways.remove(key),
     statuses: key => this.scopedMcpGateways.statuses(key),
+    withdraw: (key, names) => this.scopedMcpGateways.withdraw(key, names),
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
