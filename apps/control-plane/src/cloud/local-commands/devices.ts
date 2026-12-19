@@ -25,10 +25,12 @@ export type DeviceRow = { cli_mirror_workspace_id: string | null; user_id: strin
   registration_request_id: string; registration_hash: Buffer; name: string; revoked_at: Date | null; reachable_until: Date | null;
   presence_required: boolean; has_requests: boolean; checked_at: Date; reason_instance_id: string | null;
   liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null;
-  presence_lease_until: Date | null };
+  presence_lease_until: Date | null;
+  /** A paired machine's command registration (machines.ts): never a Mac, so never listed, connected or replaced as one. */
+  machine_ref: string | null };
 type MacRow = { device_id: string; name: string; connected: boolean; sync_connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null;
   syncing: boolean | null; sync_wanted: boolean | null; machine_id: string | null; online_lease: boolean; device_reachable: boolean };
-const DEVICE_CAP = 20;
+export const DEVICE_CAP = 20;
 /** A CLI mirror device `d` that is still current: its link is live for sync (which covers the command window), or it
  * enrolled within 7 days. Only current mirrors count toward the cap or are listed, so a lapsed one never fills either
  * and a churned one still counts for a week. */
@@ -42,7 +44,7 @@ const OTHER_LIVE = `FROM local_command_devices d
     AND (d.cli_mirror_workspace_id IS NULL OR ${MIRROR_CURRENT})
     AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
     AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`;
-const OTHER_LIVE_DEVICES = `SELECT count(*) ${OTHER_LIVE}`;
+export const OTHER_LIVE_DEVICES = `SELECT count(*) ${OTHER_LIVE}`;
 /** The device's current stream is held by a live process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE): reachable without
  * renewing reachable_until. Replacing or closing the stream, revocation, or the lease lapsing ends it at once. */
 const DEVICE_LEASE_HELD = `(d.revoked_at IS NULL AND d.presence_stream_id=d.liveness_stream_id AND ${processLeaseLive("d.presence_process_id")})`;
@@ -55,7 +57,7 @@ const IDLE = `(d.online_until IS NULL OR d.online_until<=clock_timestamp()) AND 
     AND r.target_registration_id=d.registration_id AND r.device_ack_at IS NULL)`;
 const connectionLive = commandLinkLive("c", "d.registration_id");
 const syncLive = syncLinkLive("c", "d.registration_id");
-const presenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
+export const presenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
   WHERE c.user_id=d.user_id AND c.device_id=d.device_id AND ${connectionLive} AND w.state NOT IN ('deleting','deleted')
     AND ${CLOUD_V2_LIVE_ACCESS} AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=d.user_id))`;
 const streamLiveness = (row: DeviceRow) => row.liveness_instance_id === row.instance_id && row.reason_instance_id === row.instance_id;
@@ -68,6 +70,8 @@ const presence = (row: DeviceRow): LocalDevicePresence => {
     .sort((a, b) => b.getTime() - a.getTime())[0];
   return { presenceRequired: row.presence_required, reachableUntil: row.presence_required ? until?.toISOString() ?? null : null };
 };
+/** The registration reply's views, shared with a paired machine's registration (machines.ts). */
+export const localDeviceView = device, localPresenceView = presence;
 
 export async function localUserAuthority(tx: Tx, user: AuthedUser, desktop = false): Promise<void> {
   if (desktop && (user.authentication?.clientKind !== "desktop" || !user.authentication.sessionId))
@@ -269,7 +273,7 @@ export class CloudLocalDevices {
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const old = (await tx.query<DeviceRow>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE", [user.id, deviceId])).rows[0];
       await localUserAuthority(tx, user, true);
-      if (old?.cli_mirror_workspace_id) throw changed();
+      if (old?.cli_mirror_workspace_id || old?.machine_ref) throw changed();
       const hash = createHash("sha256").update(JSON.stringify([input.name, input.capabilities])).digest();
       if (old?.registration_request_id === input.requestId) {
         if (old.revoked_at || old.provider_session_id !== user.authentication.sessionId) throw changed();
@@ -362,7 +366,7 @@ export class CloudLocalDevices {
         CASE WHEN ${connectionLive} AND NOT c.is_latest_sender THEN greatest(c.connected_at,c.last_used_at)+interval '12 hours' END AS expires_at
         FROM local_command_devices d JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
         LEFT JOIN cloud_v2_connected_macs c ON c.user_id=d.user_id AND c.device_id=d.device_id AND c.workspace_id=$2
-        WHERE d.user_id=$1 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
+        WHERE d.user_id=$1 AND d.revoked_at IS NULL AND d.machine_ref IS NULL AND s.status='active' AND s.revoked_at IS NULL
           AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
           AND (d.cli_mirror_workspace_id IS NULL OR ($3 AND d.cli_mirror_workspace_id=$2 AND ${MIRROR_CURRENT})))
        SELECT *,connected AND device_reachable AS reachable FROM devices ORDER BY active DESC,name,device_id LIMIT 20`, [userId, workspaceId, mirrors]);
@@ -443,7 +447,8 @@ export class CloudLocalDevices {
   }
 
   private async connectRow(tx: Tx, user: AuthedUser, workspaceId: string, binding: LocalDeviceBinding, appMessage: boolean) {
-    await this.verify(tx, user, binding, true);
+    if ((await this.verify(tx, user, binding, true)).machine_ref)
+      throw new HttpError(409, "device_not_a_mac", "A paired machine is linked to a workspace from its own commands");
     if (appMessage) await tx.query(`UPDATE cloud_v2_connected_macs SET is_latest_sender=false
       WHERE workspace_id=$1 AND user_id=$2 AND device_id<>$3 AND is_latest_sender`, [workspaceId, user.id, binding.deviceId]);
     await tx.query(`INSERT INTO cloud_v2_connected_macs(workspace_id,user_id,device_id,registration_id,is_latest_sender)
