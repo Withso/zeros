@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import type {
   ContentBlock, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
   SessionNotification, StopReason,
@@ -6,6 +7,7 @@ import { remoteDecisionOption } from "@zeros/protocol/remote-agents";
 import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
 import { verifiedExecutable } from "./pinned-executable";
+import { permissionText } from "./permission-text";
 import { HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
@@ -59,6 +61,8 @@ interface Turn {
   chatId: string;
   turnId: string;
   provider: HostSessionProvider;
+  /** The checkout the session runs in, shown as `.` in its prompts. */
+  cwd: string;
   controllerId?: string;
   abort: AbortController;
   ended: Promise<void>;
@@ -113,6 +117,7 @@ export class HostAgentSessions {
     private readonly runtime: (provider: HostSessionProvider) => HostAgentRuntime | undefined,
     private readonly emit: (event: HostAgentEvent) => void,
     private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
+    private readonly home: string = homedir(),
   ) {}
 
   /**
@@ -128,7 +133,7 @@ export class HostAgentSessions {
     const runtime = this.runtime(provider);
     if (!runtime || !input.authorize()) return false;
     const turn: Turn = {
-      chatId, turnId, provider, ...(controllerId ? { controllerId } : {}), abort: new AbortController(), ended: Promise.resolve(), finished: false,
+      chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}), abort: new AbortController(), ended: Promise.resolve(), finished: false,
       buffer: "", bytes: 0, messages: new Map(),
     };
     this.turns.set(chatId, turn);
@@ -345,9 +350,10 @@ export class HostAgentSessions {
     }
     this.flush(turn);
     this.pending.set(permissionId, { turnId: turn.turnId, kind: "permission", options: request.options });
-    const title = (request.title ?? request.toolCall.title ?? "").trim() || "The agent asks to continue.";
+    // What the person approves is the action itself, not the model's account of it.
+    const title = permissionText(request, { checkout: turn.cwd, home: this.home }, REMOTE_PROMPT_LIMITS.title);
     this.publish(turn, {
-      kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title: boundRemoteText(title, REMOTE_PROMPT_LIMITS.title),
+      kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title,
     });
   }
 

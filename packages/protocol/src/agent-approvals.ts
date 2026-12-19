@@ -213,6 +213,8 @@ export function mapCodexApprovalToPermission(
             }
           : {}),
         command,
+        // The legacy request's argument vector, which `command` joins without quoting.
+        ...(Array.isArray(params.command) && params.command.every(part => typeof part === "string") ? { argv: params.command } : {}),
         cwd,
         reason,
         networkApprovalContext: params.networkApprovalContext,

@@ -68,7 +68,7 @@ class FakeGateway implements HostSessionGateway {
   permission(sessionId: string, extra: Partial<RequestPermissionRequest> = {}) {
     const id = randomUUID();
     this.events.onPermissionRequest("claude", id, {
-      sessionId, toolCall: { toolCallId: "tool", title: "Run npm test" }, options: ONCE, ...extra,
+      sessionId, toolCall: { toolCallId: "tool", title: "Bash", kind: "other", rawInput: { command: "npm test" } }, options: ONCE, ...extra,
     } as RequestPermissionRequest);
     return id;
   }
@@ -232,14 +232,14 @@ describe("host agent sessions", () => {
     // Text before the prompt is published before it.
     expect(h.events.slice(-2)).toEqual([
       { kind: "text", turnId, text: "Running the tests." },
-      { kind: "permission", turnId, providerRequestId: allow, title: "Run npm test" },
+      { kind: "permission", turnId, providerRequestId: allow, title: "Bash: npm test" },
     ]);
     expect(h.sessions.owns(allow)).toBe(true);
     expect(h.sessions.answer(allow, "question", { text: "yes" })).toBe(false);
     expect(h.sessions.answer(allow, "permission", { decision: "allow" })).toBe(true);
     expect(h.sessions.answer(allow, "permission", { decision: "allow" })).toBe(false);
     const deny = h.gateway.permission(sessionId, { title: "Edit README.md" });
-    expect(h.events.at(-1)).toMatchObject({ kind: "permission", title: "Edit README.md" });
+    expect(h.events.at(-1)).toMatchObject({ kind: "permission", title: "Bash: npm test\nAgent's description: Edit README.md" });
     h.sessions.answer(deny, "permission", { decision: "deny" });
     const noReject = h.gateway.permission(sessionId, { options: [ONCE[1]!] });
     h.sessions.answer(noReject, "permission", { decision: "deny" });

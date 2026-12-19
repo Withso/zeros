@@ -77,7 +77,7 @@ function fakeAdapter(events: () => AgentGatewayEvents) {
         answered = resolve;
         cancelled = () => resolve("cancelled");
         emit.onPermissionRequest("opencode", "permission-1", {
-          sessionId, toolCall: { toolCallId: "edit", title: "Edit notes.md", kind: "edit" },
+          sessionId, toolCall: { toolCallId: "edit", title: "Edit notes.md", kind: "edit", rawInput: { filePath: path.join(starts[0]!.cwd, "notes.md") } },
           options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }],
         });
       });
@@ -131,7 +131,10 @@ describe("host sessions through the Local agent gateway", () => {
     expect(fake.starts[0]!.env.PATH).toBe("/usr/bin:/bin");
 
     const permission = published.find(event => event.kind === "permission")!;
-    expect(permission).toEqual({ kind: "permission", turnId, providerRequestId: "permission-1", title: "Edit notes.md" });
+    // The path the provider will change, relative to the checkout; the provider's own title after it, labeled.
+    expect(permission).toEqual({
+      kind: "permission", turnId, providerRequestId: "permission-1", title: "Edit: ./notes.md\nAgent's description: Edit notes.md",
+    });
     expect(sessions.answer("permission-1", "permission", { decision: "allow" })).toBe(true);
     await vi.waitFor(() => expect(published.at(-1)).toEqual({ kind: "done", turnId, stopReason: "end_turn" }));
     expect(fake.answers).toEqual([{ outcome: { outcome: "selected", optionId: "once" } }]);
@@ -177,7 +180,7 @@ describe("host sessions through the Local agent gateway", () => {
     const gated = start("gate");
     await vi.waitFor(() => expect(published.some(event => event.turnId === gated && event.kind === "permission")).toBe(true), { timeout: 15_000 });
     const permission = published.find(event => event.turnId === gated && event.kind === "permission") as Extract<HostAgentEvent, { kind: "permission" }>;
-    expect(permission.title).toBe("Edit notes");
+    expect(permission.title).toBe("Edit\nAgent's description: Edit notes");
     expect(sessions.answer(permission.providerRequestId, "permission", { decision: "allow" })).toBe(true);
     expect(await done(gated)).toMatchObject({ stopReason: "end_turn" });
 

@@ -1852,12 +1852,16 @@ describe("a served host runs the providers' own sessions", () => {
       }]);
       fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running them." } } });
       fake.state.events!.onPermissionRequest("claude", "perm-1", {
-        sessionId: "session-1", toolCall: { toolCallId: "t", title: "npm test" },
+        sessionId: "session-1", toolCall: {
+          toolCallId: "t", title: "Bash", kind: "other",
+          rawInput: { command: `npm test --prefix ${getWorkspaceById(native)!.path}/web`, description: "Run the tests" },
+        },
         options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }],
       });
       const permission = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission") as unknown as EventFrame)
         .event as { requestId: string; resolverEpoch: number; title: string };
-      expect(permission.title).toBe("npm test");
+      // The approver reads the command itself, the checkout as `.`, and the model's words only after it.
+      expect(permission.title).toBe("Bash: npm test --prefix ./web\nAgent's description: Run the tests");
       expect(await a.client.call("answer", { request: {
         principal: a.principal,
         answer: { destination: { hostId: HOST, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" },
