@@ -13,7 +13,7 @@ import {
 let toolbar: HTMLDivElement;
 let surface: HTMLElement;
 let root: Root;
-let cleanup: Array<() => void> = [];
+const cleanup: Array<() => void> = [];
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

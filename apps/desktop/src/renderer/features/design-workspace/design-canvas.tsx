@@ -71,6 +71,7 @@ import {
   type DesignCanvasItemTool,
   type DesignCanvasItemsHandle,
 } from "./design-canvas-items";
+import { DesignEditorLivePages } from "./design-editor-live-pages";
 import { designCanvasItemsPageId, designPageItems } from "./state/design-canvas-items";
 import { setDesignCanvasItemSelection, useDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DESIGN_CANVAS_ITEMS_CAPABILITY, type DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
@@ -9829,27 +9830,29 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             );
           })}
           {workspaceId && itemsPageId && (pageItems.length > 0 || itemsWritable) ? (
-            <DesignCanvasItemsLayer
-              ref={itemsLayerRef}
-              workspaceId={workspaceId}
-              pageId={itemsPageId}
-              folder={folder}
-              items={pageItems}
-              world={worldRef}
-              view={itemsView}
-              viewport={viewportSize}
-              active={active}
-              editable={itemsWritable && active && !itemsHistoryPreview}
-              selectedId={selectedItemId}
-              onSelect={selectCanvasItem}
-              zoom={paintedZoom}
-              panning={spacePanning}
-              panGesture={panGestureActive}
-              focusCanvas={focusCanvas}
-              onOpenFile={onOpenFile}
-              onMakeFrame={makeLiveFrame}
-              liveAskAgent={liveAskAgent}
-            />
+            <DesignEditorLivePages workspaceId={workspaceId} directoryId={canvasDirectoryId} pageId={itemsPageId} select={selectCanvasItem}>
+              <DesignCanvasItemsLayer
+                ref={itemsLayerRef}
+                workspaceId={workspaceId}
+                pageId={itemsPageId}
+                folder={folder}
+                items={pageItems}
+                world={worldRef}
+                view={itemsView}
+                viewport={viewportSize}
+                active={active}
+                editable={itemsWritable && active && !itemsHistoryPreview}
+                selectedId={selectedItemId}
+                onSelect={selectCanvasItem}
+                zoom={paintedZoom}
+                panning={spacePanning}
+                panGesture={panGestureActive}
+                focusCanvas={focusCanvas}
+                onOpenFile={onOpenFile}
+                onMakeFrame={makeLiveFrame}
+                liveAskAgent={liveAskAgent}
+              />
+            </DesignEditorLivePages>
           ) : null}
           {workspaceId && snapshot ? (
             <DesignAgentDraftGhosts

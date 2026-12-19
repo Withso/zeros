@@ -125,9 +125,11 @@ export class DirectReads {
   private now(): number { return this.deps.now?.() ?? Date.now(); }
 
   /** Open (or reuse) this workspace's read socket. Never throws: a refusal holds the workspace and answers closed. */
-  dial(input: { workspaceId: string; revision?: string }): Promise<CloudReadDialReply> {
+  dial(input: { workspaceId: string; revision?: string; retry?: boolean }): Promise<CloudReadDialReply> {
     const { workspaceId, revision } = input;
     if (this.deps.design) {
+      // The Design tab's Retry is a person asking for this socket now, so it passes a failed dial's hold.
+      if (input.retry) this.holds.delete(workspaceId);
       for (const existing of this.links.values()) {
         if (existing.workspaceId !== workspaceId || existing.revision !== revision) this.end(existing, undefined);
         else if (existing.socket && !existing.renewing && this.now() >= existing.deadlineAt - EXPIRY_MARGIN_MS) this.retire(existing);

@@ -90,7 +90,7 @@ export function connectCloudDesignEngine(key: string, retry = false): Promise<vo
   let probe = probes.get(id);
   if (!probe) {
     failed.delete(id);
-    probe = nativeInvoke<CloudReadDialReply>("cloud_design_dial", owner)
+    probe = nativeInvoke<CloudReadDialReply>("cloud_design_dial", retry ? { ...owner, retry: true } : owner)
       .then(dial => { if (dial.open) remember(owner, dial.engine); else failed.add(id); }, () => { failed.add(id); })
       .finally(() => {
         probes.delete(id);

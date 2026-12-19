@@ -1,5 +1,5 @@
 import { DESIGN_EDIT_FEATURE, DESIGN_APP_FEATURE, DESIGN_INTERACTION_FEATURE, DESIGN_BOARD_FEATURE, DESIGN_STRUCTURE_FEATURE, DESIGN_COMPACT_TOOLS_FEATURE, DESIGN_TOOLS_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE } from "@zeros/protocol/cloud-design";
-import { DesignSession, type DesignEngineHandler, type DesignHandler } from "./design";
+import { DesignSession, designEngineTooLarge, type DesignEngineHandler, type DesignHandler } from "./design";
 import { DESIGN_ENGINE_FEATURE, DESIGN_ENGINE_LIMITS } from "@zeros/protocol/cloud-design-engine";
 import { randomUUID } from "node:crypto";
 import { CLOUD_WORKER_FEATURES } from "./worker-features";
@@ -29,6 +29,8 @@ interface Options {
   design?: DesignHandler;
   /** direct-design-engine-v1: the desktop Design engine on this VM, once a workspace is configured. */
   designEngine?: DesignEngineHost;
+  /** How long a Design socket waits for this VM's workspace configuration before it closes for a retry. */
+  designConfigureWaitMs?: number;
   syncContexts?: SyncContexts;
 }
 
@@ -77,6 +79,8 @@ const syncDeadline = (iat: number) => (iat + SYNC_LIMITS.renewMs / 1000 - 30) * 
 /** A terminal socket is a write capability: it lives only TERMINAL_LIMITS.renewMs past its newest grant, less the same skew. */
 const terminalDeadline = (iat: number) => (iat + TERMINAL_LIMITS.renewMs / 1000 - 30) * 1000;
 const MAX_SYNC_SOCKETS = 4;
+/** Under the Mac's 10 s Design dial budget, which also covers the grant and the upgrade. */
+const DESIGN_CONFIGURE_WAIT_MS = 6_000, DESIGN_CONFIGURE_POLL_MS = 100;
 const TERMINAL_IN: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES), TERMINAL_OUT: ReadonlySet<string> = new Set(TERMINAL_SERVER_FRAME_TYPES);
 /** A read socket sends requests (the worker refuses any outside the read list) and the bridge's own handshake frames ... */
 const READ_IN: ReadonlySet<string> = new Set(["WORKSPACE_REQUEST", "CONNECTED", "HEARTBEAT"]);
@@ -289,6 +293,16 @@ export class InboundBridge {
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
 
+  /** The configured workspace's organization. A Design socket can open while this VM still configures after a boot or wake. */
+  private async designOrganization(engine: DesignEngineHost, socket: WebSocket): Promise<string | undefined> {
+    const until = Date.now() + (this.options.designConfigureWaitMs ?? DESIGN_CONFIGURE_WAIT_MS);
+    for (;;) {
+      const organizationId = engine.organizationId();
+      if (organizationId || socket.readyState !== WebSocket.OPEN || Date.now() >= until) return organizationId;
+      await new Promise(resolve => setTimeout(resolve, DESIGN_CONFIGURE_POLL_MS));
+    }
+  }
+
   /** A read socket lives READ_LIMITS.renewMs past its newest grant's signing, or past its acceptance if this clock is
    * earlier, so a grant signed ahead of this clock cannot stretch it. A terminal or read grant with a `life` claim
    * (direct-grant-life-v1, at most DIRECT_GRANT_LIFE.lifeSeconds) lives that long from the same instant, less the skew. */
@@ -314,16 +328,19 @@ export class InboundBridge {
     // Nothing is read, and the passive client is not opened, until the handle's first renewal succeeds.
     const admitted: Promise<boolean> = sync.ctx && contexts ? contexts.admit(sync.ctx, sync.sub).catch(() => false) : Promise.resolve(true);
     const engine = kind === "design" ? this.options.designEngine : undefined;
-    const organizationId = engine?.organizationId();
-    const design = kind === "design" && this.options.design ? new DesignSession(
-      this.options.workspaceId, this.options.design,
+    // Both are set before the socket is ready, so before any frame is handled.
+    let organizationId: string | undefined;
+    let design: DesignSession | undefined;
+    const designSession = () => new DesignSession(
+      this.options.workspaceId, this.options.design!,
       () => socket.readyState === WebSocket.OPEN && this.now() < sync.deadline && !this.options.syncContexts?.required(),
       // A Design reply can carry a thumbnail batch: it may queue behind another instead of ending the socket.
-      reply => this.write(socket, reply, organizationId ? DESIGN_WRITE : undefined), () => socket.close(4003),
+      reply => this.write(socket, reply, organizationId ? DESIGN_WRITE : undefined,
+        reply.type === "DESIGN_ENGINE_RESPONSE" ? designEngineTooLarge(reply.requestId) : undefined), () => socket.close(4003),
       organizationId ? engine!.handle : undefined, organizationId,
       // The grant's person and Mac: a catalog cursor never outlives, or crosses to, another holder.
       { id: sync.clientId, authority: JSON.stringify([sync.sub, sync.dev]) },
-    ) : undefined;
+    );
     let opened = false;
     // Unrenewed past its deadline: closed, so a revoked Mac stops reading without any push.
     const arm = () => { clearTimeout(sync.renew); sync.renew = setTimeout(() => socket.close(4001), Math.max(0, sync.deadline - this.now())); sync.renew.unref?.(); };
@@ -335,13 +352,19 @@ export class InboundBridge {
     if (kind === "read") this.readCensus.opened++;
     else this.options.log?.(`${kind} socket open client=${sync.clientId.slice(0, 8)}`);
     // The Mac's device id: a sync's keep-awake allowance counts per device across sockets.
-    const ready = admitted.then(ok => {
+    const ready = admitted.then(async ok => {
       if (!ok) { socket.close(4001); return false; }
+      if (engine && this.options.design) {
+        organizationId = await this.designOrganization(engine, socket);
+        // Retryable: an ENGINE_READY without the engine would tell the Mac this VM has none.
+        if (!organizationId) { if (socket.readyState === socket.OPEN) socket.close(1013); return false; }
+      }
       if (socket.readyState !== socket.OPEN) return false;
       // The handle exists once admitted: from now on its end (revoked, refused, expired) closes this socket.
       if (sync.ctx && contexts) stopEnded = contexts.ended(sync.ctx, () => socket.close(4001));
       // Design never opens a general workspace client or enters the relay dispatch table.
       if (kind === "design") {
+        if (this.options.design) design = designSession();
         void this.write(socket, { type: "ENGINE_READY", instanceId: this.options.bootId, capabilities: [DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_TOOLS_FEATURE, DESIGN_COMPACT_TOOLS_FEATURE, DESIGN_STRUCTURE_FEATURE, DESIGN_BOARD_FEATURE, DESIGN_INTERACTION_FEATURE, DESIGN_APP_FEATURE, DESIGN_EDIT_FEATURE,
           ...(organizationId ? [DESIGN_ENGINE_FEATURE, ...engine!.capabilities()] : [])] });
         return true;
@@ -482,10 +505,12 @@ export class InboundBridge {
     });
   }
 
-  private async write(socket: WebSocket, frame: CloudV2WorkerFrame | object, limits: { buffered: number; sendMs: number } = WRITE): Promise<boolean> {
+  /** `oversized` replaces a frame past the frame limit, which otherwise ends the socket. */
+  private async write(socket: WebSocket, frame: CloudV2WorkerFrame | object, limits: { buffered: number; sendMs: number } = WRITE, oversized?: object): Promise<boolean> {
     if (socket.readyState !== WebSocket.OPEN) return false;
-    const payload = JSON.stringify(frame);
-    if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > limits.buffered) { socket.terminate(); return false; }
+    let payload = JSON.stringify(frame), bytes = Buffer.byteLength(payload);
+    if (oversized && bytes > CLOUD_V2_MAX_FRAME_BYTES) { payload = JSON.stringify(oversized); bytes = Buffer.byteLength(payload); }
+    if (bytes > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > limits.buffered) { socket.terminate(); return false; }
     return new Promise(resolve => {
       const timer = setTimeout(() => { socket.terminate(); resolve(false); }, limits.sendMs);
       socket.send(payload, error => { clearTimeout(timer); resolve(!error); });

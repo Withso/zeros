@@ -4,6 +4,7 @@ import type { Workspace } from "../../platform/git";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { bridgeDesignListDirectories } from "../../platform/bridge/design-bridge";
 import { workspaceOp } from "../../platform/bridge/workspace-bridge";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import {
@@ -35,16 +36,23 @@ export async function activateDesignDirectory(
   if (!bridge) return false;
   try {
     await waitForPendingDesignEdits(workspace.id);
-    await workspaceOp(bridge, "settings.write", {
-      layer: "workspace-local",
-      repoRoot: workspace.path,
-      patch: {
-        design: directoryId
-          ? { directory_id: directoryId, directory: null }
-          : { directory, directory_id: null },
-      },
-      confirmDesignDirectoryChange: true,
-    });
+    // A cloud checkout's personal pointer lives on its VM, whose Design engine makes the same switch.
+    if (isCloudWorkspace(workspace.id))
+      await workspaceOp(bridge, "design.directory.activate", {
+        workspaceId: workspace.id,
+        ...(directoryId ? { directoryId } : { directory }),
+      });
+    else
+      await workspaceOp(bridge, "settings.write", {
+        layer: "workspace-local",
+        repoRoot: workspace.path,
+        patch: {
+          design: directoryId
+            ? { directory_id: directoryId, directory: null }
+            : { directory, directory_id: null },
+        },
+        confirmDesignDirectoryChange: true,
+      });
     invalidateDesignWorkspaceSnapshot(workspace.id);
     invalidateDesignDirectoryTargetReadCache();
     triggerGitRefresh(workspace.path);

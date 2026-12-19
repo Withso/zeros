@@ -42,7 +42,8 @@ function apply(current: Doc, patch: Doc): Doc {
   const next: Doc = { ...current };
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) delete next[key];
-    else if (isRecord(value) && isRecord(next[key])) next[key] = apply(next[key] as Doc, value);
+    // A null removes its key at any depth, also inside a table this patch creates.
+    else if (isRecord(value)) next[key] = apply(isRecord(next[key]) ? next[key] as Doc : {}, value);
     else next[key] = value;
   }
   return next;

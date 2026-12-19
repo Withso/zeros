@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesignWorkspaceSnapshotWire } from "../../../platform/git";
 
 const platform = vi.hoisted(() => ({
@@ -181,4 +181,37 @@ it("keeps a Local selection on the Local canvas", async () => {
   expect(mounted.visible.visibleDesignCanvas.getState().canvas).toMatchObject({ directoryId: DIRECTORY_ID, pageId: PAGE_ID });
   expect(mounted.visible.visibleCloudSelection.getState().selection).toBeNull();
   expect(platform.cloudTarget).not.toHaveBeenCalled();
+});
+
+describe("live pages in the shared editor", () => {
+  const live = { id: "preview", kind: "live" as const, x: 0, y: 360, width: 640, height: 400, url: "http://localhost:5173/" };
+  const labels = () => [...container.querySelectorAll("button")].map(button => button.textContent?.trim());
+  beforeEach(() => {
+    // The editor shows only the items inside its measured viewport.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const size = this.matches("[data-design-canvas-viewport]") ? { width: 1200, height: 800 } : { width: 0, height: 0 };
+      return { x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height, ...size, toJSON: () => size } as DOMRect;
+    });
+    cleanup.push(() => rect.mockRestore());
+    platform.readSnapshot.mockImplementation(async (folder: string) => {
+      const read = snapshot(folder) as unknown as { pages: Array<Record<string, unknown>> };
+      read.pages[0]!.items = [live];
+      return read as unknown as DesignWorkspaceSnapshotWire;
+    });
+  });
+
+  it("previews a cloud checkout's page in its VM, never loading this Mac's localhost", async () => {
+    const mounted = await mount(CLOUD, "cloud");
+    await mounted.select(CARD);
+    expect(labels()).toContain("Preview in VM");
+    expect(labels()).not.toContain("Load page");
+    expect(container.querySelector("[data-design-live-body] :is(iframe, webview)")).toBeNull();
+  });
+
+  it("keeps a Local checkout's page on this Mac", async () => {
+    const mounted = await mount(LOCAL, "local");
+    await mounted.select(CARD);
+    expect(labels()).toContain("Load page");
+    expect(labels()).not.toContain("Preview in VM");
+  });
 });

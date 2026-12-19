@@ -189,6 +189,8 @@ it("learns the engine once per owner, and waits for Retry after a failed dial", 
   expect(state.invoke).toHaveBeenCalledTimes(1);
   await connectCloudDesignEngine(key, true);
   expect(cloudDesignEngineState(key)).toBe("ready");
+  // Only Retry asks main to pass the failed dial's hold.
+  expect(state.invoke.mock.calls.map(([op, args]) => [op, (args as { retry?: boolean }).retry])).toEqual([["cloud_design_dial", undefined], ["cloud_design_dial", true]]);
   await connectCloudDesignEngine(key);
   expect(state.invoke).toHaveBeenCalledTimes(2);
   // A new owner generation is a new socket: what the old one served is not assumed.

@@ -19,6 +19,11 @@ export function designEngineError(requestId: string, error: unknown): DesignEngi
     ...(typeof fields?.remediation === "string" ? { remediation: fields.remediation.slice(0, 4096) } : {}) };
 }
 
+/** A result past the Design frame limit: that request fails, and the socket and its other requests stay. */
+export function designEngineTooLarge(requestId: string): DesignEngineReply {
+  return { type: "DESIGN_ENGINE_ERROR", requestId, code: "DESIGN_TOO_LARGE", message: "This Design result is too large to send from the cloud workspace." };
+}
+
 export function designFiles(service: Pick<WorkspaceService, "files">, live: () => boolean): DesignFileHost {
   return {
     reserve: directory => service.files.reserveDesignFolder(directory, live),

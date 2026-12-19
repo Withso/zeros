@@ -15,6 +15,7 @@ import { provideDirectGithub } from "./github";
 
 const uuid = z.string().uuid();
 const DialSchema = z.object({ workspaceId: uuid, revision: z.string().max(128).optional() }).strict();
+const DesignDialSchema = z.object({ workspaceId: uuid, revision: z.string().max(128).optional(), retry: z.literal(true).optional() }).strict();
 const RequestSchema = z.object({ workspaceId: uuid, instanceId: z.string().min(1).max(256), frame: z.record(z.string(), z.unknown()),
   keep: z.boolean() }).strict();
 const CancelSchema = z.object({ workspaceId: uuid, id: z.string().min(1).max(256) }).strict();
@@ -73,7 +74,7 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
   };
   setCommand("cloud_design_dial", (args, event) => {
     requireMainFrame(event);
-    return design.dial(DialSchema.parse(args));
+    return design.dial(DesignDialSchema.parse(args));
   });
   setCommand("cloud_design_cancel", (args, event) => {
     requireMainFrame(event);

@@ -5,22 +5,23 @@ import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } 
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
 import { assertDesignCheckoutReadable, readDesignCheckoutStatus } from "@zeros/design-engine/checkout-status";
-import { discoverDesignDirectories, resolveDesignDirectoryPointerState } from "@zeros/design-engine/directory";
-import { withDesignDirectoryNameLease } from "@zeros/design-engine/directory-registry";
+import { discoverDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
+import { DEFAULT_DESIGN_DIRECTORY_NAME, withDesignDirectoryNameLease } from "@zeros/design-engine/directory-registry";
 import { designDirectoryNameFor, readDesignMutationSnapshot, readDesignNavigationSnapshot, readDesignWorkspaceSnapshot,
   type DesignWorkspaceSnapshot } from "@zeros/design-engine/document";
 import { withDesignWorkspaceMutation } from "@zeros/design-engine/document-write-lock";
 import { GitError } from "@zeros/design-engine/git-errors";
 import { withWorkspaceGitMutation } from "@zeros/design-engine/host/git-mutation-lock";
-import { reqStr } from "@zeros/design-engine/host/workspace-params";
+import { opSettingsPreviewWrite, opSettingsResolveWithOverride, opSettingsWrite } from "@zeros/design-engine/host/settings-ops";
+import { optStr, reqStr } from "@zeros/design-engine/host/workspace-params";
 import { initializeWorkspaceDesign } from "@zeros/design-engine/initialize";
-import { designDirectoryEntry, designDocumentMetadataPath } from "@zeros/design-engine/metadata";
+import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath } from "@zeros/design-engine/metadata";
 import { designRendererNegotiatedAll, designReplyCarriesFrames, designReplyForOlderRenderer, takeDesignNegotiation } from "@zeros/design-engine/options-shows-compat";
 import { designPagesMigrationGeneration } from "@zeros/design-engine/pages-migration";
 import { DesignPreviewJobs } from "@zeros/design-engine/preview-jobs";
 import { readDesignProtocolResource, type DesignProtocolResource, type DesignProtocolResourceInput } from "@zeros/design-engine/protocol-resource";
 import { handleDesignWorkspaceRoute, isDesignWorkspaceRoute, type DesignReadWorkspace, type DesignWorkspaceRouteHost } from "@zeros/design-engine/routes";
-import { designSnapshotReadEpoch } from "@zeros/design-engine/snapshot-epoch";
+import { designSnapshotReadEpoch, fenceDesignSnapshotReads } from "@zeros/design-engine/snapshot-epoch";
 import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneWorkspaceDesignHistory,
   type WorkspaceDesignHistoryEntry, type WorkspaceDesignHistoryState } from "@zeros/design-engine/workspace-history";
 import type { Workspace } from "@zeros/design-engine/host/git";
@@ -29,6 +30,9 @@ import { DESIGN_DOCUMENT_MUTATIONS, GIT_MUTATIONS } from "./checkouts";
 
 type Snapshot = DesignWorkspaceSnapshot & { protocolCapability: string | null };
 interface HandleOptions { designReplyShaped?: boolean; gitMutationAdmitted?: boolean; designDirectoryResolved?: boolean }
+
+/** The directory menu's switch on a cloud checkout (see activateDirectory). */
+export const DESIGN_DIRECTORY_ACTIVATE_OP = "design.directory.activate";
 
 /** Desktop-only lifecycle: Settings owns registration, adoption and folder changes for a repository. */
 const SETTINGS_LIFECYCLE = new Set(["design.previewExistingDirectory", "design.adoptDirectory", "design.removeDirectory", "design.renameDirectory"]);
@@ -112,6 +116,7 @@ export class DesignEngine {
     if (isDesignWorkspaceRoute(op))
       return handleDesignWorkspaceRoute(this.routeHost, op, params, { remote: false, hostLocalResources: true, catalogAdmission: admission, previewAdmission: admission });
     if (op === "design.status") return readDesignCheckoutStatus(this.resolveDesignWorkspaceRecord(reqStr(params, "workspaceId")).path);
+    if (op === DESIGN_DIRECTORY_ACTIVATE_OP) return this.activateDirectory(params);
     if (op === "design.initialize") {
       const workspace = this.resolveDesignWorkspaceRecord(reqStr(params, "workspaceId"));
       await assertDesignCheckoutReadable(workspace.path);
@@ -119,6 +124,24 @@ export class DesignEngine {
         initializeWorkspaceDesign(workspace, async () => ({ snapshot: await this.readDesignSnapshot(workspace, { hostLocalResources: true }) })));
     }
     throw new GitError({ code: "VALIDATION_FAILED", message: "Unknown Design operation." });
+  }
+
+  /** The directory menu's switch. A Local checkout's personal pointer is a settings.write; this VM keeps that pointer
+   * in its own private settings, so the menu sends this instead. Same target validation, in the document's edit lane. */
+  private async activateDirectory(params: Record<string, unknown>): Promise<{ directory: string }> {
+    const workspace = this.resolveDesignWorkspaceRecord(reqStr(params, "workspaceId"));
+    const directoryId = optStr(params, "directoryId");
+    const patch = { design: directoryId ? { directory_id: directoryId, directory: null } : { directory: reqStr(params, "directory"), directory_id: null } };
+    const next = () => designDirectoryFromSettings(workspace.path, opSettingsResolveWithOverride(workspace.path, workspace.repoRoot,
+      opSettingsPreviewWrite("workspace-local", patch, workspace.path)).effective) ?? DEFAULT_DESIGN_DIRECTORY_NAME;
+    await assertDesignCheckoutReadable(workspace.path);
+    return withDesignWorkspaceMutation(workspace.path, async () => {
+      const directory = await validateDesignDirectoryPointerTarget(workspace.path, next());
+      opSettingsWrite("workspace-local", patch, workspace.path);
+      // A snapshot read already in flight belongs to the previous directory.
+      fenceDesignSnapshotReads(workspace.path);
+      return { directory };
+    });
   }
 
   /** The `zeros-design://` resource a frame or asset URL names, after its capability was checked. */

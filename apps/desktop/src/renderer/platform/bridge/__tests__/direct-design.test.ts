@@ -3,8 +3,9 @@ import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folde
 import { cloudDesignTarget, directDesignLayers, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 
-const state = vi.hoisted(() => ({ invoke: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false }));
+const state = vi.hoisted(() => ({ invoke: vi.fn(), edit: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false }));
 vi.mock("../../runtime", () => ({ nativeInvoke: state.invoke }));
+vi.mock("../../../state/cloud-file-edit-activity", () => ({ recordCloudFileEdit: state.edit }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
   cloudWorkspaceDocument: () => ({ ownerUserId: state.creator, capabilities: { canWrite: state.write, designPreview: state.preview }, repository: { owner: "org", name: "web" },
     status: state.status, generation: { number: 1 } }),
@@ -24,6 +25,7 @@ const run = (folder = key) => directDesignSource(folder, read, new AbortControll
 let changed: (() => void) | undefined;
 beforeEach(() => {
   Object.assign(state, { write: true, status: "ready", owner: 1, pending: false });
+  state.edit.mockReset();
   state.invoke.mockReset().mockImplementation(async (op, args) => {
     if (op === "cloud_design_dial") return { open: true, instanceId: workspaceId };
     if (op === "cloud_design_request") return { type: "WORKSPACE_RESPONSE", requestId: args.frame.id, result: source };
@@ -56,6 +58,14 @@ it("uses only the direct path, refusing unsupported workers without a relay retr
   expect(state.invoke.mock.calls.map(call => call[0])).toEqual(["cloud_design_dial", "cloud_design_dial", "cloud_design_request"]);
   expect(state.invoke.mock.calls.at(-1)?.[1].frame.params).toEqual({ ...read.params, workspaceId });
   expect(changed).toBeUndefined();
+});
+
+it("reports a write as the workspace's activity, which a read never does", async () => {
+  await run();
+  expect(state.edit).not.toHaveBeenCalled();
+  await directDesignSource(key, { op: "design.source.write", params: { ...read.params, expectedRevision: source.revision, source: "<main>new</main>" } },
+    new AbortController().signal);
+  expect(state.edit).toHaveBeenCalledExactlyOnceWith(key);
 });
 
 it("does not dispatch after an owner change during dial", async () => {

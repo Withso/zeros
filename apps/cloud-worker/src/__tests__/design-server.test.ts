@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -52,6 +52,25 @@ describe("the desktop Design engine on a VM checkout", () => {
 
     const status = await engine.handle("design.status", { workspaceId: KEY }, admission);
     expect(status).toBeTruthy();
+  });
+
+  it("switches the active Design directory from the directory menu, keeping the pointer out of the checkout", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString();
+    const first = (await engine.handle("design.initialize", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot.directory;
+    await cp(join(root, first), join(root, "Second"), { recursive: true });
+    const manifest = join(root, "Second", "meta", "design.toml");
+    await writeFile(manifest, (await readFile(manifest, "utf8")).replace(/^id = "design_[^"]+"/m, 'id = "design_second0000000000000000"'));
+    git("add", "-A");
+    git("-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-q", "-m", "designs");
+    const status = git("status", "--porcelain");
+
+    await expect(engine.handle("design.directory.activate", { workspaceId: KEY, directory: "Missing" }, admission)).rejects.toThrow(/does not exist/);
+    expect(await engine.handle("design.directory.activate", { workspaceId: KEY, directory: "Second" }, admission)).toEqual({ directory: "Second" });
+    const active = async () => (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot.directory;
+    expect(await active()).toBe("Second");
+    expect(await engine.handle("design.directory.activate", { workspaceId: KEY, directory: first }, admission)).toEqual({ directory: first });
+    expect(await active()).toBe(first);
+    expect(git("status", "--porcelain")).toBe(status);
   });
 
   it("refuses a workspace the VM does not serve", async () => {

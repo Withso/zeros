@@ -6,6 +6,7 @@ import type { CloudReadDialReply } from "../../../../shared/cloud-reads";
 import { getActiveWorkspaceFolder, onActiveWorkspaceChange } from "../../state/active-workspace-folder";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, cloudWorkspaceOwnerGeneration,
   cloudWorkspaceStopVersion, isCloudWorkspaceLifecyclePending, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { recordCloudFileEdit } from "../../state/cloud-file-edit-activity";
 import { nativeInvoke } from "../runtime";
 import { cloudRepositoryLayout } from "./cloud-repository-routing";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
@@ -45,16 +46,21 @@ function identity(folder: string, repository: string, preview = false) {
 /** The owner and dial revision of a cloud checkout's Design socket (`cloud://<org>/<workspace>`, or a repository's
  * `…/<folder>`): the same as its other Design requests', so neither replaces the other's socket. */
 export function cloudDesignOwner(key: string) {
+  const target = cloudDesignRepository(key);
+  return target ? identity(target.folder, target.repository, true) : undefined;
+}
+
+/** The workspace key and repository a cloud checkout's preview requests name: a repository's `…/<folder>` key, or the workspace's. */
+export function cloudDesignRepository(key: string): { folder: string; repository: string } | undefined {
   const target = parseCloudWorkspaceKey(key);
   if (!target) return;
-  const root = cloudWorkspaceKey(target);
   const doc = cloudWorkspaceDocument(target);
   if (!doc) return;
   const layout = cloudRepositoryLayout(target);
   const repository = target.relativePath
     ? layout?.repositories.find(entry => entry.folder === target.relativePath)?.repository
     : layout ? undefined : `${doc.repository.owner}/${doc.repository.name}`;
-  return repository ? identity(root, repository, true) : undefined;
+  return repository ? { folder: cloudWorkspaceKey(target), repository } : undefined;
 }
 
 /** Catalog-only visibility. No connection, worker wake or grant on hover. */
@@ -144,6 +150,12 @@ export async function directDesignPreview(folder: string, params: SourceTarget &
   return result;
 }
 
+/** A preview request that changes the checkout reports as an edit, as the engine's do (direct-design-engine's DESIGN_EDITS). */
+function isPreviewEdit(operation: SourceOperation | PreviewOperation): boolean {
+  if (operation.op === "design.library") return operation.params.action.kind !== "styles";
+  return operation.op === "design.source.write" || operation.op === "design.layers.apply" || operation.op === "design.canvas.apply";
+}
+
 /** Explicit calls only. Never wake a VM, sync files to the desktop or retry a write over another transport. */
 async function directDesign(folder: string, operation: SourceOperation | PreviewOperation, signal: AbortSignal): Promise<DesignResult> {
   const preview = !operation.op.startsWith("design.source.");
@@ -171,6 +183,7 @@ async function directDesign(folder: string, operation: SourceOperation | Preview
     check();
     controller.signal.throwIfAborted();
     if (!dial.open) throw new Error("Direct Design connection unavailable.");
+    if (isPreviewEdit(operation)) void recordCloudFileEdit(cloudWorkspaceKey(parseCloudWorkspaceKey(folder)!));
     sent = true;
     const reply = DesignReplySchema.parse(await Promise.race([nativeInvoke("cloud_design_request", { instanceId: dial.instanceId, frame }), cancelled]));
     check();

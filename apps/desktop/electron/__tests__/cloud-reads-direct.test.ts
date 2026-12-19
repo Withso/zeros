@@ -655,6 +655,26 @@ it("uses a separate Design socket and pins the workspace and allowed operations"
   f.reads.dispose();
 });
 
+it("passes a held Design dial only on the Design tab's explicit Retry, never for reads", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  f.grant.mockRejectedValueOnce(refusal(503)).mockRejectedValueOnce(refusal(409, "cloud_workspace_not_running"));
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  expect(f.grant).toHaveBeenCalledTimes(1);
+  await expect(f.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  expect(f.grant).toHaveBeenCalledTimes(2);
+  await expect(f.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+  expect(f.grant).toHaveBeenCalledTimes(3);
+  f.reads.dispose();
+  const reads = fixture();
+  reads.grant.mockRejectedValueOnce(refusal(503));
+  await reads.reads.dial({ workspaceId: W, revision: "1" });
+  await expect(reads.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
+  expect(reads.grant).toHaveBeenCalledTimes(1);
+  reads.reads.dispose();
+});
+
 it("requires the Design capability and never renews an idle Design socket", async () => {
   const old = fixture({ design: true });
   expect(await old.reads.dial({ workspaceId: W })).toEqual({ open: false });
