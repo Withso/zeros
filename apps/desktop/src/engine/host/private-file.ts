@@ -2,7 +2,7 @@
 // service settings and its stop marker). A file another user could read or
 // replace, a link, or a second name for it is refused: on POSIX by mode,
 // owner and link count, on Windows by the profile's access list.
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { assertWindowsStorage } from "./windows-profile";
@@ -16,26 +16,21 @@ export interface PrivateFileDeps {
 /** The file is not a private regular file of this user, or could not be read. */
 export class PrivateFileError extends Error {}
 
-/** The file's text, or `null` when it does not exist. */
+/** The file's text, or `null` when it does not exist. Everything is checked through the one descriptor. */
 export function readPrivateFile(root: string, name: string, maxBytes: number, deps: PrivateFileDeps = {}): string | null {
   const file = path.join(root, name);
-  try {
-    if (!lstatSync(file).isFile()) throw new PrivateFileError();
-  } catch (error) {
+  let fd: number;
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new PrivateFileError();
   }
-  const platform = deps.platform ?? process.platform;
-  if (platform === "win32") {
-    try { (deps.windowsStorage ?? assertWindowsStorage)(root, [file]); } catch { throw new PrivateFileError(); }
-  }
-  let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch { throw new PrivateFileError(); }
   try {
+    const platform = deps.platform ?? process.platform;
     const stat = fstatSync(fd);
     const uid = deps.uid ?? process.getuid?.();
     if (!stat.isFile() || stat.size > maxBytes || stat.nlink !== 1 ||
         (platform !== "win32" && ((stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid)))) throw new PrivateFileError();
+    if (platform === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [file]);
     return readFileSync(fd, "utf8");
   } catch {
     throw new PrivateFileError();
@@ -62,16 +57,16 @@ export function writePrivateFile(root: string, name: string, text: string, optio
   }
   try {
     if ((deps.platform ?? process.platform) === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [temp]);
-    if (options.exclusive && existsSync(file)) {
-      unlinkSync(temp);
-      return "exists";
-    }
-    renameSync(temp, file);
+    // link(2) refuses a file already there in the same step that publishes this one.
+    if (options.exclusive) linkSync(temp, file);
+    else renameSync(temp, file);
   } catch (error) {
-    try { unlinkSync(temp); } catch { /* already renamed or removed */ }
+    if (options.exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
     throw error;
+  } finally {
+    try { unlinkSync(temp); } catch { /* renamed, or already removed */ }
   }
-  // The rename is durable once the folder is; Windows has no folder handle to flush.
+  // The new name is durable once the folder is; Windows has no folder handle to flush.
   if ((deps.platform ?? process.platform) !== "win32") {
     try {
       const dir = openSync(root, constants.O_RDONLY);

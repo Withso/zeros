@@ -85,13 +85,16 @@ function vaultFiles(home: string, lease: string, mirror?: string) {
   const context = Buffer.from(binding);
   const read = (path: string): Buffer | null => {
     check();
-    if (!lstatSync(path, { throwIfNoEntry: false })) return null;
-    if (windows) assertWindowsStorage(root, [path]);
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let fd: number;
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw invalid();
+    }
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.nlink !== 1 || stat.size < 45 || stat.size > 256 * 1024 ||
         (!windows && (stat.uid !== process.getuid!() || stat.mode & 0o077))) throw invalid();
+      if (windows) assertWindowsStorage(root, [path]);
       return readFileSync(fd);
     } finally { closeSync(fd); }
   };
