@@ -419,6 +419,8 @@ struct SendTests {
         await stopping.value
         #expect(await transport.stops.count == (turnEnded ? 0 : 1))
         #expect(!sender.queue.pausedAfterStop)
+        // Nor does "Already finished" show over the message that went on.
+        #expect(sender.stopNote == nil)
         // What waits goes, in order, once the turn is over.
         sender.live = nil
         try await waitUntil { await transport.posts.count == 1 }
@@ -446,6 +448,72 @@ struct SendTests {
         await relaunched.receiptsChanged()
         #expect(relaunched.queue.pendingStop == nil && relaunched.queue.delivered == nil)
         await transport.releaseReads()
+        await loading.value
+        #expect(relaunched.queue.stops == [Date(timeIntervalSince1970: 1)] && relaunched.stop == .idle)
+        await transport.releaseStops()
+    }
+
+    /// A message on its way at the tap that comes back as never sent is one the Stop covers: it waits for Resume,
+    /// as it would have had it still been waiting.
+    @Test func aMessageOnItsWayAtTheTapThatComesBackWaitsForResume() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await transport.answer(.neverLeft)
+        await transport.hold()
+        try await sender.send("on its way", options: SendOptions())
+        try await waitUntil { await transport.posts.count == 1 }
+        await transport.holdNextRead()
+        let stopping = Task { await sender.stopTurn() }
+        try await waitUntil { await transport.heldReads == 1 }
+        await transport.release()
+        try await waitUntil { sender.queue.entries.first?.state == .waiting }
+        await transport.releaseReads()
+        await stopping.value
+        #expect(sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["on its way"])
+        #expect(await transport.posts.count == 1)
+    }
+
+    /// With no live states from the stream nothing else says the turn is over: a message sent while the Stop was out
+    /// goes once the Stop takes.
+    @Test func aMessageSentWhileTheStopWasOutGoesOnceItTakes() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        try await sender.send("first", options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        await transport.holdStops()
+        let stopping = Task { await sender.stopTurn() }
+        try await waitUntil { await transport.stops.count == 1 }
+        try await sender.send("after", options: SendOptions())
+        await transport.releaseStops()
+        await stopping.value
+        #expect(await transport.posts.count == 2)
+        #expect(sender.queue.entries.isEmpty && sender.queue.delivered?.text == "after" && !sender.queue.pausedAfterStop)
+    }
+
+    /// A receipt read can settle a saved Stop while the relaunched app still saves what it loaded: the Stop is checked
+    /// all the same, and "Stopped by you" lands where you tapped.
+    @Test func aStopSettledWhileTheRelaunchSavesIsStillChecked() async throws {
+        let base = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: base, key: Self.key)
+        let first = sender(transport, journal: base)
+        try await first.send("first", options: SendOptions())
+        try await waitUntil { first.queue.delivered != nil }
+        await transport.holdStops()
+        Task { await first.stopTurn() }
+        try await waitUntil { await transport.stops.count == 1 }
+        first.invalidate()
+
+        let gated = GatedJournal(base)
+        let relaunched = sender(transport, journal: gated, now: Date(timeIntervalSince1970: 100))
+        await gated.hold()
+        let loading = Task { await relaunched.load() }
+        try await waitUntil { relaunched.queue.pendingStop != nil }
+        let receipts = Task { await relaunched.receiptsChanged() }
+        try await waitUntil { relaunched.queue.pendingStop == nil }
+        await gated.release()
+        await receipts.value
         await loading.value
         #expect(relaunched.queue.stops == [Date(timeIntervalSince1970: 1)] && relaunched.stop == .idle)
         await transport.releaseStops()

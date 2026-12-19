@@ -180,3 +180,18 @@ private func page(_ rows: [(String, String, String, Int)]) throws -> TranscriptP
     #expect(CloudJSONValue.number(1_700_000_000_123.9).milliseconds == 1_700_000_000_123)
     #expect(CloudJSONValue.integer(1_700_000_000_123).milliseconds == 1_700_000_000_123)
 }
+
+/// The turn at work is the one after the newest message. This phone's own message the page doesn't have yet starts a
+/// turn with nothing to show; one the page has, with a newer message from another device after it, is history.
+@Test func theTurnAtWorkFollowsTheNewestMessage() throws {
+    let shown = try page([
+        ("mine", "text", #"{"role":"user","text":"Fix it"}"#, 0),
+        ("done", "text", #"{"role":"agent","text":"Fixed."}"#, 1000),
+        ("theirs", "text", #"{"role":"user","text":"Now the docs"}"#, 2000),
+        ("writing", "text", #"{"role":"agent","text":"Writing them."}"#, 3000),
+    ])
+    #expect(shown.turnAtWork(busy: true, delivered: nil) == ["writing"])
+    #expect(shown.turnAtWork(busy: false, delivered: nil).isEmpty)
+    #expect(shown.turnAtWork(busy: true, delivered: "mine") == ["writing"])
+    #expect(shown.turnAtWork(busy: true, delivered: "next").isEmpty)
+}

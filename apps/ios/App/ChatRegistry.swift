@@ -192,8 +192,8 @@ final class ChatRegistry {
     /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
     /// starts where you left it.
     private var places: [ChatCacheKey: String] = [:]
-    /// What the account stream proves about a workspace now; nothing without one.
-    var coverage: @MainActor (String) -> AccountStreamCoverage = { _ in .unproven }
+    /// Whether the account stream proves a workspace's live states now; nothing without one.
+    var provesLive: @MainActor (String) -> Bool = { _ in false }
     /// Whether the phone has a usable network path.
     private(set) var online = true
     private var valid = true
@@ -234,7 +234,7 @@ final class ChatRegistry {
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.places[key] = place
         }
-        store.sender.liveProven = { [weak self] in self?.coverage(key.workspace.workspaceID) == .proven }
+        store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
         return store
     }
 

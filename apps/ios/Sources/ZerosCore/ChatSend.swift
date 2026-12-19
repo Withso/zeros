@@ -138,9 +138,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// When you tapped that Stop, saved with it: an answer that only comes after a relaunch still places "Stopped by
     /// you" where you stopped. Nil for a Stop saved before this was kept.
     public private(set) var pendingStopAt: Date?
-    /// The messages that were waiting when this phone asked to stop. One typed after the Stop means "go on", so when
-    /// the answer comes it doesn't pause the queue again. Nil for a Stop seen from another device, or saved before
-    /// this was kept: then everything waiting pauses.
+    /// The messages queued when this phone asked to stop, waiting or on their way. One typed after the Stop means "go
+    /// on", so when the answer comes it doesn't pause the queue again; one that was on its way and comes back to wait
+    /// is not new. Nil for a Stop seen from another device, or saved before this was kept: then everything waiting
+    /// pauses.
     public private(set) var stopFence: [String]?
     /// When Stops from this phone took, newest last: the chat draws "Stopped by you" where each one landed. Kept with
     /// the queue, so it lasts while messages wait for Resume; nil in a queue saved before this was kept.
@@ -262,12 +263,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         entries.insert(entries.remove(at: index), at: 0)
     }
 
-    /// Persist this before the Stop request leaves. `at`: when you tapped Stop. `waiting`: what waited at that tap, so
-    /// a message sent while the Stop got under way still means "go on"; nil takes what waits now.
-    public mutating func requestStop(through epoch: String, at date: Date? = nil, waiting: [String]? = nil) {
+    /// Persist this before the Stop request leaves. `at`: when you tapped Stop. `fence`: what was queued at that tap, so
+    /// a message sent while the Stop got under way still means "go on"; nil takes what is queued now.
+    public mutating func requestStop(through epoch: String, at date: Date? = nil, fence: [String]? = nil) {
         pendingStop = epoch
         pendingStopAt = date
-        stopFence = waiting ?? entries.filter { $0.state == .waiting }.map(\.id)
+        stopFence = fence ?? entries.map(\.id)
     }
 
     /// Takes back a Stop whose save failed, unless an answer has settled it since.
@@ -282,7 +283,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     }
 
     /// Pause what waits, unless the person sent something after asking to stop: that resumes the queue, as Resume would.
-    /// `fence`: what waited when they asked, if not the pending Stop's.
+    /// `fence`: what was queued when they asked, if not the pending Stop's.
     private mutating func pauseWaiting(fence given: [String]? = nil) {
         let waiting = entries.filter { $0.state == .waiting }.map(\.id)
         if let fence = given ?? stopFence, waiting.contains(where: { !fence.contains($0) }) {
@@ -314,9 +315,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         clearPendingStop()
     }
 
-    /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume. `waiting`: what
-    /// waited when this phone's Stop was tapped, so one sent since goes on.
-    public mutating func stopSeen(waiting fence: [String]? = nil) {
+    /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume. `fence`: what was
+    /// queued when this phone's Stop was tapped, so one sent since goes on.
+    public mutating func stopSeen(fence: [String]? = nil) {
         unsteer()
         if pendingStop != nil || fence != nil {
             pauseWaiting(fence: fence)

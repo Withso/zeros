@@ -470,28 +470,46 @@ struct ChatSendQueueTests {
         #expect(other.pausedAfterStop)
     }
 
-    /// What waited at the tap is what a Stop covers, even when the queue gained a message while the Stop got under way:
-    /// that one means "go on", for a Stop sent and for one that found the turn already over.
-    @Test func aStopCoversWhatWaitedAtTheTap() throws {
+    /// What was queued at the tap is what a Stop covers, even when the queue gained a message while the Stop got under
+    /// way: that one means "go on", for a Stop sent and for one that found the turn already over. A message that was on
+    /// its way at the tap and comes back to wait is not a new one.
+    @Test func aStopCoversWhatWasQueuedAtTheTap() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))
         queue.enqueue(try send("b"))
-        queue.requestStop(through: "3", waiting: ["a"])
+        queue.requestStop(through: "3", fence: ["a"])
         #expect(queue.stopFence == ["a"])
         queue.stopped(through: "3")
         #expect(!queue.pausedAfterStop)
 
         var ended = ChatSendQueue()
         ended.enqueue(try send("c"))
-        ended.stopSeen(waiting: ["c"])
+        ended.stopSeen(fence: ["c"])
         #expect(ended.pausedAfterStop && ended.pendingStop == nil)
         ended.enqueue(try send("d"))
         #expect(!ended.pausedAfterStop)
         var late = ChatSendQueue()
         late.enqueue(try send("e"))
         late.enqueue(try send("f"))
-        late.stopSeen(waiting: ["e"])
+        late.stopSeen(fence: ["e"])
         #expect(!late.pausedAfterStop)
+
+        var returned = ChatSendQueue()
+        returned.enqueue(try send("g"))
+        returned.begin("g")
+        returned.enqueue(try send("h"))
+        let fence = returned.entries.map(\.id)
+        // The post on its way at the tap never left: it waits again, and the Stop still covers it.
+        returned.settle("g", .neverLeft, at: now)
+        returned.requestStop(through: "3", fence: fence)
+        returned.stopped(through: "3")
+        #expect(returned.pausedAfterStop && returned.next(busy: false) == nil)
+        // Without a fence given, the Stop covers everything queued when it is asked for, on its way or not.
+        var unfenced = ChatSendQueue()
+        unfenced.enqueue(try send("i"))
+        unfenced.begin("i")
+        unfenced.requestStop(through: "3")
+        #expect(unfenced.stopFence == ["i"])
     }
 
     /// A send into a free chat shows in the chat at once; no card flashes "queued" or "waiting" while it goes.

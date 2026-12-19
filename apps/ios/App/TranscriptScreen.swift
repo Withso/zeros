@@ -267,7 +267,7 @@ struct TranscriptScreen: View {
     private func timeline(_ page: TranscriptPage) -> some View {
         let marks = stopMarks(page)
         // A running turn's steps show one line at a time, as on the board's Working frame; they fold once it ends.
-        let liveTurn = turnAtWork(in: page)
+        let liveTurn = page.turnAtWork(busy: store.sender.busy, delivered: store.sender.queue.delivered?.id)
         return ScrollView {
             stack(lazy: page.groups.count > 40) {
                 // The saved copy shows at once; this line says it is being brought up to date.
@@ -504,17 +504,6 @@ struct TranscriptScreen: View {
                 TurnFooterBar(footer: footer, copy: copy)
             }
         }
-    }
-
-    /// The groups of the turn at work: those after the newest message in the transcript. A turn this phone started
-    /// follows its own message: until the transcript has it, the turn before is not the one running.
-    private func turnAtWork(in page: TranscriptPage) -> Set<String> {
-        guard store.sender.busy else { return [] }
-        if let delivered = store.sender.queue.delivered {
-            let newest = page.groups.last(where: { $0.entries.contains(where: \.isUser) })
-            guard newest?.entries.contains(where: { $0.id == delivered.id }) == true else { return [] }
-        }
-        return Set(page.groups.reversed().prefix { !$0.entries.contains(where: \.isUser) }.map(\.id))
     }
 
     /// Notes where you are now as the place to open at next time: the first group on screen, or nil at the end.

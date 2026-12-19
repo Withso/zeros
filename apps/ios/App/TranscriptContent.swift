@@ -250,6 +250,15 @@ nonisolated struct TranscriptPage: Sendable {
         return presented.lazy.filter { reachable.contains($0.id) }.map(\.copyText).joined(separator: "\n\n")
     }
 
+    /// The groups of the turn at work while one runs: those after the newest message. `delivered`: the message this
+    /// phone sent last, while its turn isn't known to have ended. Until the page has it, the turn at work is its own,
+    /// with nothing to show yet; once it has it, a newer message after it, from another device, starts the turn at work.
+    func turnAtWork(busy: Bool, delivered: String?) -> Set<String> {
+        guard busy else { return [] }
+        if let delivered, !groups.contains(where: { $0.entries.contains { $0.id == delivered } }) { return [] }
+        return Set(groups.reversed().prefix { !$0.entries.contains(where: \.isUser) }.map(\.id))
+    }
+
     init(read: ChatCacheRead, markdown: (String, String) -> [MarkdownBlock], diffs: DiffLookup = { _, _, build in build() }) {
         self.read = read
         guard let snapshot = read.snapshot else { return }
