@@ -27,6 +27,8 @@ import type {
 } from "./adapter";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
+import type { HostAgentInventory } from "./agent-inventory";
+import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import type { HostRepositories } from "./repositories";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
@@ -62,6 +64,8 @@ export class RealHostEnginePort implements HostEnginePort {
   beforeWrite?: (fd: number) => void;
   /** Uploads in flight, staged inside the host profile. */
   private readonly uploads: HostCheckoutUploads | null;
+  /** The agents this host can run; absent when the host runs none of the providers' own agents. */
+  readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -72,7 +76,9 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly terminals?: HostTerminals,
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
     private readonly publishing?: PublishBinding,
+    agents?: HostAgentInventory,
   ) {
+    if (agents) this.listAgents = params => agents.list(params);
     const profile = repositories.profileRoot;
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {

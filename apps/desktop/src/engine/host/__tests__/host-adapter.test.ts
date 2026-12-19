@@ -260,7 +260,7 @@ describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
+      "agents.list", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",
@@ -419,6 +419,34 @@ describe("host adapter", () => {
     expect(host.port.calls).not.toContain("startTurn");
     expect(host.port.calls).not.toContain("cancelTurn");
     expect(host.port.chats.get(chatId)).toMatchObject({ native: host.bindings.get(first)!.nativeWorkspaceId, title: "Hello" });
+  });
+
+  it("lists the host's agents to Run agent in any granted repository, checked again after detection", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ["read"], api: ["run-agent"] }), [OTHER]: grantFor(OTHER, { web: ["read", "edit"] }) });
+    const read = (principal: RemotePrincipal, extra: object = {}) =>
+      host.adapter.read(principal, { principal, operation: "agents.list", params: {}, ...extra });
+    expect(await read(me)).toEqual({ ok: false, reason: "not-available" });
+    const list = { checkedAt: NOW, agents: [{ provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] }] };
+    const listAgents = vi.fn(async (_params: { refresh?: boolean }) => list as never);
+    Object.assign(host.port, { listAgents });
+    expect(await read(me, { params: { refresh: true } })).toEqual({ ok: true, result: list });
+    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true });
+    expect(await read(other)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(await read(me, { destination: ws(uuid(9)) })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await read(me, { params: { refresh: "yes" } })).toEqual({ ok: false, reason: "invalid-params" });
+    // A grant narrowed while the host checked its agents gets nothing.
+    listAgents.mockImplementationOnce(async () => {
+      host.grants[ME] = grantFor(ME, { web: ["read"] });
+      return list as never;
+    });
+    expect(await read(me)).toEqual({ ok: false, reason: "capability-not-granted" });
+    host.grants[ME] = grantFor(ME, { api: ["run-agent"] }, { expiresAt: NOW - 1 });
+    expect(await read(me)).toEqual({ ok: false, reason: "expired" });
+    // A port answer the contract refuses (a path) is never delivered.
+    host.grants[ME] = grantFor(ME, { api: ["run-agent"] });
+    listAgents.mockResolvedValueOnce({ ...list, agents: [{ ...list.agents[0], executable: "/usr/bin/codex" }] } as never);
+    expect(await read(me)).toMatchObject({ ok: false });
+    expect(listAgents).toHaveBeenCalledTimes(3);
   });
 
   it("lists only granted repositories' workspaces and only the workspace's own chats, without native ids or paths", async () => {

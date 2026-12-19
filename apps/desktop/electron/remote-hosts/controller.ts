@@ -34,6 +34,7 @@ import {
   type RemoteIntroduction,
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
+import { RemoteAgentsListResultSchema } from "@zeros/protocol/remote-agents";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -369,6 +370,7 @@ const READ_RESULTS = {
     truncated: z.boolean(),
   }).strict(),
   "messages.window": z.object(transcriptWindow).strict(),
+  "agents.list": RemoteAgentsListResultSchema,
 } as const;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
 
@@ -2040,8 +2042,10 @@ export class RemoteHostSession {
   }
 
   /**
-   * Reads from the host. `workspace.list` takes no destination: it lists what
-   * the grant shows. Every other read names a workspace it may read.
+   * Reads from the host. `workspace.list` and `agents.list` take no
+   * destination: one lists what the grant shows, the other the agents the
+   * host can run, for Run agent in any granted repository. Every other read
+   * names a workspace it may read.
    */
   async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
     const blocked = this.refusal();
@@ -2050,9 +2054,11 @@ export class RemoteHostSession {
     if (target === null) return refuse("invalid-request");
     const asked = frozenJson(params);
     let refused: RemoteCallResult | null;
-    if (operation === "workspace.list") {
+    if (operation === "workspace.list" || operation === "agents.list") {
       refused = target !== undefined ? refuse("invalid-request")
-        : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired") : null;
+        : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired")
+        : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
+          ? refuse("capability-not-granted") : null;
     } else {
       refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : "read");
     }

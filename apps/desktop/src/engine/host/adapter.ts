@@ -25,6 +25,7 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { remoteRepositoriesWith, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import {
   checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
@@ -111,6 +112,8 @@ export interface HostEnginePort {
    */
   startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
+  /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
+  listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**
@@ -1033,6 +1036,14 @@ export class HostAdapter {
     };
   }
 
+  /** Agents are listed to a controller with Run agent in at least one granted repository. */
+  private agentListRefusal(session: RemotePrincipal): HostRefusal | null {
+    const grant = this.deps.grant(session.controllerId);
+    const standing = remoteGrantStanding(grant, session, this.now());
+    if (!standing.ok) return standing.reason;
+    return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).length ? null : "capability-not-granted";
+  }
+
   private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
@@ -1053,6 +1064,17 @@ export class HostAdapter {
       const delivered = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
       if (!delivered.ok) return refuse(delivered.reason);
       return { ok: true, result: { workspaces } };
+    }
+
+    if (operation === "agents.list") {
+      if (destination) return refuse("invalid-request");
+      const refusal = this.agentListRefusal(session);
+      if (refusal) return refuse(refusal);
+      if (!this.deps.port.listAgents) return refuse("not-available");
+      const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
+      // Detection runs provider CLIs; the grant may have changed meanwhile.
+      const still = this.agentListRefusal(session);
+      return still ? refuse(still) : { ok: true, result: list };
     }
 
     if (destination?.kind !== "workspace") return refuse("invalid-request");
