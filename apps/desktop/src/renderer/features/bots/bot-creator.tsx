@@ -1,11 +1,11 @@
 // New Bot: two equal columns. The left shows the avatar, the name and the
-// Bot's Projects, Machine and Model; the right picks a shape and colour.
+// Bot's Machine and Model; the right picks a shape and colour.
 // Customize takes over the left column. Create saves a profile only: no
 // project is chosen, and no machine, workspace or provider request starts
 // until the first Send.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, Cloud, FolderSearch, Pencil, Shuffle, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, Cloud, Pencil, Shuffle, X } from "lucide-react";
 
 import { createBot, type BotOptions, type BotProfile } from "../../platform/cloud-bots";
 import { cn } from "../../shared/ui/cn";
@@ -39,7 +39,6 @@ const ROW_VALUE = cn(
 
 export interface BotCreatorProps {
   scope: BotsScope;
-  organizationName: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (profile: BotProfile) => void;
@@ -53,7 +52,7 @@ export function BotCreator(props: BotCreatorProps) {
   );
 }
 
-function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCreatorProps) {
+function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
   const [avatar, setAvatar] = useState<BotAvatarConfig>(() => randomAvatar());
   const [name, setName] = useState(() => randomBotName());
   const [choice, setChoice] = useState<ModelChoice | null>(null);
@@ -186,14 +185,6 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
               </p>
             )}
             <dl className="border-border1 m-0 mx-2 mt-1.5 flex flex-col self-stretch border-t">
-              <DetailRow label="Projects">
-                <Tooltip label={`Finds eligible projects in ${organizationName} and reads their committed files when you ask`}>
-                  <span className="text-fg2 -mr-1.5 inline-flex h-7 min-w-0 items-center gap-1.5 px-1.5 text-xs leading-4.5" tabIndex={0} data-bots-creator-projects="">
-                    <FolderSearch className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                    Any eligible project
-                  </span>
-                </Tooltip>
-              </DetailRow>
               <DetailRow label="Machine">
                 <Tooltip label="Each Bot works on its own Cloud machine">
                   <span className="text-fg2 -mr-1.5 inline-flex h-7 min-w-0 items-center gap-1.5 px-1.5 text-xs leading-4.5" tabIndex={0}>

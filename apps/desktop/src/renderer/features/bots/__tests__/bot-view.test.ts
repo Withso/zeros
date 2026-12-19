@@ -168,10 +168,10 @@ describe("BotView", () => {
     return document.querySelector("[data-bot-details]")!.textContent;
   };
 
-  it("names no project for a project-independent Bot and never reads the project list", async () => {
+  it("shows no project row for a project-independent Bot and never reads the project list", async () => {
     const details = await openDetails(null);
-    expect(details).toContain("Any eligible project, read when you ask");
-    expect(details).not.toContain("Repositories");
+    expect([...document.querySelectorAll("[data-bot-details] dt")].map((term) => term.textContent)).toEqual(["Machine", "Model"]);
+    expect(details).not.toMatch(/project|repositor/i);
     expect(projects.getCloudProjects).not.toHaveBeenCalled();
   });
 
@@ -179,6 +179,7 @@ describe("BotView", () => {
     const project = "77777777-7777-4777-8777-777777777777";
     projects.getCloudProjects.mockResolvedValue({ projects: [{ id: project, name: "Ledger", repositories: [{ repository: "acme/ledger" }] }] });
     const details = await openDetails(project);
+    expect([...document.querySelectorAll("[data-bot-details] dt")].map((term) => term.textContent)).toEqual(["Project", "Repositories", "Machine", "Model"]);
     expect(details).toContain("Ledger");
     expect(details).toContain("acme/ledger");
     expect(projects.getCloudProjects).toHaveBeenCalledTimes(1);

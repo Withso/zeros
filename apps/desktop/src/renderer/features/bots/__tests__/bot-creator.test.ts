@@ -45,14 +45,16 @@ describe("BotCreator", () => {
     const onCreated = vi.fn();
     client.createBot.mockImplementation(async (_org: string, input: object) => ({ ...input, id: "b", projectId: null }));
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated,
+      scope, open: true, onOpenChange: vi.fn(), onCreated,
     }))));
     await settle();
     const creator = document.querySelector("[data-bots-creator]")!;
     expect(client.getBotOptions).toHaveBeenCalledWith(ORG);
     expect(projects.getCloudProjects).not.toHaveBeenCalled();
     expect(creator.querySelector("[data-bots-project-trigger]")).toBeNull();
-    expect(creator.querySelector("[data-bots-creator-projects]")!.textContent).toBe("Any eligible project");
+    expect(creator.querySelector("[data-bots-creator-projects]")).toBeNull();
+    expect([...creator.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Machine", "Model"]);
+    expect(creator.textContent).not.toMatch(/project/i);
     const create = creator.querySelector<HTMLButtonElement>("[data-bots-create]")!;
     expect(create.getAttribute("aria-disabled")).toBeNull();
 
@@ -68,7 +70,7 @@ describe("BotCreator", () => {
   it("explains an organization with no models instead of waiting on a project", async () => {
     client.getBotOptions.mockResolvedValue({ agents: [] });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+      scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
     }))));
     await settle();
     const creator = document.querySelector("[data-bots-creator]")!;

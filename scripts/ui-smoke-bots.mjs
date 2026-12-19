@@ -102,21 +102,21 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
 
     // A Bot without a project names none and never reads the project list.
     await page.locator("[data-bot-name-pill]").click();
-    await expect(page.locator("[data-bot-details]")).toContainText("Any eligible project, read when you ask");
-    await expect(page.locator("[data-bot-details]")).not.toContainText("Repositories");
+    await expect(page.locator("[data-bot-details] dt")).toHaveText(["Machine", "Model"]);
     if (shots) {
       await page.locator("[data-bot-details]").evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)));
       await page.screenshot({ path: `${shots}/bots-identity.png` });
     }
     await page.keyboard.press("Escape");
-    check("A project-independent Bot's details name no project", !reads.some(read => read.includes("/cloud-projects")));
+    check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
 
     // New Bot loads organization options at once and has no project picker.
     await page.locator("[data-bots-new]").first().click();
     const creator = page.locator("[data-bots-creator]");
     await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
     await expect(creator.locator("[data-bots-project-trigger]")).toHaveCount(0);
-    await expect(creator.locator("[data-bots-creator-projects]")).toHaveText("Any eligible project");
+    await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
+    await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
     if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);

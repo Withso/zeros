@@ -446,7 +446,7 @@ function blockerAction(
 }
 
 /** The page identity: a still portrait and the name pill, which opens the
- * Bot's projects, machine and model. */
+ * Bot's machine and model, and a legacy Bot's project. */
 function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelText }: {
   scope: BotsScope;
   profile: BotProfile | undefined;
@@ -476,9 +476,7 @@ function BotIdentity({ scope, profile, name, avatar, activity, lifecycle, modelT
         </PopoverTrigger>
         <PopoverContent align="center" className="w-72 p-3" data-bot-details="">
           <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-2 text-xs leading-4.5">
-            {profile && legacyProjectId === null ? (
-              <DetailRow label="Projects" value="Any eligible project, read when you ask" />
-            ) : (
+            {legacyProjectId !== null && (
               <>
                 <DetailRow label="Project" value={project?.name ?? (projects.data === undefined && open ? "" : "Unavailable")} />
                 <DetailRow
