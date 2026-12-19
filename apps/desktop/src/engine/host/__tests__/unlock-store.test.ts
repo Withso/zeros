@@ -175,6 +175,19 @@ describe("the stored unlock key on Linux", () => {
     expect(HOST_UNLOCK_PROTECTION["user-file"]).toMatch(/copy of the disk or a backup can start this host/);
   });
 
+  it("reads an entry again that a store is still publishing, and never removes it", async () => {
+    const p = profile(), unlock = key();
+    const publishing = path.join(p.layout.root, "." + HOST_UNLOCK_FILE + ".in-flight.tmp");
+    const deps: HostUnlockStoreDeps = { platform: "linux", exists: exists([]), pause: () => fs.unlinkSync(publishing) };
+    await storeHostUnlock(p, profileId, unlock, deps);
+    fs.linkSync(p.file, publishing);
+    expect(await loadHostUnlock(p.layout.root, profileId, deps)).toEqual({ ok: true, key: unlock, storage: "user-file" });
+    fs.linkSync(p.file, publishing);
+    expect(await loadHostUnlock(p.layout.root, profileId, { ...deps, pause: () => {} }))
+      .toMatchObject({ ok: false, kind: "permanent", reason: "damaged" });
+    expect(fs.existsSync(p.file)).toBe(true);
+  });
+
   it("refuses an entry other users could read, a linked entry and a damaged one, and still removes it", async () => {
     const deps: HostUnlockStoreDeps = { platform: "linux", exists: exists([]) };
     const p = profile();

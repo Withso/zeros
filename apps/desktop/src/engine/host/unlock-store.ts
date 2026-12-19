@@ -94,6 +94,8 @@ export interface HostUnlockStoreDeps {
   exists?: (file: string) => boolean;
   windowsStorage?: typeof assertWindowsStorage;
   uid?: number;
+  /** Waits before reading an entry again that was still being published. */
+  pause?: () => void;
 }
 
 /** The open profile's layout: storing and removing happen only while its lock is held. */
@@ -156,7 +158,21 @@ export function hostUnlockStorage(deps: HostUnlockStoreDeps = {}): HostUnlockSto
   return systemdCredsStorage(deps) ?? "user-file";
 }
 
+/** The entry has a second name only while `writeEntry` publishes it: link, then unlink the temporary name. */
+class Publishing extends Error {}
+
 function readEntry(root: string, deps: HostUnlockStoreDeps): Entry | null {
+  try { return readEntryOnce(root, deps); } catch (error) {
+    if (!(error instanceof Publishing)) throw error;
+  }
+  (deps.pause ?? (() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)))();
+  try { return readEntryOnce(root, deps); } catch (error) {
+    if (error instanceof Publishing) throw new HostUnlockStoreError("unreadable", "The stored unlock key is damaged or not a private file. Remove it and store it again.");
+    throw error;
+  }
+}
+
+function readEntryOnce(root: string, deps: HostUnlockStoreDeps): Entry | null {
   const file = entryFile(root);
   const damaged = () => new HostUnlockStoreError("unreadable", "The stored unlock key is damaged or not a private file. Remove it and store it again.");
   // Everything is checked through the one descriptor: a link is refused by O_NOFOLLOW, anything else by fstat.
@@ -169,6 +185,7 @@ function readEntry(root: string, deps: HostUnlockStoreDeps): Entry | null {
     const platform = deps.platform ?? process.platform;
     const stat = fstatSync(fd);
     const uid = deps.uid ?? process.getuid?.();
+    if (stat.isFile() && stat.nlink === 2) throw new Publishing();
     if (!stat.isFile() || stat.size > 16_384 || stat.nlink !== 1 ||
         (platform !== "win32" && ((stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid)))) throw damaged();
     if (platform === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [file]);
@@ -176,7 +193,7 @@ function readEntry(root: string, deps: HostUnlockStoreDeps): Entry | null {
     if (!parsed.success) throw damaged();
     return parsed.data;
   } catch (error) {
-    if (error instanceof HostUnlockStoreError) throw error;
+    if (error instanceof HostUnlockStoreError || error instanceof Publishing) throw error;
     throw damaged();
   } finally {
     closeSync(fd);
