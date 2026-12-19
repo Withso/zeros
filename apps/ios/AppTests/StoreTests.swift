@@ -350,6 +350,32 @@ struct StoreTests {
         #expect(store.scope == nil && store.removed == "Empty organization")
     }
 
+    /// What the check of the saved sign-in found gives way to an account read still on its way: that read is answered
+    /// after the check, so it is the newer answer and Home goes by it.
+    @Test func anAccountReadOnItsWayOutlastsWhatTheCheckFound() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        let shown = try #require(store.scope)
+        let key = shown.key
+        // The check found the account outside the organization on show; a read sent after it finds it back in.
+        await transport.endAccess(to: key.organizationID)
+        let checked = try await transport.identity(for: FixtureTransport.account)
+        await transport.endAccess(to: nil)
+        await transport.holdNextIdentity()
+        let reading = Task { await store.accessMayHaveEnded(key) }
+        await transport.waitForHeldIdentity()
+        // This runs only once the check's answer waits for the read on its way.
+        let release = Task { await transport.releaseIdentity() }
+        await store.verified(checked)
+        await release.value
+        await reading.value
+        #expect(store.scope === shown)
+        #expect(store.organizations.contains { $0.id == key.organizationID })
+    }
+
     /// Check again keeps the Access removed screen while the account is read, and when the read fails or still names
     /// no organization: only one to open replaces it.
     @Test func checkAgainKeepsTheRemovedScreenUntilThereIsAnOrganizationToOpen() async throws {

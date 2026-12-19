@@ -215,7 +215,8 @@ final class SessionStore {
     }
 
     /// `fresh` reads the server even when sign-in already gave the app this account's organizations. `checked` is who
-    /// the check of the saved sign-in found the account is, a moment ago: it is taken as it is, with no read after it.
+    /// the check of the saved sign-in found the account is, a moment ago: it stands with no read after it, unless a
+    /// read already on its way answers, later and so newer.
     func open(fresh: Bool = false, checked: CloudMeResponse? = nil) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport
@@ -256,11 +257,10 @@ final class SessionStore {
                 throw error
             }
         }
-        // A connection lost before another read never leaves an organization on show that the check no longer named.
-        let fetch: @MainActor @Sendable () async throws -> CloudMeResponse
-        if let checked, checked.user.id == current.accountID { fetch = { checked } } else { fetch = read }
         let reading = fresh || request.value == nil
-        if fresh { await request.reload(fetch) } else if request.value == nil { await request.load(fetch) }
+        // A connection lost before another read never leaves an organization on show that the check no longer named.
+        if let checked, checked.user.id == current.accountID { await request.settle(checked) }
+        else if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
         guard identity === request, account == current, request.value != nil else { return }
         // Only a server's answer is kept for a launch without a connection, and only it says what goes: a copy that
         // was only saved can be older than what was saved after it.

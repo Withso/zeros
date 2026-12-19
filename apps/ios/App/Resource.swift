@@ -8,6 +8,8 @@ final class Resource<Value: Sendable> {
     private(set) var loading = false
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var valid = true
+    /// How many reads have ended with a value.
+    @ObservationIgnored private var answers = 0
 
     init(retaining value: Value? = nil) { self.value = value }
 
@@ -31,6 +33,17 @@ final class Resource<Value: Sendable> {
         await load(fetch)
     }
 
+    /// Takes `answer`, read elsewhere, unless the read already on its way ends with a value of its own: that read is
+    /// answered after it, so its value is the newer one.
+    func settle(_ answer: Value) async {
+        let before = answers
+        if let flight {
+            await flight.value
+            if answers != before { return }
+        }
+        await load { answer }
+    }
+
     func start(_ fetch: @escaping @MainActor () async throws -> Value) -> Task<Void, Never>? {
         guard valid, !Task.isCancelled else { return nil }
         if let flight { return flight }
@@ -44,7 +57,10 @@ final class Resource<Value: Sendable> {
             guard valid, !Task.isCancelled else { return }
             do {
                 let next = try await fetch()
-                if valid && !Task.isCancelled { value = next }
+                if valid && !Task.isCancelled {
+                    value = next
+                    answers += 1
+                }
             } catch is CancellationError {
             } catch {
                 if valid && !Task.isCancelled { failed = true }
