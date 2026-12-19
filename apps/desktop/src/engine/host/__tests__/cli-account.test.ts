@@ -590,8 +590,83 @@ it("keeps a continuous Cloud file copy signed in past the first access token", a
   expect(openEditor).toHaveBeenCalledTimes(2);
   expect(deps.client.refresh).toHaveBeenCalledOnce();
   expect(tokens.at(-1)).toBe("Bearer " + renewed.accessToken);
-  expect(lines).toContain("Cloud file synchronized. Watching for changes until Ctrl+C or a disconnection.");
+  expect(lines).toContain("Cloud file synchronized. Watching for changes until Ctrl+C.");
 });
+
+it.each(["drop", "asleep", "unavailable", "throttled", "lost", "owner", "archived", "conflict", "worker-error"])(
+  "reconnects a continuous Cloud file copy only after a transient failure (%s)", async scenario => {
+    const { deps, run, account, lines } = setup();
+    expect(await run("login")).toBe(0);
+    const { runCloudCli } = await import("../../../cli-cloud");
+    const { EventEmitter } = await import("node:events");
+    const org = randomUUID(), a = randomUUID(), b = randomUUID();
+    let source = "first", destination = "first", writes = 0, phase = 1, injected = false;
+    const inject = () => phase === 2 && !injected && (injected = true);
+    deps.send.mockImplementation(async url => {
+      if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+      const item = url.includes(a) ? a : b;
+      if (url.endsWith(item)) {
+        if (item === a && ["unavailable", "throttled"].includes(scenario) && inject())
+          return Response.json({ error: { code: "unavailable", message: "Try again" } }, { status: scenario === "throttled" ? 429 : 503 });
+        const changed = item === b && ["asleep", "owner", "archived"].includes(scenario) && inject();
+        return Response.json({ workspace: { id: item, creatorUserId: account, organizationId: changed && scenario === "owner" ? randomUUID() : org,
+          state: changed && scenario === "asleep" ? "stopped" : "running", archivedAt: changed && scenario === "archived" ? new Date(0).toISOString() : null,
+          repository: "org/repository" } });
+      }
+      return Response.json({ url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+        protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(1_000_000).toISOString() });
+    });
+    const openEditor = vi.fn((url: string) => {
+      const events = new EventEmitter();
+      const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+      reply({ type: "ENGINE_READY", protocolVersion: 1 });
+      return Object.assign(events, {
+        terminate: () => events.emit("close"),
+        send: (text: string) => {
+          const frame = JSON.parse(text);
+          if (frame.type === "CONNECTED") return;
+          if (frame.op === "file.write") {
+            destination = frame.params.mirrorText;
+            writes++;
+            if (scenario === "lost" && inject()) return queueMicrotask(() => events.emit("close"));
+            return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result: { kind: "success", path: frame.params.path, bytes: destination.length } });
+          }
+          if (url.includes(a) && scenario === "worker-error" && inject())
+            return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, error: { code: "NOT_FOUND" } });
+          if (url.includes(a) && scenario === "drop" && inject()) queueMicrotask(() => queueMicrotask(() => events.emit("close")));
+          const content = url.includes(a) ? source : destination;
+          reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+            result: { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) } });
+        },
+      });
+    });
+    const stop = new AbortController();
+    const delays: number[] = [];
+    const code = await runCloudCli(["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt"], {
+      ...deps, openEditor, signal: stop.signal,
+      wait: async ms => {
+        delays.push(ms);
+        if (ms !== 30000) return;
+        if (++phase === 3) return stop.abort();
+        source = "next";
+        if (scenario === "conflict") destination = "edited separately";
+      },
+    });
+    const recovers = ["drop", "asleep", "unavailable", "throttled", "lost"].includes(scenario);
+    expect(code).toBe(recovers ? 0 : 1);
+    expect(delays).toEqual(recovers ? [30000, ["asleep", "throttled"].includes(scenario) ? 60000 : 1000, 30000] : [30000]);
+    expect(writes).toBe(recovers ? 1 : 0);
+    expect(destination).toBe(recovers ? "next" : scenario === "conflict" ? "edited separately" : "first");
+    expect(openEditor).toHaveBeenCalledTimes(recovers ? 4 : 2);
+    if (recovers) {
+      expect(lines).toContain(scenario === "asleep" ? "A Cloud workspace is not running. Waiting for it to start." : "Cloud file sync interrupted. Retrying.");
+      expect(lines.at(-2)).toBe("Cloud file sync resumed.");
+      expect(lines.at(-1)).toBe("Cloud file sync stopped.");
+    } else {
+      expect(lines.at(-1)).toBe(scenario === "conflict" ? "Cloud file differs on the destination. Resolve it before continuing."
+        : "Cloud file sync interrupted. Check both workspaces and access before reconnecting.");
+    }
+  });
 
 it.each(["resume", "copied", "metadata", "unregistered"])("validates a saved mirror before connecting (%s)", async scenario => {
   const { cpSync, renameSync, writeFileSync } = await import("node:fs");

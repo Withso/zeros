@@ -32,6 +32,10 @@ class Refused extends Error {}
 export class CliLoginEnded extends Error {}
 /** The access token lapsed before renewal succeeded. A later request renews it again. */
 export class CliLoginPending extends Error {}
+/** A refused Cloud editor request, with the route's error code when present. */
+export class CliRequestRefused extends Error {
+  constructor(readonly status: number, readonly code?: string) { super("Unavailable"); }
+}
 const RENEW_AHEAD_MS = 60_000;
 
 async function json(response: Response): Promise<unknown> {
@@ -259,7 +263,10 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
               ...(connect ? { method: "POST", body: JSON.stringify({ wake: false }) } : { method: "GET" }),
               headers: { authorization: "Bearer " + token, "content-type": "application/json" },
             });
-            if (!reply.ok) { await reply.body?.cancel(); throw new Error("Unavailable"); }
+            if (!reply.ok) {
+              const code = errorCode.safeParse(await json(reply).catch(() => null));
+              throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined);
+            }
             return json(reply);
           },
           mirrorRecord(key) {
