@@ -5029,7 +5029,7 @@
           "description": "Optional additional permissions requested for this command."
         },
         "approvalId": {
-          "description": "Unique identifier for this specific approval callback.\n\nFor regular shell/unified_exec approvals, this is null.\n\nFor zsh-exec-bridge subcommand approvals, multiple callbacks can belong to one parent `itemId`, so `approvalId` is a distinct opaque callback id (a UUID) used to disambiguate routing. Stdin approvals also use a distinct callback id; inspect `kind` to distinguish them.",
+          "description": "Unique identifier for this specific approval callback.\n\nA regular initial command approval uses null. A sandbox retry keeps the same `itemId` and gets its own opaque `approvalId`.\n\nFor zsh-exec-bridge subcommand approvals, multiple callbacks can belong to one parent `itemId`, so `approvalId` is a distinct opaque callback id (a UUID) used to disambiguate routing. Stdin approvals also use a distinct callback id; inspect `kind` to distinguish them.",
           "type": [
             "string",
             "null"
@@ -13760,6 +13760,16 @@
           "sqliteHome": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "workspaceAnnouncements": {
+            "description": "Managed workspace announcements in display order.",
+            "items": {
+              "$ref": "#/definitions/v2/WorkspaceAnnouncement"
+            },
+            "type": [
+              "array",
               "null"
             ]
           }
@@ -34440,6 +34450,10 @@
             ],
             "description": "Persisted thread history contract to use for this new thread."
           },
+          "isolatedDynamicTools": {
+            "description": "Start a fresh ephemeral thread without inherited instructions, MCP or built-in tools.",
+            "type": "boolean"
+          },
           "mockExperimentalField": {
             "description": "Test-only experimental field used to validate experimental gating and schema filtering behavior in a stable way.",
             "type": [
@@ -34613,6 +34627,10 @@
               "$ref": "#/definitions/v2/LegacyAppPathString"
             },
             "type": "array"
+          },
+          "isolatedDynamicTools": {
+            "description": "True only when the host applied the requested dynamic-only startup policy.",
+            "type": "boolean"
           },
           "model": {
             "type": "string"
@@ -38348,6 +38366,33 @@
           "samplePaths"
         ],
         "title": "WindowsWorldWritableWarningNotification",
+        "type": "object"
+      },
+      "WorkspaceAnnouncement": {
+        "properties": {
+          "buttonLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "message"
+        ],
         "type": "object"
       },
       "WorkspaceMessage": {

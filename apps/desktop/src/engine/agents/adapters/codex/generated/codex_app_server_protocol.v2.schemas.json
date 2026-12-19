@@ -9311,6 +9311,16 @@
             "string",
             "null"
           ]
+        },
+        "workspaceAnnouncements": {
+          "description": "Managed workspace announcements in display order.",
+          "items": {
+            "$ref": "#/definitions/WorkspaceAnnouncement"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -32001,6 +32011,10 @@
           ],
           "description": "Persisted thread history contract to use for this new thread."
         },
+        "isolatedDynamicTools": {
+          "description": "Start a fresh ephemeral thread without inherited instructions, MCP or built-in tools.",
+          "type": "boolean"
+        },
         "mockExperimentalField": {
           "description": "Test-only experimental field used to validate experimental gating and schema filtering behavior in a stable way.",
           "type": [
@@ -32174,6 +32188,10 @@
             "$ref": "#/definitions/LegacyAppPathString"
           },
           "type": "array"
+        },
+        "isolatedDynamicTools": {
+          "description": "True only when the host applied the requested dynamic-only startup policy.",
+          "type": "boolean"
         },
         "model": {
           "type": "string"
@@ -35909,6 +35927,33 @@
         "samplePaths"
       ],
       "title": "WindowsWorldWritableWarningNotification",
+      "type": "object"
+    },
+    "WorkspaceAnnouncement": {
+      "properties": {
+        "buttonLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "message"
+      ],
       "type": "object"
     },
     "WorkspaceMessage": {

@@ -3563,6 +3563,10 @@
       },
       "type": "array"
     },
+    "isolatedDynamicTools": {
+      "description": "True only when the host applied the requested dynamic-only startup policy.",
+      "type": "boolean"
+    },
     "model": {
       "type": "string"
     },
