@@ -7,6 +7,7 @@ import { SECURITY_STREAM_AUTHORITY, securityStreamParameters } from "../../secur
 import type { createSelectedCloudGithubTokens } from "../github-selected-tokens.js";
 import type { LocalDeviceBinding } from "../local-commands/contract.js";
 import { CloudLocalDevices, notFound } from "../local-commands/devices.js";
+import { syncLinkLive } from "../local-commands/connection-window.js";
 import { teamConnectionRevisionSql } from "../team-sharing/authority.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 
@@ -37,8 +38,7 @@ export class CloudWorkspaceGithubReadTokens {
         EXISTS (SELECT 1 FROM local_command_devices d WHERE d.user_id=$1 AND d.device_id=$8 AND d.registration_id=$9
           AND d.instance_id=$10 AND d.provider_session_id=$5 AND d.revoked_at IS NULL) AS "deviceCurrent",
         c.connected_at::text AS "connectedAt",coalesce(c.sync_wanted,false) AS wanted,
-        coalesce(c.disconnected_at IS NULL AND c.registration_id=$9
-          AND (c.is_latest_sender OR greatest(c.connected_at,c.last_used_at)>clock_timestamp()-interval '12 hours'),false) AS connected
+        coalesce(${syncLinkLive("c", "$9")},false) AS connected
         FROM cloud_v2_workspaces w JOIN organization_members m ON m.org_id=w.org_id AND m.user_id=$1
         JOIN organizations o ON o.id=w.org_id
         LEFT JOIN auth_sessions a ON a.user_id=$1 AND a.provider='workos' AND a.provider_session_id=$5

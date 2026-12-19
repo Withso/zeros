@@ -15,6 +15,7 @@ import { LocalCommandIdSchema, LocalCommandInputSchema, LocalCommandReasonSchema
 import { CloudLocalDevices, DEVICE_REACHABLE, limited, localUserAuthority, notFound } from "./devices.js";
 import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from "./envelope.js";
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
+import { commandLinkLive } from "./connection-window.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { actorChanged } from "../execution/errors.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
@@ -71,8 +72,7 @@ const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_al
     AND u.auth_status='active' AND u.deleted_at IS NULL
     AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=r.sender_user_id
       AND (r.context_id IS NULL OR NOT ${memberOnHoldSql("m.org_id", "m.user_id")}))
-    AND cm.registration_id=r.target_registration_id AND cm.disconnected_at IS NULL
-    AND (cm.is_latest_sender OR greatest(cm.connected_at,cm.last_used_at)>clock_timestamp()-interval '12 hours'),false) AS fences_valid
+    AND ${commandLinkLive("cm", "r.target_registration_id")},false) AS fences_valid
   FROM local_command_requests r JOIN cloud_v2_workspaces w ON w.id=r.workspace_id JOIN organizations o ON o.id=w.org_id
   LEFT JOIN cloud_v2_prompt_chats c ON c.workspace_id=r.workspace_id AND c.chat_id=r.chat_id
   LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=r.workspace_id AND p.user_message_id=r.message_id
