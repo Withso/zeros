@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import type {
   ContentBlock, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
@@ -61,14 +62,30 @@ const TEXT_PIECE = 8_192;
 /** Activity is gathered this long before it goes out: a tool's changes within it go out as one update. */
 export const HOST_UPDATE_FLUSH_MS = 100;
 /**
- * Updates one turn sends, at most, per second and in one burst. The four
- * turns a host runs stay within the Relay's limit for one host socket (50
- * messages a second, bursts of 200). Prompts and the turn's end aren't held
- * back by it; what waits before them goes out first.
+ * What every turn on the host sends together, at most: per second and in one
+ * burst, as Relay records and as JSON bytes. The turns share it in turn, one
+ * update each. Updates are events, which go on the Relay's bulk lane; one
+ * larger than a bulk record's body is several records. The Relay lets one
+ * host socket send 50 bulk records and 2 MiB a second, and each end of a
+ * stream keeps under 45% of that (22.5 records, 0.9 MiB): this stays at
+ * two thirds of the records and half the bytes, leaving the rest to
+ * terminals, files and replies. Prompts and the turn's end aren't held back
+ * by it; what waits before them goes out first, and its cost is paid back
+ * before other turns send again.
  */
-export const HOST_UPDATE_RATE = Object.freeze({ perSecond: 10, burst: 5 });
-/** Distinct updates a turn may have waiting; a provider that outruns this ends its turn. */
-export const HOST_OUTBOX_MAX = 256;
+export const HOST_UPDATE_RATE = Object.freeze({ perSecond: 15, burst: 10, bytesPerSecond: 448 * 1024, byteBurst: 1024 * 1024 });
+/**
+ * What a turn may have waiting, as bytes (each update counted with
+ * `OUTGOING_OVERHEAD`) and as the updates it would be sent as; a provider
+ * that outruns either fails its turn. What the host's four turns could flush
+ * at once (16 MiB, 1536 updates) stays under what a connection may queue
+ * (32 MiB, 2048 frames).
+ */
+export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 384 });
+/** What a waiting update costs beyond its text or JSON: its objects and their fields. */
+const OUTGOING_OVERHEAD = 256;
+/** Tools whose last status a turn remembers. */
+const TOOL_STATUSES_MAX = 1024;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
@@ -78,6 +95,8 @@ export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host 
 export interface HostSessionTripwire {
   /** Reads the provider logins again: `force` at a turn start, otherwise only when one may have changed. */
   refresh(force?: boolean): void;
+  /** Settles once logins being read off the event loop have been. */
+  settled?(): Promise<void>;
   stream(): TripwireStream;
   scan(text: string): string | null;
   matched(name: string, turnId: string): void;
@@ -91,7 +110,7 @@ type TextKind = "agent_message_chunk" | "agent_thought_chunk";
 type TextPiece = { kind: TextKind; messageId?: string; parentToolId?: string; text: string };
 type ActivityUpdate = Exclude<RemoteAgentUpdate, { sessionUpdate: TextKind }>;
 /** What a turn has yet to publish, in order: text, and each tool's or the mode's latest state. */
-type Outgoing = { kind: "text"; piece: TextPiece } | { kind: "activity"; key: string; update: ActivityUpdate };
+type Outgoing = { size: number; updates: number } & ({ kind: "text"; piece: TextPiece } | { kind: "activity"; key: string; update: ActivityUpdate });
 
 interface Turn {
   chatId: string;
@@ -106,12 +125,13 @@ interface Turn {
   /** Set once the turn ends, so ending it is never taken for a cancel. */
   finished: boolean;
   grace?: ReturnType<typeof setTimeout>;
-  /** What is not yet published and its timer, the bytes the turn replied, and each provider message's text so far. */
+  /**
+   * What is not yet published, its size, and when the first of it may go
+   * out; the bytes the turn replied, and each provider message's text so far.
+   */
   outbox: Outgoing[];
-  flushTimer?: ReturnType<typeof setTimeout>;
-  /** Updates the turn may still send now, and when that was last worked out. */
-  tokens: number;
-  refilledAt: number;
+  waiting: { bytes: number; updates: number };
+  readyAt?: number;
   /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
   shown: Map<string, string>;
   statuses: Map<string, string>;
@@ -153,6 +173,10 @@ export class HostAgentSessions {
   private readonly pending = new Map<string, Pending>();
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
+  /** The host-wide update budget left, when it was last worked out, its timer, and the chat served last. */
+  private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
+  private paceTimer?: ReturnType<typeof setTimeout>;
+  private servedLast?: string;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
   readonly events: HostSessionEvents = {
@@ -185,7 +209,7 @@ export class HostAgentSessions {
     if (!runtime || !input.authorize()) return false;
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}), abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      outbox: [], tokens: HOST_UPDATE_RATE.burst, refilledAt: Date.now(), shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
+      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     turn.ended = this.run(turn, input, runtime).finally(() => {
@@ -232,6 +256,8 @@ export class HostAgentSessions {
     const turns = [...this.turns.values()];
     for (const turn of turns) turn.abort.abort();
     await Promise.allSettled(turns.map(turn => turn.ended));
+    if (this.paceTimer) clearTimeout(this.paceTimer);
+    this.paceTimer = undefined;
     const gateway = this.gateway;
     if (!gateway) {
       this.tripwire?.zero();
@@ -262,6 +288,7 @@ export class HostAgentSessions {
     try {
       // The logins as they are now: a sign-in since the last turn counts from this one.
       this.tripwire?.refresh(true);
+      await this.tripwire?.settled?.();
       const gateway = (this.gateway ??= this.createGateway(this.events));
       const sessionId = await this.openSession(gateway, turn, input, runtime);
       if (!allowed()) return;
@@ -312,8 +339,8 @@ export class HostAgentSessions {
     if (turn.tripped) return;
     turn.tripped = true;
     turn.outbox = [];
-    if (turn.flushTimer) clearTimeout(turn.flushTimer);
-    turn.flushTimer = undefined;
+    turn.waiting = { bytes: 0, updates: 0 };
+    turn.readyAt = undefined;
     this.tripwire?.matched(source, turn.turnId);
     for (const [id, pending] of this.pending) {
       if (pending.turnId !== turn.turnId) continue;
@@ -354,8 +381,11 @@ export class HostAgentSessions {
     if (!piece.text) return;
     const last = turn.outbox.at(-1);
     if (last?.kind === "text" && last.piece.kind === piece.kind && last.piece.messageId === piece.messageId
-      && last.piece.parentToolId === piece.parentToolId) last.piece.text += piece.text;
-    else this.enqueue(turn, { kind: "text", piece: { ...piece } });
+      && last.piece.parentToolId === piece.parentToolId) {
+      last.piece.text += piece.text;
+      // Counted by what was added: a piece can grow to megabytes in thousands of small chunks.
+      this.measure(turn, last, last.size + Buffer.byteLength(piece.text));
+    } else this.enqueue(turn, { kind: "text", piece: { ...piece }, size: 0, updates: 0 }, OUTGOING_OVERHEAD + Buffer.byteLength(piece.text));
   }
 
   /**
@@ -371,65 +401,105 @@ export class HostAgentSessions {
       const merged = mergedActivity(entry.update, update);
       if (merged) {
         entry.update = merged;
-        this.schedule(turn);
+        this.measure(turn, entry);
         return;
       }
       break;
     }
-    this.enqueue(turn, { kind: "activity", key, update });
+    this.enqueue(turn, { kind: "activity", key, update, size: 0, updates: 0 });
   }
 
-  private enqueue(turn: Turn, entry: Outgoing): void {
+  /** `size` is a text entry's, which its caller works out from what changed. */
+  private enqueue(turn: Turn, entry: Outgoing, size?: number): void {
     turn.outbox.push(entry);
-    if (turn.outbox.length > HOST_OUTBOX_MAX) {
-      if (!turn.overflowed) console.error(`Host agent turn stopped: ${turn.outbox.length} updates were waiting to be delivered`);
-      turn.overflowed = true;
-      turn.abort.abort();
-      return;
-    }
-    this.schedule(turn);
+    turn.readyAt ??= Date.now() + HOST_UPDATE_FLUSH_MS;
+    this.measure(turn, entry, size);
+    this.schedule();
   }
 
-  /** Sends what waits once the gathering window has passed and the turn may send again. */
-  private schedule(turn: Turn): void {
-    if (turn.flushTimer || !turn.outbox.length || turn.tripped) return;
-    this.refill(turn);
-    const wait = Math.max(HOST_UPDATE_FLUSH_MS, Math.ceil((1 - turn.tokens) * 1000 / HOST_UPDATE_RATE.perSecond));
-    turn.flushTimer = setTimeout(() => this.drain(turn), wait);
+  /**
+   * Records what a waiting entry now comes to: a text entry's size as its
+   * caller gives it, an activity's measured again (it is bounded). Past the
+   * turn's bound the turn fails, and what waits still goes out first.
+   */
+  private measure(turn: Turn, entry: Outgoing, given?: number): void {
+    const size = entry.kind === "text" ? given ?? entry.size : activitySize(entry.update);
+    const updates = entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
+    turn.waiting.bytes += size - entry.size;
+    turn.waiting.updates += updates - entry.updates;
+    entry.size = size;
+    entry.updates = updates;
+    if ((turn.waiting.bytes <= HOST_OUTBOX_MAX.bytes && turn.waiting.updates <= HOST_OUTBOX_MAX.updates) || turn.overflowed) return;
+    console.error(`Host agent turn stopped: ${turn.waiting.bytes} bytes in ${turn.waiting.updates} updates were waiting to be delivered`);
+    turn.overflowed = true;
+    turn.abort.abort();
   }
 
-  private refill(turn: Turn): void {
+  /** Works out the host-wide budget left now. */
+  private refill(): void {
     const now = Date.now();
-    const elapsed = Math.max(0, now - turn.refilledAt);
-    turn.tokens = Math.min(HOST_UPDATE_RATE.burst, turn.tokens + elapsed * HOST_UPDATE_RATE.perSecond / 1000);
-    turn.refilledAt = now;
+    const seconds = Math.max(0, now - this.pace.at) / 1000;
+    this.pace.at = now;
+    this.pace.messages = Math.min(HOST_UPDATE_RATE.burst, this.pace.messages + seconds * HOST_UPDATE_RATE.perSecond);
+    this.pace.bytes = Math.min(HOST_UPDATE_RATE.byteBurst, this.pace.bytes + seconds * HOST_UPDATE_RATE.bytesPerSecond);
   }
 
-  /** Publishes, in order, as much as the turn's rate allows; the rest waits for the next window. */
-  private drain(turn: Turn): void {
-    turn.flushTimer = undefined;
-    if (turn.tripped) return;
-    this.refill(turn);
-    while (turn.outbox.length && turn.tokens >= 1) if (this.sendNext(turn)) turn.tokens -= 1;
-    this.schedule(turn);
+  /** Pays for one update, as the bulk records it takes. What a turn sends ahead of a prompt or its end can leave up to one burst owed. */
+  private spend(bytes: number): void {
+    this.pace.messages = Math.max(-HOST_UPDATE_RATE.burst, this.pace.messages - Math.max(1, Math.ceil(bytes / BODY.bulk)));
+    this.pace.bytes = Math.max(-HOST_UPDATE_RATE.byteBurst, this.pace.bytes - bytes);
   }
 
-  /** Publishes everything waiting, before a prompt or the turn's end, which must follow it. */
+  /** Sends what waits once a turn's gathering window has passed and the host may send again. */
+  private schedule(): void {
+    if (this.paceTimer) return;
+    let ready = Infinity;
+    for (const turn of this.turns.values()) if (turn.outbox.length && !turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
+    if (ready === Infinity) return;
+    this.refill();
+    const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / HOST_UPDATE_RATE.perSecond;
+    const bytes = this.pace.bytes > 0 ? 0 : (1 - this.pace.bytes) * 1000 / HOST_UPDATE_RATE.bytesPerSecond;
+    const wait = Math.max(ready - Date.now(), messages, bytes, 0);
+    this.paceTimer = setTimeout(() => this.drain(), Math.ceil(wait));
+  }
+
+  /**
+   * Publishes as much as the host's budget allows, one update per waiting
+   * turn at a time, starting after the turn served last. Each turn's own
+   * updates stay in order; the rest waits for the next window.
+   */
+  private drain(): void {
+    this.paceTimer = undefined;
+    this.refill();
+    const now = Date.now();
+    const ready = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now);
+    const after = ready.findIndex(turn => turn.chatId === this.servedLast);
+    const order = [...ready.slice(after + 1), ...ready.slice(0, after + 1)];
+    while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
+      const turn = order.shift()!;
+      const bytes = this.sendNext(turn);
+      if (bytes) this.spend(bytes);
+      this.servedLast = turn.chatId;
+      if (turn.outbox.length) order.push(turn);
+    }
+    this.schedule();
+  }
+
+  /** Publishes everything the turn has waiting, before a prompt or the turn's end, which must follow it. */
   private flushAll(turn: Turn): void {
-    if (turn.flushTimer) clearTimeout(turn.flushTimer);
-    turn.flushTimer = undefined;
-    this.refill(turn);
-    let sent = 0;
-    while (turn.outbox.length) if (this.sendNext(turn)) sent++;
-    turn.tokens = Math.max(0, turn.tokens - sent);
+    this.refill();
+    while (turn.outbox.length) {
+      const bytes = this.sendNext(turn);
+      if (bytes) this.spend(bytes);
+    }
   }
 
   /**
    * Publishes the first waiting update: one piece of text, never cut short or
-   * dropped, or a tool's state without output it already showed. False when
-   * that left nothing to send.
+   * dropped, or a tool's state without output it already showed. Returns its
+   * JSON size, or 0 when that left nothing to send.
    */
-  private sendNext(turn: Turn): boolean {
+  private sendNext(turn: Turn): number {
     const entry = turn.outbox[0]!;
     if (entry.kind === "text") {
       const { kind, messageId, parentToolId, text } = entry.piece;
@@ -437,25 +507,46 @@ export class HostAgentSessions {
       // A piece never ends in half a surrogate pair.
       if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
       entry.piece.text = text.slice(piece.length);
-      if (!entry.piece.text) turn.outbox.shift();
+      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece));
+      else this.shift(turn);
       const update = {
         sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
       } as RemoteAgentUpdate;
       this.publish(turn, { kind: "update", turnId: turn.turnId, update });
-      return true;
+      return activitySize(update);
     }
-    turn.outbox.shift();
+    this.shift(turn);
     let update: ActivityUpdate = entry.update;
     if (update.sessionUpdate !== "current_mode_update" && update.content) {
       const content = createHash("sha256").update(JSON.stringify(update.content)).digest("base64url");
       if (turn.shown.get(update.toolCallId) === content) {
         const { content: _same, ...rest } = update;
         update = rest;
-        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return false;
+        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return 0;
       } else turn.shown.set(update.toolCallId, content);
     }
     this.publish(turn, { kind: "update", turnId: turn.turnId, update });
-    return true;
+    return activitySize(update);
+  }
+
+  /** Tests only: a turn's running totals, and the same worked out again over what waits. */
+  outboxAccountingForTests(chatId: string): { running: { bytes: number; updates: number }; recounted: { bytes: number; updates: number } } | null {
+    const turn = this.turns.get(chatId);
+    if (!turn) return null;
+    const recounted = { bytes: 0, updates: 0 };
+    for (const entry of turn.outbox) {
+      recounted.bytes += entry.kind === "text" ? OUTGOING_OVERHEAD + Buffer.byteLength(entry.piece.text) : activitySize(entry.update);
+      recounted.updates += entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
+    }
+    return { running: { ...turn.waiting }, recounted };
+  }
+
+  /** Removes the first waiting update. */
+  private shift(turn: Turn): void {
+    const entry = turn.outbox.shift()!;
+    turn.waiting.bytes -= entry.size;
+    turn.waiting.updates -= entry.updates;
+    if (!turn.outbox.length) turn.readyAt = undefined;
   }
 
   /** The chat's session, opened on the pinned runtime once the file is proven to still be the one pinned. */
@@ -545,7 +636,7 @@ export class HostAgentSessions {
     let running = false;
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       const status = typeof update.status === "string" ? update.status : turn.statuses.get(update.toolCallId);
-      if (status && (turn.statuses.has(update.toolCallId) || turn.statuses.size < HOST_OUTBOX_MAX * 4)) turn.statuses.set(update.toolCallId, status);
+      if (status && (turn.statuses.has(update.toolCallId) || turn.statuses.size < TOOL_STATUSES_MAX)) turn.statuses.set(update.toolCallId, status);
       running = status === "pending" || status === "in_progress";
     }
     const projected = remoteToolUpdate(update, { checkout: turn.cwd, home: this.home }, { running });
@@ -662,7 +753,13 @@ export function questionAnswer(request: QuestionRequest, text: string): Question
   return { outcome: { outcome: "dismissed" } };
 }
 
+/** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */
+function activitySize(update: RemoteAgentUpdate): number {
+  return OUTGOING_OVERHEAD + Buffer.byteLength(JSON.stringify(update));
+}
+
 /** Two states of one tool, or of the mode, as one update with the later fields; null when that wouldn't fit one update. */
+
 function mergedActivity(earlier: ActivityUpdate, later: ActivityUpdate): ActivityUpdate | null {
   if (later.sessionUpdate === "current_mode_update" || earlier.sessionUpdate === "current_mode_update") return later;
   const announced = earlier.sessionUpdate === "tool_call" || later.sessionUpdate === "tool_call";
