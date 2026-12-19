@@ -70,6 +70,65 @@ export type DirectGrantLifeReply = z.infer<typeof DirectGrantLifeReplySchema>;
 /** The only frame on the sync socket that is not a bridge message: a fresh grant for the same user and device. */
 export const SyncRenewFrameSchema = z.object({ t: z.literal("renew"), grant: SyncGrantReplySchema.shape.grant }).strict();
 
+/**
+ * sync-repositories-v1: a workspace of several repositories mirrors each repository into its own subfolder, named by
+ * the repository's folder in the workspace. A client that does not ask gets today's 409 `sync_unsupported` unchanged.
+ * - A repository is its position, its GitHub repository id and its folder together. A client asks for one grant per
+ *   repository with that identity (SyncGrantRequestSchema); the control plane refuses one that no longer matches
+ *   (409 `sync_repository_changed`) and signs it into the grant's `repo` claim, which the worker checks against its own
+ *   repository at that position on every socket and renewal. A changed identity is a removed repository plus a new
+ *   one: a client stops the old subfolder and never syncs another repository into it.
+ * - The control plane mints these grants only with CLOUD_V2_SYNC_REPOSITORIES_ENABLED on, for a boot that advertised
+ *   the feature; an older worker rejects a grant with an unknown claim, so it never serves its first repository instead.
+ * - SYNC_LIMITS.totalBytes and totalFiles bound the whole mirror, not each repository: the worker admits repositories
+ *   in position order, and the first one that would cross a total stops with too_many_bytes or too_many_files while
+ *   those before it keep syncing. fileBytes and the `.context/` budget stay per repository.
+ */
+export const SYNC_REPOSITORIES_FEATURE = "sync-repositories-v1";
+/** A repository folder as the control plane names it (cloud_v2_workspace_repositories.folder). */
+const repositoryFolder = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => ![".", "..", ".git"].includes(value));
+export const SyncRepositorySchema = z.object({
+  position: z.number().int().min(0).max(9),
+  repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+  folder: repositoryFolder,
+}).strict();
+export type SyncRepository = z.infer<typeof SyncRepositorySchema>;
+/** GET /v1/cloud-v2/workspaces/:id/sync/repositories, for a workspace of several repositories only (else 409
+ * `sync_repositories_single`). A repository whose id or folder is not known yet is listed with null: it is not mirrored. */
+export const SyncRepositoryListSchema = z.object({
+  repositories: z.array(z.object({
+    position: SyncRepositorySchema.shape.position,
+    repository: z.string().min(3).max(201).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
+    repositoryId: SyncRepositorySchema.shape.repositoryId.nullable(),
+    folder: repositoryFolder.nullable(),
+  })).min(1).max(10),
+});
+export type SyncRepositoryList = z.infer<typeof SyncRepositoryListSchema>;
+/** The sync grant request body: empty, or one repository's identity (sync-repositories-v1). */
+export const SyncGrantRequestSchema = z.object({ repository: SyncRepositorySchema.optional() }).strict();
+/** The reply to a grant request that named a repository: today's reply plus that identity. */
+export const SyncRepositoryGrantReplySchema = SyncGrantReplySchema.extend({ repository: SyncRepositorySchema }).strict();
+
+/** Why a client does not mirror a listed repository; the others keep syncing. */
+export const SYNC_REPOSITORY_REFUSALS = ["no_folder", "reserved_name", "unportable_name", "duplicate_name"] as const;
+export type SyncRepositoryRefusal = typeof SYNC_REPOSITORY_REFUSALS[number];
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+/**
+ * Whether a client may mirror a repository into `folder` beside the folders it already admitted (earlier positions).
+ * Refused: no folder or id yet (`no_folder`); any spelling of `.git` or a name beginning `.zeros` (`reserved_name`);
+ * anything outside the control plane's folder names, a Windows device name with or without an extension, or a
+ * trailing dot or space (`unportable_name`); and a name a case-insensitive, normalizing volume already holds
+ * (`duplicate_name`).
+ */
+export function syncRepositoryRefusal(entry: { repositoryId: string | null; folder: string | null },
+  admitted: readonly string[]): SyncRepositoryRefusal | undefined {
+  const { folder } = entry;
+  if (folder === null || entry.repositoryId === null) return "no_folder";
+  if (isGitName(folder) || volumeName(folder).startsWith(".zeros")) return "reserved_name";
+  if (!repositoryFolder.safeParse(folder).success || WINDOWS_DEVICE.test(folder) || /[. ]$/.test(folder)) return "unportable_name";
+  return admitted.some(other => volumeName(other) === volumeName(folder)) ? "duplicate_name" : undefined;
+}
+
 /** Code points HFS+ ignores in names, which Git itself strips before comparing with `.git` (is_hfs_dotgit). */
 const HFS_IGNORABLE = /[\u200C-\u200F\u202A-\u202E\u206A-\u206F\uFEFF]/g;
 /** A name as a case-insensitive, normalizing volume (APFS, HFS+, NTFS) sees it: NFC, ignorables stripped,

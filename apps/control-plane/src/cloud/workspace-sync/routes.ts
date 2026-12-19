@@ -4,7 +4,7 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "../local-commands/routes.js";
-import { DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE } from "./contract.js";
+import { DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE, SyncGrantRequestSchema, type SyncRepository } from "./contract.js";
 import type { CloudWorkspaceSync, DirectGrantKind } from "./store.js";
 import type { CloudLocalDevices } from "../local-commands/devices.js";
 
@@ -35,17 +35,35 @@ export function createCloudWorkspaceSyncRoutes(sync: CloudWorkspaceSync, mirrors
       // After the error handler, so rate-limit refusals are counted too.
       if (kind === "read") sync.countReadGrant(c.res.status === 200 ? null : c.error instanceof HttpError ? c.error.code : String(c.res.status));
     });
+    // sync-repositories-v1: with its flag on, a sync grant request may name one repository; otherwise it is empty. Each
+    // repository of a mirror renews its own socket, so it has its own device limit.
+    const requests = new WeakMap<Request, SyncRepository | undefined>();
     app.post(path, rateLimit(`cloud-${bucket}-grant-user`, 120, 60_000),
       bodyLimit({ maxSize: 4096, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) }),
-      rateLimit(`cloud-${bucket}-grant-device`, 12, 60_000, c => `${c.get("user").id}:${localUuid(c.req.param("id")!).toLowerCase()}:${localDeviceHeaders(c)!.deviceId.toLowerCase()}`),
+      async (c, next) => {
+        const { repository } = await localBody(c, kind === "sync" && sync.repositories ? SyncGrantRequestSchema : z.object({}).strict(), true);
+        requests.set(c.req.raw, repository);
+        await next();
+      },
+      rateLimit(`cloud-${bucket}-grant-device`, 12, 60_000, c => {
+        const repository = requests.get(c.req.raw);
+        return `${c.get("user").id}:${localUuid(c.req.param("id")!).toLowerCase()}:${localDeviceHeaders(c)!.deviceId.toLowerCase()}${repository ? `:${repository.position}` : ""}`;
+      }),
       async c => {
-        await localBody(c, z.object({}).strict(), true);
         // direct-grant-life-v1: only a Mac that asks gets a `life` grant and the reply's deadlineAt.
         const life = kind !== "sync" && c.req.header(DIRECT_GRANT_LIFE_HEADER) === DIRECT_GRANT_LIFE_HEADER_VALUE;
-        return c.json(await sync.grant(localUuid(c.req.param("id")!), c.get("user"), localDeviceHeaders(c)!, kind, life));
+        return c.json(await sync.grant(localUuid(c.req.param("id")!), c.get("user"), localDeviceHeaders(c)!, kind, life, requests.get(c.req.raw)));
       });
   };
   grantRoute("sync", "sync");
+  // CLOUD_V2_SYNC_REPOSITORIES_ENABLED off: no such route at all.
+  if (sync.repositories) {
+    const path = "/v1/cloud-v2/workspaces/:id/sync/repositories";
+    app.use(path, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
+    app.get(path, rateLimit("cloud-sync-repositories-user", 120, 60_000),
+      rateLimit("cloud-sync-repositories-device", 12, 60_000, c => `${c.get("user").id}:${localUuid(c.req.param("id")!).toLowerCase()}:${localDeviceHeaders(c)!.deviceId.toLowerCase()}`),
+      async c => c.json(await sync.listRepositories(localUuid(c.req.param("id")!), c.get("user"), localDeviceHeaders(c)!)));
+  }
   // CLOUD_V2_DIRECT_TERMINALS_ENABLED / CLOUD_V2_DIRECT_READS_ENABLED off: no such route at all.
   if (sync.terminals) grantRoute("terminal", "terminal");
   if (sync.reads) grantRoute("read", "read");

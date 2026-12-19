@@ -390,6 +390,10 @@ export type CloudV2Config = {
    * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED=true;
    * default off. */
   directGrantLife?: boolean;
+  /** sync-repositories-v1: hello records boots that check a sync grant's repository, GET /workspaces/:id/sync/repositories
+   * lists a workspace's repositories, and a sync grant request that names one gets a grant for it.
+   * CLOUD_V2_SYNC_REPOSITORIES_ENABLED=true; default off. */
+  syncRepositories?: boolean;
   /** An environment-reload long poll that runs out with no wake, under a healthy LISTEN session, answers with no second
    * read. CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED=true; default off. */
   environmentReloadQuiet?: boolean;
@@ -575,6 +579,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
   const directGrantLife = env.CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED?.trim().toLowerCase();
   if (directGrantLife && !["true", "false"].includes(directGrantLife)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED must be true or false");
+  const syncRepositories = env.CLOUD_V2_SYNC_REPOSITORIES_ENABLED?.trim().toLowerCase();
+  if (syncRepositories && !["true", "false"].includes(syncRepositories)) throw new Error("Invalid environment: CLOUD_V2_SYNC_REPOSITORIES_ENABLED must be true or false");
   const environmentReloadQuiet = env.CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED?.trim().toLowerCase();
   if (environmentReloadQuiet && !["true", "false"].includes(environmentReloadQuiet)) throw new Error("Invalid environment: CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED must be true or false");
   const directGithub = env.CLOUD_V2_DIRECT_GITHUB_ENABLED?.trim().toLowerCase();
@@ -723,6 +729,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",
     directGrantLife: directGrantLife === "true",
+    syncRepositories: syncRepositories === "true",
     environmentReloadQuiet: environmentReloadQuiet === "true",
     directGithub: directGithub === "true",
     historyCadence: historyCadence === "conductor" ? "conductor" : "default",
