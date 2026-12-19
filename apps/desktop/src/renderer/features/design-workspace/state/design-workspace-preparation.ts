@@ -2,7 +2,6 @@ import { designBackgroundWork } from "./design-background-work";
 import { DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designCatalogOwnerSchema, designPageHashesSchema, type DesignCatalogFrame, type DesignCatalogOwner } from "@zeros/protocol/design-catalog";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
-import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { workspaceOp } from "../../../platform/bridge/workspace-bridge";
 import { isDesignWorkspaceSnapshotWire, type DesignWorkspaceSnapshotWire } from "../../../platform/bridge/design-bridge";
 import { DesignCatalogReadAdapter } from "./design-catalog-read-adapter";
@@ -121,7 +120,6 @@ function pagesListDescriptions(pages: DesignWorkspaceSnapshotWire["pages"], desc
 /** An unsupported/legacy layout gets one aggregate read through the ordinary
  * keyed snapshot cache. Transport/authority failures never cause a scan. */
 export async function readDesignNavigation(workspaceId: string, previous?: DesignWorkspaceSnapshotWire): Promise<DesignWorkspaceSnapshotWire | null> {
-  if (isCloudWorkspace(workspaceId)) return null;
   const bridge = getActiveBridge();
   if (!bridge?.supportsEngineCapability?.(DESIGN_LAZY_PREPARATION_CAPABILITY, workspaceId)) return null;
   const controller = new AbortController();
@@ -309,7 +307,7 @@ export class DesignFramePreparation {
    * caller's cache retains its confirmed aggregate throughout the source read.
    * Equal catalog metadata never carries old source authority forward. */
   async revalidate(workspaceId: string, navigation: DesignWorkspaceSnapshotWire, isCurrent: () => boolean): Promise<DesignWorkspaceSnapshotWire> {
-    if (!navigation.preparation || !navigation.directoryId || isCloudWorkspace(workspaceId)) return navigation;
+    if (!navigation.preparation || !navigation.directoryId) return navigation;
     let next = navigation;
     this.revalidating++;
     try {

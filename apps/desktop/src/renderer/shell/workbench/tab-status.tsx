@@ -49,6 +49,9 @@ interface TabStatusContext {
   type: WorkbenchTabType;
 }
 const StatusContext = createContext<TabStatusContext | null>(null);
+export function useWorkbenchTabActive(): boolean {
+  return useContext(StatusContext)?.active ?? true;
+}
 export function useWorkbenchStatusManaged(): boolean {
   return useContext(StatusContext) !== null;
 }

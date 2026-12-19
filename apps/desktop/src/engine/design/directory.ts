@@ -44,10 +44,10 @@ import { lstat, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { portableDesignName } from "@zeros/protocol/design-path";
 
-import { projectNameForRoot } from "../db/projects";
+import { projectNameForRoot } from "./host/db-projects";
+import { runGit } from "./host/git-exec";
+import { opSettingsResolve } from "./host/settings-ops";
 import { GitError } from "../git/errors";
-import { runGit } from "../git/git-exec";
-import { opSettingsResolve } from "../settings/ops";
 import { designRegistryAtGitRef } from "./metadata-git";
 import { hasInvalidDesignSettings } from "./directory-path";
 import {

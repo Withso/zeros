@@ -1,3 +1,4 @@
+import { sharedDesignParseStatsForTests } from "../shared-parse";
 import { expect, it } from "vitest";
 import { designCaptureRasterSize } from "@zeros/protocol/design-capture";
 import {
@@ -52,4 +53,13 @@ it("builds a sheet of sandboxed, script-free frame documents that paint their ex
   // The readiness check stills timelines in each frame and waits for paint.
   expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("stillAuthoredTimelines");
   expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("requestAnimationFrame");
+});
+
+it("shares one located parse per unchanged cell and still reparses after sanitizing", () => {
+  const rows = [item("a", 200, 100), item("b", 200, 100)];
+  rows[1]!.html = '<html onclick="evil()"><head></head><body>ok</body></html>';
+  const before = sharedDesignParseStatsForTests().parses;
+  const html = designCaptureSheetDocument(layoutDesignCaptureSheets(rows)[0]!, new Map(rows.map(row => [row.id, row])), "dark", 1);
+  expect(html).not.toContain("onclick");
+  expect(sharedDesignParseStatsForTests().parses - before).toBe(3);
 });

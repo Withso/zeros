@@ -82,11 +82,14 @@ describe("Review tab availability", () => {
 describe("Design tab availability", () => {
   const github = { isGitRepository: true, originUrl: "git@github.com:example/project.git" };
 
-  it("hides the Design home in cloud workspaces until cloud Design authoring exists", () => {
+  it("requires explicit cloud preview availability and keeps Remote unsupported", () => {
     const { tabs } = defaultTabs();
     const visible = availableWorkspaceTabs(tabs, { ...github, repoRoot: "cloud://org/workspace-1" });
     expect(visible.some((tab) => tab.type === "design")).toBe(false);
     expect(visible.some((tab) => tab.type === "changes")).toBe(true);
+    const design = tabs.find(tab => tab.type === "design");
+    expect(availableWorkspaceTabs(tabs, { ...github, repoRoot: "cloud://org/workspace-1" }, undefined, true)).toContain(design);
+    expect(availableWorkspaceTabs(tabs, { ...github, repoRoot: "remote://host/workspace-1" }, undefined, true)).not.toContain(design);
   });
 
   it("keeps the Design home in Local workspaces", () => {

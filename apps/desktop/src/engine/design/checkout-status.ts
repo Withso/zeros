@@ -1,8 +1,8 @@
 import type { DesignCheckoutStatus } from "@zeros/protocol/design-context";
-import { runGit } from "../git/git-exec";
-import { getInProgressState } from "../git/repo";
+import { runGit } from "./host/git-exec";
+import { localIndexFingerprint } from "./host/git-local-index-fingerprint";
+import { getInProgressState } from "./host/git-repo";
 import { GitError } from "../git/errors";
-import { localIndexFingerprint } from "../git/local-index-fingerprint";
 
 const conflictReads = new Map<string, { fingerprint: string; promise: Promise<string[]> }>();
 

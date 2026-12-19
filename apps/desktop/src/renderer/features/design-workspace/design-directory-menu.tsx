@@ -92,6 +92,31 @@ export function DesignDirectoryMenu({
     }
   };
   return (
+    <DesignDirectoryPicker
+      active={active} name={name} open={open} setOpen={setOpen} busy={busy}
+      disabled={!connected || !!listing.readError} loading={listing.loading}
+      retry={listing.error ? listing.refresh : undefined}
+      directories={listing.data?.directories ?? []}
+      choose={directory => void choose(directory, listing.data?.directoryIds?.[directory])}
+    />
+  );
+}
+
+export function DesignDirectoryPicker({
+  active, name, open, setOpen, busy, disabled, loading, retry, directories, choose,
+}: {
+  active: boolean;
+  name: string;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  busy?: boolean;
+  disabled?: boolean;
+  loading?: boolean;
+  retry?: (() => void) | undefined;
+  directories: readonly string[];
+  choose: (directory: string) => void;
+}) {
+  return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
@@ -115,21 +140,19 @@ export function DesignDirectoryMenu({
         event.preventDefault();
         setOpen(false);
       }}>
-        {listing.error && (
-          <DropdownMenuItem onSelect={listing.refresh}>
+        {retry && (
+          <DropdownMenuItem onSelect={retry}>
             Couldn’t load directories — Retry
           </DropdownMenuItem>
         )}
-        {listing.loading && (
+        {loading && (
           <DropdownMenuItem disabled>Loading directories…</DropdownMenuItem>
         )}
-        {listing.data?.directories.map((directory) => (
+        {directories.map((directory) => (
           <DropdownMenuItem
             key={directory}
-            disabled={busy || !connected || !!listing.readError}
-            onSelect={() =>
-              void choose(directory, listing.data?.directoryIds?.[directory])
-            }
+            disabled={busy || disabled}
+            onSelect={() => choose(directory)}
           >
             <span className="truncate">{directory}</span>
             {directory === name && <Check className="size-3" />}

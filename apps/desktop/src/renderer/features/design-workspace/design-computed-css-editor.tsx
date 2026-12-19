@@ -1,3 +1,4 @@
+import type { DesignStyleClient } from "./design-workspace-client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import {
@@ -60,15 +61,12 @@ import {
   type DesignStyleOriginLabel,
 } from "./design-style-provenance";
 
-interface DesignComputedCssEditorProps {
+interface DesignComputedCssEditorProps extends Omit<DesignStyleClient, "onLayoutAction"> {
   details: DesignRuntimeNodeDetails;
   /** Names where a winning declaration lives; hints omit sources without it. */
   originLabel?: DesignStyleOriginLabel;
   active?: boolean;
   disabled?: boolean;
-  onPreviewStyles?: (styles: Record<string, string | null>) => Promise<void>;
-  onCancelStylePreview?: () => Promise<void>;
-  onCommitStyles: (styles: Record<string, string | null>) => Promise<void>;
 }
 
 interface StylePreviewToken {

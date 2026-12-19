@@ -50,12 +50,14 @@ export function DesignCheckoutPause({
   workspaceId,
   path,
   status,
+  repository,
   active,
   retry,
 }: {
   workspaceId: string;
   path: string;
   status: DesignCheckoutStatus;
+  repository?: string;
   active: boolean;
   retry: () => void;
 }) {
@@ -63,7 +65,7 @@ export function DesignCheckoutPause({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abort = async () => {
-    if (!active || busy) return;
+    if (!active || busy || !status.operation) return;
     const bridge = getActiveBridge();
     if (!bridge) return;
     setBusy(true);
@@ -94,11 +96,13 @@ export function DesignCheckoutPause({
         >
           {status.conflicts.map((file) => (
             <li key={file} className="border-border1 [&+&]:border-t">
-              <ConflictFileRow
+              {repository ? (
+                <div className="text-fg2 truncate px-3 py-2 text-xs" title={file}>{repository} / {file}</div>
+              ) : <ConflictFileRow
                 file={file}
                 path={path}
                 active={active}
-              />
+              />}
             </li>
           ))}
         </ul>

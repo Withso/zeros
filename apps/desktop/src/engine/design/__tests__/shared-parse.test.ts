@@ -223,3 +223,18 @@ describe("shared frame parses", () => {
     expect(await expandDesignComponentsHtml(root, sources[4]!)).toBe("");
   });
 });
+
+it("releases parse trees even if a descendant async resource outlives the preparation", async () => {
+  const source = "<main>dashboard</main>";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let later!: Promise<boolean>;
+  await withSharedDesignParses(async () => {
+    const document = parseDesignSource(source);
+    later = gate.then(() => sharedDesignParse(source) !== undefined);
+    await Promise.resolve();
+    expect(sharedDesignParse(source)).toBe(document);
+  });
+  release();
+  expect(await later).toBe(false);
+});

@@ -4,7 +4,7 @@ import { DESIGN_MANIFEST_FILE, parseDesignManifest } from "./manifest";
 import { resolveDesignManifestLayout } from "./layout";
 import { sanitizeDesignDirectoryName } from "./directory-path";
 import { stringify } from "smol-toml";
-import { runGit } from "../git/git-exec";
+import { runGit } from "./host/git-exec";
 import {
   DESIGN_DIRECTORY_REGISTRY_FILE,
   DESIGN_DIRECTORY_REGISTRY_FILES,

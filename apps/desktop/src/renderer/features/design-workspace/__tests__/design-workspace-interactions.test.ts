@@ -1,3 +1,5 @@
+import { wheelDesignViewport } from "../design-canvas-navigation";
+import { designWheelZoomFactor } from "../design-canvas-math";
 import { readDesignWorkspaceSource } from "./workspace-source";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -292,8 +294,9 @@ describe("design workspace interaction wiring", () => {
     expect(source).not.toMatch(/< 3 \/ view\.zoom\)/);
     expect(source).not.toMatch(/, 6 \/ view\.zoom\)/);
     // Spacing travel is projected onto the owner's own axis at that zoom.
-    expect(source).toContain("zoom: liveDesignZoom(),");
-    expect(source).toContain("delta: designLocalAxisDelta({");
+    expect(source).toContain("designSpacingDragSample(control, pointer, dx, dy, baseline, liveDesignZoom())");
+    const tools = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-layout-tools.ts"), "utf8");
+    expect(tools).toContain("const delta = designLocalAxisDelta({");
   });
 
   /** A second drag can begin before the first one's commit has been adopted,
@@ -494,10 +497,15 @@ describe("design workspace interaction wiring", () => {
   });
 
   it("zooms pinch and command-scroll through one shared factor helper", () => {
-    expect(source).toContain("designWheelZoomFactor({");
-    expect(source).toContain("ctrlKey: event.ctrlKey");
-    expect(source).toContain("metaKey: event.metaKey");
-    expect(source).not.toContain("-delta * 0.002");
+    const viewport = { zoom: 1, panX: 0, panY: 0 };
+    const bounds = { left: 10, top: 40, width: 800, height: 600 };
+    for (const ctrlKey of [true, false]) {
+      const input = { ctrlKey, metaKey: !ctrlKey, deltaY: -10, deltaMode: 0, clientX: 410, clientY: 340 };
+      const next = wheelDesignViewport(viewport, input as WheelEvent, bounds, bounds);
+      expect(next.zoom).toBeCloseTo(designWheelZoomFactor({ ...input, pageHeight: bounds.height }));
+      expect(next.panX + next.zoom * 400).toBeCloseTo(400);
+      expect(next.panY + next.zoom * 300).toBeCloseTo(300);
+    }
   });
 
   it("keeps the heavy Theme surface outside camera-only reconciliation", () => {
@@ -950,9 +958,11 @@ describe("design workspace interaction wiring", () => {
     expect(inspector).toContain("!designShiftAConvertsInPlace([context.elementDetails]))) return;");
     expect(inspector).toContain("layoutShortcutRef.current = commitLayoutAction;");
     // Only where there is no auto layout yet, in the children's own direction.
-    expect(inspector).toContain("designInferredAutoLayoutFlow(liveChildren)");
+    expect(inspector).toContain("designContainerUpdates(details, liveChildren, action)");
+    const editing = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-editing.ts"), "utf8");
+    expect(editing).toContain("designInferredAutoLayoutFlow(children)");
     // Only Shift+A turns drawn offsets into gap and padding.
-    expect(inspector).toContain("{ drawnSpacing: action.infer === true })");
+    expect(editing).toContain("{ drawnSpacing: action.infer === true })");
     expect(source).not.toContain('aria-keyshortcuts="Shift+M"');
     expect(source).not.toContain('aria-keyshortcuts="Shift+A"');
   });

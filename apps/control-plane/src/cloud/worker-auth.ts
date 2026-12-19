@@ -29,12 +29,13 @@ export class CloudV2WorkerSigner {
     return `${body}.${sign(null, Buffer.from(body), this.key).toString("base64url")}`;
   }
 
-  mintSync(workspaceId: string, bootId: string, userId: string, deviceId: string, iat: number, contextId?: string, scope: "sync" | "terminal" | "read" = "sync",
+  mintSync(workspaceId: string, bootId: string, userId: string, deviceId: string, iat: number, contextId?: string, scope: "sync" | "terminal" | "read" | "design" = "sync",
     life?: number): string {
     if (![workspaceId, bootId, userId, deviceId, ...(contextId === undefined ? [] : [contextId])]
       .every(value => /^[a-f0-9-]{36}$/i.test(value)) || !Number.isSafeInteger(iat) || iat < 0)
       throw new Error("Invalid sync grant identity");
-    // direct-grant-life-v1: only a terminal or read grant, for a boot that advertised it, names its socket's life.
+    // direct-grant-life-v1: only a terminal, read or Design grant, for a boot that advertised it, names its socket's life.
+    if (scope === "design" && contextId !== undefined) throw new Error("Invalid Design grant");
     if (life !== undefined && (scope === "sync" || !Number.isSafeInteger(life) || life < 60 || life > 300)) throw new Error("Invalid grant life");
     // The socket deadline uses this observation time; signing after a wait
     // must not extend the authority that the database actually checked.

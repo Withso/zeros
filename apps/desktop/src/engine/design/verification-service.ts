@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { engineCliInvocation } from "../cli-invocation";
+import { engineCliInvocation } from "./host/cli-invocation";
 import type {
   DesignContextReference,
   DesignVerificationAccess,

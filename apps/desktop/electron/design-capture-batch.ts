@@ -1,4 +1,4 @@
-import { BrowserWindow, type Session } from "electron";
+import { BrowserWindow, type NativeImage, type Session } from "electron";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { DESIGN_CAPTURE_SHEET_SCHEME } from "@zeros/protocol/design-capture";
@@ -21,6 +21,26 @@ export const DESIGN_BATCH_CAPTURE_WINDOWS = Math.max(1, Math.min(4, Math.floor((
 /** Idle capture processes are destroyed after this long: a burst of batches
  * reuses them, and a quiet app keeps none. */
 export const DESIGN_BATCH_CAPTURE_IDLE_MS = 10_000;
+
+function uniformThumbnail(bytes: Buffer) {
+  const pixels = Math.floor(bytes.length / 4);
+  if (!pixels) return true;
+  // Sample at most 127 pixels across rows. A power-of-two stride can
+  // repeatedly sample a single column of a square thumbnail.
+  const count = Math.min(127, pixels);
+  const allowed = Math.floor(count / 20);
+  const colors = new Map<number, number>();
+  let most = 0;
+  for (let i = 0; i < count; i++) {
+    const pixel = Math.floor((i + 0.5) * pixels / count);
+    const color = bytes.readUInt32LE(pixel * 4);
+    const frequency = (colors.get(color) ?? 0) + 1;
+    colors.set(color, frequency);
+    most = Math.max(most, frequency);
+    if (i + 1 - most > allowed) return false;
+  }
+  return true;
+}
 
 interface Slot {
   readonly window: BrowserWindow;
@@ -133,10 +153,10 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
       signal.throwIfAborted();
       await whileAlive(slot.window.webContents.executeJavaScript(DESIGN_CAPTURE_SHEET_READY_SCRIPT));
       signal.throwIfAborted();
-      const image = await whileAlive(slot.window.webContents.capturePage({ x: 0, y: 0, width, height }, { stayHidden: true, stayAwake: false }));
-      signal.throwIfAborted();
-      const scale = image.getSize().width / width;
-      return sheet.cells.map((cell) => {
+      const contents = slot.window.webContents;
+      const capture = () => whileAlive(contents.capturePage({ x: 0, y: 0, width, height }, { stayHidden: true, stayAwake: false }));
+      const crop = (image: NativeImage, cell: DesignCaptureSheet["cells"][number]) => {
+        const scale = image.getSize().width / width;
         let picture = image.crop({
           x: Math.round(cell.x * scale / slot.ratio), y: Math.round(cell.y * scale / slot.ratio),
           width: Math.max(1, Math.round(cell.width * scale / slot.ratio)), height: Math.max(1, Math.round(cell.height * scale / slot.ratio)),
@@ -144,8 +164,32 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
         const size = picture.getSize();
         if (size.width !== cell.width || size.height !== cell.height)
           picture = picture.resize({ width: cell.width, height: cell.height, quality: "best" });
-        return [cell.id, picture.toPNG()];
+        return picture;
+      };
+      const image = await capture();
+      signal.throwIfAborted();
+      const retry: number[] = [];
+      const results = sheet.cells.map((cell, index): [string, Uint8Array] => {
+        const picture = crop(image, cell);
+        const bytes = picture.toPNG();
+        // A subset of a hidden sheet can still show the backing surface.
+        // Only sample unusually compressible thumbnails, never full-size captures.
+        if (cell.width <= 384 && cell.height <= 384 && bytes.length <= 512 + cell.width * cell.height / 4 &&
+            uniformThumbnail(picture.toBitmap())) retry.push(index);
+        return [cell.id, bytes];
       });
+      if (retry.length) {
+        contents.invalidate();
+        await whileAlive(contents.executeJavaScript(
+          "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))"));
+        signal.throwIfAborted();
+        // One extra compositor read for the sheet. Intentionally solid
+        // documents remain valid and already painted cells are untouched.
+        const next = await capture();
+        signal.throwIfAborted();
+        for (const index of retry) results[index]![1] = crop(next, sheet.cells[index]!).toPNG();
+      }
+      return results;
     } finally {
       documents.delete(token);
     }

@@ -417,6 +417,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const workspaceSync = new CloudWorkspaceSync(pool, localDevices, store, keys, signer, continueSource);
   workspaceSync.terminals = v2.directTerminals === true;
+  workspaceSync.design = v2.directDesign === true;
   workspaceSync.reads = v2.directReads === true;
   workspaceSync.grantLife = v2.directGrantLife === true;
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token,
@@ -966,6 +967,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const builder = roles.lifecycle ? new CloudV2ComputerBuilder({
+    designPreview: v2.directDesign === true,
     computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true,
     cloneToken: async (organizationId, userId, target) => {
       return (await github.token({ organizationId, userId }, target, "read", "computer",
@@ -986,7 +988,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The shared base: built for each pinned runtime, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
-      workerWatchdog: v2.workerWatchdog === true,
+      workerWatchdog: v2.workerWatchdog === true, designPreview: v2.directDesign === true,
       ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}), override: v2.sharedBaseOverride ?? null, logger: console }),
     logger: console,
   }) : null;

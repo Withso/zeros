@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, rename, rm } from "node:fs/promises";
+import { link, mkdir, lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
@@ -93,7 +93,97 @@ export class FileService {
     return { kind: "image", path, bytes: bytes.length, dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, blobId: oid };
   }
 
-  private async read(input: string, includeVideo = false, streamMedia = false): Promise<unknown> {
+  async designDirectories(): Promise<string[]> {
+    const { stdout } = await this.run("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(glob)**/meta/design.toml"],
+      { readOnly: true, maxBuffer: 64 * 1024, timeout: 4000 });
+    const suffix = "/meta/design.toml";
+    const directories = new Set(stdout.split("\0").filter(path => path.endsWith(suffix)).map(path => path.slice(0, -suffix.length)));
+    if (directories.size > 32) throw new Error("Too many Design directories.");
+    return [...directories].sort(byBytes);
+  }
+
+  async readDesignText(path: string): Promise<string> {
+    const result = await this.read(path, false, false, true) as { kind: string; content?: string };
+    if (result.kind !== "text" || typeof result.content !== "string") throw new Error("Design file unavailable.");
+    return result.content;
+  }
+
+  async designConflicts(): Promise<string[]> {
+    const { stdout } = await this.run("git", ["ls-files", "--unmerged", "-z"], { readOnly: true, timeout: 4000 });
+    const paths = new Set<string>();
+    for (const entry of stdout.split("\0")) {
+      if (!entry) continue;
+      paths.add(this.scope.relative(entry.slice(entry.indexOf("\t") + 1)));
+      if (paths.size === 64) break;
+    }
+    return [...paths];
+  }
+
+  async reserveDesignFolder(name: string, live: () => boolean): Promise<boolean> {
+    if (basename(name) !== name || name.startsWith(".") || !live() || (await this.designConflicts()).length) return false;
+    const root = await this.checked.directory();
+    try {
+      await this.checked.assertExact(root, ".");
+      if (!live()) return false;
+      await mkdir(join(descriptorPath(root), name));
+      await root.sync();
+      return true;
+    } finally { await root.close(); }
+  }
+
+  async renameDesignFolder(name: string, destination: string, live: () => boolean): Promise<boolean> {
+    if ([name, destination].some(part => basename(part) !== part || part.startsWith(".")) ||
+        !live() || (await this.designConflicts()).length) return false;
+    const root = await this.checked.directory();
+    try {
+      const path = join(descriptorPath(root), name);
+      const next = join(descriptorPath(root), destination);
+      if (!(await lstat(path)).isDirectory()) return false;
+      if (await lstat(next).catch(error => { if (error.code !== "ENOENT") throw error; return null; })) return false;
+      await this.checked.assertExact(root, ".");
+      if (!live()) return false;
+      await rename(path, next);
+      await root.sync();
+      this.changed();
+      return true;
+    } finally { await root.close(); }
+  }
+
+  async changeDesignFrame(path: string, source: string, create: boolean, live: () => boolean): Promise<boolean> {
+    if (!live() || (await this.designConflicts()).length || !live()) return false;
+    const { parent, mode } = await this.checked.writeParent(path);
+    const temporary = `${descriptorPath(parent)}/.zeros-create-${randomUUID()}`;
+    const target = `${descriptorPath(parent)}/${basename(path)}`;
+    try {
+      if (create) {
+        const handle = await open(temporary, "wx", mode);
+        try { await handle.writeFile(source); await handle.sync(); } finally { await handle.close(); }
+      }
+      await this.checked.assertExact(parent, dirname(path));
+      if (!live()) return false;
+      if (create) await link(temporary, target);
+      else {
+        if (await currentText(target) !== source || !live()) return false;
+        await rm(target);
+      }
+      await parent.sync();
+      this.changed();
+      return true;
+    } catch { return false; }
+    finally {
+      if (create) await rm(temporary, { force: true }).catch(() => {});
+      await parent.close();
+    }
+  }
+
+  async replaceDesignText(path: string, expected: string, content: string, live: () => boolean): Promise<boolean> {
+    // A matching working-tree file can still have unresolved index stages.
+    if ((await this.designConflicts()).length || !live()) return false;
+    const result = await this.write(path, content, expected, live) as { kind: string };
+    return result.kind === "success";
+  }
+
+  private async read(input: string, includeVideo = false, streamMedia = false, exact = false): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -120,10 +210,12 @@ export class FileService {
         const buffer = Buffer.alloc(Math.min(info.size + 1, limit + 1));
         const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
         await this.checked.assertDescriptor(file);
+        if (exact) await this.checked.assertExact(file, path);
         if (bytesRead > limit) return { kind: "too-large", path, bytes: bytesRead };
         const data = buffer.subarray(0, bytesRead), bytes = data.length;
         if (mime) return { kind: videoMime ? "video" : "image", path, bytes, dataUrl: `data:${mime};base64,${data.toString("base64")}` };
         if (data.subarray(0, 8000).includes(0)) return download({ kind: "binary", path, bytes });
+        if (exact && (!data.equals(Buffer.from(data.toString("utf8"))) || bytes !== info.size)) throw new Error("Invalid Design text.");
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
     } catch (error) {
@@ -156,7 +248,7 @@ export class FileService {
     } finally { await file.close(); }
   }
 
-  private async write(input: string, content: string, expectedContent?: string): Promise<unknown> {
+  private async write(input: string, content: string, expectedContent?: string, designLive?: () => boolean): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -190,6 +282,10 @@ export class FileService {
             if (environment && current === content) return { kind: "success", path, bytes };
             return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
           }
+        }
+        if (designLive) {
+          await this.checked.assertExact(parent, dirname(path));
+          if (!designLive()) throw new Error("Design session ended.");
         }
         await rename(temporary, target);
         await parent.sync(); this.changed();

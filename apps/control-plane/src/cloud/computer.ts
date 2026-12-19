@@ -33,6 +33,18 @@ export const GIT_LFS_INSTALL_COMMAND = [
   "fi",
   "sudo -n git lfs install --system --skip-repo",
 ].join("\n");
+/** Only on a clean image builder, before any checkout or organization script.
+ * Keep the browser outside the runtime pin directory across in-place updates. */
+export const DESIGN_BROWSER_INSTALL_COMMAND = [
+  "set -eu",
+  "cd /opt/zeros/worker",
+  "test -f node_modules/playwright-core/cli.js",
+  "sudo -n env PLAYWRIGHT_BROWSERS_PATH=/opt/zeros/design-browser node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium",
+  'browser=$(find /opt/zeros/design-browser -type f -name chrome-headless-shell -print -quit)',
+  'test -x "$browser"',
+  `node -e 'require("playwright-core").chromium.launch({ executablePath: process.argv[1], chromiumSandbox: true }).then(browser => browser.close())' "$browser"`,
+  'sudo -n ln -sfn "$browser" /opt/zeros/design-chromium',
+].join("\n");
 const HEARTBEAT_MS = 60_000;
 /** A build whose server stopped (a deploy, a crash) is failed after this. */
 const INTERRUPTED_AFTER = "5 minutes";
@@ -1290,7 +1302,7 @@ export type InstallBaseHooks = {
  * files) and, for an organization's own base, its install script. Returns false when the build stopped before the script.
  */
 export async function installBase(compute: CloudV2Compute, sandboxId: string,
-  input: { runtime: { sha256: string; url: string }; publicKeys?: readonly string[]; workerWatchdog?: boolean; installScript?: string | null },
+  input: { runtime: { sha256: string; url: string }; publicKeys?: readonly string[]; workerWatchdog?: boolean; designPreview?: boolean; installScript?: string | null },
   hooks: InstallBaseHooks): Promise<boolean> {
   const { sha256, url } = input.runtime;
   const installed = await compute.exec(sandboxId, installRuntimeCommand({ sha256, url, ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) },
@@ -1301,6 +1313,12 @@ export async function installBase(compute: CloudV2Compute, sandboxId: string,
   const lfs = await compute.exec(sandboxId, GIT_LFS_INSTALL_COMMAND, 300);
   await hooks.log(lfs.exitCode === 0 && !lfs.timedOut ? "[zeros] git-lfs installed\n"
     : "[zeros] git-lfs could not be installed; Git LFS files stay placeholders until a later build adds it\n");
+  if (input.designPreview) {
+    hooks.assertHeld();
+    const browser = await compute.exec(sandboxId, DESIGN_BROWSER_INSTALL_COMMAND, 300).catch(() => undefined);
+    await hooks.log(browser?.exitCode === 0 && !browser.timedOut ? "[zeros] Design browser ready\n"
+      : "[zeros] Design preview unavailable on this image. Check Chromium and sandbox support.\n");
+  }
   if (input.installScript) {
     hooks.assertHeld();
     if (hooks.running && !await hooks.running()) return false;
@@ -1437,6 +1455,7 @@ export class CloudV2ComputerBuilder {
     publicKeys?: readonly string[];
     /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, installed as workspace wakes install it. */
     workerWatchdog?: boolean;
+    designPreview?: boolean;
     /** A short-lived GitHub token able to clone one repository. */
     cloneToken(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
     /** A Dev preview's assigned fixture: its broker Git URL and the run's
@@ -1729,7 +1748,7 @@ export class CloudV2ComputerBuilder {
     // The one definition (installBase): runtime, Git LFS, then the organization's install script; the shared base runs the same.
     const base = await computers.buildBase(job.id);
     if (!await installBase(compute, sandboxId, { runtime: { sha256, url: await this.deps.runtime.url(sha256) },
-      ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), workerWatchdog: this.deps.workerWatchdog === true, installScript: base.installScript },
+      ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), workerWatchdog: this.deps.workerWatchdog === true, designPreview: this.deps.designPreview === true, installScript: base.installScript },
       { log, assertHeld, runtimeInstalled: installed => computers.setRuntime(job.id, installed), running: () => computers.running(job.id) })) return;
     const policy = await computers.sourcePolicy(job.id);
     const name = cloudV2SnapshotName(this.deps.channel, job.organizationId, job.version, this.deps.owner);

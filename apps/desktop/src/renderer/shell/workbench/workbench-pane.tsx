@@ -73,6 +73,8 @@ import { RepositorySwitcher, repositoryOriginUrl } from "./repository-switcher";
 import { useBrowserFloatEntries } from "../../features/browser/browser-float-store";
 import { activeBrowserDeckKeys, browserViewKey } from "./browser-deck-keys";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
+import { cloudDesignTarget } from "../../platform/bridge/direct-design";
+import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { adjacentNavigationIndex, navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "../../features/agent/shortcut-priority";
@@ -273,6 +275,8 @@ interface WorkbenchPaneProps {
   workspaceActive?: boolean;
 }
 
+const noSubscription = () => () => {};
+
 export function WorkbenchPane({
   onToggleWorkbench,
   surfaceActive = true,
@@ -293,9 +297,14 @@ export function WorkbenchPane({
   const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(
     activeProject?.repoRoot, activeProject?.originUrl ?? null, surfaceActive && !collapsed,
   );
+  const cloudFolder = isCloudWorkspace(activeWorkspace?.path) ? activeWorkspace?.path : undefined;
+  const previewKey = React.useSyncExternalStore(
+    cloudFolder && surfaceActive ? subscribeCloudWorkspaces : noSubscription,
+    () => cloudFolder ? cloudDesignTarget(cloudFolder)?.key : undefined,
+  );
   const tabs = useMemo(
-    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl),
-    [allTabs, activeProject, reviewRemoteUrl],
+    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl, !!previewKey),
+    [allTabs, activeProject, reviewRemoteUrl, previewKey],
   );
   const storedActiveId = activeWorkspace
     ? migrateDesignPresentation(workbenchSlice, activeWorkspace.kind === "design" ? "design" : "code").activeId
@@ -624,6 +633,7 @@ export function WorkbenchPane({
                 )}
                 <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                   <RetainedDesignDeck
+                    cloudPreviewKey={previewKey}
                     workspace={activeWorkspace}
                     folder={folderKey}
                     active={surfaceActive && !collapsed && activeWorkbenchTab?.type === "design"}

@@ -32,16 +32,19 @@ export function DesignZoomMenu({
   workspaceId,
   disabled,
   zoomActionsRef,
+  cameraZoom,
 }: {
+  cameraZoom?: number;
   workspaceId: string | null;
   disabled: boolean;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
 }) {
-  const zoom = useDesignWorkspaceUiStore((state) =>
+  const savedZoom = useDesignWorkspaceUiStore((state) =>
     workspaceId
       ? (state.byWorkspace[workspaceId]?.zoom ?? DEFAULT_DESIGN_WORKSPACE_VIEW.zoom)
       : DEFAULT_DESIGN_WORKSPACE_VIEW.zoom,
   );
+  const zoom = cameraZoom ?? savedZoom;
   const historyOwner = workspaceId ?? undefined;
   const percentage = Math.round(zoom * 100);
   const [open, setOpen] = useState(false);
