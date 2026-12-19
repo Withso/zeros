@@ -942,3 +942,45 @@ it.each([[], ["--resume"]])("proves a registration a crashed run left before its
   expect(bodies[1]).toEqual({ platform: process.platform, requestId: expect.any(String),
     takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
 });
+
+it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
+  const { args, deps, runCloudCli, lines } = await mirrorFixture();
+  const { EventEmitter } = await import("node:events");
+  const { createHash } = await import("node:crypto");
+  const stop = new AbortController();
+  const bytes = Buffer.from("a"), sha256 = createHash("sha256").update(bytes).digest("hex");
+  const file = (path: string) => ({ path, size: 1, sha256, mode: 420, mtimeMs: 1 });
+  let pulls = 0;
+  const dial = vi.fn(() => {
+    pulls++;
+    const events = new EventEmitter();
+    queueMicrotask(() => events.emit("open"));
+    return Object.assign(events, {
+      readyState: 1, close: () => { events.emit("close", 1000); }, terminate: () => { events.emit("close", 1006); },
+      send: (raw: string) => {
+        const { id, op } = JSON.parse(raw);
+        const reply = (result: unknown) => events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: id, source: "engine", result }), false);
+        if (op === "sync.snapshot") return reply({ full: [file("kept.txt"), file("Case.txt"), file("case.txt")], seq: pulls, epoch: "0b6f2a43-3c5f-4c39-9d43-3f0e1d2c4b5a",
+          head: { branch: "main", sha: "a".repeat(40) },
+          skipped: [{ path: "big.bin", reason: pulls < 3 ? "too_large" : "unsupported" }, { path: "\u001b[2Jodd", reason: "unsupported" }] });
+        if (op === "sync.read") return reply({ bytes: 1, base64: bytes.toString("base64") });
+        events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_FAILED" }), false);
+      },
+    });
+  });
+  const waits: number[] = [];
+  const code = await runCloudCli(args.slice(0, -1), { ...deps, dial, signal: stop.signal,
+    wait: async ms => { waits.push(ms); if (waits.length === 3) stop.abort(); } });
+  expect(code).toBe(0);
+  expect(waits).toEqual([30_000, 30_000, 30_000]);
+  const notes = lines.filter(line => /^Not mirrored|Git/.test(line));
+  expect(notes).toEqual([
+    'Not mirrored: "big.bin", over the file size limit.',
+    'Not mirrored: "\\u001b[2Jodd", not a file, folder or link.',
+    'Not mirrored: "case.txt", differs from another path only in case.',
+    "Could not update the Git checkout. Files keep syncing, and Git is retried on the next pull.",
+    'Not mirrored: "big.bin", not a file, folder or link.',
+  ]);
+  expect(lines.join("\n")).not.toContain("\u001b");
+  expect(lines).not.toContain("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+});
