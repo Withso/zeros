@@ -5,7 +5,7 @@
 // through `logger`. Windows keeps only the file, as an Application event
 // source needs an administrator to register.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 
 export const SERVICE_LOG_FILE = "service.log";
@@ -23,22 +23,34 @@ const systemLogger = (tag: string, line: string) => {
   spawnSync("/usr/bin/logger", ["-t", tag, "--", line], { stdio: "ignore", timeout: 5000 });
 };
 
+// O_NOFOLLOW refuses a link planted in place of the log. Windows has no such
+// flag; the profile folder is private to the user there.
+const APPEND = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW);
+
 export function serviceLog(directory: string, tag: string, deps: ServiceLogDeps = {}) {
   const platform = deps.platform ?? process.platform;
   const file = path.join(directory, SERVICE_LOG_FILE);
   return (line: string) => {
     const text = `${(deps.now ?? (() => new Date()))().toISOString()} ${line.replace(/[\r\n]+/g, " ")}\n`;
+    let fd: number | undefined;
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
-      if ((lstatSync(file, { throwIfNoEntry: false })?.size ?? 0) + text.length > SERVICE_LOG_LIMIT) {
+      // The size comes from the open descriptor, so it is the size of the file written to.
+      fd = openSync(file, APPEND, 0o600);
+      if (fstatSync(fd).size + Buffer.byteLength(text) > SERVICE_LOG_LIMIT) {
+        closeSync(fd);
+        fd = undefined;
         rmSync(`${file}.${SERVICE_LOG_KEEP}`, { force: true });
         for (let i = SERVICE_LOG_KEEP - 1; i >= 1; i--) {
           try { renameSync(`${file}.${i}`, `${file}.${i + 1}`); } catch { /* not that many yet */ }
         }
         renameSync(file, `${file}.1`);
+        fd = openSync(file, APPEND, 0o600);
       }
-      appendFileSync(file, text, { mode: 0o600 });
-    } catch { /* the system log below still has it */ }
+      writeSync(fd, text);
+    } catch { /* the system log below still has it */ } finally {
+      if (fd !== undefined) try { closeSync(fd); } catch { /* already written or refused */ }
+    }
     if (platform === "linux") (deps.stderr ?? (t => process.stderr.write(t)))(text);
     else if (platform === "darwin") {
       try { (deps.logger ?? systemLogger)(tag, line); } catch { /* the file has it */ }
