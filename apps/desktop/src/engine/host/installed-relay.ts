@@ -157,7 +157,7 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     return {};
   };
   const relay: RelayPairingAdmin = {
-    invite: async () => ingress.authority.invite(await ingress.publish()),
+    invite: async mode => ingress.authority.invite(await ingress.publish(), mode),
     review: () => ingress.authority.review(),
     approve(pairingId, code, input) {
       const offer = ingress.authority.review();

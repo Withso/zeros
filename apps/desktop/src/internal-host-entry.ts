@@ -5,7 +5,7 @@ import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
-import { removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
+import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
 
 async function main(args: string[]) {
   const [action, ...options] = args;
@@ -13,6 +13,7 @@ async function main(args: string[]) {
     if (options[0] === "relay" && options.length === 1) return runInstalledRelay();
     if (options[0] === "start" && options.includes("--relay")) return runRelayHost(options.slice(1));
     if (options[0] === "remove-room") return removeRelayRoom(options.slice(1));
+    if (options[0] === "invite") return inviteRelayDevice(options.slice(1));
     if (options[0] === "doctor") return hostDoctor(options.slice(1));
     if (options[0] === "attach") return runHostAttach(options.slice(1), process);
     return runInternalHost(options);
@@ -24,6 +25,7 @@ async function main(args: string[]) {
   console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, agents or host.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
+    "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
     "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.");
   return action === "--help" ? 0 : 2;

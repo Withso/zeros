@@ -120,7 +120,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     ...envelope, op: z.literal("workspaces.remove"), workspaceId: uuid, generation: z.int().positive(),
     deleteBranch: z.boolean(), discardChanges: z.boolean(),
   }).strict(),
-  z.object({ ...envelope, op: z.literal("relay.invite") }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.invite"), mode: z.enum(["pair", "reentry"]).optional() }).strict(),
   z.object({ ...envelope, op: z.literal("relay.review") }).strict(),
   z.object({
     ...envelope, op: z.literal("relay.approve"), pairingId: uuid, code: z.string().min(6).max(7),
@@ -396,7 +396,7 @@ export class HostAdminChannel {
             : { ok: false, reason: "not-available" };
         }
         case "relay.invite":
-          return this.deps.admin.relay ? { ok: true, invitation: await this.deps.admin.relay.invite() } : { ok: false, reason: "not-available" };
+          return this.deps.admin.relay ? { ok: true, invitation: await this.deps.admin.relay.invite(request.mode ?? "pair") } : { ok: false, reason: "not-available" };
         case "relay.review":
           return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
         case "relay.approve": {
