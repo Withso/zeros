@@ -17,7 +17,7 @@ import { internalController } from "../internal-controller";
 import { startGitFixture } from "./git-http-fixture";
 import { fixtureSealing } from "./controller-fixtures";
 
-it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay and resumes without controller or admin sockets", async () => {
+it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay, resumes without a controller socket and takes owner commands while running", async () => {
   const signer = generateDeviceKey().signer;
   const peer = generateDeviceKey().signer;
   const run = { ...provision("free"), participants: { host: signer.publicKey, controller: peer.publicKey } };
@@ -301,38 +301,26 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         "--no-global-search-paths", join(pkg, "zeros.cjs"), "host", "workspaces", ...args, "--profile", root,
       ], { cwd: dir, env, encoding: "utf8", timeout: 60_000, stdio: "pipe" });
       const retire = () => manage("retire", dest.workspaceId, "--generation", "1");
-      expect(retire).toThrow();
-      expect((await session.read("workspace.get", dest)).ok).toBe(true);
-      client.shutdown();
-      await cleanup!();
-      cleanup = undefined;
-      expect(JSON.parse(manage("list")).workspaces).toEqual([
-        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: false, removal: null },
-      ]);
       const worktrees = () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, env, encoding: "utf8" });
       const before = worktrees();
+      // The running host answers through its admin channel and keeps serving.
       expect(retire()).toContain("retained");
       expect(worktrees()).toBe(before);
-      last = await start("resume");
-      client = controller();
-      const fresh = await client.connect(hostId);
-      if (!fresh.ok) throw Error(fresh.reading.state);
-      session = fresh.session;
-      expect(await session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
+      expect((await session.read("workspace.get", dest)).ok).toBe(false);
       expect((await session.read("checkout.read", dest, { path: "sample.txt" })).ok).toBe(false);
+      expect(JSON.parse(manage("list")).workspaces).toEqual([
+        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: true, removal: null },
+      ]);
       const removal = () => manage("remove", dest.workspaceId, "--generation", "1", "--discard-changes");
-      expect(removal).toThrow();
-      client.shutdown();
-      await cleanup!();
-      cleanup = undefined;
-      expect(worktrees()).toBe(before);
       const removed = removal();
       expect(removed).toBe("Checkout removed. The branch was kept. Receipts, transcripts and the retired workspace ID remain on this host.\n");
-      expect(worktrees()).not.toBe(before);
       expect(worktrees().split("\n").filter(line => line.startsWith("worktree "))).toHaveLength(1);
       expect(JSON.parse(manage("list")).workspaces).toEqual([
         { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: true, removal: "complete" },
       ]);
+      client.shutdown();
+      await cleanup!();
+      cleanup = undefined;
       expect(removal).toThrow();
       last = await start("resume");
       client = controller();

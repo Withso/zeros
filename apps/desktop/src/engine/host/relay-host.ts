@@ -299,7 +299,7 @@ function childAdmin(child: ChildProcess) {
 function lineReader(deps: RelayHostDeps) {
   if (deps.lines) {
     const iterator = deps.lines[Symbol.asyncIterator]();
-    return { next: () => iterator.next().then(next => next.done ? null : next.value), close() {} };
+    return { next: () => iterator.next().then(next => next.done ? null : next.value), close() {}, cancel() {} };
   }
   // A line typed while nothing is asked is dropped, so a stray Enter cannot
   // answer a later pairing request.
@@ -310,6 +310,7 @@ function lineReader(deps: RelayHostDeps) {
   return {
     next: () => closed ? Promise.resolve(null) : new Promise<string | null>(resolve => { waiting = resolve; }),
     close: () => terminal.close(),
+    cancel: () => { waiting?.(null); waiting = undefined; },
   };
 }
 
@@ -432,8 +433,26 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const decide = async (offer: Offer) => {
       out(`Pairing request from "${offer.name}", device key ${deviceKeyFingerprint(String(offer.controllerKey))}, for ${summary}.`);
       out("Type the 6-character code shown on that device to approve it, or press Enter to refuse.");
-      const code = normalizeCode((await Promise.race([reader.next(), stopped])) ?? "");
+      // `zeros host` in another terminal can answer the same request through the admin channel.
+      const asked = new AbortController();
+      const elsewhere = (async () => {
+        while (!asked.signal.aborted) {
+          await sleep(1000, undefined, { signal: asked.signal }).catch(() => {});
+          if (asked.signal.aborted) break;
+          const current = (await admin.send("review").catch(() => undefined))?.offer as Offer | undefined;
+          if (!asked.signal.aborted && current?.invitationId !== offer.invitationId) return true;
+        }
+        return false;
+      })();
+      const line = await Promise.race([reader.next(), stopped, elsewhere]);
+      asked.abort();
       if (stop.signal.aborted) return;
+      if (line === true) {
+        reader.cancel();
+        out("That pairing request was answered from another terminal, or it ended.");
+        return;
+      }
+      const code = normalizeCode(typeof line === "string" ? line : "");
       if (code) {
         try {
           const approved = await admin.send("approve", { pairingId: offer.pairingId, code, repositories });

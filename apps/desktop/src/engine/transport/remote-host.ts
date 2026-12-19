@@ -48,6 +48,7 @@ import {
 } from "@zeros/protocol/remote-pairing";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
+import { groupWriteIsPrivate } from "../host/private-group";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
@@ -151,7 +152,8 @@ export function preparePrivateSocket(runtimeDir: string, subdir: string, file: s
   if (!runtime || runtime.isSymbolicLink() || !runtime.isDirectory())
     throw new RemoteHostSocketError("The host profile's runtime directory is missing or is not a real directory.");
   if (!ownedByUs(runtime)) throw new RemoteHostSocketError("The host profile's runtime directory belongs to another user.");
-  if ((runtime.mode & 0o022) !== 0) throw new RemoteHostSocketError("The host profile's runtime directory is writable by other users.");
+  if ((runtime.mode & 0o002) || ((runtime.mode & 0o020) && !groupWriteIsPrivate(runtime)))
+    throw new RemoteHostSocketError("The host profile's runtime directory is writable by other users. Run chmod 700 on it, then try again.");
 
   const dir = path.join(runtimeDir, subdir);
   if (!lstatOrNull(dir)) mkdirSync(dir, { mode: 0o700 });

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
 import { realProfileRoots, zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
+import { groupWriteIsPrivate } from "./private-group";
 import { assertWindowsStorage, localWindowsPath } from "./windows-profile";
 
 /** Every per-profile root a foreground host owns, all under one directory. */
@@ -237,7 +238,8 @@ export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: Own
       return;
     }
     if (uid !== undefined && stat.uid !== uid) refuse(target, "belongs to another user");
-    if (stat.mode & 0o022) refuse(target, "is writable by other users");
+    if ((stat.mode & 0o002) || ((stat.mode & 0o020) && !groupWriteIsPrivate(stat)))
+      refuse(target, `is writable by other users. Run chmod ${stat.isDirectory() ? 700 : 600} ${target}, then try again`);
   };
   if (canonicalHostPath(layout.root) !== layout.root) refuse(layout.root, "must be given by its real path");
   const root = inspect(layout.root);
