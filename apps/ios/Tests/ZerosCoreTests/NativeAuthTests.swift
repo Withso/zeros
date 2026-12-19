@@ -45,19 +45,28 @@ private actor Script {
     var disabledClient = false
     var upgrade = false
     /// Refresh tokens of sessions signed out earlier whose sign-outs are still owed: the provider answers each once,
-    /// beside the sign-in's own.
+    /// beside the sign-in's own, for the person signed in here or for `person`.
     var owedRefreshes: Set<String> = []
-    func owe(_ token: String) { owedRefreshes.insert(token) }
+    var owedSubjects: [String: String] = [:]
+    func owe(_ token: String, as person: String? = nil) {
+        owedRefreshes.insert(token)
+        owedSubjects[token] = person
+    }
+    /// Whose session each access token the provider issued is, so a revoke can be told by the person it signs out.
+    var accessSubjects: [String: String] = [:]
     func requireUpgrade(_ required: Bool = true) { upgrade = required }
     func rejectMe() { refuseMe = true }
     func disableClient() { disabledClient = true }
     var revokeScopes: [String] = []
-    /// Revokes wait here until released, as a server slow to answer: all of them, or those of one scope.
+    /// Revokes wait here until released, as a server slow to answer: all of them, or those of one scope or person.
     var holdingRevokes = false
     var holdingScope: String?
+    var holdingSubject: String?
     var held: [CheckedContinuation<Void, Never>] = []
     var waitingRevokes: Int { held.count }
-    func holdRevokes(_ on: Bool, scope: String? = nil) { holdingRevokes = on; holdingScope = scope }
+    func holdRevokes(_ on: Bool, scope: String? = nil, of person: String? = nil) {
+        holdingRevokes = on; holdingScope = scope; holdingSubject = person
+    }
     func releaseRevokes() {
         let waiting = held
         held = []
@@ -108,11 +117,13 @@ private actor Script {
                 #expect(matches)
             }
             if refuseGrant { status = 400; json = ["error": "invalid_grant"]; break }
-            let sub = substitutedSub ? UUID().uuidString : subject
+            let owner = owed ? body?["refresh_token"].flatMap { owedSubjects.removeValue(forKey: $0) } : nil
+            let sub = substitutedSub ? UUID().uuidString : owner ?? subject
             let claims: [String: Any] = ["exp": Date().timeIntervalSince1970 + 3600,
                 "sub": sub, "sid": substitutedSID ? UUID().uuidString : sid, "client_id": client]
             let payload = try JSONSerialization.data(withJSONObject: claims).urlSafe
             lastAccess = UUID().uuidString + "." + payload + "." + UUID().uuidString
+            accessSubjects[lastAccess] = sub
             let issued = UUID().uuidString
             if !owed { rotation = issued }
             json = ["access_token": lastAccess, "refresh_token": issued,
@@ -141,8 +152,11 @@ private actor Script {
         case "/auth/ios-revoke":
             revokes += 1
             revokeScopes.append(body?["scope"] ?? "")
-            if req.value(forHTTPHeaderField: "Authorization") != "Bearer " + lastAccess { staleRevoke = true }
-            if holdingRevokes, holdingScope == nil || holdingScope == body?["scope"] {
+            let bearer = req.value(forHTTPHeaderField: "Authorization") ?? ""
+            if bearer != "Bearer " + lastAccess { staleRevoke = true }
+            let whose = accessSubjects[String(bearer.dropFirst("Bearer ".count))]
+            if holdingRevokes, holdingScope == nil || holdingScope == body?["scope"],
+               holdingSubject == nil || holdingSubject == whose {
                 await withCheckedContinuation { held.append($0) }
             }
             if !revokeReplies.isEmpty { status = revokeReplies.removeFirst() }
@@ -750,6 +764,49 @@ struct NativeAuthTests {
         try await signIn.value
         await relaunched.owedSignOutsSent()
         #expect(h.vault.empty)
+    }
+
+    /// A launch tried again from its opening screen gives the sign-out of every session of the person signed in here
+    /// its try, and never waits for another person's that a server is slow to answer.
+    @Test func aRetriedLaunchNeverWaitsForAnotherPersonsSignOut() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        await h.script.owe(try #require(try h.vault.read()?.pending.first?.bound.refresh))
+        try await h.login(s)
+        await h.script.owe(try #require(try h.vault.read()?.pending.first?.bound.refresh))
+        // Someone else signed out of every session here earlier, and the server didn't hear that either.
+        var record = try #require(try h.vault.read())
+        let other = UUID().uuidString, theirs = UUID().uuidString
+        let account = ChatCacheKey.Account(environment: try #require(record.active).account.environment,
+                                           accountID: UUID().uuidString)
+        record.pending.append(PendingRevoke(bound: BoundRefresh(account: account, sub: other, sid: h.script.sid,
+                                                                refresh: theirs), scope: .all))
+        try h.vault.write(record)
+        await h.script.owe(theirs, as: other)
+
+        // Online at the next launch, but the provider is busy for this person's sign-out and for the restore, so the
+        // launch fails. The other person's sign-out goes after it, and the server is slow to answer it.
+        await h.script.configure()
+        await h.script.setLimit(4)
+        await h.script.holdRevokes(true, of: other)
+        let relaunched = h.actor()
+        await #expect(throws: AuthFailure.unavailable) { try await relaunched.restore() }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        // Try again: this person's sign-out goes first, and the launch ends while the other one is still held.
+        let retried = Tally()
+        let retry = Task { if try await relaunched.restore() != nil { retried.add() } }
+        try await waitUntil { retried.count == 1 }
+        #expect(await h.script.waitingRevokes == 1)
+        #expect(try h.vault.read()?.pending.map(\.bound.sub) == [other])
+        await h.script.holdRevokes(false)
+        await h.script.releaseRevokes()
+        try await retry.value
+        await relaunched.owedSignOutsSent()
+        #expect(await h.script.revokeScopes.suffix(2) == ["all", "all"])
+        #expect(try h.vault.read()?.pending.isEmpty == true)
+        #expect(try h.vault.read()?.active != nil)
     }
 
     /// One saved by an earlier build, with the unbound sign-in itself, moves to the owed sign-outs at launch.
