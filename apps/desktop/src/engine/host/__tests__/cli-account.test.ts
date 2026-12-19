@@ -1064,6 +1064,63 @@ it("stores, reports and removes a CLI login key, and a stored key opens the logi
   expect(await run("whoami")).toBe(0);
 });
 
+it("never reads the terminal under --service --stored-unlock, and exits with a service code in every state", async () => {
+  const { args, deps, runCloudCli, dial, lines, folder, home } = await mirrorFixture();
+  const { accountVault } = await import("../../../cli-vault");
+  const { mkdirSync, renameSync } = await import("node:fs");
+  // A fake systemd-creds: sealing is the identity, and the credentials service may not be running yet.
+  let socket = true;
+  const creds = { platform: "linux" as const, exists: (file: string) => file.endsWith("systemd-creds") || socket,
+    run: (_file: string, _args: readonly string[], input: Buffer) => ({ status: 0, stdout: Buffer.from(input) }) };
+  const prompts: string[] = [];
+  const stdin = [vi.spyOn(process.stdin, "on"), vi.spyOn(process.stdin, "read"), vi.spyOn(process.stdin, "resume")];
+  const unattended = { ...deps, dial, store: creds, secret: async (label: string) => { prompts.push(label); throw new Error("stdin closed"); } };
+  const command = [...args.slice(0, -1), "--service", "--stored-unlock"];
+  const start = (signal?: AbortSignal) => runCloudCli(command, { ...unattended, ...(signal && { signal }) });
+  const codes: Record<string, number> = {};
+  codes.noKey = await start();
+  expect(await unlockKey({ ...deps, store: creds }, "store")).toBe(0);
+  socket = false;
+  codes.storeNotReady = await start();
+  socket = true;
+  const stop = new AbortController();
+  codes.running = await runCloudCli(command, { ...unattended, signal: stop.signal, wait: async () => stop.abort() });
+  const held = accountVault(home, preview.replace("/", "-"));
+  try { codes.busy = await start(); } finally { held.release(); }
+  renameSync(folder, folder + "-moved");
+  mkdirSync(folder, { mode: 0o700 });
+  codes.folderChanged = await start();
+  rmSync(join(home, ".zeros-cli-dev"), { recursive: true, force: true });
+  codes.signedOut = await start();
+  expect(codes).toEqual({ noKey: 7, storeNotReady: 75, running: 0, busy: 75, folderChanged: 8, signedOut: 5 });
+  expect(prompts).toEqual([]);
+  for (const spy of stdin) expect(spy).not.toHaveBeenCalled();
+  expect(lines).toEqual(expect.arrayContaining([
+    "No CLI login key is stored for this CLI login. Run zeros login unlock-key store first.",
+    "systemd's credentials service is not running yet. Retry shortly.",
+    "Another zeros command is using this CLI login. Wait for it to finish, then try again.",
+    "Cloud mirror folder or metadata changed. Choose a new folder.",
+  ]));
+});
+
+it("refuses a stored CLI login key that belongs to another login", async () => {
+  const { run, deps, lines, home, queue, grant } = setup();
+  const { copyFileSync } = await import("node:fs");
+  const other = "zd-1234abcd/ffffffffffff";
+  expect(await run("login")).toBe(0);
+  queue.push(Response.json(grant), Response.json({ fixture: true }));
+  expect(await run("login", other)).toBe(0);
+  const keyed = { ...deps, store: keyStore };
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  const folder = join(home, ".zeros-cli-dev");
+  copyFileSync(join(folder, preview.replace("/", "-") + ".key"), join(folder, other.replace("/", "-") + ".key"));
+  const unattended = { ...keyed, secret: async () => { throw new Error("no terminal"); } };
+  expect(await runCliAccount(["whoami", "--preview", other, "--stored-unlock"], unattended)).toBe(1);
+  expect(lines.at(-1)).toBe("The stored CLI login key belongs to another CLI login. Remove it and store it again.");
+  expect(await runCliAccount(["whoami", "--preview", other], unattended, async () => 0, { service: true, storedUnlock: true })).toBe(7);
+  expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], unattended)).toBe(0);
+});
+
 it("starts a service mirror from the stored CLI login key, and stops for good without one", async () => {
   const { args, deps, runCloudCli, dial, lines, device } = await mirrorFixture();
   const keyed = { ...deps, store: keyStore };
