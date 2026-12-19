@@ -90,9 +90,9 @@ it("requires an explicit, unambiguous staging destination even with a signer", (
     expect(() => relayEndpoint({ staging: { origin: invalid, signer } })).toThrow();
     expect(() => relayEndpoint({ account: { origin: invalid } })).toThrow();
   }
-  expect(relayEndpoint({ account: { origin } })).toEqual({ origin, environment: "staging" });
+  for (const valid of [origin, "http://127.0.0.1:9000"])
+    expect(relayEndpoint({ account: { origin: valid } })).toEqual({ origin: valid, environment: "staging" });
   expect(relayHeaders({ account: { origin } }, "/host", { Authorization: "Bearer x" })).toEqual({ Authorization: "Bearer x" });
-  for (const mixed of [{ account: { origin }, port: 12345 }, { account: { origin }, staging: { origin, signer } },
-    { account: { origin: "http://127.0.0.1:9000" } }])
+  for (const mixed of [{ account: { origin }, port: 12345 }, { account: { origin }, staging: { origin, signer } }])
     expect(() => relayEndpoint(mixed)).toThrow();
 });

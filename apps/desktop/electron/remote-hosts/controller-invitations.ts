@@ -1,5 +1,5 @@
 // Local source harness only. No invitation field chooses a network endpoint.
-import { relayEndpoint, type TestRelayTarget } from "./relay-target";
+import { relayEndpoint, relayTarget, type TestRelayTarget } from "./relay-target";
 import { randomUUID } from "node:crypto";
 import { RemoteDeviceNameSchema, type RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { introduce, answerChallenge } from "@zeros/protocol/relay/admission";
@@ -175,11 +175,11 @@ export class DevRelayInvitations {
     record: Pairing, signer: RemoteDeviceSigner, invite: Invitation, input: RelayConfirmation,
     signal: AbortSignal, current: () => boolean, claiming: () => void,
   ): Promise<PairOutcome> {
-    const { enabled, port, staging, store, sealing } = this.options;
+    const { enabled, store, sealing } = this.options;
     const { hostId, profileId, hostKey, controllerKey, label, pairingAlias } = record;
     const { roomId, pass, invitationId, secret } = invite;
     const pin = { hostId, profileId, hostKey };
-    const opts = { enabled, port, staging, roomId, certificate: invite.certificate, pin, pass, signal,
+    const opts = { enabled, ...relayTarget(this.options), roomId, certificate: invite.certificate, pin, pass, signal,
       mayAct: () => current() && !input.signal?.aborted };
     opts.certificate = await latestRelayCertificate(opts);
     const reader = new PairReader();

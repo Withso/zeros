@@ -97,8 +97,8 @@ function parse(args: readonly string[]): Options | null {
     } else return null;
   }
   if (!options.origin || !options.root) return null;
-  const loopback = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(options.origin);
-  options.target = loopback ? { port: Number(loopback[1]) } : { account: { origin: options.origin } };
+  // A Dev preview issues staging tickets only, so every host room is a staging room.
+  options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
   return options as Options;
 }

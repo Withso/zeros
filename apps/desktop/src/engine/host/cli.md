@@ -109,7 +109,7 @@ zeros login --preview <slot>/<lease>
 zeros host start --relay <origin> --profile <absolute-folder> --preview <slot>/<lease> --repository <id>=<absolute-folder> --grant read,edit
 ```
 
-The account must hold the developer or platform owner role on that preview, and the Relay must bind the preview's issuer keys. A staff session reads them from `GET /v1/remote-hosts/relay/issuer`. Each account holds at most three rooms and ten reservations an hour. `http://127.0.0.1:<port>` reaches a local Dev Relay.
+The account must hold the developer or platform owner role on that preview, and the Relay must bind the preview's issuer keys. A staff session reads them from `GET /v1/remote-hosts/relay/issuer`. Each account holds at most three rooms and ten reservations an hour. Rooms are staging rooms and end at the Relay's run deadline. `http://127.0.0.1:<port>` reaches a local Relay running the staging environment with the same keys.
 
 With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. This terminal is the host's only admin channel. Stop with Ctrl-C. If Relay no longer has the room, the run keeps retrying; start over with a new profile.
 

@@ -32,11 +32,15 @@ function terminal() {
   };
 }
 
+// A Dev preview issues staging tickets, so the local Relay runs the staging
+// environment with that issuer's keys and a run window.
 async function setup() {
-  const issuer = relayIssuer(randomBytes(32), "dev");
+  const issuer = relayIssuer(randomBytes(32), "staging");
   await mf.dispose();
-  await start("1", "dev", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket });
+  await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
+    RUN_UNTIL: String(Date.now() + 10 * 60_000) });
   const port = Number((await mf.ready).port);
+  const target = { account: { origin: "http://127.0.0.1:" + port } };
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "relay-host-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "profile"), repo = join(dir, "repo"), home = join(dir, "home");
@@ -100,7 +104,7 @@ async function setup() {
       headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": request.proof } });
     expect(await reply.json()).toMatchObject({ status: "issued" });
   };
-  return { port, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output,
+  return { port, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output,
     setStaff: (value: boolean) => { staff = value; } };
 }
 
@@ -118,7 +122,7 @@ it("brings a signed-in host online through Relay, pairs a controller and resumes
   expect(saved.toString("latin1")).not.toContain("roomId");
 
   const invitation = JSON.parse(w.output.find(line => line.startsWith("{"))!);
-  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), { port: w.port });
+  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), w.target);
   onTestFinished(() => controller.shutdown());
   let code = "";
   const pairing = controller.pairRelay({ invitation, label: "Host", source: "copied-text", controllerName: "Peer",
@@ -139,7 +143,7 @@ it("brings a signed-in host online through Relay, pairs a controller and resumes
   // Each outcome prints a fresh invitation. A code that does not match refuses the pairing.
   const invitations = () => w.output.filter(line => line.startsWith("{"));
   await expect.poll(() => invitations().length, { timeout: 15_000 }).toBe(2);
-  const other = internalController(join(w.dir, "other"), "other", fixtureSealing(), { port: w.port });
+  const other = internalController(join(w.dir, "other"), "other", fixtureSealing(), w.target);
   onTestFinished(() => other.shutdown());
   const refused = other.pairRelay({ invitation: JSON.parse(invitations()[1]!), label: "Host", source: "copied-text",
     controllerName: "Other", confirmCode: async () => true });

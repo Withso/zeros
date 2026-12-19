@@ -5,8 +5,17 @@ import { proofBytes, stagingTarget } from "../../../relay/src/staging-proof";
 export interface TestRelayTarget {
   port?: number;
   staging?: { origin: string; signer: RemoteDeviceSigner };
-  /** The staging Worker's ordinary entry: rooms come from the account issuer, with no run proofs. */
+  /**
+   * The staging environment's ordinary entry: rooms come from a Dev preview's
+   * account issuer, with no run proofs. The staging Worker, or a local
+   * staging Relay on loopback.
+   */
   account?: { origin: string };
+}
+
+/** Only the endpoint choice, for options rebuilt around a single connection. */
+export function relayTarget({ port, staging, account }: TestRelayTarget): TestRelayTarget {
+  return { port, staging, account };
 }
 
 const invalid = () => new Error("relay-unavailable");
@@ -14,9 +23,7 @@ const invalid = () => new Error("relay-unavailable");
 export function relayEndpoint({ port, staging, account }: TestRelayTarget) {
   if (account !== undefined) {
     if (port !== undefined || staging !== undefined) throw invalid();
-    const origin = stagingTarget(account.origin);
-    if (!origin.startsWith("https://")) throw invalid();
-    return { environment: "staging" as const, origin };
+    return { environment: "staging" as const, origin: stagingTarget(account.origin) };
   }
   if (staging === undefined) {
     if (!port || !Number.isInteger(port) || port < 1 || port > 65535) throw invalid();
