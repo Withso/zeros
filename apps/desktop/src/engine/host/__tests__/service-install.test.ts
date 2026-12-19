@@ -41,6 +41,21 @@ describe("installing a per-user service", () => {
     expect(f.calls.at(-1)).toBe(`launchctl kickstart -k gui/501/${label}`);
   });
 
+  it("retries a LaunchAgent start that launchd refuses while the last run ends, loading it again if it was unloaded", () => {
+    const busy = fake("darwin", { "launchctl kickstart": [{ status: 37 }, { status: 113 }, { status: 0 }], "launchctl print": [{ status: 0 }, { status: 113 }] });
+    startService(label, busy.deps);
+    expect(busy.calls).toEqual([
+      `launchctl kickstart -k gui/501/${label}`, `launchctl print gui/501/${label}`,
+      `launchctl kickstart -k gui/501/${label}`, `launchctl print gui/501/${label}`,
+      `launchctl bootstrap gui/501 /home/u/Library/LaunchAgents/${label}.plist`,
+      `launchctl kickstart -k gui/501/${label}`,
+    ]);
+    expect(busy.slept).toEqual([1000, 1000]);
+    const refused = fake("darwin", { "launchctl kickstart": { status: 5 } });
+    expect(() => startService(label, refused.deps)).toThrow(/could not be started/);
+    expect(refused.calls.filter(call => call.startsWith("launchctl kickstart"))).toHaveLength(10);
+  });
+
   it("enables a systemd user unit, and explains a missing user session instead of failing obscurely", () => {
     expect(() => installService(spec, fake("linux").deps)).toThrow(/XDG_RUNTIME_DIR is not set/);
     const noManager = fake("linux", { "systemctl --user show-environment": { status: 1 } }, { XDG_RUNTIME_DIR: "/run/user/501" });

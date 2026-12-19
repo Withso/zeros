@@ -5,14 +5,15 @@
 // It builds two releases with a throwaway issuer, installs the first under
 // the home folder (a service must not run from the temporary folder),
 // enables a host service, updates to the second and checks that the
-// service stopped, came back and serves the new version. Everything it
-// creates is removed again, also when a step fails. Windows hosts only
-// through Relay, so its update path is covered by the unit tests and
-// check-internal-host-service.mjs.
+// service stopped, came back and serves the new version. On a failure it
+// first prints the service logs and what launchd or systemd says about the
+// service. Everything it creates is removed again, also when a step fails.
+// Windows hosts only through Relay, so its update path is covered by the
+// unit tests and check-internal-host-service.mjs.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +60,37 @@ async function serving(ms = 90_000) {
   return false;
 }
 
+/** On a failure, before cleanup removes them: the service logs and what the service manager says. */
+function diagnostics() {
+  const section = (title, text) => console.error(`--- ${title}\n${String(text ?? "").trim().split("\n").slice(-60).join("\n")}`);
+  const read = file => { try { return readFileSync(file, "utf8"); } catch (error) { return error.code; } };
+  const logs = join(profile, "logs");
+  let names = [];
+  try { names = readdirSync(logs); } catch { /* none yet */ }
+  for (const name of names.sort()) section(join(logs, name), read(join(logs, name)));
+  section("host service status", zeros("host", "service", "status", "--profile", profile).output);
+  const tool = (file, ...args) => {
+    const run = spawnSync(file, args, { encoding: "utf8", timeout: 30_000 });
+    return `exit ${run.status}\n${run.stdout ?? ""}${run.stderr ?? ""}`;
+  };
+  if (process.platform === "darwin") {
+    const agents = join(homedir(), "Library", "LaunchAgents");
+    let plists = [];
+    try { plists = readdirSync(agents).filter(name => name.startsWith("build.zeros.host.") && read(join(agents, name)).includes(profile)); } catch { /* none */ }
+    for (const plist of plists) section("launchctl print " + plist, tool("/bin/launchctl", "print", `gui/${process.getuid()}/${plist.replace(/\.plist$/, "")}`));
+    if (!plists.length) section("LaunchAgents", "No LaunchAgent names this profile.");
+  } else {
+    const units = join(homedir(), ".config", "systemd", "user");
+    let found = [];
+    try { found = readdirSync(units).filter(name => name.startsWith("build.zeros.host.") && read(join(units, name)).includes(profile)); } catch { /* none */ }
+    for (const unit of found) {
+      section("systemctl --user status " + unit, tool("/usr/bin/systemctl", "--user", "status", unit, "--no-pager", "-l"));
+      section("journalctl --user -u " + unit, tool("/usr/bin/journalctl", "--user", "-u", unit, "-n", "60", "--no-pager"));
+    }
+    if (!found.length) section("systemd units", "No user unit names this profile.");
+  }
+}
+
 let enabled = false, installed = false;
 try {
   const first = build(1), second = build(2);
@@ -85,6 +117,9 @@ try {
   assert.equal(zeros("host", "service", "disable", "--profile", profile).status, 0);
   enabled = false;
   console.log("Service-aware update checks passed on", process.platform);
+} catch (error) {
+  try { diagnostics(); } catch (failure) { console.error("Could not collect diagnostics:", failure); }
+  throw error;
 } finally {
   if (enabled) zeros("host", "service", "disable", "--profile", profile);
   if (existsSync(join(profile, "unlock-key"))) zeros("host", "unlock-key", "remove", "--profile", profile);

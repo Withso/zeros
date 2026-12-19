@@ -66,8 +66,8 @@ describe("updating with host services", () => {
       "Version 2 did not serve for the host service for /srv/a, so it was removed and the services run the previous version again. " +
       "A later update skips version 2 unless it is given --retry."));
     // The previous version must serve as well before the run reports it.
-    expect(m.calls.slice(-5)).toEqual(["host status --profile /srv/a", "host service stop --profile /srv/a", "reject 2",
-      "host service start --profile /srv/a", "host status --profile /srv/a"]);
+    expect(m.calls.slice(-6)).toEqual(["host status --profile /srv/a", "host service status --profile /srv/a", "host service stop --profile /srv/a",
+      "reject 2", "host service start --profile /srv/a", "host status --profile /srv/a"]);
     expect(m.version()).toBe(1);
     expect(m.running.has("/srv/a")).toBe(true);
   });
@@ -113,8 +113,25 @@ describe("updating with host services", () => {
     try { serviceAwareUpdate(root, m.publish, m.deps); } catch (error) { refused = error; }
     expect((refused as UpdateRefused).exit).toBe(8);
     expect((refused as UpdateRefused).message).toMatch(/host service for \/srv\/a did not serve on the previous version either.*zeros host service start --profile \/srv\/a/s);
-    expect(m.calls.slice(-3)).toEqual(["host service start --profile /srv/a", "host status --profile /srv/a", "host service stop --profile /srv/a"]);
+    expect(m.calls.slice(-4)).toEqual(["host service start --profile /srv/a", "host status --profile /srv/a",
+      "host service status --profile /srv/a", "host service stop --profile /srv/a"]);
     expect(m.running.has("/srv/a")).toBe(false);
+  });
+
+  it("prints what a service that did not start or serve said, so a refused update shows why", () => {
+    const m = machine({ serves: (_, version) => version === 1 });
+    const cli = m.deps.cli!;
+    let starts = 0;
+    m.deps.cli = args => args[2] === "start" && ++starts === 1
+      ? { status: 1, output: Array.from({ length: 20 }, (_, i) => "line " + i).join("\n") + "\nThe service could not be started. Check host service status.\n" }
+      : cli(args);
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(UpdateRefused);
+    expect(m.log[1]).toMatch(/^The host service for \/srv\/a did not start \(exit 1\):\n {2}line 9\n/);
+    expect(m.log[1]).toMatch(/line 19\n {2}The service could not be started\. Check host service status\.$/);
+    expect(m.log[1]).not.toMatch(/line 8\b/);
+    const slow = machine({ serves: (_, version) => version === 1 });
+    expect(() => serviceAwareUpdate(root, slow.publish, slow.deps)).toThrow(UpdateRefused);
+    expect(slow.log[1]).toBe("The host service for /srv/a did not serve within 0 s; host status said:\n  Host service: enabled, running (supervisor process 9).");
   });
 
   it("holds the update lock for the whole run, and refuses a second update before stopping anything", () => {

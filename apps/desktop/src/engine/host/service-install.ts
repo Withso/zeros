@@ -134,12 +134,23 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
   throw new ServiceInstallError("Services need macOS, Windows or Linux.");
 }
 
+const KICKSTART_ATTEMPTS = 10;
+const KICKSTART_RETRY_MS = 1000;
+
 /** Starts it again, also after a permanent stop or too many crashes. */
 export function startService(label: string, deps: ServiceInstallDeps = {}): void {
   const c = context(deps);
   let status: number | null;
-  if (c.platform === "darwin") status = c.run(LAUNCHCTL, ["kickstart", "-k", `gui/${c.uid}/${label}`]).status;
-  else if (c.platform === "linux") {
+  if (c.platform === "darwin") {
+    const target = `gui/${c.uid}/${label}`;
+    for (let attempt = 1; ; attempt++) {
+      status = c.run(LAUNCHCTL, ["kickstart", "-k", target]).status;
+      if (status === 0 || attempt >= KICKSTART_ATTEMPTS) break;
+      // launchd refuses while the last run is still ending, as just after a stop, and for a job it no longer has loaded.
+      if (c.run(LAUNCHCTL, ["print", target]).status !== 0) c.run(LAUNCHCTL, ["bootstrap", `gui/${c.uid}`, serviceDefinitionFile(label, deps)!]);
+      c.sleep(KICKSTART_RETRY_MS);
+    }
+  } else if (c.platform === "linux") {
     c.run(SYSTEMCTL, ["--user", "reset-failed", label + ".service"]);
     status = c.run(SYSTEMCTL, ["--user", "restart", label + ".service"]).status;
   } else if (c.platform === "win32") status = c.run(c.schtasks, ["/Run", "/TN", label]).status;

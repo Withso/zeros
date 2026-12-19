@@ -56,6 +56,9 @@ const KINDS: readonly ServiceKind[] = [
     serves: selector => ["host", "status", ...selector], data: selector => hostProfileLayout(selector[1]!).dataDir },
 ];
 
+const REPORT_LINES = 12;
+const REPORT_CHARS = 2000;
+
 /** The copy prepareMigrationBackup (engine/db/migration-backup.ts) writes before it migrates `<name>.db`. */
 const MIGRATION_BACKUP = /^[A-Za-z0-9_-]+\.db\.pre-migration-v\d+-[0-9A-Za-z]+\.bak$/;
 
@@ -110,7 +113,16 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   const backups = (target: Target) => readDir(target.data).filter(name => MIGRATION_BACKUP.test(name));
   const run = (target: Target, verb: string) => cli(target.command(verb));
   const running = servicesOf(root, deps).filter(target => /running \(supervisor process \d+\)/.test(run(target, "status").output));
-  const start = (targets: readonly Target[]) => targets.filter(target => run(target, "start").status !== 0);
+  /** What each failed step printed, so a refused update says why. */
+  const report = (target: Target, step: string, output: string) => {
+    const tail = output.trim().split(/\r?\n/).slice(-REPORT_LINES).join("\n  ").slice(-REPORT_CHARS);
+    log(`The ${target.name} ${step}${tail ? ":\n  " + tail : "."}`);
+  };
+  const start = (targets: readonly Target[]) => targets.filter(target => {
+    const started = run(target, "start");
+    if (started.status !== 0) report(target, `did not start (exit ${started.status ?? "none"})`, started.output);
+    return started.status !== 0;
+  });
   const names = (targets: readonly Target[]) => targets.map(target => target.name).join(", ");
   const startCommands = (targets: readonly Target[]) => targets.map(target => "zeros " + target.command("start").join(" ")).join("; ");
   const stopped: Target[] = [];
@@ -130,8 +142,13 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   }
   const serving = (target: Target) => {
     for (const deadline = Date.now() + (deps.healthMs ?? 120_000); ;) {
-      if (cli(target.serves).status === 0) return true;
-      if (Date.now() >= deadline) return false;
+      const check = cli(target.serves);
+      if (check.status === 0) return true;
+      if (Date.now() >= deadline) {
+        report(target, `did not serve within ${Math.round((deps.healthMs ?? 120_000) / 1000)} s; ${target.serves.slice(0, 2).join(" ")} said`,
+          check.output + "\n" + run(target, "status").output);
+        return false;
+      }
       pause(2000);
     }
   };
