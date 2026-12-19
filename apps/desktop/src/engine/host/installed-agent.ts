@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
-import { openSync, closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { HostAgentEvent } from "./adapter";
@@ -10,12 +8,11 @@ import { codexCommandTurn } from "./installed-codex";
 import { cursorAutoTurn } from "./installed-cursor";
 import { devOpenCodeText } from "./dev-opencode";
 import type { GenerateText, HostTextProvider } from "./text-turns";
+import { hostExecutable, verifiedExecutable } from "./pinned-executable";
+
+export { hostExecutable, verifiedExecutable } from "./pinned-executable";
 
 const scope = RemotePrincipalSchema.extend({ repositoryId: z.string().min(1).max(256) });
-export const hostExecutable = z.strictObject({
-  executable: z.string().refine(value => isAbsolute(value) && !value.includes("\0")),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-});
 declare const __ZEROS_INTERNAL_CODEX__: boolean;
 declare const __ZEROS_INTERNAL_CLAUDE__: boolean;
 declare const __ZEROS_INTERNAL_CURSOR__: boolean;
@@ -75,28 +72,6 @@ export function selectedAgent(
 ) {
   return devAgentLogin({ provider, source: "host", scope: approval,
     generate: commands ? localCodingTool(generate) : generate, agentCommands: commands }, emit);
-}
-
-/** The host owner supplies a private executable and its independent digest.
- * Reject changed files before each use, including a parent replaced with a symlink. */
-export function verifiedExecutable({ executable, sha256 }: z.infer<typeof hostExecutable>) {
-  const fd = openSync(executable, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  const initial = fstatSync(fd, { bigint: true });
-  try {
-    if (!initial.isFile() || initial.size > 1024n * 1024n * 1024n || realpathSync.native(executable) !== executable)
-      throw new Error("Untrusted agent executable");
-    const buffer = Buffer.alloc(128 * 1024);
-    const hash = createHash("sha256");
-    for (let n = readSync(fd, buffer); n > 0; n = readSync(fd, buffer)) hash.update(buffer.subarray(0, n));
-    if (hash.digest("hex") !== sha256) throw new Error("Changed agent executable");
-  } finally { closeSync(fd); }
-  return () => {
-    const now = lstatSync(executable, { bigint: true });
-    if (!now.isFile() || now.dev !== initial.dev || now.ino !== initial.ino ||
-        now.size !== initial.size || now.ctimeNs !== initial.ctimeNs || now.mtimeNs !== initial.mtimeNs ||
-        realpathSync.native(executable) !== executable) throw new Error("Changed agent executable");
-    return executable;
-  };
 }
 
 /** Internal paid checks require a fresh approval for a second turn. */

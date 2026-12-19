@@ -78,6 +78,8 @@ zeros agents status claude
 zeros agents login codex
 ```
 
+A host runs Claude Code, Codex and OpenCode chats through the CLI that `zeros agents list` reports, with this account's own login. A controller needs Run agent, Read, Edit and Terminal on the repository to start a turn and keep it running, because an approved command or edit runs as the host account. Each chat keeps one provider session in its workspace's checkout. Sessions start in the provider's ask-before-acting mode. Each permission is answered once, by the controller that started the turn. At most four turns run on a host, two for one controller and one in each chat. A turn ends after 60 minutes.
+
 Doctor and list inspect standard install locations without running any provider. Status runs the provider's own check in an isolated temporary working directory. A status check can contact the provider. Login starts an interactive provider command on the host. Use a trusted installation. The provider stores its credentials under the host account. No controller receives those credentials or gains permission to use them from this command. The Cursor CLI login is separate from the SDK account selected in Zeros.
 
 ## Internal standalone host
@@ -98,7 +100,7 @@ zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
 
-In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. The standalone host refuses agent turns without a configured provider. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
 ### Host through Relay with a Zeros account
 

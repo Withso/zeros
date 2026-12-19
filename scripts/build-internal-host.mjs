@@ -77,6 +77,8 @@ if (cursor) {
 const built = await build({
   entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
   write: false, format: "cjs", minify: true, metafile: true,
+  // jsonc-parser's main entry is a UMD build whose internal requires the bundler can't follow, so use its ESM entry.
+  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   external: ["bun:sqlite", "@cursor/sdk"],
   define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
