@@ -12,6 +12,8 @@ struct PendingSession: View {
     @State private var last: PendingWorkspace?
     /// Its session couldn't open here.
     @State private var unavailable = false
+    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
+    @State private var safeBottom: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
@@ -29,7 +31,7 @@ struct PendingSession: View {
                 // The card and composer take their full height first, and the top scrolls in what is left. Offered half
                 // the screen, as the stack offers each part by default, the card was squeezed at the largest text size
                 // and its words ran up out of it and under Retry (runs 50426178028 and 50445008219).
-                PendingComposerArea(scope: scope, pending: pending)
+                PendingComposerArea(scope: scope, pending: pending, safeBottom: safeBottom)
                     .layoutPriority(1)
             } else {
                 // The workspace was made but its session can't open here: access ended meanwhile.
@@ -44,6 +46,7 @@ struct PendingSession: View {
         // a small iPhone, they keep to the bottom: the composer stays above the keyboard and the card's top goes under
         // the bar instead.
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+        .readsBottomInset(into: $safeBottom)
         .background(ZerosColor.canvas)
         .navigationTitle("New session")
         .navigationBarTitleDisplayMode(.inline)
@@ -132,11 +135,11 @@ private struct PendingStart: View {
 private struct PendingComposerArea: View {
     let scope: OrganizationStores
     let pending: PendingWorkspace
+    /// The screen's bottom inset, read on the screen itself.
+    let safeBottom: CGFloat
     @State private var voice = VoiceInput()
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var scenePhase
-    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
-    @State private var safeBottom: CGFloat = 0
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
 
@@ -161,7 +164,6 @@ private struct PendingComposerArea: View {
         }
         // As on the board: the composer 14pt from the screen's sides and 25pt from its bottom edge.
         .padding(.horizontal, 14).padding(.bottom, BottomGap.of(safeBottom))
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
         .animation(.snappy(duration: 0.25), value: pending.failure)
         .animation(.snappy(duration: 0.2), value: voice.active)
         // Said once, without moving focus, as the chat's card does.

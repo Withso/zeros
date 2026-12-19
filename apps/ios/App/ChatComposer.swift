@@ -14,14 +14,14 @@ struct ChatComposerArea: View {
     let store: ChatStore
     let workspaces: WorkspaceStore
     var waitingOn: ComposerWaitingOn? = nil
+    /// The screen's bottom inset, read on the screen itself.
+    let safeBottom: CGFloat
     @State private var sendFailed = false
     @State private var tooLarge = false
     @State private var voice = VoiceInput()
     /// The agent and model sheet, which the queue card opens too when a message's agent is no longer set up.
     @State private var choosingAgent = false
     @Environment(\.scenePhase) private var scenePhase
-    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
-    @State private var safeBottom: CGFloat = 0
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var sender: ChatSender { store.sender }
@@ -70,10 +70,11 @@ struct ChatComposerArea: View {
         if case .unavailableInThisVersion = workspaces.detail(key)?.value {
             EmptyView()
         } else if let row = workspaces.document(key) {
+            // Where the composer would be, as on the Send board.
             if row.archivedAt != nil {
-                QuietBar(text: "Archived", image: "lucide-archive")
+                QuietBar(text: "Archived", image: "lucide-archive").padding(.bottom, BottomGap.of(safeBottom))
             } else if !row.access(for: key.account.accountID).allowsExecution {
-                QuietBar(text: "View only", image: "lucide-eye")
+                QuietBar(text: "View only", image: "lucide-eye").padding(.bottom, BottomGap.of(safeBottom))
             } else {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
@@ -115,7 +116,6 @@ struct ChatComposerArea: View {
                 }
                 // As on the boards: the composer 14pt from the screen's sides and 25pt from its bottom edge.
                 .padding(.horizontal, 14).padding(.bottom, BottomGap.of(safeBottom))
-                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
                 .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
                 .animation(.snappy(duration: 0.2), value: voice.active)
                 // Said once, without moving focus, as on the Accessibility board.

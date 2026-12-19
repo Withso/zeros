@@ -1397,6 +1397,16 @@ struct StoreTests {
         guard case .prose(let numbered) = ordered else { Issue.record("Expected an ordered item"); return }
         #expect(TranscriptMarkdown.listItem(numbered)?.marker == "12.")
         #expect(TranscriptMarkdown.listItem(AttributedString("Version 2. ships")) == nil)
+        // A run of items is drawn as one list, its items closer together than the paragraphs around it.
+        let mixed: [MarkdownBlock] = [.prose(AttributedString("Plan:")), .prose(AttributedString("1. Read")),
+                                      .prose(AttributedString("2. Draw")), .prose(AttributedString("Then ship.")),
+                                      .prose(AttributedString("• one"))]
+        let runs = MarkdownRun.runs(mixed)
+        #expect(runs == [.block(0), .list([1, 2]), .block(3), .list([4])])
+        #expect(runs.map(\.id) == [0, 1, 3, 4])
+        // Its markers share one column, as wide as the longest, so "9." and "10." end together.
+        #expect(MarkdownRun.widestMarker(["8.", "9.", "10.", "11."]) == "10.")
+        #expect(MarkdownRun.widestMarker(["•", "•"]) == "•")
         #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
         #expect(blocks[2] == .code("*x*\n", language: nil))
     }

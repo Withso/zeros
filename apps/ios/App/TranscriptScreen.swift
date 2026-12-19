@@ -32,6 +32,8 @@ struct TranscriptScreen: View {
     @State private var userScrolled = false
     /// The first read since the chat opened has finished: "Updating…" shows only while the saved copy is caught up.
     @State private var caughtUp = false
+    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
+    @State private var safeBottom: CGFloat = 0
 
     init(store: ChatStore, workspaces: WorkspaceStore, showStatus: @escaping () -> Void,
          select: @escaping (ChatCacheKey) -> Void) {
@@ -124,9 +126,10 @@ struct TranscriptScreen: View {
             Spacer(minLength: 0)
             if let pullRequest { pullRequestBar(pullRequest) }
             // In the stack, not a safe-area inset over the timeline, so the timeline ends where the composer starts.
-            ChatComposerArea(store: store, workspaces: workspaces, waitingOn: waitingOn)
+            ChatComposerArea(store: store, workspaces: workspaces, waitingOn: waitingOn, safeBottom: safeBottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .readsBottomInset(into: $safeBottom)
         .background(ZerosColor.canvas)
         // The system bar: back, the session title as a dropdown, and the workspace ⋯ menu, all in Liquid Glass.
         .navigationTitle(title)

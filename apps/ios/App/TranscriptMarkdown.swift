@@ -87,39 +87,53 @@ nonisolated enum MarkdownBlock: Equatable, Sendable {
     }
 }
 
+/// The blocks as they are drawn: a block on its own, or a run of list items drawn as one list.
+nonisolated enum MarkdownRun: Equatable, Sendable, Identifiable {
+    case block(Int), list([Int])
+
+    /// The run's first block, which stays the same while a streamed list grows.
+    var id: Int {
+        switch self {
+        case .block(let index): index
+        case .list(let items): items[0]
+        }
+    }
+
+    static func runs(_ blocks: [MarkdownBlock]) -> [Self] {
+        var runs: [Self] = []
+        for index in blocks.indices {
+            guard case .prose(let text) = blocks[index], TranscriptMarkdown.listItem(text) != nil else {
+                runs.append(.block(index))
+                continue
+            }
+            if case .list(let items) = runs.last {
+                runs[runs.count - 1] = .list(items + [index])
+            } else {
+                runs.append(.list([index]))
+            }
+        }
+        return runs
+    }
+
+    /// The marker that sets a list's marker column: the longest, so that "9." and "10." end together and every item's
+    /// words start at the same place.
+    static func widestMarker(_ markers: [String]) -> String {
+        markers.max { $0.count < $1.count } ?? ""
+    }
+}
+
 struct TranscriptMarkdown: View {
     let blocks: [MarkdownBlock]
     var copy: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(blocks.indices, id: \.self) { index in
-                switch blocks[index] {
-                case .prose(let text):
-                    if let item = Self.listItem(text) {
-                        // The marker in its own column, so a wrapped item hangs under its words, as on the Chat board;
-                        // items of one list sit closer together than paragraphs.
-                        HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text(verbatim: item.marker).frame(minWidth: 16, alignment: .leading)
-                            Text(Self.styled(item.words)).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .font(.body).lineSpacing(2).foregroundStyle(ZerosColor.ink)
-                        .padding(.leading, 8)
-                        .padding(.top, index > 0 && Self.isListItem(blocks[index - 1]) ? -6 : 0)
-                        .accessibilityElement(children: .combine)
-                    } else {
-                        Text(Self.styled(text)).font(.body).lineSpacing(2).foregroundStyle(ZerosColor.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                case let .heading(level, text):
-                    Text(Self.styled(text)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.weight(.semibold) : .headline)
-                        .foregroundStyle(ZerosColor.ink).fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, index == 0 ? 0 : 4)
-                        .accessibilityAddTraits(.isHeader)
-                case let .code(text, language):
-                    CodeBlock(text: text.last == "\n" ? String(text.dropLast()) : text, language: language, copy: copy)
-                case .table(let rows):
-                    MarkdownTable(rows: rows)
+            ForEach(MarkdownRun.runs(blocks)) { run in
+                switch run {
+                case .block(let index):
+                    block(index)
+                case .list(let items):
+                    list(items)
                 }
             }
         }
@@ -130,8 +144,39 @@ struct TranscriptMarkdown: View {
         })
     }
 
+    /// The items of one list, closer together than paragraphs, as on the Chat board.
+    private func list(_ items: [Int]) -> some View {
+        let entries = items.compactMap { index -> MarkdownListEntry? in
+            guard case .prose(let text) = blocks[index], let item = Self.listItem(text) else { return nil }
+            return MarkdownListEntry(id: index, marker: item.marker, words: Self.styled(item.words))
+        }
+        let widest = MarkdownRun.widestMarker(entries.map(\.marker))
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(entries) { entry in
+                MarkdownListItem(marker: entry.marker, widest: widest, words: entry.words)
+            }
+        }
+    }
+
+    @ViewBuilder private func block(_ index: Int) -> some View {
+        switch blocks[index] {
+        case .prose(let text):
+            Text(Self.styled(text)).font(.body).lineSpacing(2).foregroundStyle(ZerosColor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        case let .heading(level, text):
+            Text(Self.styled(text)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.weight(.semibold) : .headline)
+                .foregroundStyle(ZerosColor.ink).fixedSize(horizontal: false, vertical: true)
+                .padding(.top, index == 0 ? 0 : 4)
+                .accessibilityAddTraits(.isHeader)
+        case let .code(text, language):
+            CodeBlock(text: text.last == "\n" ? String(text.dropLast()) : text, language: language, copy: copy)
+        case .table(let rows):
+            MarkdownTable(rows: rows)
+        }
+    }
+
     /// A list item's marker ("•" or "2.") and its words, as the parser writes them at the start of the line.
-    static func listItem(_ text: AttributedString) -> (marker: String, words: AttributedString)? {
+    nonisolated static func listItem(_ text: AttributedString) -> (marker: String, words: AttributedString)? {
         let characters = String(text.characters)
         let marker: Substring
         if characters.hasPrefix("• ") {
@@ -146,10 +191,6 @@ struct TranscriptMarkdown: View {
         return (String(marker), AttributedString(text[start...]))
     }
 
-    private static func isListItem(_ block: MarkdownBlock) -> Bool {
-        if case .prose(let text) = block { listItem(text) != nil } else { false }
-    }
-
     /// Inline code in Geist Mono, as on the Mac; links in the accent colour. A fill behind it fails the contrast audit,
     /// which measures the text against the line around it.
     static func styled(_ text: AttributedString) -> AttributedString {
@@ -158,6 +199,41 @@ struct TranscriptMarkdown: View {
             styled[range].font = ZerosType.inlineCode
         }
         return styled
+    }
+}
+
+private nonisolated struct MarkdownListEntry: Identifiable {
+    let id: Int
+    let marker: String
+    let words: AttributedString
+}
+
+/// A list item as the Chat board draws it: the marker in its own quieter column and the words 10pt after it, so a
+/// wrapped item hangs under its words. The marker is the secondary grey, not the board's quieter one, which fails the
+/// contrast audit on the card.
+private struct MarkdownListItem: View {
+    let marker: String
+    /// The list's widest marker, which every item's column is as wide as.
+    let widest: String
+    let words: AttributedString
+    /// The board's 18pt column, growing with the text.
+    @ScaledMetric(relativeTo: .body) private var column: CGFloat = 18
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            ZStack(alignment: .trailing) {
+                Text(verbatim: widest).hidden().accessibilityHidden(true)
+                Text(verbatim: marker).foregroundStyle(ZerosColor.secondary)
+            }
+            .monospacedDigit()
+            .frame(minWidth: column, alignment: .leading)
+            // A number says where the item falls; a bullet says nothing VoiceOver needs.
+            .accessibilityHidden(marker == "•")
+            Text(words).foregroundStyle(ZerosColor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.body).lineSpacing(2)
+        .accessibilityElement(children: .combine)
     }
 }
 

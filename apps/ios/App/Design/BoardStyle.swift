@@ -422,7 +422,7 @@ private struct BoardBottomBar<Bar: View>: ViewModifier {
             .safeAreaBar(edge: .bottom) {
                 bar().padding(.bottom, BottomGap.of(bottom))
             }
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottom = $0 }
+            .readsBottomInset(into: $bottom)
     }
 }
 
@@ -438,5 +438,15 @@ extension View {
 nonisolated enum BottomGap {
     static func of(_ safeBottom: CGFloat) -> CGFloat {
         safeBottom > 0 && safeBottom < 50 ? 25 - safeBottom : 8
+    }
+}
+
+extension View {
+    /// Reads the screen's bottom inset for `BottomGap`, in whole points, on a view the gap doesn't move: the screen
+    /// itself, or a list under its bar. Read on the bar the gap pads, each new gap moved the bar by a hair and so changed
+    /// the inset again; at some text sizes the screen never settled, and the accessibility audit of the waiting screen
+    /// and the plan chat ran out of time (run 50521543256).
+    func readsBottomInset(into inset: Binding<CGFloat>) -> some View {
+        onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom.rounded() } action: { inset.wrappedValue = $0 }
     }
 }
