@@ -373,9 +373,10 @@ final class WorkspaceDraft: AttachmentComposer {
     }
 
     /// The New workspace screen's way back to a session the server doesn't list, with words or files it hasn't taken.
+    /// Why a later try failed, shown since, stays.
     private func keepWayBack(to chat: ChatCacheKey, store: ChatStore) {
         unsent = (chat, store)
-        failure = .unsent
+        if failure == nil { failure = .unsent }
     }
 
     /// The unsent words still wait in their session: in its composer, or saved there with the server yet to take

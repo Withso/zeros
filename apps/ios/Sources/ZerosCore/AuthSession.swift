@@ -49,8 +49,10 @@ public actor AuthSession {
     private var flight: Task<Access, Error>?
     private var wake: Task<Void, Never>?
     private var transitioning = false
-    /// The owed sign-outs being sent after a launch.
-    private var owedSend: Task<Void, Never>?
+    /// The tries at owed sign-outs on their way: one at those of every session, one at the others. They never share
+    /// one, so waiting for the first never waits on the others.
+    private var everywhereSend: Task<Void, Never>?
+    private var othersSend: Task<Void, Never>?
     private var terminal: AuthFailure?
     private var cursor: Int64?
     private var unboundAccess: String?
@@ -81,7 +83,7 @@ public actor AuthSession {
         // A sign-out of every session the server hasn't heard yet would end this sign-in too once it lands: it gets
         // its try first, before the provider makes the new session.
         if owesSignOutEverywhere() {
-            await sendOwedSignOutsNow { $0.everywhere() }
+            await sendOwedSignOutsEverywhereNow()
             try checkCanBegin()
         }
         let next = AuthorizationAttempt(config: wire.config, now: now())
@@ -151,10 +153,7 @@ public actor AuthSession {
         // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
         // app at its opening screen, and it never restores a login.
         var sentFirst: String?
-        defer {
-            let person = sentFirst
-            sendOwedSignOutsLater { person == nil || !$0.everywhere(of: person) }
-        }
+        defer { sendOwedSignOutsLater(skipping: sentFirst) }
         transitioning = true
         defer { transitioning = false }
         for owner in saved.cleanup {
@@ -172,7 +171,7 @@ public actor AuthSession {
         // Except one of every session of the person signed in here: landing later, it would end this sign-in too. It
         // goes first, as it would have when you signed out, and only it: the others still go after the launch.
         if let person = record.active?.sub ?? record.unbound?.sub, owesSignOutEverywhere(of: person) {
-            await sendOwedSignOutsNow { $0.everywhere(of: person) }
+            await sendOwedSignOutsEverywhereNow(of: person)
             sentFirst = person
             guard let next = try vault.read() else { return nil }
             record = next
@@ -200,26 +199,41 @@ public actor AuthSession {
     }
 
     /// Finishes once the sign-outs a launch is sending have each had their try.
-    func owedSignOutsSent() async { await owedSend?.value }
+    func owedSignOutsSent() async {
+        await everywhereSend?.value
+        await othersSend?.value
+    }
 
     /// An owed sign-out of every session: of this person's (`sub`), or with nil of anyone's.
     private func owesSignOutEverywhere(of person: String? = nil) -> Bool {
         (try? vault.read())?.pending.contains { $0.everywhere(of: person) } == true
     }
 
-    /// One more try at the owed sign-outs `which` picks, after any try already on its way.
-    private func sendOwedSignOutsNow(_ which: @escaping @Sendable (PendingRevoke) -> Bool) async {
-        while let running = owedSend { await running.value }
-        sendOwedSignOutsLater(which)
-        await owedSend?.value
+    /// One more try at the owed sign-outs of every session of this person, or with nil of anyone, after the try at
+    /// them already on its way. The try at the other owed sign-outs never holds it up.
+    private func sendOwedSignOutsEverywhereNow(of person: String? = nil) async {
+        while let running = everywhereSend { await running.value }
+        everywhereSend = Task {
+            await sendOwedSignOuts { $0.everywhere(of: person) }
+            everywhereSend = nil
+        }
+        await everywhereSend?.value
     }
 
-    /// Starts a try at the owed sign-outs `which` picks, unless a try is already on its way.
-    private func sendOwedSignOutsLater(_ which: @escaping @Sendable (PendingRevoke) -> Bool = { _ in true }) {
-        guard owedSend == nil else { return }
-        owedSend = Task {
-            await sendOwedSignOuts(which)
-            owedSend = nil
+    /// Starts the tries at the owed sign-outs not already on their way, except the ones of every session of the person
+    /// whose ones went before the launch.
+    private func sendOwedSignOutsLater(skipping sentFirst: String? = nil) {
+        if everywhereSend == nil {
+            everywhereSend = Task {
+                await sendOwedSignOuts { $0.everywhere() && (sentFirst == nil || !$0.everywhere(of: sentFirst)) }
+                everywhereSend = nil
+            }
+        }
+        if othersSend == nil {
+            othersSend = Task {
+                await sendOwedSignOuts { !$0.everywhere() }
+                othersSend = nil
+            }
         }
     }
 

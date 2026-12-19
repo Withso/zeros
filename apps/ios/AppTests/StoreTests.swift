@@ -1011,12 +1011,25 @@ struct StoreTests {
         draft.pendingShown = false
         #expect(draft.text.isEmpty && draft.unsentWaits && draft.shownFailure == .unsent)
         #expect(draft.openUnsent(in: scope) == chat)
-        // Cleared there, nothing is left to go back for; words spoken there that land later are.
+        // Cleared there, nothing is left to go back for; words spoken there that land later are. Why a later try
+        // failed, shown since, stays.
         store.draft = ""
         draft.settleUnsent()
         #expect(draft.unsent == nil && !draft.unsentWaits && draft.shownFailure == nil)
+        guard let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        draft.choose(notes)
+        draft.text = "Tidy the notes"
+        #expect(draft.send(in: scope))
+        #expect(await draft.attempt?.value == nil)
+        draft.leftPending()
+        let refused = CreateFailure.refused("github_authorization_changed")
+        #expect(draft.shownFailure == refused)
         draft.keep(spoken: "with the logs", in: scope, from: round)
         #expect(store.draft == "with the logs" && draft.unsentWaits && draft.openUnsent(in: scope) == chat)
+        #expect(draft.shownFailure == refused)
     }
 
     /// A Home read cut short, as when the app goes inactive while it runs, may have skipped the Archived row's count:

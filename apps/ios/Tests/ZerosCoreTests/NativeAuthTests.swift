@@ -668,6 +668,8 @@ struct NativeAuthTests {
 
     /// Only the owed sign-out of every session of the person signed in here goes first, at sign-in and at launch. Any
     /// other owed sign-out still goes after the launch, so a server slow to answer it never holds the opening screen.
+    /// One that went first and still wasn't heard isn't sent again after the launch: landing then, it would end the
+    /// sign-in just restored.
     @Test func onlyTheSignOutASignInWaitsForGoesFirst() async throws {
         let h = Harness(), s = h.actor()
         try await h.login(s)
@@ -688,9 +690,11 @@ struct NativeAuthTests {
         #expect(await h.script.revokeScopes.last == "all")
         #expect(try h.vault.read()?.pending.count == 2)
 
-        // Online at the next launch, with the other sign-out's answer slow: the launch ends without it.
+        // Online at the next launch, with the server busy for the first and slow to answer the other: the launch
+        // ends without the other, and the first waits for the launch after.
         try await owe()
         await h.script.configure()
+        await h.script.setRevokeReplies([503])
         await h.script.holdRevokes(true, scope: "current")
         revokes = await h.script.revokes
         let relaunched = h.actor(), restored = Tally()
@@ -703,8 +707,49 @@ struct NativeAuthTests {
         try await launch.value
         await relaunched.owedSignOutsSent()
         #expect(await h.script.revokes == revokes + 2)
-        #expect(try h.vault.read()?.pending.isEmpty == true)
+        #expect(try h.vault.read()?.pending.map(\.scope) == [.all])
         #expect(try h.vault.read()?.active != nil)
+    }
+
+    /// Signing in waits for an owed sign-out of every session, never for a slow answer to another owed sign-out.
+    @Test func aSignInNeverWaitsForAnotherOwedSignOut() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.current) == .owed)
+        await h.script.configure()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        let everywhere = { try h.vault.read()?.pending.first { $0.scope == .all }?.bound.refresh }
+        // A launch signed out, online again: the server is busy for the sign-out of every session and slow to answer
+        // the other one.
+        for item in try h.vault.read()?.pending ?? [] { await h.script.owe(item.bound.refresh) }
+        let first = try everywhere()
+        await h.script.configure()
+        await h.script.setRevokeReplies([503])
+        await h.script.holdRevokes(true, scope: "current")
+        let relaunched = h.actor(), before = await h.script.revokeScopes.count
+        #expect(try await relaunched.restore() == nil)
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        try await waitUntil { await h.script.revokeScopes.dropFirst(before).contains("all") }
+        // Signing in gives the sign-out of every session one more try, then goes on while the other is still unheard.
+        let kept = try #require(try everywhere())
+        #expect(kept != first)
+        await h.script.owe(kept)
+        let started = Tally()
+        let signIn = Task {
+            _ = try await relaunched.begin()
+            started.add()
+        }
+        try await waitUntil { started.count == 1 }
+        #expect(await h.script.waitingRevokes == 1)
+        #expect(try everywhere() == nil)
+        await h.script.holdRevokes(false)
+        await h.script.releaseRevokes()
+        try await signIn.value
+        await relaunched.owedSignOutsSent()
+        #expect(h.vault.empty)
     }
 
     /// One saved by an earlier build, with the unbound sign-in itself, moves to the owed sign-outs at launch.
