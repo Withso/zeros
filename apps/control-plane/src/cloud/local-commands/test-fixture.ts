@@ -13,6 +13,7 @@ import type { ProcessLease } from "../process-lease.js";
 import type { DeployDrain } from "../deploy-drain.js";
 import { CloudLocalDevices } from "./devices.js";
 import { CloudDeviceMachines } from "./machines.js";
+import { CloudDevicePairings } from "./pairings.js";
 import { CloudLocalCommandSignals } from "./signals.js";
 import type { LocalDevice } from "./contract.js";
 import { CloudLocalCommands } from "./requests.js";
@@ -25,7 +26,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
   const requests = new CloudLocalCommands(pool,{ currentKeyVersion: 1, keys: { 1: Buffer.alloc(32,23).toString("base64url") } },devices);
-  const notifications = new CloudNotifyUser(pool,devices), machines = new CloudDeviceMachines(pool);
+  const notifications = new CloudNotifyUser(pool,devices), machines = new CloudDeviceMachines(pool), pairings = new CloudDevicePairings(pool, devices);
   async function actor(): Promise<AuthedUser> {
     const id = randomUUID(), subject = `user_${id}`, sessionId = `session_${randomUUID()}`;
     const row = (await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture') RETURNING auth_revision", [id, `${id}@example.test`])).rows[0];
@@ -66,7 +67,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
-      deviceMachines: machines, bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+      deviceMachines: machines, devicePairings: pairings, bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };
   const app = routes();
@@ -90,7 +91,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     await signInIos();
     return submit(input, { ...headers, "x-test-client": "ios" });
   };
-  return { pool, store, devices, machines, signals, requests, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
+  return { pool, store, devices, machines, pairings, signals, requests, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
 }
 export type LocalCommandsFixture = Awaited<ReturnType<typeof localCommandsFixture>>;
 

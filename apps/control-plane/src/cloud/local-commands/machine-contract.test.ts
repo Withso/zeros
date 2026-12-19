@@ -1,4 +1,7 @@
 import { beforeAll, expect, it } from "vitest";
+import { DEVICE_APPROVER_PROOF_CONTEXT, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, DevicePairingCodeSchema, DevicePairingConfirmRequestSchema,
+  DevicePairingIssueRequestSchema, DevicePairingRedeemRequestSchema, DevicePairingStates, deviceApproverProofMessage, formatDevicePairingCode,
+  normalizeDevicePairingCode, type DeviceApproverProof } from "./machine-contract.js";
 import { DEVICE_COMMANDS_FEATURE, DEVICE_MACHINE_LIMITS, DEVICE_MACHINE_PLATFORMS, DEVICE_MACHINE_PROOF_CONTEXT, DEVICE_MACHINE_SHELLS,
   DeviceMachineKeySchema, DeviceMachineNameSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema,
   DeviceMachineSignatureSchema, deviceMachineProofMessage, type DeviceMachineProof } from "./machine-contract.js";
@@ -11,7 +14,8 @@ beforeAll(async () => {
 });
 function parity(name: string, value: unknown, valid: boolean) {
   const local = ({ DeviceMachineKeySchema, DeviceMachineNameSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema,
-    DeviceMachineSignatureSchema } as Record<string, Schema>)[name]!;
+    DeviceMachineSignatureSchema, DevicePairingCodeSchema, DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema,
+    DevicePairingRedeemRequestSchema } as Record<string, Schema>)[name]!;
   const a = local.safeParse(value), b = (protocol[name] as Schema).safeParse(value);
   expect([name, a.success]).toEqual([name, valid]); expect([name, b.success]).toEqual([name, valid]);
   if (valid) expect(a.data).toEqual(b.data);
@@ -52,4 +56,49 @@ it("builds byte-identical proof messages, so a machine's signature verifies here
   // Fields are positional: the same values under another action, or in another order, are other bytes.
   expect(Buffer.from(deviceMachineProofMessage(proofs[1]!)).toString())
     .toBe(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, "session", "u", "m", "old", "new", requestId]));
+});
+
+it("matches the pairing constants, code form and requests", () => {
+  expect([DEVICE_APPROVER_PROOF_CONTEXT, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, DevicePairingStates])
+    .toEqual([protocol.DEVICE_APPROVER_PROOF_CONTEXT, protocol.DEVICE_PAIRING_CODE_ALPHABET, protocol.DEVICE_PAIRING_LIMITS, protocol.DevicePairingStates]);
+  expect(new Set(DEVICE_PAIRING_CODE_ALPHABET).size).toBe(32);
+  const body = "abcdefghijkmnpqrstuvwxyz23";
+  expect(formatDevicePairingCode(body)).toBe("zc-abcde-fghij-kmnpq-rstuv-wxyz23");
+  expect(protocol.formatDevicePairingCode(body)).toBe(formatDevicePairingCode(body));
+  for (const [typed, expected] of [["zc-abcde-fghij-kmnpq-rstuv-wxyz23", body], ["ZC ABCDE FGHIJ KMNPQ RSTUV WXYZ23", body], [`zc${body}`, body],
+    [`zc-${body.slice(1)}`, null], [`zc-${body}2`, null], [`zc-${body.slice(0, 25)}0`, null], [`zc-${body.slice(0, 25)}l`, null], [`zx-${body}`, null],
+    [`zc-${body}${"-".repeat(40)}`, null]] as const) {
+    expect([typed, normalizeDevicePairingCode(typed)]).toEqual([typed, expected]);
+    expect([typed, protocol.normalizeDevicePairingCode(typed)]).toEqual([typed, expected]);
+    parity("DevicePairingCodeSchema", typed, expected !== null);
+  }
+  parity("DevicePairingIssueRequestSchema", { chatId: "chat", approverKey: key, signature }, true);
+  parity("DevicePairingIssueRequestSchema", { chatId: "a\u0000b", approverKey: key, signature }, false);
+  parity("DevicePairingIssueRequestSchema", { chatId: "x".repeat(257), approverKey: key, signature }, false);
+  const redeem = { code: "zc-abcde-fghij-kmnpq-rstuv-wxyz23", requestId, machineKey: key, name: "Build box", platform: "linux", shell: "posix",
+    hardwareHash: null, machineId: null, signature };
+  parity("DevicePairingRedeemRequestSchema", redeem, true);
+  parity("DevicePairingRedeemRequestSchema", { ...redeem, machineId: requestId, hardwareHash: "a".repeat(64) }, true);
+  parity("DevicePairingRedeemRequestSchema", { ...redeem, hardwareHash: "A".repeat(64) }, false);
+  parity("DevicePairingRedeemRequestSchema", { ...redeem, code: "abc-def" }, false);
+  parity("DevicePairingRedeemRequestSchema", { ...redeem, machineId: undefined }, false);
+  parity("DevicePairingConfirmRequestSchema", { signature }, true);
+  parity("DevicePairingConfirmRequestSchema", { signature, extra: 1 }, false);
+});
+
+it("builds byte-identical pairing proofs under separate machine and approver contexts", () => {
+  const machine: DeviceMachineProof[] = [
+    { action: "redeem", userId: "u", sessionId: "s", code: "c", requestId, machineKey: key, name: "n", platform: "linux", shell: "posix", hardwareHash: null, machineId: null },
+    { action: "confirm", userId: "u", pairingId: "p", sessionId: "s", approverKey: key },
+  ];
+  for (const proof of machine) expect(Buffer.from(deviceMachineProofMessage(proof))).toEqual(Buffer.from(protocol.deviceMachineProofMessage(proof)));
+  const approver: DeviceApproverProof[] = [
+    { action: "issue", userId: "u", sessionId: "s", deviceId: "d", workspaceId: "w", chatId: "c", approverKey: key },
+    { action: "confirm", userId: "u", pairingId: "p", workspaceId: "w", chatId: "c", machineKey: key },
+  ];
+  for (const proof of approver) expect(Buffer.from(deviceApproverProofMessage(proof))).toEqual(Buffer.from(protocol.deviceApproverProofMessage(proof)));
+  // A machine confirmation and an approver confirmation never share bytes.
+  expect(Buffer.from(deviceMachineProofMessage(machine[1]!)).toString()).toMatch(/^\["zeros-device-machine-v1","confirm"/);
+  expect(Buffer.from(deviceApproverProofMessage(approver[1]!)).toString()).toMatch(/^\["zeros-device-approver-v1","confirm"/);
+  expect(Buffer.from(deviceMachineProofMessage(machine[0]!)).toString()).toContain(",null,null]");
 });

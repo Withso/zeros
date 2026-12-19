@@ -45,7 +45,12 @@ export const DeviceMachineSessionReplySchema = z.object({ machine: DeviceMachine
 
 export type DeviceMachineProof =
   | { action: "register"; userId: string; machineId: string; sessionId: string; requestId: string; name: string; platform: string; shell: string }
-  | { action: "session"; userId: string; machineId: string; from: string; sessionId: string; requestId: string };
+  | { action: "session"; userId: string; machineId: string; from: string; sessionId: string; requestId: string }
+  /** Redeeming a pairing code: proves the key it brings, under the redeeming login. `code` is the normalized body. */
+  | { action: "redeem"; userId: string; sessionId: string; code: string; requestId: string; machineKey: string; name: string; platform: string;
+      shell: string; hardwareHash: string | null; machineId: string | null }
+  /** The person accepted the pairing on the device after comparing codes; names the approver key it was shown. */
+  | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string };
 
 /**
  * The exact bytes a machine key signs. Both sides rebuild them from the fields they hold, never from bytes the other
@@ -56,6 +61,68 @@ export type DeviceMachineProof =
 export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array {
   const fields = proof.action === "register"
     ? [proof.userId, proof.machineId, proof.sessionId, proof.requestId, proof.name, proof.platform, proof.shell]
-    : [proof.userId, proof.machineId, proof.from, proof.sessionId, proof.requestId];
+    : proof.action === "session" ? [proof.userId, proof.machineId, proof.from, proof.sessionId, proof.requestId]
+    : proof.action === "redeem" ? [proof.userId, proof.sessionId, proof.code, proof.requestId, proof.machineKey, proof.name, proof.platform,
+      proof.shell, proof.hardwareHash, proof.machineId]
+    : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey];
   return new TextEncoder().encode(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, proof.action, ...fields]));
 }
+
+/** Signature context of every proof an app's approver key gives. Never the machine context: one key cannot stand in
+ * for the other. */
+export const DEVICE_APPROVER_PROOF_CONTEXT = "zeros-device-approver-v1";
+export type DeviceApproverProof =
+  /** Issuing a code: proof of possession of the key the app pins into the pairing, from its own registration. */
+  | { action: "issue"; userId: string; sessionId: string; deviceId: string; workspaceId: string; chatId: string; approverKey: string }
+  /** The person accepted the pairing in the app after comparing codes; names the machine key it was shown. The device
+   * verifies this itself before it pins the approver key. */
+  | { action: "confirm"; userId: string; pairingId: string; workspaceId: string; chatId: string; machineKey: string };
+export function deviceApproverProofMessage(proof: DeviceApproverProof): Uint8Array {
+  const fields = proof.action === "issue"
+    ? [proof.userId, proof.sessionId, proof.deviceId, proof.workspaceId, proof.chatId, proof.approverKey]
+    : [proof.userId, proof.pairingId, proof.workspaceId, proof.chatId, proof.machineKey];
+  return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVER_PROOF_CONTEXT, proof.action, ...fields]));
+}
+
+/** Pairing from a Cloud chat (`zeros connect zc-…`): a one-time code, valid for 10 minutes, then a review on both sides. */
+export const DEVICE_PAIRING_LIMITS = { ttlSeconds: 600, pendingPerPerson: 3, failedRedeems: 5, codeChars: 26 } as const;
+/** 32 letters and digits without l, o, 0 and 1, so a code read aloud or retyped has no look-alikes: 5 bits each. */
+export const DEVICE_PAIRING_CODE_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
+const CODE_BODY = new RegExp(`^zc[${DEVICE_PAIRING_CODE_ALPHABET}]{${DEVICE_PAIRING_LIMITS.codeChars}}$`);
+/** The 26-character body of a pairing code as typed (any case, hyphens, spaces), or null. */
+export function normalizeDevicePairingCode(value: string): string | null {
+  const compact = value.toLowerCase().replace(/[\s-]/g, "");
+  return value.length <= 64 && CODE_BODY.test(compact) ? compact.slice(2) : null;
+}
+/** `zc-` and the body in five groups: zc-xxxxx-xxxxx-xxxxx-xxxxx-xxxxxx. */
+export function formatDevicePairingCode(body: string): string {
+  return `zc-${[0, 5, 10, 15].map(at => body.slice(at, at + 5)).join("-")}-${body.slice(20)}`;
+}
+const text = (max: number) => z.string().min(1).max(max).refine(value => [...value].every(character => character.charCodeAt(0) >= 32));
+export const DevicePairingCodeSchema = z.string().max(64).refine(value => normalizeDevicePairingCode(value) !== null, "Not a pairing code");
+export const DevicePairingStates = ["pending", "redeemed", "confirmed", "cancelled", "expired"] as const;
+
+export const DevicePairingIssueRequestSchema = z.object({ chatId: text(256), approverKey: DeviceMachineKeySchema,
+  signature: DeviceMachineSignatureSchema }).strict();
+export type DevicePairingIssueRequest = z.infer<typeof DevicePairingIssueRequestSchema>;
+export const DevicePairingRedeemRequestSchema = z.object({
+  code: DevicePairingCodeSchema, requestId: uuid, machineKey: DeviceMachineKeySchema, name: DeviceMachineNameSchema,
+  platform: z.enum(DEVICE_MACHINE_PLATFORMS), shell: z.enum(DEVICE_MACHINE_SHELLS), hardwareHash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  /** An already-paired machine adds this workspace and approver under its identity; null pairs a new machine. */
+  machineId: uuid.nullable(), signature: DeviceMachineSignatureSchema,
+}).strict();
+export type DevicePairingRedeemRequest = z.infer<typeof DevicePairingRedeemRequestSchema>;
+export const DevicePairingConfirmRequestSchema = z.object({ signature: DeviceMachineSignatureSchema }).strict();
+export type DevicePairingConfirmRequest = z.infer<typeof DevicePairingConfirmRequestSchema>;
+
+export const DevicePairingIssueReplySchema = z.object({ pairingId: uuid, code: z.string(), expiresAt: iso }).strict();
+/** What the redeeming device reads: the approver key to compare (remoteComparisonCode over pairing id and both keys) and,
+ * once both sides confirmed, the app's signature it verifies before pinning, and the machine id. */
+export const DevicePairingDeviceViewSchema = z.object({ pairingId: uuid, state: z.enum(DevicePairingStates),
+  workspace: z.object({ id: uuid, name: z.string().max(200) }).strict(), chatId: z.string(), approverKey: DeviceMachineKeySchema, expiresAt: iso,
+  deviceConfirmed: z.boolean(), appSignature: DeviceMachineSignatureSchema.nullable(), machineId: uuid.nullable() }).strict();
+/** What the issuing app reads: the machine it was redeemed by, to compare and confirm. */
+export const DevicePairingAppViewSchema = z.object({ pairingId: uuid, state: z.enum(DevicePairingStates), chatId: z.string(), expiresAt: iso,
+  machine: z.object({ key: DeviceMachineKeySchema, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS),
+    shell: z.enum(DEVICE_MACHINE_SHELLS), hardwareHash: z.string().nullable() }).strict().nullable(),
+  deviceConfirmed: z.boolean(), appConfirmed: z.boolean(), machineId: uuid.nullable() }).strict();

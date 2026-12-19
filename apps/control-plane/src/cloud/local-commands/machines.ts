@@ -30,10 +30,14 @@ export function machineDeviceId(userId: string, machineId: string): string {
 /** Verifies an Ed25519 signature over the proof message. The message is rebuilt here from fields this server holds (the
  * caller, its current login, the machine row and the request it is answering); signed bytes are never taken from the
  * request, so a signature for any other field set fails. */
-function proven(publicKey: string, proof: DeviceMachineProof, signature: string): boolean {
+export function proven(publicKey: string, proof: DeviceMachineProof, signature: string): boolean {
+  return ed25519Verified(publicKey, deviceMachineProofMessage(proof), signature);
+}
+/** A raw Ed25519 key (unpadded base64url) signed `message`. Never throws: a malformed key or signature is not a proof. */
+export function ed25519Verified(publicKey: string, message: Uint8Array, signature: string): boolean {
   try {
     const key = createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(publicKey, "base64url")]), format: "der", type: "spki" });
-    return verify(null, deviceMachineProofMessage(proof), key, Buffer.from(signature, "base64url"));
+    return verify(null, message, key, Buffer.from(signature, "base64url"));
   } catch { return false; }
 }
 
@@ -43,6 +47,20 @@ const view = (row: MachineRow, sessionId: string | null | undefined): DeviceMach
 const SELECT_MACHINE = `SELECT m.*,(SELECT s.provider_session_expires_at FROM auth_sessions s WHERE s.provider='workos'
   AND s.provider_session_id=m.provider_session_id AND s.user_id=m.user_id) AS session_expires_at FROM cloud_v2_device_machines m`;
 
+/** A new machine bound to `sessionId`, in the caller's transaction, which this orders by the account row. */
+export async function insertMachine(tx: Tx, userId: string, sessionId: string, input: DeviceMachineInput): Promise<string> {
+  await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [userId]);
+  const live = (await tx.query<{ count: number }>("SELECT count(*)::int AS count FROM cloud_v2_device_machines WHERE user_id=$1 AND revoked_at IS NULL",
+    [userId])).rows[0]!.count;
+  if (live >= DEVICE_MACHINE_LIMITS.listed) throw limited();
+  const id = randomUUID();
+  const inserted = await tx.query(`INSERT INTO cloud_v2_device_machines(id,user_id,public_key,hardware_hash,name,platform,shell,provider_session_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,public_key) DO NOTHING`,
+  [id, userId, input.publicKey, input.hardwareHash, input.name, input.platform, input.shell, sessionId]);
+  if (!inserted.rowCount) throw new HttpError(409, "machine_key_reused", "This machine key is already paired; pair it under its machine id");
+  return id;
+}
+
 /**
  * One identity per paired machine (a CLI on Linux, Windows or a Mac). The machine holds an Ed25519 key; this row holds
  * its public half and the one login the machine is signed in with. Workspace links and the machine's command
@@ -51,20 +69,11 @@ const SELECT_MACHINE = `SELECT m.*,(SELECT s.provider_session_expires_at FROM au
 export class CloudDeviceMachines {
   constructor(readonly pool: pg.Pool) {}
 
-  /** Pairing (and tests) create a machine for the caller's current login. */
+  /** Tests create a machine for the caller's current login; pairing uses `insertMachine` in its own transaction. */
   create(user: AuthedUser, input: DeviceMachineInput): Promise<string> {
     return withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user, true);
-      await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
-      const live = (await tx.query<{ count: number }>("SELECT count(*)::int AS count FROM cloud_v2_device_machines WHERE user_id=$1 AND revoked_at IS NULL",
-        [user.id])).rows[0]!.count;
-      if (live >= DEVICE_MACHINE_LIMITS.listed) throw limited();
-      const id = randomUUID();
-      const inserted = await tx.query(`INSERT INTO cloud_v2_device_machines(id,user_id,public_key,hardware_hash,name,platform,shell,provider_session_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,public_key) DO NOTHING`,
-      [id, user.id, input.publicKey, input.hardwareHash, input.name, input.platform, input.shell, user.authentication!.sessionId]);
-      if (!inserted.rowCount) throw new HttpError(409, "machine_key_reused", "This machine key is already paired");
-      return id;
+      return insertMachine(tx, user.id, user.authentication!.sessionId!, input);
     });
   }
 
@@ -163,6 +172,8 @@ export class CloudDeviceMachines {
       await tx.query(`UPDATE cloud_v2_device_machines SET revoked_at=clock_timestamp(),revoked_reason='owner',updated_at=clock_timestamp()
         WHERE user_id=$1 AND id=$2`, [user.id, machineId]);
       await this.endRegistrations(tx, user.id, machineId, null);
+      await tx.query("UPDATE cloud_v2_machine_links SET disconnected_at=clock_timestamp() WHERE user_id=$1 AND machine_id=$2 AND disconnected_at IS NULL",
+        [user.id, machineId]);
     });
   }
 

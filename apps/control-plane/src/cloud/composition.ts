@@ -99,6 +99,7 @@ import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import { CloudDeviceMachines } from "./local-commands/machines.js";
+import { CloudDevicePairings } from "./local-commands/pairings.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
@@ -225,6 +226,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const presenceLease = v2.devicePresenceLease ? processLease : undefined;
   const deployDrain = v2.deployDrain ? new DeployDrain({ log: line => console.log(line) }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
+  // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
+  const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;
@@ -731,7 +734,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workspaceSync,
     ...(config.previewWorkOS ? { cliMirrors: true } : {}),
     // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
-    ...(config.previewWorkOS && v2.devicePairing ? { deviceMachines: new CloudDeviceMachines(pool) } : {}),
+    ...(devicePairings ? { deviceMachines: new CloudDeviceMachines(pool), devicePairings } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };
@@ -1266,7 +1269,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
-      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true);
+      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
       return async () => { await Promise.all([local(), acting()]); };
     } };
