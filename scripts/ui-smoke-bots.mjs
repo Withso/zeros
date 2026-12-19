@@ -162,6 +162,14 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await creator.locator("[data-bots-customize]").click();
     expect(await watch(2000)).toBeGreaterThan(0);
     await creator.locator("[data-bots-customize-back]").click();
+    // With reduced motion nothing moves, and a pick still shows the new tile's pose in the preview.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await gallery.locator("[role='radio'][aria-checked='false']").nth(5).click();
+    await expect.poll(async () => { const now = await sample(); return now.follow === now.selected && now.previewPose === now.selectedPose; }).toBe(true);
+    const still = await sample();
+    await page.waitForTimeout(1500);
+    expect((await sample()).tiles).toEqual(still.tiles);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     const shapes = creator.locator("[role='radiogroup'][aria-label='Shape']");
     const home = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
     const swatch = creator.locator("[role='radiogroup'][aria-label='Colour'] [role='radio'][aria-checked='false']").first();

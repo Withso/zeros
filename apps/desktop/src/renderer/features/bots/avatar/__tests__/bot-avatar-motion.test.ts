@@ -369,6 +369,26 @@ describe("BotAvatar motion", () => {
     });
   });
 
+  it("with reduced motion, a preview switching tiles draws and reports the new tile's pose", async () => {
+    reduced = true;
+    const source = createAvatarMotionSource();
+    const view = (key: string) => createElement("div", null,
+      createElement(BotAvatar, { key: "ghost", avatar: scout, size: size * 10, motion: "working", ambient: true, link: { source, key: "ghost" } }),
+      createElement(BotAvatar, { key: "cog", avatar: gearbox, size: size * 10 + 1, motion: "idle", ambient: true, link: { source, key: "cog" } }),
+      createElement(BotAvatar, { key: "preview", avatar: key === "cog" ? gearbox : scout, size: size * 10 + 2, motion: "idle", link: { source, key } }));
+    await render(view("ghost"));
+    runFrame(1000);
+    const preview = host.querySelectorAll("canvas")[2]!;
+    const drawn = () => paint.calls.filter((call) => call.size === size * 10 + 2).at(-1)!;
+    expect(preview.dataset.pose).toBe("working");
+    expect(drawn().scan).not.toBeNull();
+    await render(view("cog"));
+    runFrame(1016);
+    expect(preview.dataset.pose).toBe("idle");
+    expect(drawn().scan).toBeNull();
+    expect(frames).toHaveLength(0);
+  });
+
   it("is decorative without a label and an image with one", async () => {
     await render(avatar());
     const canvas = host.querySelector("canvas")!;

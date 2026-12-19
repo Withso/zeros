@@ -12,7 +12,7 @@ export interface BotAvatarProps {
   avatar: BotAvatarConfig | LooseBotAvatar;
   /** CSS pixels, 14 to 112 in product surfaces. */
   size: number;
-  /** Only `idle`, `waking` and `working` move, and never with reduced motion; every other portrait is still unless `ambient`. */
+  /** Only `idle`, `waking` and `working` move, and never with reduced motion; every other portrait is still unless `ambient` or following a `link`. */
   motion?: AvatarMotion;
   /** A gallery portrait: moves in its `motion` state, which the gallery changes over time, within a shared budget. */
   ambient?: boolean;

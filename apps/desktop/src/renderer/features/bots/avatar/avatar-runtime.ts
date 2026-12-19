@@ -183,7 +183,11 @@ function classify(slot: Slot): void {
   } else {
     moving.delete(slot);
     gallery.delete(slot);
-    if (slot.follow) slot.pose = leaderOf(slot)?.pose ?? POSE[slot.motion];
+    if (slot.follow) {
+      // A still follower draws, and reports, its leader's current pose.
+      slot.pose = leaderOf(slot)?.pose ?? POSE[slot.motion];
+      slot.canvas.dataset.pose = slot.pose;
+    }
     if (slot.painted !== stillKey(slot, Math.round(slot.size * devicePixels()))) stills.add(slot);
   }
   requestFrame();
