@@ -22,15 +22,23 @@ import {
 export type AvatarMotion = "still" | "idle" | "waking" | "working" | "sleeping" | "failed";
 
 const POSE: Record<AvatarMotion, AvatarPose> = { still: "idle", idle: "idle", waking: "idle", working: "working", sleeping: "sleeping", failed: "failed" };
-const GALLERY_POSES: readonly AvatarPose[] = ["idle", "working", "sleeping", "failed"];
 const BLEND_FRAMES = 18;
 /** A gallery portrait repaints at most this often; slow states need fewer frames. */
 const GALLERY_FRAME_MS: Record<AvatarPose, number> = { idle: 50, working: 40, sleeping: 100, failed: 80 };
 /** All gallery portraits together get at most 8 paints and 3ms of script per
  * animation frame, oldest first: canvas raster costs more than the script. */
 const GALLERY_PAINTS = 8, GALLERY_BUDGET_MS = 3;
-/** One gallery portrait changes state every 1.4 to 3.2 seconds. */
-const SHIFT_MIN_MS = 1400, SHIFT_SPREAD_MS = 1800;
+/** A shuffled round changes every shown gallery portrait once in about this
+ * long, one portrait per step, each step 120ms to 1.5s apart. */
+const ROUND_MS = 6000, STEP_MIN_MS = 120, STEP_MAX_MS = 1500;
+/** A pose holds at least this long before the rotation changes it again. */
+const HOLD_MS = 1000;
+/** Gallery changes ease over this long, measured in time so a follower matches. */
+const GALLERY_BLEND_MS = 350;
+/** Resting poses are rare and brief: one sleeping plush and one failed portrait at most, never a sleeping cog. */
+const REST_MS: Partial<Record<AvatarPose, number>> = { sleeping: 1800, failed: 2200 };
+const LIVELY = { idle: 0.55, working: 0.45 } as const;
+const REST_CHANCE = { sleeping: 0.045, plushFailed: 0.035, cogFailed: 0.012 } as const;
 const STILL_BUDGET_MS = 8;
 const PORTRAIT_LIMIT = 160;
 
@@ -41,6 +49,13 @@ interface Slot {
   motion: AvatarMotion;
   /** A gallery portrait: moves in any state, within the shared gallery budget. */
   gallery: boolean;
+  /** The source a gallery portrait leads in, or a follower follows. */
+  source: MotionSource | null;
+  key: string | null;
+  /** Mirrors the source's portrait under `key`: its pose, phase, timing and easing. */
+  follow: boolean;
+  /** When a gallery change started, in animation-frame time. */
+  blendAt: number;
   paintedAt: number;
   visible: boolean;
   /** Offsets each Bot's loop so several busy Bots never move in step. */
@@ -51,8 +66,37 @@ interface Slot {
   blend: number;
 }
 
+interface Rest {
+  slot: Slot;
+  since: number;
+}
+
+/** One gallery's motion: its portraits by key, their followers and the rotation that changes them.
+ * Each New Bot owns one, so nothing is shared between galleries. */
+class MotionSource {
+  readonly leads = new Map<string, Slot>();
+  readonly followers = new Set<Slot>();
+  order: Slot[] = [];
+  cursor = 0;
+  nextAt = 0;
+  rests: Partial<Record<AvatarPose, Rest>> = {};
+}
+export type AvatarMotionSource = MotionSource;
+export function createAvatarMotionSource(): AvatarMotionSource {
+  return new MotionSource();
+}
+/** Gallery portraits mounted without a source share this one. */
+const looseSource = new MotionSource();
+
+export interface AvatarSlotOptions {
+  /** A gallery portrait: moves in its own changing state within the shared budget. */
+  gallery?: boolean;
+  /** Leads under `key` (a gallery portrait) or follows the portrait under `key`. */
+  link?: { source: AvatarMotionSource; key: string };
+}
+
 export interface AvatarSlotHandle {
-  update(look: AvatarLook, size: number, motion: AvatarMotion, gallery?: boolean): void;
+  update(look: AvatarLook, size: number, motion: AvatarMotion, options?: AvatarSlotOptions): void;
   destroy(): void;
 }
 
@@ -60,7 +104,8 @@ const slots = new Set<Slot>();
 const stills = new Set<Slot>();
 const moving = new Set<Slot>();
 const gallery = new Set<Slot>();
-let nextShift = 0;
+/** The latest animation-frame time, so changes made outside a frame share the frames' clock. */
+let clock = 0;
 const portraits = new Map<string, OffscreenCanvas | HTMLCanvasElement>();
 let frame = 0;
 let listening = false;
@@ -130,7 +175,7 @@ function classify(slot: Slot): void {
     moving.delete(slot);
     gallery.add(slot);
     slot.painted = null;
-  } else if (lively && (slot.motion === "idle" || slot.motion === "waking" || slot.motion === "working")) {
+  } else if (lively && (slot.follow || slot.motion === "idle" || slot.motion === "waking" || slot.motion === "working")) {
     stills.delete(slot);
     gallery.delete(slot);
     moving.add(slot);
@@ -138,6 +183,11 @@ function classify(slot: Slot): void {
   } else {
     moving.delete(slot);
     gallery.delete(slot);
+    if (slot.follow) {
+      // A still follower draws, and reports, its leader's current pose.
+      slot.pose = leaderOf(slot)?.pose ?? POSE[slot.motion];
+      slot.canvas.dataset.pose = slot.pose;
+    }
     if (slot.painted !== stillKey(slot, Math.round(slot.size * devicePixels()))) stills.add(slot);
   }
   requestFrame();
@@ -174,63 +224,163 @@ function paintStill(slot: Slot): void {
   slot.painted = key;
 }
 
-function paintMoving(slot: Slot, seconds: number): void {
+function leaderOf(slot: Slot): Slot | null {
+  const lead = slot.follow && slot.key !== null ? slot.source?.leads.get(slot.key) : undefined;
+  return lead?.look ? lead : null;
+}
+
+const ease = (k: number) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
+
+function paintMoving(slot: Slot, now: number): void {
   const look = slot.look!, px = Math.round(slot.size * devicePixels()), ctx = slotContext(slot, px);
   if (!ctx) return;
-  const t = seconds + slot.phase * 7.3;
-  let pose = poseAt(slot.pose, t, look.type);
-  if (slot.blendFrom && slot.blend < 1) {
+  // A follower takes its leader's motion and keeps its own look and size.
+  const lead = leaderOf(slot) ?? slot;
+  const t = now / 1000 + lead.phase * 7.3;
+  let pose = poseAt(lead.pose, t, look.type);
+  if (lead.gallery) {
+    const k = Math.min(1, Math.max(0, (now - lead.blendAt) / GALLERY_BLEND_MS));
+    if (lead.blendFrom && k < 1) pose = mixPose(poseAt(lead.blendFrom, t, look.type), pose, ease(k));
+  } else if (slot.blendFrom && slot.blend < 1) {
     slot.blend = Math.min(1, slot.blend + 1 / BLEND_FRAMES);
-    const k = slot.blend < 0.5 ? 2 * slot.blend * slot.blend : 1 - Math.pow(-2 * slot.blend + 2, 2) / 2;
-    pose = mixPose(poseAt(slot.blendFrom, t, look.type), pose, k);
+    pose = mixPose(poseAt(slot.blendFrom, t, look.type), pose, ease(slot.blend));
   }
+  if (slot.follow && slot.canvas.dataset.pose !== lead.pose) slot.canvas.dataset.pose = lead.pose;
   // A gallery portrait keeps one body render: dozens of turning bodies would outgrow the body cache.
   paintAvatar(ctx, slot.size, look, { dpr: px / slot.size, pose, sync: false, t, steadyBody: slot.gallery });
 }
 
-function setPose(slot: Slot, pose: AvatarPose): void {
+function setPose(slot: Slot, pose: AvatarPose, now = clock): void {
   if (slot.look && pose !== slot.pose) {
     slot.blendFrom = slot.pose;
     slot.blend = 0;
+    slot.blendAt = now;
   }
   slot.pose = pose;
   if (slot.gallery) slot.canvas.dataset.pose = pose;
-  else delete slot.canvas.dataset.pose;
+  else if (!slot.follow) delete slot.canvas.dataset.pose;
+  if (!slot.gallery || !slot.source || slot.key === null) return;
+  for (const follower of slot.source.followers) {
+    if (follower.key !== slot.key) continue;
+    follower.canvas.dataset.pose = pose;
+    if (!moving.has(follower)) classify(follower);
+  }
 }
 
-const shiftDelay = () => SHIFT_MIN_MS + Math.random() * SHIFT_SPREAD_MS;
+/** A gallery portrait starts lively: resting poses only come from the rotation. */
+const startPose = (motion: AvatarMotion): AvatarPose => (motion === "working" ? "working" : "idle");
 
-/** Every so often one shown gallery portrait, picked at random, eases into another state. */
-function shiftOne(shown: Slot[], now: number): void {
-  if (!nextShift) nextShift = now + shiftDelay();
-  if (now < nextShift) return;
-  nextShift = now + shiftDelay();
-  const slot = shown[Math.floor(Math.random() * shown.length)]!;
-  const next = GALLERY_POSES.filter((pose) => pose !== slot.pose);
-  setPose(slot, next[Math.floor(Math.random() * next.length)]!);
+function pickPose(slot: Slot, source: MotionSource, now: number): AvatarPose {
+  const cog = slot.look?.kind === "mech";
+  const weights: [AvatarPose, number][] = [
+    ["idle", LIVELY.idle],
+    ["working", LIVELY.working],
+    ["failed", source.rests.failed ? 0 : cog ? REST_CHANCE.cogFailed : REST_CHANCE.plushFailed],
+    ["sleeping", cog || source.rests.sleeping ? 0 : REST_CHANCE.sleeping],
+  ];
+  const open = weights.filter(([pose, weight]) => pose !== slot.pose && weight > 0);
+  let roll = Math.random() * open.reduce((sum, [, weight]) => sum + weight, 0);
+  const pose = (open.find(([, weight]) => (roll -= weight) < 0) ?? open[0]!)[0];
+  if (REST_MS[pose]) source.rests[pose] = { slot, since: now };
+  return pose;
+}
+
+/** One change per frame at most: a resting portrait wakes once its time is up, otherwise the next shown portrait in
+ * the round changes. The first round is shuffled; each later round keeps the order with adjacent swaps, so a
+ * portrait's turns stay about one round apart and none is starved. */
+function rotate(source: MotionSource, shown: Slot[], now: number): void {
+  if (wake(source, now)) return;
+  const step = Math.min(STEP_MAX_MS, Math.max(STEP_MIN_MS, ROUND_MS / shown.length));
+  if (!source.nextAt) source.nextAt = now + step;
+  if (now < source.nextAt) return;
+  // Steps keep their own cadence rather than drifting by a frame each time.
+  source.nextAt = Math.max(source.nextAt + step, now);
+  const visible = new Set(shown);
+  let slot: Slot | undefined;
+  for (let tries = 0; !slot && tries <= shown.length; tries++) {
+    if (source.cursor >= source.order.length) nextRound(source, shown, visible);
+    const order = source.order, i = source.cursor;
+    // A portrait that changed a moment ago (one that just woke) swaps turns with the next one.
+    if (order[i + 1] && now - order[i]!.blendAt < HOLD_MS) [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
+    const next = order[source.cursor++]!;
+    if (visible.has(next)) slot = next;
+  }
+  if (slot) setPose(slot, pickPose(slot, source, now), now);
+}
+
+function nextRound(source: MotionSource, shown: Slot[], visible: Set<Slot>): void {
+  const kept = source.order.filter((slot) => visible.has(slot));
+  const order = kept.length ? kept : shuffle([...shown]);
+  // Portraits newly shown join at random places.
+  for (const slot of shown) if (!order.includes(slot)) order.splice(Math.floor(Math.random() * (order.length + 1)), 0, slot);
+  if (kept.length) {
+    for (let i = 0; i + 1 < order.length; i++) {
+      if (Math.random() < 0.5) {
+        [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
+        i++;
+      }
+    }
+  }
+  source.order = order;
+  source.cursor = 0;
+}
+
+/** Wakes a resting portrait whose time is up, shown or not; true when one woke. */
+function wake(source: MotionSource, now: number): boolean {
+  for (const pose of ["sleeping", "failed"] as const) {
+    const rest = source.rests[pose];
+    if (!rest) continue;
+    if (!gallery.has(rest.slot) || rest.slot.pose !== pose) {
+      delete source.rests[pose];
+    } else if (now - rest.since >= REST_MS[pose]!) {
+      delete source.rests[pose];
+      setPose(rest.slot, Math.random() < LIVELY.idle ? "idle" : "working", now);
+      return true;
+    }
+  }
+  return false;
+}
+
+function shuffle<T>(list: T[]): T[] {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j]!, list[i]!];
+  }
+  return list;
 }
 
 function paintGallery(now: number): boolean {
-  const shown: Slot[] = [];
+  const shown = new Map<MotionSource, Slot[]>();
   for (const slot of gallery) {
-    if (!slot.look || !slot.canvas.isConnected) gallery.delete(slot);
-    else if (slot.visible && avatarAssetsReady(slot.look.hat)) shown.push(slot);
+    if (!slot.look || !slot.canvas.isConnected) {
+      gallery.delete(slot);
+      continue;
+    }
+    const source = slot.source ?? looseSource;
+    if (!shown.has(source)) shown.set(source, []);
+    if (slot.visible && avatarAssetsReady(slot.look.hat)) shown.get(source)!.push(slot);
   }
-  if (!shown.length) {
-    nextShift = 0;
-    return false;
+  const due: Slot[] = [];
+  for (const [source, list] of shown) {
+    if (!list.length) {
+      source.nextAt = 0;
+      wake(source, now);
+      continue;
+    }
+    rotate(source, list, now);
+    due.push(...list);
   }
-  shiftOne(shown, now);
-  shown.sort((a, b) => a.paintedAt - b.paintedAt);
+  if (!due.length) return false;
+  due.sort((a, b) => a.paintedAt - b.paintedAt);
   const started = performance.now();
   let painted = 0;
-  for (const slot of shown) {
+  for (const slot of due) {
     if (painted === GALLERY_PAINTS || performance.now() - started > GALLERY_BUDGET_MS) break;
-    // A blend eases at full rate so a change of state stays smooth.
-    if (now - slot.paintedAt < (slot.blend < 1 ? GALLERY_FRAME_MS.working : GALLERY_FRAME_MS[slot.pose])) continue;
+    // A change eases at full rate so it stays smooth.
+    if (now - slot.paintedAt < (now - slot.blendAt < GALLERY_BLEND_MS ? GALLERY_FRAME_MS.working : GALLERY_FRAME_MS[slot.pose])) continue;
     slot.paintedAt = now;
     painted++;
-    guarded(slot, () => paintMoving(slot, now / 1000));
+    guarded(slot, () => paintMoving(slot, now));
   }
   return true;
 }
@@ -249,6 +399,7 @@ function guarded(slot: Slot, paint: () => void): void {
 
 function tick(now: number): void {
   frame = 0;
+  clock = now;
   let again = false;
   const started = performance.now();
   for (const slot of stills) {
@@ -265,12 +416,13 @@ function tick(now: number): void {
     guarded(slot, () => paintStill(slot));
   }
   if (!documentHidden()) {
+    // The gallery changes state first, so a following preview paints the same frame.
+    if (paintGallery(now)) again = true;
     for (const slot of moving) {
       if (!slot.look || !slot.visible || !slot.canvas.isConnected || !avatarAssetsReady(slot.look.hat)) continue;
-      guarded(slot, () => paintMoving(slot, now / 1000));
+      guarded(slot, () => paintMoving(slot, now));
       again = true;
     }
-    if (paintGallery(now)) again = true;
   }
   if (again) requestFrame();
 }
@@ -279,8 +431,12 @@ export function mountAvatarSlot(canvas: HTMLCanvasElement): AvatarSlotHandle | n
   if (!canvas2dSupported()) return null;
   listen();
   const slot: Slot = {
-    canvas, look: null, size: 0, motion: "still", gallery: false, paintedAt: -Infinity, visible: !observer,
-    phase: 0, painted: null, pose: "idle", blendFrom: null, blend: 1,
+    canvas, look: null, size: 0, motion: "still", gallery: false, source: null, key: null, follow: false, blendAt: -Infinity,
+    paintedAt: -Infinity, visible: !observer, phase: 0, painted: null, pose: "idle", blendFrom: null, blend: 1,
+  };
+  const unlink = () => {
+    if (slot.source && slot.key !== null && slot.source.leads.get(slot.key) === slot) slot.source.leads.delete(slot.key);
+    slot.source?.followers.delete(slot);
   };
   slots.add(slot);
   if (observer) {
@@ -288,26 +444,41 @@ export function mountAvatarSlot(canvas: HTMLCanvasElement): AvatarSlotHandle | n
     observer.observe(canvas);
   }
   return {
-    update(look, size, motion, isGallery = false) {
+    update(look, size, motion, options = {}) {
+      const isGallery = options.gallery ?? false, source = options.link?.source ?? null, key = options.link?.key ?? null;
       // An equal avatar from a fresh object keeps its portrait, and a gallery portrait its current state.
-      if (slot.look?.key === look.key && slot.size === size && slot.motion === motion && slot.gallery === isGallery) return;
+      if (slot.look?.key === look.key && slot.size === size && slot.motion === motion && slot.gallery === isGallery
+        && slot.source === source && slot.key === key) return;
+      if (slot.source !== source || slot.key !== key || slot.gallery !== isGallery) {
+        unlink();
+        slot.source = source;
+        slot.key = key;
+        slot.follow = !isGallery && source !== null;
+        if (source && key !== null) {
+          if (isGallery) source.leads.set(key, slot);
+          else source.followers.add(slot);
+        }
+      }
       // Gallery portraits start at their own random moment; other portraits follow their avatar.
       if (isGallery && !slot.gallery) slot.phase = Math.random();
       else if (!isGallery) slot.phase = phaseOf(look.key);
       if (slot.motion !== motion || slot.gallery !== isGallery || !slot.look) {
         slot.gallery = isGallery;
-        setPose(slot, POSE[motion]);
+        setPose(slot, isGallery ? startPose(motion) : POSE[motion]);
       }
       slot.look = look;
       slot.size = size;
       slot.motion = motion;
       classify(slot);
+      // A new leader appears under a follower's key: the follower picks it up.
+      if (isGallery && source && key !== null) for (const follower of source.followers) if (follower.key === key) classify(follower);
     },
     destroy() {
       slots.delete(slot);
       stills.delete(slot);
       moving.delete(slot);
       gallery.delete(slot);
+      unlink();
       observer?.unobserve(canvas);
     },
   };

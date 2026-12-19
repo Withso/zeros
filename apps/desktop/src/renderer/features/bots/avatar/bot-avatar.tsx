@@ -5,23 +5,25 @@ import { useThemeVariant } from "@/renderer/shared/theme/use-theme-variant";
 
 import { normalizeAvatar, type BotAvatarConfig, type LooseBotAvatar } from "./avatar-config";
 import { lookFor } from "./avatar-paint";
-import { mountAvatarSlot, type AvatarMotion, type AvatarSlotHandle } from "./avatar-runtime";
+import { mountAvatarSlot, type AvatarMotion, type AvatarMotionSource, type AvatarSlotHandle } from "./avatar-runtime";
 
 export interface BotAvatarProps {
   /** A saved avatar; unknown or missing fields fall back to defaults. */
   avatar: BotAvatarConfig | LooseBotAvatar;
   /** CSS pixels, 14 to 112 in product surfaces. */
   size: number;
-  /** Only `idle`, `waking` and `working` move, and never with reduced motion; every other portrait is still unless `ambient`. */
+  /** Only `idle`, `waking` and `working` move, and never with reduced motion; every other portrait is still unless `ambient` or following a `link`. */
   motion?: AvatarMotion;
   /** A gallery portrait: moves in its `motion` state, which the gallery changes over time, within a shared budget. */
   ambient?: boolean;
+  /** With `ambient`, leads under `key` in `source`; without it, mirrors that portrait's motion. */
+  link?: { source: AvatarMotionSource; key: string };
   /** Names the portrait; without it the avatar is decorative. */
   label?: string;
   className?: string;
 }
 
-export function BotAvatar({ avatar, size, motion = "still", ambient = false, label, className }: BotAvatarProps) {
+export function BotAvatar({ avatar, size, motion = "still", ambient = false, link, label, className }: BotAvatarProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   const handle = useRef<AvatarSlotHandle | null>(null);
   const theme = useThemeVariant();
@@ -40,8 +42,8 @@ export function BotAvatar({ avatar, size, motion = "still", ambient = false, lab
   }, []);
 
   useEffect(() => {
-    handle.current?.update(look, size, motion, ambient);
-  }, [look, size, motion, ambient]);
+    handle.current?.update(look, size, motion, { gallery: ambient, link });
+  }, [look, size, motion, ambient, link]);
 
   return (
     <canvas
@@ -49,6 +51,7 @@ export function BotAvatar({ avatar, size, motion = "still", ambient = false, lab
       data-slot="bot-avatar"
       data-motion={motion}
       data-ambient={ambient ? "" : undefined}
+      data-follow={link && !ambient ? link.key : undefined}
       className={cn("block shrink-0", className)}
       style={{ width: size, height: size }}
       {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })}
