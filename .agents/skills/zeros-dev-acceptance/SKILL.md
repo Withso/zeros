@@ -68,7 +68,8 @@ in a separate browser profile signed in as the tester from
 `github_dev_tester_credential`, decrypting only in memory, and choose Continue
 on GitHub's account picker. The preview completes the connection itself; its
 page then reads "GitHub access updated". A relaunched copy replaces the socket
-a killed copy left behind.
+a killed copy left behind. Creating a cloud workspace also needs a connected
+cloud agent; outside the runner a fixture has none, so Create stays disabled.
 
 Exit 0 means every requested check passed, 1 means a check failed, and 2 means
 evidence was unavailable. After confirmed deletion, the runner asks the same
