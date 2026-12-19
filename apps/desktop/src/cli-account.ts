@@ -4,12 +4,19 @@ import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
 import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
-import { accountVault, CliLoginBusyError, hiddenLine, openAccountVault } from "./cli-vault";
+import {
+  accountVault, CliLoginBusyError, CliVaultBusyError, hiddenLine, loadStoredVaultKey, openAccountVault, removeVaultKey, storedVaultKey,
+  storeVaultKey, VAULT_KEY_PROTECTION, type VaultUnlock,
+} from "./cli-vault";
+import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
+import { unlockExitCode } from "./engine/host/unlock-cli";
 
 const workos = "https://api.workos.com/user_management";
 const audience = "https://dev-api.zeros.build";
-const usage = "Usage: zeros login|whoami|logout --preview zd-<id>/<lease>";
+const usage = ["Usage: zeros login|whoami|logout --preview zd-<id>/<lease>",
+  "       zeros whoami --preview zd-<id>/<lease> --stored-unlock",
+  "       zeros login unlock-key store|status|remove --preview zd-<id>/<lease> [--without-phrase with remove]"].join("\n");
 const device = z.object({
   device_code: z.string().min(16).max(1024),
   user_code: z.string().regex(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/),
@@ -27,6 +34,8 @@ export type CliAccountDependencies = {
   send?: (url: string, init: RequestInit) => Promise<Response>;
   client?: Pick<WorkOSDesktopClient, "verifyIssuedSession" | "refresh">;
   wait?: (ms: number) => Promise<void>; now?: () => number;
+  /** The platform storage of the stored CLI login key; tests replace it. */
+  store?: SealedKeyStoreDeps;
 };
 /** A refused step, with the service exit code it maps to (engine/host/service-exit.ts). */
 class Refused extends Error {
@@ -94,14 +103,21 @@ export type VerifiedCliAccount = {
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
 };
 
-/** `service`: failures before `onVerified` return the service exit codes instead of 1. */
+/** `service`: failures before `onVerified` return the service exit codes instead of 1. `storedUnlock`: open the login
+ * with its stored CLI login key and never prompt, as an unattended start must. */
 export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
-  onVerified?: (account: VerifiedCliAccount) => Promise<number>, options: { service?: boolean } = {}) {
-  const [command, flag, lease] = args;
+  onVerified?: (account: VerifiedCliAccount) => Promise<number>, options: { service?: boolean; storedUnlock?: boolean } = {}) {
+  // `login unlock-key <verb> --preview <lease>` manages the stored key; `whoami` may add `--stored-unlock`.
+  const keyVerb = args[0] === "login" && args[1] === "unlock-key" ? args[2] : undefined;
+  const [command, flag, lease, ...extra] = keyVerb === undefined ? args : [args[0], ...args.slice(3)];
   const out = deps.out ?? console.log;
   if (args.length === 2 && flag === "--help") { out(usage); return 0; }
-  if (args.length !== 3 || !command || !["login", "whoami", "logout"].includes(command) ||
-    flag !== "--preview" || !lease || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(lease)) {
+  const withoutPhrase = keyVerb === "remove" && extra.length === 1 && extra[0] === "--without-phrase";
+  const storedUnlock = !!options.storedUnlock || keyVerb === undefined && command === "whoami" && extra.length === 1 && extra[0] === "--stored-unlock";
+  if (!command || !["login", "whoami", "logout"].includes(command) ||
+    flag !== "--preview" || !lease || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(lease) ||
+    (keyVerb === undefined ? extra.length !== Number(storedUnlock && !options.storedUnlock)
+      : !["store", "status", "remove"].includes(keyVerb) || extra.length !== Number(withoutPhrase))) {
     out(usage);
     return 2;
   }
@@ -177,7 +193,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     const vault = await openAccountVault(home, name, wait);
     try { return await step(vault); } finally { vault.release(); }
   };
-  let phrase: string, record: z.infer<typeof saved>, id: string;
+  // The typed phrase, or the stored CLI login key: either opens the login and its mirror records.
+  let phrase: VaultUnlock, record: z.infer<typeof saved>, id: string;
   // How far the issuer's clock runs ahead of this computer's, measured from each token received in this run. A token's
   // expiry is judged by its lifetime as received, so a slow local clock never presents an expired token.
   let skew = 0;
@@ -186,7 +203,37 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (issued !== undefined) skew = issued - now();
   };
   const deadline = (current: z.infer<typeof session>) => current.expiresAt - skew;
+  /** `zeros login unlock-key`: the stored CLI login key that lets a service open this login without its phrase. */
+  async function manageKey(verb: string) {
+    if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.");
+    if (verb === "status") {
+      const storage = storedVaultKey(home, name, deps.store);
+      out(storage ? `CLI login key stored: ${storage}. ${VAULT_KEY_PROTECTION[storage]}` : "No CLI login key is stored for this CLI login.");
+      return 0;
+    }
+    if (verb === "remove" && withoutPhrase) {
+      const { removed } = await removeVaultKey(home, name, null, deps.store);
+      out(removed ? "Removed the stored CLI login key. Run zeros login unlock-key remove with the phrase to also re-seal this login's records."
+        : "No CLI login key is stored for this CLI login.");
+      return 0;
+    }
+    const typed = await secret("CLI unlock phrase: ");
+    // Checked first, so a wrong phrase is named as such.
+    await locked(async vault => {
+      try { saved.parse(vault.open(typed)); } catch { throw new Refused("That is not this CLI login's unlock phrase."); }
+    });
+    if (verb === "store") {
+      const storage = await storeVaultKey(home, name, typed, deps.store);
+      out(`Stored the CLI login key: ${storage}. ${VAULT_KEY_PROTECTION[storage]}`);
+      return 0;
+    }
+    const { removed } = await removeVaultKey(home, name, typed, deps.store);
+    out(removed ? "Removed the stored CLI login key. This CLI login needs its unlock phrase again."
+      : "No CLI login key was stored. This login's records now open with the phrase alone.");
+    return 0;
+  }
   try {
+    if (keyVerb !== undefined) return await manageKey(keyVerb);
     if (command === "login") {
       if (await locked(async vault => vault.exists())) throw new Refused("A CLI login already exists. Run whoami or logout first.");
       const chosen = await secret("Choose a CLI unlock phrase (12 or more characters): ");
@@ -208,7 +255,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       return 0;
     }
     if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
-    phrase = await secret("CLI unlock phrase: ");
+    if (storedUnlock) {
+      // It takes the login lock briefly itself, so it runs before `locked`.
+      const loaded = await loadStoredVaultKey(home, name, deps.store);
+      if (!loaded.ok) throw new Refused(loaded.message, unlockExitCode(loaded));
+      phrase = loaded.key;
+    } else phrase = await secret("CLI unlock phrase: ");
     const opened = await locked(async vault => {
       if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
       const record = saved.parse(vault.open(phrase));
@@ -246,7 +298,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     id = await identify(record.session.accessToken);
     if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.", SERVICE_EXIT.needsSignIn);
   } catch (error) {
-    out(error instanceof Refused || error instanceof CliLoginBusyError ? error.message
+    out(error instanceof Refused || error instanceof CliLoginBusyError || error instanceof CliVaultBusyError || error instanceof SealedKeyStoreError
+      ? error.message
       : "Could not verify the CLI login. Check the preview, terminal and unlock phrase.");
     return options.service ? serviceExit(error) : 1;
   }

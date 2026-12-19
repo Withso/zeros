@@ -14,6 +14,18 @@ zeros logout --preview <slot>/<lease>
 
 Enter the temporary sign-in code only at the address printed by the CLI. The preview verifies the account before it can be saved. The CLI stores an encrypted login per lease under the user's home in `.zeros-cli-dev`. It never imports desktop credentials. A new sign-in requires signing out of the old one first. Sign out while the preview is still running. An unsuccessful server revocation leaves the encrypted record in place for retry. Signing out of the CLI does not revoke separate host grants.
 
+### Store the CLI login key
+
+A service that starts after a reboot has no terminal for the phrase. Store a CLI login key with the platform's secret store, then add `--stored-unlock` to `whoami`, a Cloud mirror's `connect --cloud` or `disconnect --cloud`; those runs never prompt.
+
+```sh
+zeros login unlock-key store --preview <slot>/<lease>
+zeros login unlock-key status --preview <slot>/<lease>
+zeros login unlock-key remove --preview <slot>/<lease> [--without-phrase]
+```
+
+`store` asks for the phrase once, refuses one that does not open the login, and refuses while a Cloud mirror of this login runs: stop the running mirrors first. The storages and what each protects against are those of the host unlock key below, worded for the CLI login. `remove` asks for the phrase and re-seals the login and its mirror records under the phrase alone, so a copy of the key taken earlier opens nothing written later. `remove --without-phrase`, as when a service is turned off, forgets only the key; run `remove` with the phrase later to re-seal the records. A stored key the login refuses is removed. `zeros logout` forgets it too.
+
 ## Connect to a Cloud workspace
 
 Sign in to the Dev preview first. From the destination machine, use the ID of a running single-repository workspace you can access. Supply an absolute path for a new folder under an existing physical directory.
@@ -186,7 +198,7 @@ A second mirror of the same folder under the same CLI login is refused while the
 zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service
 ```
 
-The first start enrolls the new folder, as a continuous mirror does. A stop (SIGTERM or Ctrl-C) leaves its registration open, so a reboot does not disconnect it. Each later start resumes the folder and proves the sealed registration: it may renew the registration only while it is open, never revoked and held by this CLI login. After a Disconnect from the app or `zeros disconnect --cloud`, or a replacement, the next start stops without enrolling again. It still asks for the unlock phrase on every start.
+The first start enrolls the new folder, as a continuous mirror does. A stop (SIGTERM or Ctrl-C) leaves its registration open, so a reboot does not disconnect it. Each later start resumes the folder and proves the sealed registration: it may renew the registration only while it is open, never revoked and held by this CLI login. After a Disconnect from the app or `zeros disconnect --cloud`, or a replacement, the next start stops without enrolling again. Add `--stored-unlock` after storing the CLI login key so a start never asks for the phrase.
 
 Exit codes (shared with the host service):
 
@@ -197,8 +209,9 @@ Exit codes (shared with the host service):
 | 2 | Bad arguments | No |
 | 5 | Sign in again: the login was signed out, expired or ended | No, until `zeros login` |
 | 6 | Ended: disconnected, replaced, revoked, or no access to the workspace | No |
+| 7 | `--stored-unlock` without a usable CLI login key | No, until it is stored again |
 | 8 | Needs the owner: the folder or its metadata changed, its record cannot be opened, the workspace exceeds sync limits or has several repositories, or the account is at the device limit | No |
-| 75 | Try later: network, a server error or rate limit, a workspace runtime due an update, a busy login or folder | With back-off |
+| 75 | Try later: network, a server error or rate limit, a workspace runtime due an update, a busy login or folder, a secret store not ready yet | With back-off |
 
 Without `--service` every failure exits with 1, as before.
 
