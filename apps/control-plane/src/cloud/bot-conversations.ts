@@ -30,6 +30,7 @@ export const BotReplySchema = z.strictObject({
   }).optional(),
 });
 type Reply = z.infer<typeof BotReplySchema>;
+type ContextSource = Omit<SourceRead, "revision">;
 type Selection = { bot: CloudBot; project?: CloudProject };
 type Initial = Parameters<CloudV2Store["createWorkspace"]>[0];
 export type BotCompletion = { org: string; user: string; id: string; workspace: string; boot: string; messageId: string };
@@ -83,11 +84,13 @@ export class CloudBotConversations {
     requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId), bot);
     if (bot.agent !== parent.agent || bot.fast !== parent.fast || bot.projectId !== (workspace.projectId ?? null) ||
         (bot.projectId === null) !== !!parent.projectless) throw stale();
-    await withSystemTx(this.pool, async tx => {
+    const sources = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       const target = await binding(tx, bot.id, state);
       if (state.lifecycle === "archived" || target?.workspace !== workspace.id || target.chat !== parent.chatId) throw stale();
+      return this.contextSources(tx, bot, workspace.id);
     });
+    await this.checkContext(bot, sources);
     return bot;
   }
 
@@ -315,7 +318,7 @@ export class CloudBotConversations {
 
   async history(org: string, user: string, id: string, after: number) {
     const selection = await this.select(org, user, id);
-    return withSystemTx(this.pool, async tx => {
+    const { page, sources } = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN p.cancel_requested THEN 'cancelled' ELSE p.state END AS state,w.state AS machine
         FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
@@ -347,8 +350,12 @@ export class CloudBotConversations {
       // for failed activity, independently of the requested history page.
       const recovery = summary.activity === "failed"
         ? (await parentMachine(tx, selection.bot, state, "read"))?.recovery ?? null : null;
-      return { messages, nextAfter, queue, ...summary, recovery };
+      const through = nextAfter ?? rows.at(-1)?.ordinal;
+      const sources = through ? await this.contextSources(tx, selection.bot, undefined, through) : [];
+      return { page: { messages, nextAfter, queue, ...summary, recovery }, sources };
     });
+    await this.checkContext(selection.bot, sources);
+    return page;
   }
 
   async result(org: string, user: string, id: string, resultId: string) {
@@ -367,13 +374,40 @@ export class CloudBotConversations {
 
   async file(org: string, user: string, id: string, turn: string) {
     const selection = await this.select(org, user, id);
-    return withSystemTx(this.pool, async tx => {
+    const { file, sources } = await withSystemTx(this.pool, async tx => {
       await this.authorize(tx, selection, false);
-      const row = (await tx.query<{ name: string; markdown: string }>(`SELECT file_name AS name, file_markdown AS markdown
+      const row = (await tx.query<{ workspace_id: string; ordinal: number; name: string; markdown: string }>(
+        `SELECT workspace_id,ordinal,file_name AS name,file_markdown AS markdown
         FROM cloud_v2_bot_turns WHERE bot_id=$1 AND id=$2 AND file_name IS NOT NULL`, [id, turn])).rows[0];
       if (!row) throw missing();
-      return row;
+      const sources = await this.contextSources(tx, selection.bot, row.workspace_id, row.ordinal);
+      return { file: { name: row.name, markdown: row.markdown }, sources };
     });
+    await this.checkContext(selection.bot, sources);
+    return file;
+  }
+
+  // A resumed provider can quote any preceding read, even in a plain-text reply
+  // with no references. A replacement workspace starts a fresh provider session.
+  private async contextSources(tx: Tx, bot: CloudBot, workspace?: string, through?: number): Promise<ContextSource[]> {
+    if (bot.projectId !== null) return [];
+    const { rows } = await tx.query<ContextSource>(
+      `SELECT DISTINCT r."projectId",r.repository,r."repositoryId"
+       FROM cloud_v2_bot_turns t CROSS JOIN LATERAL jsonb_to_recordset(t.source_reads)
+         AS r("projectId" text, repository text, "repositoryId" text)
+       WHERE t.bot_id=$1 AND ($2::uuid IS NULL OR t.workspace_id=$2) AND ($3::int IS NULL OR t.ordinal<=$3)`,
+      [bot.id, workspace ?? null, through ?? null]);
+    return rows;
+  }
+
+  private async checkContext(bot: CloudBot, sources: ContextSource[], extra: Iterable<string> = []) {
+    const ids = new Set([...sources.map(source => source.projectId), ...extra]);
+    const projects = await mapBounded([...ids].sort(), 3, id => this.project(bot, id));
+    for (const source of sources) {
+      const project = projects.find(p => p.id === source.projectId);
+      if (!project?.repositories.some(r => r.repositoryId === source.repositoryId && r.repository === source.repository)) throw changed();
+    }
+    return projects;
   }
 
   private async project(bot: CloudBot, id: string) {
@@ -473,12 +507,12 @@ export class CloudBotConversations {
       const row = await this.delivery(tx, selection, identity, token, bootId, input, false);
       if (row.reply !== null) return;
       const sessions = await resultProjects(tx, bot, row.message, input.results ?? []);
-      return { reads: row.source_reads ?? [], sessions };
+      const sources = await this.contextSources(tx, bot, identity.id);
+      return { reads: row.source_reads ?? [], sessions, sources };
     }) : undefined;
     // Remote authorization happens outside the delivery lock. A simultaneous
     // source read cannot add a project to the answer without a fresh check.
-    const ids = evidence ? [...new Set([...evidence.reads.map(read => read.projectId), ...evidence.sessions.values()])] : [];
-    const projects = await mapBounded(ids.sort(), 3, id => this.project(bot, id));
+    const projects = evidence ? await this.checkContext(bot, evidence.sources, evidence.sessions.values()) : [];
     await withSystemTx(this.pool, async tx => {
       const row = await this.delivery(tx, selection, identity, token, bootId, input);
       const name = input.file?.name ?? null, markdown = input.file?.markdown ?? null;

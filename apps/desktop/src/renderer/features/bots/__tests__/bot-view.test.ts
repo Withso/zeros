@@ -200,4 +200,76 @@ describe("BotView", () => {
     expect(card).not.toContain("checkout");
     expect(projects.getCloudProjects).not.toHaveBeenCalled();
   });
+
+  const LEGACY = "77777777-7777-4777-8777-777777777777";
+  const profileWith = (projectId: string | null) => ({
+    ...summary, organizationId: ORG, ownerUserId: "user", projectId, instructions: null,
+    agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, createdAt: summary.updatedAt,
+  });
+  const renderLost = async () => {
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "failed", recovery: "replace" });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+  };
+  const recover = () => host.querySelector<HTMLButtonElement>("[data-bot-pending='recovery'] [data-bot-pending-action='retry']")!;
+  const detailTerms = () => [...document.querySelectorAll("[data-bot-details] dt")].map((term) => term.textContent);
+  const openPill = async () => {
+    act(() => { host.querySelector<HTMLButtonElement>("[data-bot-name-pill]")!.click(); });
+    await settle();
+  };
+
+  it("never presents an unread profile as project-free and holds replacement until it loads", async () => {
+    client.getBot.mockImplementation(() => new Promise(() => {}));
+    await renderLost();
+    const card = host.querySelector("[data-bot-pending='recovery']")!.textContent;
+    expect(card).toContain("The old checkout and its uncommitted files can’t be recovered.");
+    expect(recover().getAttribute("aria-disabled")).toBe("true");
+    act(() => { recover().click(); });
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    await openPill();
+    expect(document.querySelector("[data-bot-details] [aria-busy='true']")).not.toBeNull();
+    expect(document.querySelector("[data-bot-details]")!.textContent).not.toContain("Any eligible");
+    expect(projects.getCloudProjects).not.toHaveBeenCalled();
+  });
+
+  it("offers a retry when the profile can't be read, and keeps replacement held", async () => {
+    client.getBot.mockRejectedValue(new Error("offline"));
+    await renderLost();
+    expect(recover().getAttribute("aria-disabled")).toBe("true");
+    expect(host.querySelector("[data-bot-pending='recovery']")!.textContent).toContain("old checkout");
+    await openPill();
+    const retry = document.querySelector<HTMLElement>("[data-bot-details] [data-bot-profile-retry] button")!;
+    expect(retry).not.toBeNull();
+    const calls = client.getBot.mock.calls.length;
+    client.getBot.mockResolvedValue(profileWith(null));
+    act(() => { retry.click(); });
+    await settle();
+    expect(client.getBot.mock.calls.length).toBeGreaterThan(calls);
+    expect(detailTerms()).toEqual(["Machine", "Model"]);
+    expect(recover().getAttribute("aria-disabled")).toBeNull();
+    expect(projects.getCloudProjects).not.toHaveBeenCalled();
+  });
+
+  it("keeps a scoped legacy Bot's checkout warning and allows replacement once its scope is confirmed", async () => {
+    client.getBot.mockResolvedValue(profileWith(LEGACY));
+    projects.getCloudProjects.mockResolvedValue({ projects: [{ id: LEGACY, name: "Ledger", repositories: [{ repository: "acme/ledger" }] }] });
+    await renderLost();
+    const card = host.querySelector("[data-bot-pending='recovery']")!.textContent;
+    expect(card).toContain("The old checkout and its uncommitted files can’t be recovered.");
+    expect(card).toContain("for Ledger");
+    expect(recover().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("lets a confirmed project-free Bot recover without a project read", async () => {
+    client.getBot.mockResolvedValue(profileWith(null));
+    await renderLost();
+    expect(host.querySelector("[data-bot-pending='recovery']")!.textContent).not.toContain("checkout");
+    expect(recover().getAttribute("aria-disabled")).toBeNull();
+    await openPill();
+    expect(detailTerms()).toEqual(["Machine", "Model"]);
+    expect(document.querySelector("[data-bot-details] [aria-busy='true']")).toBeNull();
+    expect(projects.getCloudProjects).not.toHaveBeenCalled();
+  });
 });

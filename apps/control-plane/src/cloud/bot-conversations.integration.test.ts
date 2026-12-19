@@ -87,7 +87,8 @@ database("private Bot conversations", () => {
     const [{ deliveryId, payload: { userMessageId, chatId } }] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
     const delivery = { deliveryId, userMessageId };
     expect((await worker("prompts/ack", delivery)).status).toBe(200);
-    expect((await worker("prompts/begin", { ...delivery, dispatchId: randomUUID() })).status).toBe(200);
+    const dispatchId = randomUUID();
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
     const query = (query: unknown) => worker("bot-source", { ...delivery, chatId, query });
     const projects = { kind: "projects" };
     const repository = "example/project", revision = "a".repeat(40);
@@ -107,7 +108,7 @@ database("private Bot conversations", () => {
     expect((await query({ ...files, projectId: randomUUID() })).ok).toBe(false);
     expect((await query({ ...files, repository: "example/other" })).ok).toBe(false);
     const read = vi.spyOn(f.cp.routes.bots!, "readSource").mockResolvedValue({ repository, revision, paths: ["file.ts"], total: 1 });
-    const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified", results: [
+    const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified", file: { name: "report.md", markdown: "Checked" }, results: [
       { kind: "git", repository, revision }, { kind: "git", repository: second.repository, revision }, { kind: "session", chatId: sessionId },
     ] });
     expect((await answer()).ok).toBe(false);
@@ -124,8 +125,25 @@ database("private Bot conversations", () => {
     const link = root() + "/results/" + results[0].id;
     expect((await f.call(link)).ok).toBe(true);
     expect(await (await f.call(root() + "/results/" + results[2].id)).json()).toMatchObject({ kind: "session", chatId: sessionId });
+    const report = path + "/" + userMessageId + "/file";
+    expect((await f.call(report)).ok).toBe(true);
+    expect((await worker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).ok).toBe(true);
+    expect((await send("Summarize your findings", randomUUID())).status).toBe(202);
+    const [next] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const followUp = { deliveryId: next.deliveryId, userMessageId: next.payload.userMessageId };
+    expect((await worker("prompts/ack", followUp)).ok).toBe(true);
+    expect((await worker("prompts/begin", { ...followUp, dispatchId: randomUUID() })).ok).toBe(true);
+    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary" });
     auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
     expect((await f.call(link)).ok).toBe(false);
+    const configuration = () => f.worker("config", undefined, { token, boot, features: features + ",bot-projects-v1", method: "GET" });
+    expect((await configuration()).status).toBe(403);
+    expect((await summarize()).status).toBe(403);
+    expect((await f.call(report)).status).toBe(403);
+    expect((await f.call(path)).status).toBe(403);
+    auth.mockImplementation(permitted);
+    expect((await configuration()).status).toBe(200);
+    expect((await summarize()).ok).toBe(true);
     expect((await f.call(path)).ok).toBe(true);
   });
 

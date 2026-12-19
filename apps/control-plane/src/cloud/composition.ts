@@ -678,10 +678,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       readSource: async (bot, target, query, revision, check) => {
         if (!config.github) throw new HttpError(503, "github_unavailable", "GitHub is unavailable.");
         const { repository, repositoryId } = target;
-        const { token } = await github.token({ organizationId: bot.organizationId, userId: bot.ownerUserId },
+        const { token, expiresAt } = await github.token({ organizationId: bot.organizationId, userId: bot.ownerUserId },
           { repository, repositoryId }, "read", "sync", check);
         try {
-          const http = new CloudGithubHttp({ apiBaseUrl: config.github.apiBaseUrl, token, assertCurrent: check });
+          // The installation grant is bound to one repository. Intermediate Git objects stay here.
+          // The turn and project are checked again before any bytes reach the worker.
+          const http = new CloudGithubHttp({ apiBaseUrl: config.github.apiBaseUrl, token, assertCurrent: async () => {
+            if (Date.now() >= expiresAt) throw new HttpError(409, "github_authorization_expired", "Try the project read again.");
+          } });
           return await readBotSource(http, target, query, revision);
         } finally {
           await revokeGithubInstallationToken(fetch, config.github, token).catch(() => {});

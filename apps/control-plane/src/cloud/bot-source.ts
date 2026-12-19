@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { githubSha, resolveCloudGithubRepository, type CloudGithubHttp } from "./github-http.js";
+import { redactLogSecrets } from "./bot-source-scrub.js";
 import { CloudSourceTargetSchema, type CloudSourceTarget } from "./source-authority.js";
 
 const offset = z.number().int().nonnegative().optional();
@@ -53,7 +54,7 @@ export async function readBotSource(http: CloudGithubHttp, target: SourceReposit
   }));
   const bytes = Buffer.from(blob.content, "base64");
   if (bytes.length > 1024 * 1024 || bytes.includes(0)) throw unavailable();
-  const lines = bytes.toString("utf8").split("\n"), line = query.line ?? 1;
+  const lines = redactLogSecrets(bytes.toString("utf8")).split("\n"), line = query.line ?? 1;
   return { repository, revision, path: file.path, line, totalLines: lines.length,
     text: lines.slice(line - 1, line + 199).join("\n").slice(0, 32768) };
 }
