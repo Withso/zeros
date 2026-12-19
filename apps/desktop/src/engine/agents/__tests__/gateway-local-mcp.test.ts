@@ -427,6 +427,7 @@ disabled_tools = ["wipe"]
             headersFromEnv: { Authorization: MCP_ROUTE_CAPABILITY_ENV }, zerosRoute: true as const }));
         },
         async release() {},
+        async setRemovedServers() {},
       }, () => true);
       const owned = workspace("ws_both_off_rules", ORG_A);
       const servers = await (gateway as unknown as { resolveSessionMcp: (...args: unknown[]) => Promise<McpServerRegistration[]> })
