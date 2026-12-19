@@ -1103,6 +1103,22 @@ it("never reads the terminal under --service --stored-unlock, and exits with a s
   ]));
 });
 
+it("forgets the stored CLI login key at logout, so a later login starts without one", async () => {
+  const { run, deps, lines, queue, grant } = setup();
+  expect(await run("login")).toBe(0);
+  const keyed = { ...deps, store: keyStore };
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  expect(await runCliAccount(["logout", "--preview", preview], keyed)).toBe(0);
+  expect(lines.slice(-2)).toEqual(["Removed the stored CLI login key.", "Signed out of Zeros Dev."]);
+  expect(await unlockKey(keyed, "status")).toBe(0);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login.");
+  queue.push(Response.json(grant), Response.json({ fixture: true }));
+  expect(await run("login")).toBe(0);
+  expect(await unlockKey(keyed, "status")).toBe(0);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login.");
+  expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], keyed)).toBe(1);
+});
+
 it("refuses a stored CLI login key that belongs to another login", async () => {
   const { run, deps, lines, home, queue, grant } = setup();
   const { copyFileSync } = await import("node:fs");

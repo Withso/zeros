@@ -24,7 +24,7 @@ zeros login unlock-key status --preview <slot>/<lease>
 zeros login unlock-key remove --preview <slot>/<lease> [--without-phrase]
 ```
 
-`store` asks for the phrase once, refuses one that does not open the login, and refuses while a Cloud mirror of this login runs: stop the running mirrors first. The storages and what each protects against are those of the host unlock key below, worded for the CLI login. `remove` asks for the phrase and re-seals the login and its mirror records under the phrase alone, so a copy of the key taken earlier opens nothing written later. `remove --without-phrase`, as when a service is turned off, forgets only the key; run `remove` with the phrase later to re-seal the records. A stored key the login refuses is removed. `zeros logout` forgets it too.
+`store` asks for the phrase once, refuses one that does not open the login, and refuses while a Cloud mirror of this login runs: stop the running mirrors first. The storages and what each protects against are those of the host unlock key below, worded for the CLI login. `remove` asks for the phrase and re-seals the login and its mirror records under the phrase alone, so a copy of the key taken earlier opens nothing written later. `remove --without-phrase`, as when a service is turned off, forgets only the key; run `remove` with the phrase later to re-seal the records. A stored key the login refuses is removed. `zeros logout` forgets it too, and names a key it could not remove; `status` and `remove --without-phrase` still work after logout to find and remove one.
 
 ## Connect to a Cloud workspace
 

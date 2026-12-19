@@ -194,7 +194,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     try { return await step(vault); } finally { vault.release(); }
   };
   // The typed phrase, or the stored CLI login key: either opens the login and its mirror records.
-  let phrase: VaultUnlock, record: z.infer<typeof saved>, id: string;
+  let phrase: VaultUnlock, record: z.infer<typeof saved>, id: string, keyed = false;
   // How far the issuer's clock runs ahead of this computer's, measured from each token received in this run. A token's
   // expiry is judged by its lifetime as received, so a slow local clock never presents an expired token.
   let skew = 0;
@@ -203,9 +203,22 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (issued !== undefined) skew = issued - now();
   };
   const deadline = (current: z.infer<typeof session>) => current.expiresAt - skew;
-  /** `zeros login unlock-key`: the stored CLI login key that lets a service open this login without its phrase. */
+  /** After logout: the stored key must not outlive its login. Best effort; a key left behind is named. */
+  async function forgetKey(had: boolean) {
+    if (!had) return;
+    try {
+      // The login's removal already tries; this reaches a key that attempt left behind and names why.
+      if (storedVaultKey(home, name, deps.store)) await removeVaultKey(home, name, null, deps.store);
+      out("Removed the stored CLI login key.");
+    } catch (error) {
+      out(`The stored CLI login key couldn't be removed: ${error instanceof SealedKeyStoreError ? error.message : "its storage did not answer."} ` +
+        `Remove it with zeros login unlock-key remove --preview ${lease} --without-phrase.`);
+    }
+  }
+  /** `zeros login unlock-key`: the stored CLI login key that lets a service open this login without its phrase. Status
+   * and removal without the phrase work after logout too, so a key left behind can still be found and removed. */
   async function manageKey(verb: string) {
-    if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.");
+    if (verb !== "status" && !withoutPhrase && !await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.");
     if (verb === "status") {
       const storage = storedVaultKey(home, name, deps.store);
       out(storage ? `CLI login key stored: ${storage}. ${VAULT_KEY_PROTECTION[storage]}` : "No CLI login key is stored for this CLI login.");
@@ -287,10 +300,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       }
       if (command !== "logout") return record;
       await revoke(record.session.accessToken);
+      try { keyed = !!storedVaultKey(home, name, deps.store); } catch { keyed = true; }
       vault.remove();
       return undefined;
     });
     if (!opened) {
+      await forgetKey(keyed);
       out("Signed out of Zeros Dev.");
       return 0;
     }
