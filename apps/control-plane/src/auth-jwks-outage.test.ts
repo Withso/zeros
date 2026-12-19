@@ -96,7 +96,7 @@ describe("a signing-key fetch failure", () => {
       mode = failure;
       const before = fetches;
       expect((await call(hono, token)).body.error?.message).toBe(REACHED_DB);
-      expect(fetches).toBeGreaterThan(before);
+      await vi.waitFor(() => expect(fetches).toBeGreaterThan(before));
       // A signature the earlier keys don't verify is still refused as invalid.
       const forged = await call(hono, await sign(imposter));
       expect(forged).toMatchObject({ status: 401, body: { error: { code: "unauthorized" } } });

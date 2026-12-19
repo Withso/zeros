@@ -1,5 +1,5 @@
 import http from "node:http";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { errors, exportJWK, generateKeyPair, jwtVerify, SignJWT, type CryptoKey, type JWK } from "jose";
 import { createResilientJWKSet, KeySetUnavailable } from "./auth-key-set.js";
 
@@ -63,8 +63,9 @@ describe("a resilient signing key set", () => {
     mode = failure;
     let before = fetches;
     await jwtVerify(token, keys);
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
     expect(fetches).toBe(before + 1);
-    // Within the cooldown, requests use the last keys without waiting on the endpoint.
+    // Within the cooldown, requests use the last keys without starting a fetch.
     clock += 20_000;
     before = fetches;
     await jwtVerify(token, keys);
@@ -72,12 +73,35 @@ describe("a resilient signing key set", () => {
     clock += 11_000;
     mode = "ok";
     await jwtVerify(token, keys);
+    await vi.waitFor(() => expect(logs).toHaveLength(2));
     expect(fetches).toBe(before + 1);
-    expect(logs).toHaveLength(2);
     expect(logs[0]).toMatch(/^\[test\] signing key fetch failed \[[A-Z_]+\]; verifying with the keys fetched before$/);
     expect(logs[1]).toBe("[test] signing key fetch recovered");
     expect(logs.join(" ")).not.toContain(token);
     expect(logs.join(" ")).not.toContain(String(current.jwk.n));
+  });
+
+  it("verifies with usable keys at once while their refetch hangs, and uses the new keys once it recovers", async () => {
+    const keys = createResilientJWKSet(url, { label: "test", timeoutMs: 60_000, now: () => clock, log: line => logs.push(line) });
+    await jwtVerify(await sign(), keys);
+    clock += 11 * MINUTE;
+    mode = "hang";
+    const before = fetches;
+    const started = performance.now();
+    await jwtVerify(await sign(), keys);
+    await jwtVerify(await sign(), keys);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    await vi.waitFor(() => expect(fetches).toBe(before + 1));
+    // The hung fetch ends; the next request refetches and verifies a key that only the new set holds.
+    for (const res of hung) res.destroy();
+    hung.clear();
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
+    clock += 31_000;
+    mode = "rotated";
+    await jwtVerify(await sign(), keys);
+    await vi.waitFor(() => expect(logs.at(-1)).toBe("[test] signing key fetch recovered"));
+    await expect(jwtVerify(await sign(next.key, "next"), keys)).resolves.toBeDefined();
+    expect(fetches).toBe(before + 2);
   });
 
   it("is unavailable, with a retry delay, when no keys were ever fetched, and fails fast during the cooldown", async () => {
@@ -103,6 +127,7 @@ describe("a resilient signing key set", () => {
     mode = "error";
     clock += 23 * 60 * MINUTE;
     await jwtVerify(token, keys);
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
     clock += 60 * MINUTE;
     await expect(jwtVerify(token, keys)).rejects.toBeInstanceOf(KeySetUnavailable);
     expect(logs).toHaveLength(2);

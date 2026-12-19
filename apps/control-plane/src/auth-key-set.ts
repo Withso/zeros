@@ -10,7 +10,7 @@ export class KeySetUnavailable extends Error {
 export type ResilientKeySetOptions = {
   /** Names the key set in logs. */
   label: string;
-  /** How long fetched keys are current before a request refetches them. */
+  /** How long fetched keys are current. After that a request starts a refetch and verifies with them meanwhile. */
   cacheMaxAgeMs?: number;
   /** After a failed fetch, how long requests use the last keys (or fail fast) before fetching again. */
   failureCooldownMs?: number;
@@ -79,7 +79,11 @@ export function createResilientJWKSet(url: URL, options: ResilientKeySetOptions)
 
   return async (header, token) => {
     const at = now();
-    if (!(keys && at - keys.fetchedAt < cacheMaxAgeMs) && !coolingDown(at)) await refresh();
+    // While usable keys exist, no request waits on the endpoint; refresh() records its own failure.
+    if (!(keys && at - keys.fetchedAt < cacheMaxAgeMs) && !coolingDown(at)) {
+      if (usable(at)) void refresh();
+      else await refresh();
+    }
     const current = usable(now());
     if (!current) throw unavailable();
     try {
