@@ -31,7 +31,29 @@ const listing = z.object({
 const pageSize = 100;
 const unavailable = () => new HttpError(503, "github_not_configured", "Dev fixture GitHub is unavailable.");
 const changed = () => new HttpError(409, "github_authorization_changed", "Your cloud GitHub connection changed. Refresh before continuing.");
+const expired = () => new HttpError(409, "github_authorization_expired", "Your cloud GitHub connection expired. Reconnect cloud GitHub to continue.");
 const notConnected = { configured: false, health: "not-connected" } as const;
+// The Dev router's only refusal with a body. Anything else stays "changed".
+const grantExpiredBody = '{"error":"github_grant_expired"}';
+
+async function isGrantExpired(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return text + decoder.decode() === grantExpiredBody;
+      text += decoder.decode(chunk.value, { stream: true });
+      if (text.length > grantExpiredBody.length) return false;
+    }
+  } catch {
+    return false;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
 
 export function createDevGithubChooser(
   config: Pick<Config, "development" | "previewRouterProof">,
@@ -72,8 +94,8 @@ export function createDevGithubChooser(
       throw unavailable();
     }
     if (response.status !== (expected ? 204 : 200)) {
+      if (response.status === 409) throw await isGrantExpired(response) ? expired() : changed();
       await response.body?.cancel().catch(() => {});
-      if (response.status === 409) throw changed();
       if ([401, 403, 404, 410].includes(response.status))
         throw new HttpError(403, "github_access_denied", "Dev fixture GitHub is unavailable for this account or preview.");
       throw unavailable();
