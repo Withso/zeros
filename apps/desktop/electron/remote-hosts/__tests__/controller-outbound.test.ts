@@ -758,6 +758,58 @@ describe("what a session learns and delivers", () => {
     expect(session.closed).toBe(true);
   });
 
+  it.each([
+    ["is accepted", {}, true],
+    ["names another offset", { offset: 4 }, false],
+    ["is shorter than the rest of the file", { base64: Buffer.alloc(3).toString("base64") }, false],
+    ["is longer than asked", { base64: Buffer.alloc(5).toString("base64"), size: 12 }, false],
+    ["has no size", { size: undefined }, false],
+  ])("a ranged chunk that %s", async (_, change, accepted) => {
+    const h = await deviceHarness();
+    const result = { path: "logo.png", encoding: "base64", base64: Buffer.alloc(4).toString("base64"), digest: "a".repeat(64),
+      offset: 0, size: 10, ...change };
+    let readId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => { if (frame.type === "read") readId = frame.id; },
+      inbound: frame => frame.type === "result" && frame.id === readId ? [{ ...frame, result: { ok: true, result } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const read = await session.read("checkout.read", dest, { path: "logo.png", encoding: "base64", offset: 0, maxBytes: 4 });
+    expect(read).toEqual(accepted ? { ok: true, result: JSON.parse(JSON.stringify(result)) } : { ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(!accepted);
+  });
+
+  it.each([
+    ["another upload", { uploadId: randomUUID(), state: "receiving", received: 4 }, false],
+    ["fewer bytes than the chunk ends at", { state: "receiving", received: 3 }, false],
+    ["a file written before its last byte", { state: "written", path: "big.bin", digest: "b".repeat(64) }, false],
+    ["the bytes received", { state: "receiving", received: 4 }, true],
+    ["a restart", { state: "restart" }, true],
+  ])("an upload reply naming %s", async (_, reply, accepted) => {
+    const h = await deviceHarness();
+    const uploadId = randomUUID();
+    let operateId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => {
+        if (frame.type === "operate" && (frame.request as { operation: string }).operation === "checkout.upload") operateId = frame.id;
+      },
+      inbound: frame => frame.type === "result" && frame.id === operateId
+        ? [{ ...frame, result: { ok: true, result: { uploadId, ...reply } } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: [...FULL, "edit"] });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const params = { uploadId, path: "big.bin", size: 10, digest: "b".repeat(64), offset: 0, encoding: "base64",
+      base64: Buffer.alloc(4).toString("base64") };
+    const sent = await session.operate("checkout.upload", dest, params);
+    expect(sent.ok).toBe(accepted);
+    expect(session.closed).toBe(!accepted);
+  });
+
   it("tells a caller that joins a live connection that its options were not registered", async () => {
     const h = await deviceHarness();
     const c = await testController(socketCarrier(() => h.socketPath));

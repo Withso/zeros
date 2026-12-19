@@ -1,12 +1,75 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
-import { checkoutPath, DEFAULT_BINARY_READ_BYTES, MAX_ENTRIES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead } from "../../../shared/remote-checkout-contract";
+import {
+  checkoutPath, DEFAULT_BINARY_READ_BYTES, MAX_ENTRIES, MAX_RESUMABLE_BYTES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead,
+} from "../../../shared/remote-checkout-contract";
 
 const options = { timeoutMs: 10_000, maxBufferBytes: 4 * 1024 * 1024 };
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const CHUNK = 1024 * 1024;
+
+const unchanged = (before: BigIntStats, after: BigIntStats) => before.size === after.size && before.ctimeNs === after.ctimeNs &&
+  before.mtimeNs === after.mtimeNs && after.nlink === 1n;
+
+/** The SHA-256 of a regular, singly linked file read through `fd`, which must not change while it is read. */
+export function digestAt(fd: number, max = MAX_RESUMABLE_BYTES) {
+  const before = fstatSync(fd, { bigint: true });
+  if (!before.isFile() || before.nlink !== 1n || before.size > max) throw new Error("Unavailable file");
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(Math.min(CHUNK, Number(before.size)));
+  for (let offset = 0; offset < Number(before.size);) {
+    const count = readSync(fd, buffer, 0, Math.min(buffer.length, Number(before.size) - offset), offset);
+    if (!count) throw new Error("Short read");
+    hash.update(buffer.subarray(0, count));
+    offset += count;
+  }
+  if (!unchanged(before, fstatSync(fd, { bigint: true }))) throw new Error("Unavailable file");
+  return hash.digest("hex");
+}
+
+/** Bytes to place in a checkout, from memory or from a staged file the host already verified. */
+export type CheckoutContent = { size: number; digest: string; writeTo(fd: number): void };
+
+export function bufferContent(bytes: Buffer): CheckoutContent {
+  return {
+    size: bytes.length, digest: digest(bytes),
+    writeTo: fd => { for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset); },
+  };
+}
+
+/** Copies `size` bytes from `source`, which must still hold exactly what was verified when the copy ends. */
+export function fileContent(source: number, size: number, sha256: string): CheckoutContent {
+  return {
+    size, digest: sha256,
+    writeTo: fd => {
+      const before = fstatSync(source, { bigint: true });
+      if (before.size !== BigInt(size)) throw new Error("Unavailable file");
+      const buffer = Buffer.alloc(Math.min(CHUNK, size));
+      for (let offset = 0; offset < size;) {
+        const count = readSync(source, buffer, 0, Math.min(buffer.length, size - offset), offset);
+        if (!count) throw new Error("Short read");
+        for (let written = 0; written < count;) written += writeSync(fd, buffer, written, count - written, offset + written);
+        offset += count;
+      }
+      if (!unchanged(before, fstatSync(source, { bigint: true }))) throw new Error("Unavailable file");
+    },
+  };
+}
+
+// Ranged reads of one version ask for its digest once per chunk; a version is its file identity and change times.
+const digests = new Map<string, string>();
+function versionDigest(fd: number, stat: BigIntStats) {
+  const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  const known = digests.get(version);
+  if (known) return known;
+  const value = digestAt(fd);
+  if (digests.size >= 16) digests.delete(digests.keys().next().value!);
+  digests.set(version, value);
+  return value;
+}
 
 export function bytesAt(fd: number, max = MAX_TRANSFER_BYTES) {
   const before = fstatSync(fd, { bigint: true });
@@ -157,8 +220,22 @@ export async function readCheckout(
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         if (!opened(fd, full)) throw new Error("Unavailable file");
-        const data = request.params.encoding === "base64"
-          ? bytesAt(fd, request.params.maxBytes ?? DEFAULT_BINARY_READ_BYTES) : undefined;
+        const { offset, maxBytes = DEFAULT_BINARY_READ_BYTES } = request.params;
+        if (offset !== undefined) {
+          const before = fstatSync(fd, { bigint: true });
+          if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(MAX_RESUMABLE_BYTES) || BigInt(offset) > before.size)
+            throw new Error("Unavailable file");
+          const whole = versionDigest(fd, before);
+          const chunk = Buffer.alloc(Math.min(maxBytes, Number(before.size) - offset));
+          for (let at = 0; at < chunk.length;) {
+            const count = readSync(fd, chunk, at, chunk.length - at, offset + at);
+            if (!count) throw new Error("Short read");
+            at += count;
+          }
+          if (!unchanged(before, fstatSync(fd, { bigint: true })) || !opened(fd, full) || !current()) throw new Error("Changed file");
+          return { path: relative, digest: whole, encoding: "base64", base64: chunk.toString("base64"), offset, size: Number(before.size) };
+        }
+        const data = request.params.encoding === "base64" ? bytesAt(fd, maxBytes) : undefined;
         const file = data ? { encoding: "base64", base64: data.toString("base64"), digest: digest(data) } : textAt(fd);
         if (!opened(fd, full) || !current()) throw new Error("Changed file");
         return { path: relative, ...file };

@@ -14,6 +14,7 @@ import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { RelayChildLink } from "../../../src/engine/transport/relay-child";
+import { downloadFile, uploadFile } from "../checkout-transfer";
 import { RemoteHostController, type RemoteHostEventView } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
@@ -301,4 +302,30 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await restored.read("git.status", dest)).toMatchObject({ result: {
     files: expect.arrayContaining([{ path: extra.path, index: "A", worktree: "D" }]),
   } });
+
+  // A resumable upload cut off by a closed connection continues on the next one, then reads back in chunks,
+  // paced under the Relay's rate limit, which ends a stream that overspends.
+  const MiB = 1024 * 1024;
+  const large = Buffer.alloc(3 * MiB + 3);
+  for (let i = 0; i < large.length; i++) large[i] = (i * 13 + (i >> 11)) & 0xff;
+  const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const cut = await uploadFile(restored, dest, { path: "large.bin", bytes: large }, {
+    chunkBytes: MiB, onProgress: progress => { if (progress.received >= MiB) restored.close(); },
+  });
+  expect(cut).toMatchObject({ ok: false, checkpoint: { received: MiB } });
+  await restored.ended;
+  if (cut.ok || !cut.checkpoint) throw new Error("expected a checkpoint");
+  const reconnected = await connect();
+  expect(await uploadFile(reconnected, dest, { path: "large.bin", bytes: large }, { chunkBytes: MiB, checkpoint: cut.checkpoint }))
+    .toEqual({ ok: true, path: "large.bin", digest: sha256(large) });
+  const chunked = await downloadFile(reconnected, dest, "large.bin", { chunkBytes: MiB });
+  expect(chunked.ok && chunked.bytes.equals(large)).toBe(true);
+  const reversed = Buffer.from(large).reverse();
+  expect(await uploadFile(reconnected, dest, { path: "large.bin", bytes: reversed, expectedDigest: sha256(large) }, { chunkBytes: MiB }))
+    .toEqual({ ok: true, path: "large.bin", digest: sha256(reversed) });
+  expect(await uploadFile(reconnected, dest, { path: "large.bin", bytes: Buffer.from("stale"), expectedDigest: sha256(large) }))
+    .toMatchObject({ ok: false, reason: "failed" });
+  const readBack = await downloadFile(reconnected, dest, "large.bin", { chunkBytes: 2 * MiB });
+  expect(readBack.ok && readBack.bytes.equals(reversed)).toBe(true);
+  expect(reconnected.closed).toBe(false);
 }, 180_000);

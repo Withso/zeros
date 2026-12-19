@@ -1,13 +1,14 @@
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import { createHash } from "node:crypto";
-import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { GitError } from "../git/errors";
 import { changeFile } from "./checkout-files";
-import { bytesAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
+import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
+import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
@@ -59,6 +60,8 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly edits = new Map<string, { chatId: string; path: string; content: string }>();
   /** Tests only: runs on the open descriptor once the write is authorized, before any byte changes. */
   beforeWrite?: (fd: number) => void;
+  /** Uploads in flight, staged inside the host profile. */
+  private readonly uploads: HostCheckoutUploads | null;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -70,6 +73,8 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
     private readonly publishing?: PublishBinding,
   ) {
+    const profile = repositories.profileRoot;
+    this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") emit({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
@@ -473,10 +478,40 @@ export class RealHostEnginePort implements HostEnginePort {
         if (outcome !== "written") return null;
         return { path: name, digest: createHash("sha256").update(content).digest("hex") };
       }
+      const create = (name: string, content: CheckoutContent) => {
+        const index = worktreeIndexIdentity(proof);
+        if (!index) return null;
+        return changeFile(proof.path, { operation: "checkout.create", params: { path: name }, content },
+          () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
+          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
+      };
+      if (request.operation === "checkout.upload") {
+        const { uploadId, path: name, size, digest, expectedDigest = null, offset, base64 } = request.params;
+        if (!scope || !this.uploads) return null;
+        const { controllerId, workspaceId, bindingGeneration } = scope;
+        const staged = this.uploads.receive({ uploadId, controllerId, workspaceId, bindingGeneration, path: name, size, digest, expectedDigest },
+          offset, Buffer.from(base64, "base64"));
+        if (!staged) return null;
+        if (staged.state !== "complete") return { uploadId, ...staged };
+        try {
+          if (!expectedDigest) {
+            const created = await create(name, staged.content);
+            return created && { uploadId, state: "written", ...created };
+          }
+          const outcome = await this.containedWrite(nativeWorkspaceId, repositoryId, name, staged.content,
+            () => this.stillOwned(proof), authorize, expectedDigest);
+          if (outcome === "uncertain") throw new CheckoutUncertain();
+          return outcome === "written" ? { uploadId, state: "written", path: name, digest } : null;
+        } finally { staged.finish(); }
+      }
+      if (request.operation === "checkout.create") {
+        const { path: name } = request.params;
+        return create(name, bufferContent("text" in request.params ? Buffer.from(request.params.text) : Buffer.from(request.params.base64, "base64")));
+      }
 
       const index = worktreeIndexIdentity(proof);
       if (!index) return null;
-      if (request.operation === "checkout.create" || request.operation === "checkout.delete" || request.operation === "checkout.rename") {
+      if (request.operation === "checkout.delete" || request.operation === "checkout.rename") {
         return changeFile(proof.path, request,
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
           () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
@@ -674,7 +709,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * have changed it (`uncertain`).
    */
   private async containedWrite(
-    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string | Buffer,
+    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string | Buffer | CheckoutContent,
     verify: () => boolean, authorize: () => boolean, expectedDigest?: string,
   ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
@@ -703,15 +738,16 @@ export class RealHostEnginePort implements HostEnginePort {
       // The final checks: none runs Git, and the grant and clock are read last.
       if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !this.openedAt(fd, full)) return "refused";
       if (expectedDigest) {
-        const prior = typeof content === "string" ? textAt(fd).digest : createHash("sha256").update(bytesAt(fd)).digest("hex");
+        const prior = typeof content === "string" ? textAt(fd).digest : digestAt(fd);
         if (prior !== expectedDigest) return "refused";
       }
       if (!authorize()) return "refused";
-      const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+      const source = typeof content === "string" ? bufferContent(Buffer.from(content, "utf8"))
+        : Buffer.isBuffer(content) ? bufferContent(content) : content;
       try {
         this.beforeWrite?.(fd);
         ftruncateSync(fd, 0);
-        for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
+        source.writeTo(fd);
         fsyncSync(fd);
       } catch {
         return "uncertain";

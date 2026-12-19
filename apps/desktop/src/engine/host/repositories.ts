@@ -72,6 +72,9 @@ export class HostRepositories {
     private readonly identity: IdentityPlatform = systemIdentityPlatform,
   ) {}
 
+  /** The host profile these approvals belong to. */
+  get profileRoot(): string { return this.protect.profileRoot; }
+
   /** Host administration only. Stores the checkout's real path and Git directory identity. */
   approve(repositoryId: string, root: string): string {
     if (typeof repositoryId !== "string" || repositoryId.length < 1 || repositoryId.length > 256)
