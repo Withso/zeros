@@ -1,4 +1,5 @@
-import { chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { copyFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
@@ -14,14 +15,20 @@ export interface CredentialSource {
   watch: string[];
   /**
    * The values it holds; [] when it is gone; null when it can't be read now
-   * (the last good fingerprints stay). `scratch` is a private folder a
-   * source may copy a file into, removing the copy before it returns.
+   * (the last good fingerprints stay); `TOO_LARGE` when it is larger than the
+   * host reads (the last good fingerprints stay, and it isn't read again until
+   * it changes). A promise when the source reads off the event loop.
+   * `scratch` is a private folder a source may copy a file into, removing the
+   * copy before it settles.
    */
-  read(scratch: string): string[] | null;
+  read(scratch: string): SourceValues | Promise<SourceValues>;
 }
 
+export const TOO_LARGE = "too-large";
+export type SourceValues = string[] | null | typeof TOO_LARGE;
+
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
-/** The largest database copied to disk for one read; a larger one keeps the last good values. */
+/** The largest database copied to disk for one read. */
 const MAX_DATABASE_COPY_BYTES = 1024 * 1024 * 1024;
 const MAX_DEPTH = 8;
 /** How often a running turn checks its sources for changes, at most. */
@@ -43,13 +50,13 @@ function jsonSecrets(document: unknown, wanted: (key: string) => boolean): strin
 }
 
 /**
- * A login file's text, checked and read through one descriptor; null when it
- * is larger than `MAX_FILE_BYTES`. Throws as `openSync` does (ENOENT when absent).
+ * A login file's text, checked and read through one descriptor; `TOO_LARGE`
+ * past `MAX_FILE_BYTES`. Throws as `openSync` does (ENOENT when absent).
  */
-function smallFileText(path: string): string | null {
+function smallFileText(path: string): string | typeof TOO_LARGE {
   const fd = openSync(path, "r");
   try {
-    if (fstatSync(fd).size > MAX_FILE_BYTES) return null;
+    if (fstatSync(fd).size > MAX_FILE_BYTES) return TOO_LARGE;
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
@@ -57,10 +64,10 @@ function smallFileText(path: string): string | null {
 }
 
 /** A JSON file's secrets; [] when it doesn't exist, null when it can't be read or parsed now. */
-function jsonFileSecrets(path: string, wanted: (key: string) => boolean): string[] | null {
+function jsonFileSecrets(path: string, wanted: (key: string) => boolean): SourceValues {
   try {
     const text = smallFileText(path);
-    return text === null ? null : jsonSecrets(JSON.parse(text), wanted);
+    return text === TOO_LARGE ? TOO_LARGE : jsonSecrets(JSON.parse(text), wanted);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
@@ -104,17 +111,6 @@ function asRollbackJournal(copy: string): void {
   } finally { closeSync(fd); }
 }
 
-/**
- * OpenCode 2.4.4 keeps logins in its database's `credential` table, one JSON
- * value per row. While OpenCode has it open (its WAL and shared-memory files
- * exist), it is opened read-only with a short busy timeout and closed straight
- * away: that creates no file and holds no lock OpenCode would wait on.
- * Otherwise every change is in the main file, and a read-only open would leave
- * new WAL and shared-memory files beside it. That file is copied, by the
- * kernel rather than through this process's memory, into a new private folder
- * under `scratch`; the copy is read and the folder removed with anything
- * SQLite made in it.
- */
 const SCAN_FOLDER_PREFIX = "credential-scan-";
 
 /**
@@ -139,29 +135,57 @@ function removeLeftoverCopies(scratch: string): void {
   }
 }
 
-function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: string): string[] | null {
+/**
+ * OpenCode 2.4.4 keeps logins in its database's `credential` table, one JSON
+ * value per row. While OpenCode has it open (its WAL and shared-memory files
+ * exist), it is opened read-only with a short busy timeout and closed straight
+ * away: that creates no file and holds no lock OpenCode would wait on.
+ * Otherwise every change is in the main file, and a read-only open would leave
+ * new WAL and shared-memory files beside it. That file is copied into a new
+ * private folder under `scratch`, off the event loop and by the kernel (a
+ * clone where the file system can), rather than through this process's
+ * memory; the copy is read and the folder removed with anything SQLite made
+ * in it.
+ */
+function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: string): SourceValues | Promise<SourceValues> {
   if (!exists(path)) return [];
+  if (exists(`${path}-wal`) && exists(`${path}-shm`)) {
+    let db: Database.Database | undefined;
+    try {
+      db = open(path);
+      return credentialRows(db);
+    } catch {
+      return null;
+    } finally {
+      try { db?.close(); } catch { /* already closed */ }
+    }
+  }
+  try {
+    // Copied only when it changed (OpenCode keeps its sessions there too).
+    if (statSync(path).size > MAX_DATABASE_COPY_BYTES) return TOO_LARGE;
+  } catch {
+    return null;
+  }
+  return copiedDatabaseSecrets(path, open, scratch);
+}
+
+async function copiedDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: string): Promise<SourceValues> {
   let db: Database.Database | undefined;
   let folder: string | undefined;
   try {
-    if (exists(`${path}-wal`) && exists(`${path}-shm`)) db = open(path);
-    else {
-      // Copied only when it changed (OpenCode keeps its sessions there too).
-      if (statSync(path).size > MAX_DATABASE_COPY_BYTES) return null;
-      folder = mkdtempSync(join(scratch, SCAN_FOLDER_PREFIX));
-      const copy = join(folder, "opencode.db");
-      // The folder is private (0700) and new; the copy is made exclusively, then readable by this account only.
-      copyFileSync(path, copy, constants.COPYFILE_EXCL);
-      chmodSync(copy, 0o600);
-      asRollbackJournal(copy);
-      db = open(copy);
-    }
+    folder = mkdtempSync(join(scratch, SCAN_FOLDER_PREFIX));
+    const copy = join(folder, "opencode.db");
+    // The folder is private (0700) and new; the copy is made exclusively, then readable by this account only.
+    await copyFile(path, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    chmodSync(copy, 0o600);
+    asRollbackJournal(copy);
+    db = open(copy);
     return credentialRows(db);
   } catch {
     return null;
   } finally {
     try { db?.close(); } catch { /* already closed */ }
-    if (folder) rmSync(folder, { recursive: true, force: true });
+    if (folder) await rm(folder, { recursive: true, force: true });
   }
 }
 
@@ -221,6 +245,8 @@ export class HostCredentialTripwire extends CredentialTripwire {
   private readonly logins: CredentialSource[];
   private checkedAt = -Infinity;
   private scratch: string | undefined;
+  /** Sources being read off the event loop; a source isn't read again until its read settles. */
+  private readonly reading = new Map<string, Promise<void>>();
 
   constructor(
     providerSources: CredentialSource[] = providerCredentialSources(),
@@ -269,7 +295,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
     this.logins.push({ name: "host admin token", watch: [token], read: () => {
       try {
         const text = smallFileText(token);
-        return text === null ? null : [text.trim()].filter(value => value.length >= TRIPWIRE_WINDOW);
+        return text === TOO_LARGE ? TOO_LARGE : [text.trim()].filter(value => value.length >= TRIPWIRE_WINDOW);
       } catch (error) {
         return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
       }
@@ -282,17 +308,37 @@ export class HostCredentialTripwire extends CredentialTripwire {
     if (!force && now - this.checkedAt < CREDENTIAL_RECHECK_MS) return;
     this.checkedAt = now;
     for (const source of this.logins) {
+      if (this.reading.has(source.name)) continue;
       const current = source.watch.map(stamp).join("|");
       if (this.stamps.get(source.name) === current) continue;
       const values = source.read(this.scratch ?? tmpdir());
-      // Unreadable now: the last good fingerprints stay, and the next check reads it again.
-      if (values === null) {
-        this.stamps.delete(source.name);
+      if (!(values instanceof Promise)) {
+        this.apply(source.name, current, values);
         continue;
       }
-      this.stamps.set(source.name, current);
-      if (!values.length) this.notCovered(source.name);
-      this.setSource(source.name, values);
+      // Until it settles, the last good fingerprints stay.
+      this.reading.set(source.name, values.then(read => this.apply(source.name, current, read), () => this.apply(source.name, current, null))
+        .finally(() => this.reading.delete(source.name)));
+    }
+  }
+
+  /** Settles once every read in progress has; a turn start waits for it, so it is covered by the logins as they are. */
+  async settled(): Promise<void> {
+    await Promise.all(this.reading.values());
+  }
+
+  private apply(name: string, current: string, values: SourceValues): void {
+    // Unreadable now: the last good fingerprints stay, and the next check reads it again.
+    if (values === null) {
+      this.stamps.delete(name);
+      return;
+    }
+    this.stamps.set(name, current);
+    // Too large to read: logged once, by name; read again when it changes.
+    if (values === TOO_LARGE) this.notCovered(name);
+    else {
+      if (!values.length) this.notCovered(name);
+      this.setSource(name, values);
     }
   }
 }

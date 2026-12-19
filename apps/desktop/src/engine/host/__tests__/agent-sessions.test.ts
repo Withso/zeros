@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { BODY } from "@zeros/protocol/relay/records";
+import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { HostAgentEvent } from "../adapter";
@@ -460,6 +462,21 @@ describe("host session activity and the credential tripwire", () => {
   }
   const secret = () => `sk-test-${randomUUID().replaceAll("-", "")}`;
 
+  it("opens no session until logins being read off the event loop have been", async () => {
+    const { tripwire } = wire();
+    let finish = () => {};
+    const settled = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const h = harness({ tripwire: Object.assign(tripwire, { settled }) });
+    const { turnId } = h.start();
+    await vi.waitFor(() => expect(settled).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(h.gateway.sessions).toEqual([]);
+    finish();
+    const sessionId = await h.session();
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+  });
+
   it("publishes tool calls with their plans and to-do lists, paths made relative, after the text that came before them", async () => {
     const h = harness({ tripwire: wire().tripwire });
     const { turnId } = h.start({ cwd: "/home/ada/work/repo" });
@@ -534,6 +551,79 @@ describe("host session activity and the credential tripwire", () => {
     }
   });
 
+  it("shares the host's rate between turns, one update each in turn, within its messages and bytes", async () => {
+    const h = harness();
+    const first = h.start();
+    const firstSession = await h.session(0);
+    const second = h.start({ chatId: "chat-2" });
+    const secondSession = await h.session(1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Both flood distinct tools; the first starts a moment earlier and has twice as many.
+    const flood = (sessionId: string, count: number, size: number) => {
+      for (let index = 0; index < count; index++)
+        h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `${sessionId}-${index}`, title: "x", kind: "other", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "y".repeat(size) } }] } as SessionUpdate);
+    };
+    flood(firstSession, 200, 100);
+    vi.advanceTimersByTime(10);
+    flood(secondSession, 100, 100);
+    const sent = () => [h.updates(first.turnId).length, h.updates(second.turnId).length] as const;
+    vi.advanceTimersByTime(1_000);
+    const [a1, b1] = sent();
+    vi.advanceTimersByTime(2_000);
+    const [a3, b3] = sent();
+    // The host as a whole stays within the burst and three seconds' rate, and once both wait they share it evenly.
+    expect(a3 + b3).toBeLessThanOrEqual(HOST_UPDATE_RATE.burst + 3 * HOST_UPDATE_RATE.perSecond + 1);
+    expect(a3 + b3).toBeGreaterThanOrEqual(3 * HOST_UPDATE_RATE.perSecond - 1);
+    expect(b1).toBeGreaterThan(0);
+    expect(Math.abs((a3 - a1) - (b3 - b1))).toBeLessThanOrEqual(1);
+    vi.advanceTimersByTime(20_000);
+    // Large updates are held to the byte rate: 60 KB each is about 7 a second, not 15.
+    const large = () => h.updates(first.turnId).filter(update => "toolCallId" in update && update.toolCallId.startsWith("large-")).length;
+    for (let index = 0; index < 60; index++)
+      h.gateway.update(firstSession, { sessionUpdate: "tool_call", toolCallId: `large-${index}`, title: "x", kind: "other", status: "completed",
+        content: [0, 1, 2, 3].map(() => ({ type: "content", content: { type: "text", text: "z".repeat(15_000) } })) } as SessionUpdate);
+    vi.advanceTimersByTime(4_100);
+    const perSecond = HOST_UPDATE_RATE.bytesPerSecond / 60_000;
+    expect(large()).toBeLessThanOrEqual(Math.ceil(HOST_UPDATE_RATE.byteBurst / 60_000 + 4 * perSecond) + 1);
+    expect(large()).toBeGreaterThanOrEqual(Math.floor(4 * perSecond));
+    vi.advanceTimersByTime(20_000);
+    vi.useRealTimers();
+    h.gateway.finish(firstSession);
+    h.gateway.finish(secondSession);
+    await h.done(first.turnId);
+    await h.done(second.turnId);
+    // Everything waiting went out, each turn's own updates in order.
+    expect(h.updates(first.turnId)).toHaveLength(260);
+    expect(h.updates(second.turnId)).toHaveLength(100);
+    for (const turnId of [first.turnId, second.turnId]) {
+      const ids = h.updates(turnId).map(update => "toolCallId" in update ? update.toolCallId : "");
+      expect(ids.filter(id => !id.startsWith("large-"))).toEqual(ids.filter(id => !id.startsWith("large-")).map((id, index) => id.replace(/-\d+$/, `-${index}`)));
+    }
+  });
+
+  it("pays for an update larger than one Relay record as the records it takes", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // 48,000 quotes are 96 KB of JSON, near the largest update: two bulk records each.
+    const content = [0, 1, 2].map(() => ({ type: "content", content: { type: "text", text: '"'.repeat(16_000) } }));
+    for (let index = 0; index < 20; index++)
+      h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `q-${index}`, title: "x", kind: "other", status: "completed", content } as SessionUpdate);
+    vi.advanceTimersByTime(150);
+    const sizes = h.updates(turnId).map(update => Buffer.byteLength(JSON.stringify(update)));
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(sizes.every(size => size > BODY.bulk && size <= REMOTE_AGENT_UPDATE_MAX_BYTES)).toBe(true);
+    // The burst is 10 records, so 5 of these, plus what 50 ms refilled; counted as updates it would be 10.
+    expect(sizes.length).toBeLessThanOrEqual(HOST_UPDATE_RATE.burst / 2 + 1);
+    vi.advanceTimersByTime(30_000);
+    vi.useRealTimers();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(h.updates(turnId)).toHaveLength(20);
+  });
+
   it("doesn't send or keep a tool's output again when it hasn't changed, and fails a turn that floods it", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => logged.mockRestore());
@@ -559,16 +649,32 @@ describe("host session activity and the credential tripwire", () => {
     h.gateway.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "r", status: "completed", content: long } as SessionUpdate);
     await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(5));
     expect((h.updates(turnId)[4] as { content: Array<{ text: string }> }).content[0]!.text).toBe("z".repeat(10_000));
-    for (let index = 0; index <= HOST_OUTBOX_MAX + 5; index++)
-      h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `flood-${index}`, title: "x", kind: "other" } as SessionUpdate);
-    // Not a cancel: what waited goes out, then the fixed message, and the turn fails. The log gives only the count.
+    // 300 finished tools with 39 KB of output each: about 12 MB, past the bytes a turn may have waiting.
+    const big = (index: number) => [0, 1, 2].map(part => ({ type: "content", content: { type: "text", text: `${index}:${part}`.padEnd(13_000, "y") } }));
+    for (let index = 0; index < 300; index++)
+      h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `flood-${index}`, title: "x", kind: "other", status: "completed", content: big(index) } as SessionUpdate);
+    // Not a cancel: what waited goes out, in order, then the fixed message, and the turn fails. The log gives only sizes.
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(turnId)).toEqual([HOST_OVERFLOW_TEXT]);
     const sent = h.events.filter(event => event.turnId === turnId);
     expect(sent.at(-2)).toEqual({ kind: "text", turnId, text: HOST_OVERFLOW_TEXT });
-    expect(sent.filter(event => event.kind === "update" && "toolCallId" in event.update && event.update.toolCallId.startsWith("flood-")))
-      .toHaveLength(HOST_OUTBOX_MAX + 1);
-    expect(logged.mock.calls).toEqual([[`Host agent turn stopped: ${HOST_OUTBOX_MAX + 1} updates were waiting to be delivered`]]);
+    const flood = sent.flatMap(event => event.kind === "update" && "toolCallId" in event.update && event.update.toolCallId.startsWith("flood-") ? [event.update.toolCallId] : []);
+    const held = Math.floor(HOST_OUTBOX_MAX.bytes / 39_000);
+    expect(flood.length).toBeGreaterThan(held * 0.9);
+    expect(flood.length).toBeLessThanOrEqual(held + 1);
+    expect(flood).toEqual(flood.map((_, index) => `flood-${index}`));
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls[0]![0]).toMatch(/^Host agent turn stopped: \d+ bytes in \d+ updates were waiting to be delivered$/);
+
+    // Many small updates are bounded by their number, so the host's four turns can't fill a connection's queue.
+    const small = harness();
+    const next = small.start();
+    const nextSession = await small.session();
+    for (let index = 0; index < 1_000; index++)
+      small.gateway.update(nextSession, { sessionUpdate: "tool_call", toolCallId: `small-${index}`, title: "x", kind: "other" } as SessionUpdate);
+    expect(await small.done(next.turnId)).toMatchObject({ stopReason: "failed" });
+    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 1);
+    expect(logged.mock.calls[1]![0]).toMatch(new RegExp(`in ${HOST_OUTBOX_MAX.updates + 1} updates were waiting`));
   });
 
   it("stops a turn whose reply repeats a credential: nothing of it is published, the turn fails with a fixed text and its session ends", async () => {

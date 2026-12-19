@@ -2,10 +2,10 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BetterSqlite3 from "better-sqlite3";
 import { hostAdminPaths } from "../admin-channel";
-import { environmentSecrets, HostCredentialTripwire, providerCredentialSources } from "../credential-sources";
+import { environmentSecrets, HostCredentialTripwire, providerCredentialSources, TOO_LARGE, type SourceValues } from "../credential-sources";
 import { CredentialTripwire, credentialForms, secretValueOf, normalizedForMatch, TRIPWIRE_WINDOW } from "../credential-tripwire";
 
 // Every value here is made up at run time: nothing secret-looking is checked in.
@@ -216,7 +216,7 @@ describe("the host's credential sources", () => {
     const before = (await readdir(data)).sort();
 
     const sources = providerCredentialSources({}, home);
-    const read = Object.fromEntries(sources.map(source => [source.name, source.read(scratch)]));
+    const read = Object.fromEntries(await Promise.all(sources.map(async source => [source.name, await source.read(scratch)] as const)));
     expect(read["Claude credentials file"]).toEqual([claude]);
     expect(read["Claude API key in .claude.json"]).toHaveLength(1);
     expect(read["Codex auth.json"]).toEqual([codex]);
@@ -232,6 +232,7 @@ describe("the host's credential sources", () => {
     running.prepare("INSERT INTO credential VALUES (?, ?, ?, ?)").run("3", "google", "API key", JSON.stringify({ type: "key", key: added }));
     const open = (await readdir(data)).sort();
     const database = sources.find(source => source.name === "OpenCode credential database")!;
+    // Read in place, so straight away.
     expect(database.read(scratch)).toEqual(expect.arrayContaining([openCodeKey, added]));
     expect((await readdir(data)).sort()).toEqual(open);
     expect(await readdir(scratch)).toEqual([]);
@@ -239,7 +240,7 @@ describe("the host's credential sources", () => {
     running.close();
   });
 
-  it("reads a large OpenCode database through a copy on disk, never holding the file in memory", async () => {
+  it("reads a large OpenCode database through a copy on disk, off the event loop, never holding the file in memory", async () => {
     const data = path.join(home, ".local", "share", "opencode");
     await mkdir(data, { recursive: true });
     const dbFile = path.join(data, "opencode.db");
@@ -257,7 +258,9 @@ describe("the host's credential sources", () => {
     const source = providerCredentialSources({}, home).find(entry => entry.name === "OpenCode credential database")!;
 
     const buffers = process.memoryUsage().arrayBuffers;
-    expect(source.read(scratch)).toEqual([key]);
+    const reading = source.read(scratch);
+    expect(reading).toBeInstanceOf(Promise);
+    expect(await reading).toEqual([key]);
     expect(process.memoryUsage().arrayBuffers - buffers).toBeLessThan(16 * 1024 * 1024);
     expect((await readdir(data)).sort()).toEqual(before);
     expect(await readdir(scratch)).toEqual([]);
@@ -273,9 +276,65 @@ describe("the host's credential sources", () => {
     expect(byName["OpenCode credential database"]!.watch[0]).toBe(path.join(home, ".local", "share", "opencode", "custom.db"));
     expect(byName["Codex auth.json"]!.watch).toEqual(["/x/codex/auth.json"]);
     expect(byName["Claude credentials file"]!.watch).toEqual(["/x/claude/.credentials.json"]);
-    expect(byName["OpenCode credential database"]!.read(scratch)).toBeNull();
+    expect(await byName["OpenCode credential database"]!.read(scratch)).toBeNull();
     expect(await readdir(scratch)).toEqual([]);
     expect(providerCredentialSources({ OPENCODE_DB: ":memory:" }, home).map(source => source.name)).not.toContain("OpenCode credential database");
+  });
+
+  it("keeps the last good fingerprints while a source is read off the event loop, and a turn start waits for it", async () => {
+    const first = token();
+    const second = token();
+    const watched = path.join(home, "file");
+    await writeFile(watched, "1");
+    let finish: (values: SourceValues) => void = () => {};
+    const read = vi.fn((): SourceValues | Promise<SourceValues> => [first]);
+    const wire = new HostCredentialTripwire([{ name: "OpenCode credential database", watch: [watched], read }], {}, () => {}, "linux");
+    wire.refresh(true);
+    expect(wire.scan(first)).toBe("OpenCode credential database");
+    read.mockImplementation(() => new Promise<SourceValues>(resolve => { finish = resolve; }));
+    await writeFile(watched, "22");
+    wire.refresh(true);
+    // Until the read settles the last good values stay, and the source isn't read again.
+    expect(wire.scan(first)).toBe("OpenCode credential database");
+    wire.refresh(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    let settled = false;
+    const waiting = wire.settled().then(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toBe(false);
+    finish([second]);
+    await waiting;
+    expect(wire.scan(second)).toBe("OpenCode credential database");
+    expect(wire.scan(first)).toBeNull();
+    // A read that fails is read again at the next check.
+    read.mockImplementation(() => Promise.reject(new Error("copy failed")));
+    await writeFile(watched, "333");
+    wire.refresh(true);
+    await wire.settled();
+    expect(wire.scan(second)).toBe("OpenCode credential database");
+    read.mockImplementation(() => [first]);
+    wire.refresh(true);
+    expect(wire.scan(first)).toBe("OpenCode credential database");
+  });
+
+  it("logs a source too large to read as not covered once, by name, keeping its last good values until it changes", async () => {
+    const secret = token();
+    const watched = path.join(home, "file");
+    await writeFile(watched, "1");
+    const lines: string[] = [];
+    const read = vi.fn((): SourceValues => [secret]);
+    const wire = new HostCredentialTripwire([{ name: "OpenCode credential database", watch: [watched], read }], {}, line => lines.push(line), "linux");
+    wire.refresh(true);
+    read.mockImplementation(() => TOO_LARGE);
+    await writeFile(watched, "22");
+    wire.refresh(true);
+    wire.refresh(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(wire.scan(secret)).toBe("OpenCode credential database");
+    await writeFile(watched, "333");
+    wire.refresh(true);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(lines).toEqual(["credential tripwire: not covered: OpenCode credential database"]);
   });
 
   it("keeps the last good fingerprints while a source can't be read, and reads it again at the next turn start", async () => {
@@ -326,7 +385,7 @@ describe("the host's credential sources", () => {
     const file = path.join(home, ".codex", "auth.json");
     await writeFile(file, JSON.stringify({ tokens: { access_token: token() } }));
     await truncate(file, 16 * 1024 * 1024 + 1);
-    expect(codex().read(scratch)).toBeNull();
+    expect(codex().read(scratch)).toBe(TOO_LARGE);
   });
 
   it("removes the copy folders a host stopped mid-read left behind, and nothing else", async () => {
