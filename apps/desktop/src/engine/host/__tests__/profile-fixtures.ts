@@ -30,3 +30,10 @@ export function madeProfileRoot(root: string): string {
   else mkdirSync(root, { mode: 0o700 });
   return root;
 }
+
+/**
+ * A timeout measured on Windows, where each host profile open checks the
+ * profile's access list through PowerShell and every Git child starts slowly.
+ * Elsewhere the suite's default applies.
+ */
+export const windowsTimeout = (ms: number): number | undefined => (onWindows ? ms : undefined);
