@@ -48,6 +48,11 @@ export class ScopedMcpGateways {
     if (this.entries.get(root)?.gateway !== gateway) throw new Error("This MCP project was removed. Reopen the session.");
   }
   roots(): string[] { return [...this.entries.keys()]; }
+  /** The open gateway agents reach at `url`, without opening one. */
+  byUrl(url: string): McpGateway | undefined {
+    for (const entry of this.entries.values()) if (entry.gateway.running && entry.gateway.url === url) return entry.gateway;
+    return undefined;
+  }
   /** One open gateway's per-backend statuses, without opening one. */
   statuses(root: string): readonly GatewayBackendStatus[] | undefined { return this.entries.get(root)?.gateway.getStatuses(); }
   /** The open gateways, once each has connected (C5 Retry). */
