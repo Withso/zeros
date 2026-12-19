@@ -1464,11 +1464,14 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
-  if ((input.operation === "git.checkoutBranch" || input.operation === "git.merge") && !allowed.includes("edit")) return "capability-not-granted";
+  if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
+
+/** Operations that rewrite the checkout as well as history, so the host also requires Edit. */
+const CHECKOUT_SWITCHES = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort"]);
 
 /** The params fit what the host admits for this operation or read (the host's own schemas). */
 function paramsAdmitted(operation: string, params: unknown): boolean {
@@ -1494,9 +1497,16 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     }
     case "git.merge": {
       const report = result as { state: string; sha: string };
-      const input = params as { expectedHead: string; expectedTarget: string };
-      return report.sha === (report.state === "merged" ? input.expectedTarget : input.expectedHead);
+      const input = params as { mode: string; expectedHead: string; expectedTarget: string };
+      // A merge may fast-forward, find nothing to merge, or record a new commit.
+      if (report.state === "merged") return input.mode === "merge" || report.sha === input.expectedTarget;
+      if (report.state !== "dirty" && (report.state === "diverged") !== (input.mode === "ff-only")) return false;
+      return report.sha === input.expectedHead;
     }
+    case "git.abort":
+      return (result as { kind: string }).kind === (params as { kind: string }).kind;
+    case "git.status":
+      return Object.hasOwn(result as object, "operation") === ((params as { includeOperation?: boolean }).includeOperation === true);
     case "git.push":
     case "git.fetch": {
       const report = result as { branch: string; project: string; state: string; sha: string | null };
@@ -1518,9 +1528,9 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     }
     case "git.show":
     case "git.blame": {
-      const input = params as { sha: string; path: string; start?: number; limit?: number };
-      const file = result as { sha: string; path: string; text: string; digest: string; lines: { line: number }[] };
-      if (file.path !== input.path || file.sha !== input.sha) return false;
+      const input = params as { sha?: string; stage?: number; path: string; start?: number; limit?: number };
+      const file = result as { sha?: string; stage?: number; path: string; text: string; digest: string; lines: { line: number }[] };
+      if (file.path !== input.path || file.sha !== input.sha || file.stage !== input.stage) return false;
       if (operation === "git.show") return sha256(file.text) === file.digest;
       return file.lines.length <= (input.limit ?? 200) && file.lines.every((item, i) => item.line === i + (input.start ?? 1));
     }

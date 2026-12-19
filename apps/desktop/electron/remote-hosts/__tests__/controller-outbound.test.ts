@@ -810,6 +810,64 @@ describe("what a session learns and delivers", () => {
     expect(session.closed).toBe(!accepted);
   });
 
+  const head = "1".repeat(40), target = "2".repeat(40), merge = "3".repeat(40), index = "4".repeat(64);
+  const stopped = { state: "conflicted", sha: head, conflicts: ["shared.txt"], truncated: false };
+  it.each([
+    ["git.merge", { mode: "merge" }, { state: "merged", sha: merge }, true],
+    ["git.merge", { mode: "ff-only" }, { state: "merged", sha: merge }, false],
+    ["git.merge", { mode: "merge" }, stopped, true],
+    ["git.merge", { mode: "merge" }, { ...stopped, sha: target }, false],
+    ["git.merge", { mode: "ff-only" }, stopped, false],
+    ["git.merge", { mode: "merge" }, { state: "diverged", sha: head }, false],
+    ["git.merge", { mode: "ff-only" }, { state: "diverged", sha: head }, true],
+    ["git.continue", {}, { state: "merged", sha: merge }, true],
+    ["git.continue", {}, stopped, true],
+    ["git.abort", { kind: "merge" }, { state: "aborted", kind: "merge", sha: head }, true],
+    ["git.abort", { kind: "merge" }, { state: "aborted", kind: "revert", sha: head }, false],
+  ] as const)("a %s reply to %j: %j", async (operation, change, reply, accepted) => {
+    const h = await deviceHarness();
+    let operateId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => {
+        if (frame.type === "operate" && (frame.request as { operation: string }).operation === operation) operateId = frame.id;
+      },
+      inbound: frame => frame.type === "result" && frame.id === operateId ? [{ ...frame, result: { ok: true, result: reply } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "commit-local"] });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const base: Record<string, unknown> = operation === "git.merge" ? { expectedHead: head, expectedTarget: target }
+      : { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index };
+    const params = { ...base, ...change };
+    expect((await session.operate(operation, dest, params)).ok).toBe(accepted);
+    expect(session.closed).toBe(!accepted);
+  });
+
+  const status = { indexFingerprint: index, files: [{ path: "shared.txt", index: "U", worktree: "U" }], truncated: false };
+  const side = { path: "shared.txt", text: "ours\n", digest: createHash("sha256").update("ours\n").digest("hex") };
+  it.each([
+    ["git.status", { includeOperation: true }, { ...status, operation: { kind: "merge", target } }, true],
+    ["git.status", { includeOperation: true }, status, false],
+    ["git.status", {}, { ...status, operation: null }, false],
+    ["git.show", { stage: 2, path: "shared.txt" }, { ...side, stage: 2 }, true],
+    ["git.show", { stage: 2, path: "shared.txt" }, { ...side, stage: 3 }, false],
+    ["git.show", { stage: 2, path: "shared.txt" }, { ...side, sha: head }, false],
+  ] as const)("a %s reply to %j: %j", async (operation, params, reply, accepted) => {
+    const h = await deviceHarness();
+    let readId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => { if (frame.type === "read") readId = frame.id; },
+      inbound: frame => frame.type === "result" && frame.id === readId ? [{ ...frame, result: { ok: true, result: reply } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    expect((await session.read(operation, dest, params)).ok).toBe(accepted);
+    expect(session.closed).toBe(!accepted);
+  });
+
   it("tells a caller that joins a live connection that its options were not registered", async () => {
     const h = await deviceHarness();
     const c = await testController(socketCarrier(() => h.socketPath));

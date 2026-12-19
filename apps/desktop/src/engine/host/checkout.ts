@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
+import { operationInProgress } from "./checkout-merge";
 import {
   checkoutPath, DEFAULT_BINARY_READ_BYTES, MAX_ENTRIES, MAX_RESUMABLE_BYTES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead,
 } from "../../../shared/remote-checkout-contract";
@@ -105,23 +106,28 @@ export function regularPath(root: string, relative: string, allowMissing = false
   return realpathSync(current) === current;
 }
 
-export async function trackedFiles(root: string, paths: string[] = []) {
+/** Regular files in the index, in index order. With `unmerged`, also each conflicted path whose every side is a regular file. */
+export async function trackedFiles(root: string, paths: string[] = [], unmerged = false) {
   const { stdout } = await runGitRead(root, ["ls-files", "--stage", "-z", "--", ...paths.map(p => `:(literal)${p}`)], options);
-  const entries: string[] = [];
+  const regular = new Map<string, boolean>();
   for (const record of stdout.split("\0")) {
-    const match = /^100(?:644|755) [0-9a-f]+ 0\t(.+)$/s.exec(record);
-    if (match && !match[1]!.includes("\uFFFD") && checkoutPath.safeParse(match[1]).success) entries.push(match[1]!);
+    const match = /^([0-7]{6}) [0-9a-f]+ ([0-3])\t(.+)$/s.exec(record);
+    if (!match || (match[2] !== "0" && !unmerged) || match[3]!.includes("\uFFFD") || !checkoutPath.safeParse(match[3]).success) continue;
+    regular.set(match[3]!, (regular.get(match[3]!) ?? true) && /^100(?:644|755)$/.test(match[1]!));
   }
-  return entries;
+  return [...regular].filter(([, file]) => file).map(([name]) => name);
 }
 
 /** A staged deletion has left the index. Require an exact regular file
  * from HEAD in that case. In particular a directory must never expand to
  * its descendants when unstaging an explicit path. */
 export async function stageArguments(root: string, paths: string[], stage: boolean) {
-  const tracked = new Set(await trackedFiles(root, paths));
+  // Staging a conflicted path records its resolution: the file as it is, or its deletion.
+  const tracked = new Set(await trackedFiles(root, paths, stage));
   const specs = paths.map(file => `:(literal)${file}`);
   if (stage) return paths.every(file => tracked.has(file)) ? ["add", "-u", "--", ...specs] : null;
+  // Restoring from HEAD would silently resolve a conflict as this branch's side.
+  if ((await runGitRead(root, ["ls-files", "--unmerged", "-z", "--", ...specs], options)).stdout) return null;
 
   const head = (await runGitRead(root, ["rev-parse", "--verify", "HEAD"], options)).stdout.trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return null;
@@ -183,6 +189,21 @@ export async function readCheckout(
     }
     case "git.show":
     case "git.blame": {
+      const blob = async (object: string) => {
+        const text = await read("cat-file", "blob", object);
+        if (text.includes("\0") || text.includes("\uFFFD") || Buffer.byteLength(text) > MAX_TEXT_BYTES || !current())
+          throw new Error("Unavailable text");
+        return { text, digest: digest(Buffer.from(text)) };
+      };
+      if ("stage" in request.params) {
+        // A side of a conflict in this checkout's own index.
+        const { stage, path: name } = request.params;
+        const entries = (await read("ls-files", "--stage", "-z", "--", `:(literal)${name}`)).split("\0");
+        const entry = entries.map(record => /^100(?:644|755) ([a-f0-9]+) ([1-3])\t(.+)$/s.exec(record))
+          .find(match => match && Number(match[2]) === stage && match[3] === name);
+        if (!entry || !current()) throw new Error("Unavailable stage");
+        return { stage, path: name, ...await blob(entry[1]!) };
+      }
       // Never accept a raw object lookup, a symbolic path, or another
       // checkout's private refs. Only regular files in this HEAD's history.
       const { sha, path: name } = request.params;
@@ -190,10 +211,8 @@ export async function readCheckout(
       const entry = await read("ls-tree", "-z", sha, "--", `:(literal)${name}`);
       const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)\0$/s.exec(entry);
       if (!match || match[2] !== name || !current()) throw new Error("Unavailable revision");
-      const text = await read("cat-file", "blob", match[1]!);
-      if (text.includes("\0") || text.includes("\uFFFD") || Buffer.byteLength(text) > MAX_TEXT_BYTES)
-        throw new Error("Unavailable text");
-      if (request.operation === "git.show") return { sha, path: name, text, digest: digest(Buffer.from(text)) };
+      const { text, digest: hash } = await blob(match[1]!);
+      if (request.operation === "git.show") return { sha, path: name, text, digest: hash };
       const { start = 1, limit = MAX_ENTRIES } = request.params;
       const count = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
       const end = Math.min(start + limit - 1, count);
@@ -209,12 +228,12 @@ export async function readCheckout(
     }
     case "checkout.list": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
-      const files = await trackedFiles(root);
+      const files = await trackedFiles(root, [], true);
       return { paths: files.slice(offset, offset + limit), truncated: files.length > offset + limit };
     }
     case "checkout.read": {
       const relative = request.params.path;
-      if (!(await trackedFiles(root, [relative])).includes(relative) || !current() || !regularPath(root, relative))
+      if (!(await trackedFiles(root, [relative], true)).includes(relative) || !current() || !regularPath(root, relative))
         throw new Error("Unavailable file");
       const full = path.join(root, relative);
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -244,6 +263,7 @@ export async function readCheckout(
     case "git.hasChanges":
     case "git.status": {
       const fingerprint = request.operation === "git.status" ? await gitIndexFingerprint(root) : null;
+      const progress = request.operation === "git.status" && request.params.includeOperation ? await operationInProgress(root) : undefined;
       const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
       if (request.operation === "git.hasChanges") return { changed: changes !== "" };
       const rows = changes.split("\0").filter(Boolean);
@@ -251,7 +271,7 @@ export async function readCheckout(
         path: row.slice(3), index: row[0], worktree: row[1],
       }));
       if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length };
+      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
     }
     case "git.log": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
