@@ -49,6 +49,32 @@ final class SignInTests: XCTestCase {
         try app.performAccessibilityAudit()
     }
 
+    /// A session ended on another device lands on the Access board's Signed out screen, not on Welcome, and signs in
+    /// again from there.
+    @MainActor func testSessionEndedElsewhereSaysSoAndSignsInAgain() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
+        app.launch()
+        let signIn = app.buttons["continue"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        signIn.tap()
+        let bound = app.staticTexts["fixture@example.invalid"]
+        XCTAssertTrue(bound.waitForExistence(timeout: 10))
+        // The next authorised call refreshes, and the provider refuses the ended session.
+        app.buttons["Sign out other sessions"].tap()
+        XCTAssertTrue(app.staticTexts["This iPhone was signed out from another device."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Signed out"].exists)
+        XCTAssertFalse(signIn.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["access-toast"].exists)
+        // Sign in stays dimmed until the sign-out that led here has finished.
+        let again = app.buttons["sign-in-again"]
+        let deadline = Date().addingTimeInterval(10)
+        while !again.isEnabled, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        XCTAssertTrue(again.isEnabled)
+        again.tap()
+        XCTAssertTrue(bound.waitForExistence(timeout: 10))
+    }
+
     @MainActor func testDisabledServerAfterExchangeDoesNotOfferRetry() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-client-disabled"]

@@ -97,6 +97,31 @@ struct GRDBChatCacheTests {
         #expect(try await reopened.sendQueue(chat) == ChatSendQueue())
     }
 
+    /// Choices kept for an account, such as how Home's lists group, survive a relaunch, stay with their account and
+    /// leave with it at sign-out.
+    @Test func preferencesSurviveARelaunchAndLeaveWithTheAccount() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let person = ChatCacheKey.Account(environment: "alpha", accountID: "person")
+        let other = ChatCacheKey.Account(environment: "alpha", accountID: "other")
+        let saved = Data("{\"grouping\":\"status\"}".utf8)
+        do {
+            let cache = GRDBChatCache(directory: root)
+            #expect(try await cache.preference("workspace-view", account: person) == nil)
+            try await cache.save(preference: saved, named: "workspace-view", account: person)
+        }
+        let reopened = GRDBChatCache(directory: root)
+        #expect(try await reopened.preference("workspace-view", account: person) == saved)
+        #expect(try await reopened.preference("workspace-view", account: other) == nil)
+        #expect(try await reopened.preference("something-else", account: person) == nil)
+        try await reopened.save(preference: nil, named: "workspace-view", account: person)
+        #expect(try await reopened.preference("workspace-view", account: person) == nil)
+        try await reopened.save(preference: saved, named: "workspace-view", account: person)
+        try await reopened.purge(person)
+        try await reopened.activate(person)
+        #expect(try await reopened.preference("workspace-view", account: person) == nil)
+    }
+
     /// A workspace whose access ended is erased, and nothing that was on its way when it was erased can write it back:
     /// not a late transcript commit, a cold read, or a queue save. Only access confirmed again reopens it.
     @Test func workspacePurgeFencesLateWritesUntilAccessIsConfirmedAgain() async throws {
@@ -136,8 +161,9 @@ struct GRDBChatCacheTests {
         #expect(try await cache.commit(snapshot, replacing: fresh) == .committed)
     }
 
-    /// The account's organization list is authoritative: chats and queued messages of an organization it no longer names
-    /// are erased, and every other organization's stay.
+    /// The account's organization list is authoritative: chats, queued messages and creates of an organization it no
+    /// longer names are erased, every other organization's stay, and a late save can't bring one back until a later list
+    /// names that organization again.
     @Test func leavingAnOrganizationErasesOnlyItsChatsAndQueues() async throws {
         let cache = GRDBChatCache.inMemory()
         let account = ChatCacheKey.Account(environment: "alpha", accountID: "person")
@@ -153,9 +179,27 @@ struct GRDBChatCacheTests {
             #expect(try await cache.commit(snapshot, replacing: try await cache.read(key)) == .committed)
             try await cache.save(queue, for: key)
         }
+        var intent = CloudCreateIntent()
+        _ = intent.key(for: CloudWorkspaceCreateRequest(organizationId: "left", repository: "example/notes")) { "key" }
+        try await cache.save(intent, account: account, organizationID: "left")
+        let late = try await cache.read(left)
         try await cache.purgeOrganizations(of: account, keeping: ["stayed"])
         #expect(try await cache.chatsWithSends(account) == [stayed])
-        #expect(try await cache.read(left).snapshot == nil)
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.createIntent(account, organizationID: "left") }
         #expect(try await cache.read(stayed).snapshot == snapshot)
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.read(left) }
+        await #expect(throws: ChatCacheError.workspacePurged) { try await cache.save(queue, for: left) }
+        await #expect(throws: ChatCacheError.workspacePurged) {
+            try await cache.save(intent, account: account, organizationID: "LEFT")
+        }
+        #expect(try await cache.commit(snapshot, replacing: late) == .invalidated)
+        #expect(try await cache.chatsWithSends(account) == [stayed])
+
+        // Invited back: the organization starts empty and saves again.
+        try await cache.purgeOrganizations(of: account, keeping: ["stayed", "LEFT"])
+        #expect(try await cache.read(left).snapshot == nil)
+        #expect(try await cache.createIntent(account, organizationID: "left").key == nil)
+        try await cache.save(queue, for: left)
+        #expect(Set(try await cache.chatsWithSends(account)) == [left, stayed])
     }
 }

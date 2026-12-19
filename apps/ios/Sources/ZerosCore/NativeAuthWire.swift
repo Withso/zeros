@@ -93,6 +93,8 @@ struct TokenReply: Decodable {
     let access_token: String
     let refresh_token: String
     let user: User
+    /// How the person signed in ("GoogleOAuth", "Password"…). A refresh may leave it out.
+    let authentication_method: String?
 
     struct Hints: Decodable {
         let sub: String

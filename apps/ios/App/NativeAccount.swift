@@ -6,8 +6,17 @@ final class NativeAccount {
     enum Phase: Equatable { case unavailable, serverDisabled, restoring, retry, signedOut, signedIn, upgradeRequired(String?) }
     private(set) var phase: Phase
     private(set) var working = false
+    /// A sign-in is under way: its button says "Signing in…". Other account work only disables it.
+    private(set) var signingIn = false
     private(set) var notice: LocalizedStringResource?
     private(set) var identity: CloudMeResponse?
+    /// How and when this iPhone signed in, for the Account screen.
+    private(set) var signIn: AuthSignIn?
+    /// The session ended without a sign-out here: sign out everywhere, a password change or an admin. The Access
+    /// board's Signed out screen says so until you sign in again.
+    private(set) var endedElsewhere = false
+    /// A sign-out started here is under way, so the end it brings is not news from elsewhere.
+    @ObservationIgnored private var leaving = false
     private(set) var auth: AuthSession?
     private(set) var live: LiveTransport?
     @ObservationIgnored private var eventTask: Task<Void, Never>?
@@ -34,6 +43,10 @@ final class NativeAccount {
     private func clear() {
         stopEvents()
         identity = nil
+        signIn = nil
+        endedElsewhere = !leaving
+        // What an earlier action said no longer applies to a session that ended elsewhere.
+        if !leaving { notice = nil }
         phase = .signedOut
     }
 
@@ -84,6 +97,7 @@ final class NativeAccount {
         defer { working = false }
         do {
             identity = try await auth.restore()
+            signIn = await auth.signIn()
             phase = identity == nil ? .signedOut : .signedIn
         } catch AuthFailure.upgradeRequired(let minimum) {
             phase = .upgradeRequired(minimum)
@@ -97,8 +111,12 @@ final class NativeAccount {
     func login(using browser: NativeAuthBrowser) async {
         guard let auth, let config, !working, phase == .signedOut else { return }
         working = true
+        signingIn = true
         notice = nil
-        defer { working = false }
+        defer {
+            working = false
+            signingIn = false
+        }
         do {
             let url = try await auth.begin()
             let callback: URL
@@ -109,6 +127,8 @@ final class NativeAccount {
             callback = try await browser.open(url, config: config)
             #endif
             identity = try await auth.complete(callback)
+            signIn = await auth.signIn()
+            endedElsewhere = false
             phase = .signedIn
         } catch {
             await auth.cancel()
@@ -127,9 +147,20 @@ final class NativeAccount {
     func logout(_ scope: AuthScope) async {
         guard let auth, !working else { return }
         working = true
-        defer { working = false }
+        leaving = true
+        defer {
+            working = false
+            leaving = false
+        }
         do {
-            notice = try await auth.signOut(scope) ? nil : "Signed out here. The server session may still be active."
+            // This iPhone ends up signed out even offline. A wider sign-out the server didn't hear is still owed: the
+            // app sends it at each launch until the server answers, and Welcome says so (Settings board).
+            let outcome = try await auth.signOutOutcome(scope)
+            switch (outcome, scope) {
+            case (.owed, .all): notice = "Other devices sign out when you’re online"
+            case (.refused, .all): notice = "Couldn’t sign out your other devices."
+            default: notice = nil
+            }
         } catch { notice = "Couldn’t finish sign-out. Try again." }
     }
 
@@ -140,7 +171,8 @@ final class NativeAccount {
         do { try await auth.revokeOthers(); notice = "Other sessions signed out." }
         catch AuthFailure.upgradeRequired(let minimum) { stop(.upgradeRequired(minimum)) }
         catch AuthFailure.clientDisabled { stop(.clientDisabled) }
-        catch { notice = "Couldn’t sign out other sessions." }
+        // A session that ended meanwhile is on the Signed out screen, which says why; this one didn't fail.
+        catch { if phase != .signedOut { notice = "Couldn’t sign out other sessions." } }
     }
 }
 
@@ -192,6 +224,27 @@ struct SignInScreen: View {
     @State private var online = true
 
     var body: some View {
+        Group {
+            if account.phase == .signedOut && account.endedElsewhere {
+                // The session ended elsewhere, and this iPhone's saved chats went with it (Access board, Signed out).
+                AccessScreen(mark: .badge("lucide-log-out"), title: String(localized: "Signed out"),
+                             line: "This iPhone was signed out from another device.", toast: toast) {
+                    AccessButton(title: account.signingIn ? "Signing in…" : "Sign in", identifier: "sign-in-again",
+                                 busy: account.signingIn) {
+                        Task { await account.login(using: browser) }
+                    }
+                }
+            } else {
+                welcome
+            }
+        }
+        .disabled(account.working)
+        .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
+        // The saved sign-in is checked on the Opening screen before this one shows; Try again checks it once more.
+        .task { for await path in networkPathUpdates() { online = path } }
+    }
+
+    private var welcome: some View {
         AccessScreen(
             mark: .app,
             title: AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros",
@@ -211,15 +264,11 @@ struct SignInScreen: View {
                 AccessButton(title: "Try again") { Task { await account.restore() } }
                 AccessSignOut(account: account)
             case .signedOut:
-                AccessButton(title: account.working ? "Signing in…" : "Continue", identifier: "continue", busy: account.working) {
+                AccessButton(title: account.signingIn ? "Signing in…" : "Continue", identifier: "continue", busy: account.signingIn) {
                     Task { await account.login(using: browser) }
                 }
             }
         }
-        .disabled(account.working)
-        .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
-        .task { await account.restore() }
-        .task { for await path in networkPathUpdates() { online = path } }
     }
 
     /// One notice above the button: why the last try didn't finish, or that there's no connection.

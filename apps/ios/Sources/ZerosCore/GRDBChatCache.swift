@@ -9,6 +9,8 @@ public actor GRDBChatCache: ChatCache {
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
     private var purgedAccounts = Set<ChatCacheKey.Account>()
     private var purgedWorkspaces = Set<Fence>()
+    /// Each account's complete membership list from its last `purgeOrganizations`, in lowercase.
+    private var members: [ChatCacheKey.Account: Set<String>] = [:]
 
     public init() {
         self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
@@ -46,7 +48,7 @@ public actor GRDBChatCache: ChatCache {
     public func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) throws -> ChatCacheCommit {
         let account = base.key.workspace.account
         guard !purgedAccounts.contains(account), !purgedWorkspaces.contains(Fence(base.key.workspace)),
-              let writer = databases[account] else { return .invalidated }
+              admits(account, base.key.workspace.organizationID), let writer = databases[account] else { return .invalidated }
         return try writer.write { [afterWritingRows] db in
             guard var chat = try ChatRecord.lookup(base.key).fetchOne(db),
                   chat.generation == base.generation else { return .invalidated }
@@ -90,10 +92,13 @@ public actor GRDBChatCache: ChatCache {
         purgedWorkspaces.remove(Fence(scope))
     }
 
-    /// Erases every organization the account no longer belongs to, by the server's complete membership list.
+    /// Erases every organization the account no longer belongs to, by the server's complete membership list. Until a
+    /// later list names one of them again, its reads, commits and saves are refused, so a save still on its way when
+    /// access ended can't put its queue back.
     public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
         let writer = try database(for: account)
         let kept = organizationIDs.map { $0.lowercased() }
+        members[account] = Set(kept)
         _ = try writer.write { db in
             try ChatRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
             try SendQueueRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
@@ -104,7 +109,13 @@ public actor GRDBChatCache: ChatCache {
     public func purge(_ scope: ChatCacheKey.Account) throws {
         purgedAccounts.insert(scope)
         purgedWorkspaces = purgedWorkspaces.filter { $0.account != scope }
+        members[scope] = nil
         try removeDatabase(for: scope)
+    }
+
+    /// No membership list yet admits every organization: launch erases the ones a list leaves out before queues resume.
+    private func admits(_ account: ChatCacheKey.Account, _ organizationID: String) -> Bool {
+        members[account]?.contains(organizationID.lowercased()) ?? true
     }
 
     private struct Fence: Hashable {
@@ -126,7 +137,9 @@ public actor GRDBChatCache: ChatCache {
 
     private func open(_ scope: ChatCacheKey.Workspace) throws -> any DatabaseWriter {
         let writer = try database(for: scope.account)
-        guard !purgedWorkspaces.contains(Fence(scope)) else { throw ChatCacheError.workspacePurged }
+        guard !purgedWorkspaces.contains(Fence(scope)), admits(scope.account, scope.organizationID) else {
+            throw ChatCacheError.workspacePurged
+        }
         return writer
     }
 
@@ -208,6 +221,12 @@ public actor GRDBChatCache: ChatCache {
             try db.create(table: CreateIntentRecord.databaseTableName) { t in
                 t.primaryKey("organizationID", .text)
                 t.column("intent", .blob).notNull()
+            }
+        }
+        migrator.registerMigration("v4-preferences") { db in
+            try db.create(table: PreferenceRecord.databaseTableName) { t in
+                t.primaryKey("name", .text)
+                t.column("value", .blob).notNull()
             }
         }
         try migrator.migrate(writer)
@@ -297,6 +316,8 @@ private struct SendQueueRecord: Codable, Sendable, FetchableRecord, PersistableR
 extension GRDBChatCache: CreateJournal {
     public func createIntent(_ account: ChatCacheKey.Account, organizationID: String) throws -> CloudCreateIntent {
         let writer = try database(for: account)
+        // Refused like its save while the membership list leaves the organization out, rather than read as empty.
+        guard admits(account, organizationID) else { throw ChatCacheError.workspacePurged }
         guard let record = try writer.read({ db in try CreateIntentRecord.lookup(organizationID).fetchOne(db) }) else {
             return CloudCreateIntent()
         }
@@ -305,6 +326,7 @@ extension GRDBChatCache: CreateJournal {
 
     public func save(_ intent: CloudCreateIntent, account: ChatCacheKey.Account, organizationID: String) throws {
         let writer = try database(for: account)
+        guard admits(account, organizationID) else { throw ChatCacheError.workspacePurged }
         let bytes = try JSONEncoder().encode(intent)
         try writer.write { db in
             if intent.key == nil {
@@ -324,4 +346,29 @@ private struct CreateIntentRecord: Codable, Sendable, FetchableRecord, Persistab
     static func lookup(_ organizationID: String) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == organizationID.lowercased())
     }
+}
+
+/// The account's own choices on this iPhone share its database, so sign-out removes them too.
+extension GRDBChatCache: PreferenceJournal {
+    public func preference(_ name: String, account: ChatCacheKey.Account) throws -> Data? {
+        let writer = try database(for: account)
+        return try writer.read { db in try PreferenceRecord.fetchOne(db, key: name)?.value }
+    }
+
+    public func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) throws {
+        let writer = try database(for: account)
+        try writer.write { db in
+            if let value {
+                try PreferenceRecord(name: name, value: value).upsert(db)
+            } else {
+                _ = try PreferenceRecord.deleteOne(db, key: name)
+            }
+        }
+    }
+}
+
+private struct PreferenceRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "preference"
+    let name: String
+    let value: Data
 }

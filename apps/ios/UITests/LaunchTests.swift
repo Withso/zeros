@@ -148,8 +148,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["Load more"].exists)
     }
 
+    /// The View menu regroups and reshapes the rows already loaded: no row is lost, and the order inside a group stays.
     @MainActor
-    func testLoadedRowsSortAndFilterWithoutChangingPageIdentity() {
+    func testLoadedRowsRegroupAndCompactWithoutChangingPageIdentity() {
         let app = fixtureApp()
         app.launch()
         let earlier = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
@@ -159,9 +160,17 @@ final class LaunchTests: XCTestCase {
         app.buttons["Load more"].tap()
         XCTAssertTrue(revisited.waitForExistence(timeout: 5))
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
+        // Both fixture rows have a draft pull request: grouped by pull request they share one section, in the same order.
+        XCTAssertTrue(earlier.label.contains("Draft"))
         app.buttons["View options"].tap()
-        app.buttons["Date created"].tap()
-        XCTAssertLessThan(earlier.frame.midY, revisited.frame.midY)
+        app.buttons["Pull request"].tap()
+        XCTAssertTrue(app.staticTexts["Draft"].waitForExistence(timeout: 5))
+        XCTAssertTrue(earlier.exists && revisited.exists)
+        XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
+        app.buttons["View options"].tap()
+        app.buttons["Compact rows"].tap()
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5))
+        XCTAssertFalse(earlier.label.contains("Draft"))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         let archived = app.buttons["archived-list"]
@@ -225,6 +234,51 @@ final class LaunchTests: XCTestCase {
         app.buttons["New Workspace"].tap()
         XCTAssertEqual((app.descendants(matching: .any)["workspace-draft"].firstMatch.value as? String)?
             .contains("Plan the next change"), false)
+    }
+
+    /// The New workspace board's Creating and Couldn't create frames (Decision 8): sending opens the session at once,
+    /// with the message in its card. When no answer comes, it stays there with Retry, which makes the workspace and
+    /// turns the screen into its session.
+    @MainActor
+    func testANewWorkspacesMessageWaitsInItsSessionUntilTheWorkspaceIsMade() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-create-unreachable")
+        app.launch()
+        let start = app.buttons["New Workspace"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        app.buttons["repository-chip"].tap()
+        let project = app.buttons["repo-example/project"]
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.tap()
+        expect(app.buttons["branch-chip"], label: "trunk")
+        type("Plan the next change", into: entry)
+        app.buttons["create-workspace"].tap()
+        let place = app.descendants(matching: .any)["pending-start"].firstMatch
+        XCTAssertTrue(place.waitForExistence(timeout: 10))
+        XCTAssertTrue(place.label.contains("New workspace in project"), place.label)
+        expect(app.buttons["pending-title"], label: "New session")
+        let card = app.buttons["pending-card"]
+        expect(card, label: "Workspace not created", timeout: 10)
+        let retry = app.buttons["retry-create"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        waitUntilStill(card)
+        try auditNamingIssues(app)
+        // Nothing is lost: the message waits in the card, where Edit would put it back in the composer.
+        card.tap()
+        let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "edit-pending-")).firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Plan the next change"))
+            .firstMatch.exists)
+        retry.tap()
+        let switcher = app.buttons["session-switcher"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 10))
+        expect(switcher, label: "Untitled session")
+        XCTAssertFalse(place.exists)
+        backButton(app).tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -937,6 +991,28 @@ final class LaunchTests: XCTestCase {
         let pullRequest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "View pull request")).firstMatch
         XCTAssertTrue(pullRequest.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Create PR"].exists)
+    }
+
+    /// Losing the organization on screen doesn't sign you out: the Access board's "No access to" screen replaces the
+    /// app, and Switch organization opens another one.
+    @MainActor
+    func testAccessRemovedOffersAnotherOrganization() throws {
+        let app = fixtureApp()
+        app.launchArguments += ["-fixture-access-removed"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["No access to Example organization"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Ask an owner if this is a mistake."].exists)
+        XCTAssertFalse(app.buttons["list-all"].exists)
+        try auditNamingIssues(app)
+        app.buttons["switch-organization"].tap()
+        let empty = app.buttons["Empty organization"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Example organization"].exists)
+        empty.tap()
+        // The button itself: its toolbar item carries the same identifier (run 50426178028).
+        let organization = app.buttons["Organization"]
+        XCTAssertTrue(eventually(timeout: 10) { organization.exists && organization.value as? String == "Empty organization" })
+        XCTAssertFalse(app.staticTexts["No access to Example organization"].exists)
     }
 
     @MainActor

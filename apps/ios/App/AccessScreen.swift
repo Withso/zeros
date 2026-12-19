@@ -15,40 +15,74 @@ struct AccessScreen<Actions: View>: View {
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            VStack(spacing: 8) {
-                switch mark {
-                case .app: AppMarkTile().padding(.bottom, 12)
-                case .badge(let image): AccessBadge(image: image).padding(.bottom, 12)
-                }
-                Text(title)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(ZerosColor.ink)
-                    .accessibilityAddTraits(.isHeader)
-                if let line {
-                    Text(line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                }
-                if let detail {
-                    Text(verbatim: detail)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(ZerosColor.quiet)
-                        .padding(.top, 6)
+        // The words sit in the middle and the actions at the bottom of one screen. Once the text is too large for
+        // one screen it scrolls instead: held to the screen, the largest sizes cut the title short (run 50426178028).
+        GeometryReader { proxy in
+            ScrollView {
+                AccessColumn(height: proxy.size.height) {
+                    VStack(spacing: 8) {
+                        switch mark {
+                        case .app: AppMarkTile().padding(.bottom, 12)
+                        case .badge(let image): AccessBadge(image: image).padding(.bottom, 12)
+                        }
+                        Text(title)
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(ZerosColor.ink)
+                            .accessibilityAddTraits(.isHeader)
+                        if let line {
+                            Text(line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                        }
+                        if let detail {
+                            Text(verbatim: detail)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(ZerosColor.quiet)
+                                .padding(.top, 6)
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
+                    VStack(spacing: 8) {
+                        if let toast { AccessToast(text: toast).padding(.bottom, 2) }
+                        actions()
+                        if footer { AccessFooter().padding(.top, 2) }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
                 }
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 40)
-            Spacer(minLength: 24)
-            VStack(spacing: 8) {
-                if let toast { AccessToast(text: toast).padding(.bottom, 2) }
-                actions()
-                if footer { AccessFooter().padding(.top, 2) }
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 12)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ZerosColor.canvas)
+    }
+}
+
+/// The access screen's two parts, the words and then the actions, each at its full height. In the given height the
+/// actions sit at the bottom and the words in the middle of the space above them. When the parts need more than that
+/// height the column takes what they need, with the least space around the words, and its scroll view shows the rest.
+private struct AccessColumn: Layout {
+    let height: CGFloat
+    /// The least space above the words, and between them and the actions.
+    private let gap: CGFloat = 24
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let parts = partHeights(subviews, width: width).reduce(0, +)
+        return CGSize(width: width, height: max(height, parts + gap * 2))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let heights = partHeights(subviews, width: bounds.width)
+        let space = max(gap, (bounds.height - heights.reduce(0, +)) / 2)
+        var top = bounds.minY + space
+        for (subview, part) in zip(subviews, heights) {
+            subview.place(at: CGPoint(x: bounds.midX, y: top), anchor: .top,
+                          proposal: ProposedViewSize(width: bounds.width, height: part))
+            top += part + space
+        }
+    }
+
+    private func partHeights(_ subviews: Subviews, width: CGFloat) -> [CGFloat] {
+        subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
     }
 }
 
@@ -166,5 +200,85 @@ struct AccessFooter: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
         }
+    }
+}
+
+/// A signed-in launch, as on the Access board's Opening the app: the icon for a moment, then Home. No words.
+struct OpeningScreen: View {
+    var body: some View {
+        VStack(spacing: 28) {
+            AppMarkTile()
+            ProgressView()
+                .tint(ZerosColor.secondary)
+                .accessibilityLabel("Opening")
+        }
+        .padding(.bottom, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZerosColor.canvas)
+    }
+}
+
+/// A screen that replaces the app while you're still signed in, with the account avatar in the corner as on the
+/// Access board. It opens Settings, as the avatar on Home does.
+struct AccessAccountFrame<Content: View>: View {
+    let session: SessionStore
+    @ViewBuilder let content: () -> Content
+    @State private var settingsOpen = false
+    @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
+
+    var body: some View {
+        NavigationStack {
+            content()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { settingsOpen = true } label: {
+                            // The violet letter avatar, drawn as on Home: an image scales with the text size.
+                            Image(systemName: WorkspaceHome.avatarSymbol(name))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(Color("violet-text"), Color("violet-bg"))
+                                .font(.system(size: avatarSide))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Account")
+                        .accessibilityIdentifier("access-account")
+                    }
+                }
+                .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
+        }
+    }
+
+    private var name: String {
+        guard let user = session.identity.value?.user else { return "" }
+        return user.displayName ?? user.email
+    }
+}
+
+/// Access to the organization on screen ended, as on the Access board: its saved data is gone from this iPhone, and
+/// you switch to another organization or sign out. With no organization left, Check again reads the account.
+struct AccessRemovedScreen: View {
+    let session: SessionStore
+    let name: String
+    @State private var switching = false
+
+    var body: some View {
+        AccessScreen(mark: .badge("lucide-lock"), title: title, line: "Ask an owner if this is a mistake.") {
+            if session.organizations.isEmpty {
+                AccessButton(title: "Check again") { Task { await session.checkAgain() } }
+                    .disabled(session.identity.loading)
+            } else {
+                AccessButton(title: "Switch organization", identifier: "switch-organization") { switching = true }
+                    .confirmationDialog("Switch organization", isPresented: $switching, titleVisibility: .visible) {
+                        ForEach(session.organizations, id: \.id) { organization in
+                            Button { session.select(organization.id) } label: { Text(verbatim: organization.name) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    }
+            }
+            if let native = session.native { AccessSignOut(account: native) }
+        }
+    }
+
+    private var title: String {
+        name.isEmpty ? String(localized: "No access to this organization") : String(localized: "No access to \(name)")
     }
 }

@@ -40,10 +40,19 @@ struct WorkspaceShell: View {
                 if scope.authorizes(route) {
                     switch route {
                     case .createWorkspace:
-                        WorkspaceCreator(scope: scope) { chat in
+                        WorkspaceCreator(scope: scope) { next in
                             // Only from the screen that asked: leaving it meanwhile keeps you where you went.
-                            guard path.last == .createWorkspace(scope.key), scope.authorizes(.chat(chat)) else { return false }
-                            path[path.count - 1] = .chat(chat)
+                            guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
+                            path[path.count - 1] = next
+                            return true
+                        }
+                    case .creating:
+                        PendingSession(scope: scope) { chat in
+                            guard path.last == .creating(scope.key), scope.authorizes(.chat(chat)) else { return false }
+                            // The session takes the waiting screen's place where it stands, as one screen.
+                            var swap = Transaction()
+                            swap.disablesAnimations = true
+                            withTransaction(swap) { path[path.count - 1] = .chat(chat) }
                             return true
                         }
                     case .list(_, let list):
@@ -67,7 +76,20 @@ struct WorkspaceShell: View {
                         }
                     }
                 } else {
-                    ContentUnavailableView("Workspace unavailable", systemImage: "folder")
+                    // As on the Home board: opened from a list or an alert after it was deleted or access ended.
+                    ContentUnavailableView {
+                        Label { Text("Workspace not available") } icon: { Image("lucide-lock") }
+                    } description: {
+                        Text("It was removed, or you no longer have access.")
+                    } actions: {
+                        Button { path.removeAll() } label: {
+                            Text("Back to Home").frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .buttonStyle(.glass)
+                        .tint(ZerosColor.ink)
+                        .padding(.horizontal, 24)
+                        .accessibilityIdentifier("back-to-home")
+                    }
                 }
             }
             .sheet(item: $sheet) { item in
@@ -100,10 +122,10 @@ struct WorkspaceShell: View {
             }
             // As on the board: the composer rises over Home or a list, and sending opens the new session underneath.
             .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
-                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { chat in
-                    guard creating, scope.authorizes(.chat(chat)) else { return false }
+                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
+                    guard creating, scope.authorizes(next) else { return false }
                     creating = false
-                    path.append(.chat(chat))
+                    path.append(next)
                     return true
                 }
                 .presentationDragIndicator(.visible)
@@ -114,6 +136,20 @@ struct WorkspaceShell: View {
             sheet = nil
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
+        }
+        // The waiting session's screen is shown while its route is in the path: a camera or picker over it is not
+        // leaving it. Gone, what never reached a session goes back to the New workspace composer.
+        .onChange(of: path) { old, new in
+            let waiting = Route.creating(scope.key)
+            guard old.contains(waiting), !new.contains(waiting) else { return }
+            scope.newWorkspace.pendingShown = false
+            scope.newWorkspace.leftPending()
+        }
+        // A shell made again starts with an empty path, which no change reports.
+        .onAppear {
+            guard !path.contains(.creating(scope.key)) else { return }
+            scope.newWorkspace.pendingShown = false
+            scope.newWorkspace.leftPending()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -127,10 +163,11 @@ struct WorkspaceShell: View {
             await scope.chats.resumeSaved()
             #if DEBUG
             if FixtureTransport.lists {
-                // Two agents at work, as the account stream would say.
-                let working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
+                // Two agents at work and one asking you something, as the account stream would say.
+                var working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
                     ($0, ["chat": AccountStreamLiveState.working])
                 })
+                working[FixtureTransport.listWaitingID] = ["chat": .waiting]
                 scope.apply(.live(working), visibleChat: nil)
             }
             if FixtureTransport.working {
@@ -220,9 +257,11 @@ private struct VisibleRead: Equatable {
             return
         }
         chat?.isVisible = true
-        last = next
         if resumed.long, route != nil { await scope.workspaces.load() }
         await read(route, chat: chat, in: scope, refreshHome: resumed.long || !live)
+        // Only a read that ran to its end counts: one cut short, as when the app went inactive meanwhile, may have
+        // skipped part of the screen's reads, so the next visit reads again.
+        if !Task.isCancelled { last = next }
     }
 
     /// The account stream's proof changed while a skipped read waited on it.
@@ -242,7 +281,7 @@ private struct VisibleRead: Equatable {
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
         case .list(_, let list): await scope.workspaces.openList(list)
-        case .createWorkspace: break
+        case .createWorkspace, .creating: break
         }
     }
 

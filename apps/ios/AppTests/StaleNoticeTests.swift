@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import Testing
+import ZerosCore
 @testable import Zeros
 
 /// Home and its lists say when what they show is older than the server's: offline, or a refresh that failed.
@@ -44,4 +46,27 @@ struct StaleNoticeTests {
         await resource.load { Self.page }
         #expect(StaleNotice.of(resource, online: true) == nil)
     }
+
+    /// Home's notice and its spoken line follow the network path even while no chat is open, so losing the path
+    /// redraws Home by itself, and the line is spoken once while the phone stays offline.
+    @Test func homeFollowsTheNetworkPathWithNoChatOpen() {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),
+                                    metadata: { _ in nil })
+        let changed = Changed()
+        withObservationTracking { _ = registry.online } onChange: { changed.mark() }
+        registry.connectivity(online: false)
+        #expect(changed.marked && !registry.online)
+        #expect(registry.claimOfflineAnnouncement() && !registry.claimOfflineAnnouncement())
+        registry.connectivity(online: true)
+        registry.connectivity(online: false)
+        #expect(registry.claimOfflineAnnouncement())
+    }
+}
+
+private final class Changed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var marked: Bool { lock.withLock { value } }
+    func mark() { lock.withLock { value = true } }
 }

@@ -12,8 +12,18 @@ actor FixtureTransport: ShellTransport {
 
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
-        return try decode("FixtureIdentity")
+        identityReads += 1
+        guard Self.accessRemoved, identityReads > 1, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+              var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
+        me["organizations"] = organizations.filter { $0["id"] as? String != organizationID }
+        return try decode(me)
     }
+
+    /// `-fixture-access-removed`: the example organization's access ends as the app opens it. Its list answers 404
+    /// as the server's does, and every read of the account after the first leaves it out.
+    static let accessRemoved = ProcessInfo.processInfo.arguments.contains("-fixture-access-removed")
+    private var identityReads = 0
 
     private let personalID = "55555555-5555-4555-8555-555555555555"
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"
@@ -64,10 +74,17 @@ actor FixtureTransport: ShellTransport {
         return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
-    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and three that finished within
-    /// the day, dated from the real clock so their times read as on the board.
+    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and four that finished within
+    /// the day, dated from the real clock so their times read as on the board. With the repository board's states: one
+    /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
+    /// Creating frame, so that frame can't finish before it is drawn.
+    static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
+    /// `-fixture-create-unreachable`: the first try to make a workspace gets no answer, as on the board's Couldn't
+    /// create frame; Retry makes it.
+    static let createUnreachable = ProcessInfo.processInfo.arguments.contains("-fixture-create-unreachable")
     /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
     /// took 48 s and the UI tests have been running for 2m 14s, timed from the real clock.
     static let working = ProcessInfo.processInfo.arguments.contains("-fixture-working")
@@ -75,6 +92,8 @@ actor FixtureTransport: ShellTransport {
     static let workingWorkspaceID = writableID
     static let workingChatID = "chat-5"
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
+    /// The agent that asks you something, as the account stream would say.
+    static let listWaitingID = "70000000-0000-4000-8000-000000000003"
 
     private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
         guard let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
@@ -84,7 +103,9 @@ actor FixtureTransport: ShellTransport {
             ("iOS native redesign", "example/notes", "native", 12, nil),
             ("iOS app coordinator", "example/project", "coordinator", 1, nil),
             ("Palette export", "example/notes", "palette", 180, "failed"),
-            ("Bedrock PR review", "example/project", "bedrock", 300, nil),
+            ("Bedrock PR review", "example/project", "bedrock", 300, "stopped"),
+            ("Claude context size", "example/project", "context-size", 60, nil),
+            ("Docs cleanup", "example/project", "docs", 5 * 24 * 60, nil),
         ]
         return rows.enumerated().map { index, item in
             var row = template
@@ -92,7 +113,10 @@ actor FixtureTransport: ShellTransport {
             row["name"] = item.0
             row["repository"] = item.1
             row["branch"] = "zeros/" + item.2
-            row["github"] = nil
+            // Claude context size has its pull request open, as on the repository board.
+            let pull: [String: Any] = ["repositoryId": item.1, "baseBranch": "main", "prNumber": 41, "prState": "ready",
+                                       "prUrl": "https://example.invalid/pull/41"]
+            row["github"] = item.2 == "context-size" ? pull : nil
             // Yours to run, so a working row can be swiped to Stop.
             row["readOnly"] = false
             row["state"] = item.4 ?? "running"
@@ -106,6 +130,7 @@ actor FixtureTransport: ShellTransport {
     /// Workspaces made by createWorkspace, newest first, by key.
     private var created: [[String: Any]] = []
     private var createKeys: [String: String] = [:]
+    private var createTries = 0
 
     func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
         guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
@@ -113,10 +138,13 @@ actor FixtureTransport: ShellTransport {
         return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
     }
 
-    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) throws
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
         guard owner.account == Self.account, owner.organizationID == organizationID,
               request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        createTries += 1
+        if Self.slowCreate { while true { try await Task.sleep(for: .seconds(3_600)) } }
+        if Self.createUnreachable && createTries == 1 { throw URLError(.notConnectedToInternet) }
         if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
             return try decode(["workspace": row])
         }
@@ -143,6 +171,7 @@ actor FixtureTransport: ShellTransport {
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
         guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
+        if Self.accessRemoved && owner.organizationID == organizationID { throw CloudRefusal(status: 404, code: "not_found") }
         let list = try rows(owner)
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in

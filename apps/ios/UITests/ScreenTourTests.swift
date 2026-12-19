@@ -65,6 +65,54 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    /// The Home board's lists: a repository's own list with every state a workspace can be in, a list grouped from the
+    /// View menu, and a list with nothing in it.
+    @MainActor func testListStates() {
+        let app = launch(["-fixture-lists"])
+        let repository = app.buttons["repository-example/project"]
+        XCTAssertTrue(repository.waitForExistence(timeout: 10))
+        repository.tap()
+        _ = app.buttons["workspace-70000000-0000-4000-8000-000000000006"].waitForExistence(timeout: 10)
+        shoot(app, "home-14-repository-states")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        let menu = app.buttons["View options"]
+        if menu.waitForExistence(timeout: 10) {
+            menu.tap()
+            let status = app.buttons["Status"]
+            if status.waitForExistence(timeout: 3) {
+                status.tap()
+                _ = app.staticTexts["Needs you"].waitForExistence(timeout: 5)
+                shoot(app, "home-15-grouped-by-status")
+            }
+        }
+    }
+
+    /// A status list with nothing in it. The fixture reads two rows a page, so the shot reads the last one first, as a
+    /// phone with fewer workspaces than a page would have.
+    @MainActor func testEmptyList() {
+        let app = launch()
+        let needsYou = app.buttons["list-needsYou"]
+        XCTAssertTrue(needsYou.waitForExistence(timeout: 10))
+        needsYou.tap()
+        XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 10))
+        let more = app.buttons["Load more"]
+        if more.exists {
+            more.tap()
+            _ = more.waitForNonExistence(timeout: 10)
+        }
+        shoot(app, "home-16-empty-list")
+    }
+
+    /// Home at the accessibility text sizes: one card per line, and the mic folded into the + menu.
+    @MainActor func testHomeAtLargeText() {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        shoot(app, "a11y-02-home-large-text")
+    }
+
     /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
     @MainActor func testReadingStates() throws {
         for (argument, name) in [("-fixture-offline", "send-11-offline"), ("-fixture-asleep", "send-12-asleep")] {
@@ -473,6 +521,33 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    /// The New workspace board's Creating and Couldn't create frames: the session opens at once, its message waiting
+    /// in the card.
+    @MainActor func testNewWorkspaceWhileItIsMade() {
+        for (argument, name) in [("-fixture-slow-create", "new-06-creating"), ("-fixture-create-unreachable", "new-07-not-created")] {
+            let app = launch([argument])
+            let start = app.buttons["New Workspace"]
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            start.tap()
+            let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 5))
+            app.buttons["repository-chip"].tap()
+            if app.buttons["repo-example/project"].waitForExistence(timeout: 10) { app.buttons["repo-example/project"].tap() }
+            _ = app.buttons["branch-chip"].waitForExistence(timeout: 5)
+            type("Run the parity tests again and fix what fails", into: entry)
+            app.buttons["create-workspace"].tap()
+            let card = app.buttons["pending-card"]
+            _ = card.waitForExistence(timeout: 10)
+            if argument == "-fixture-slow-create" { XCTAssertTrue(card.label.contains("Creating workspace"), card.label) }
+            // As on the board, the card is open on the message that wasn't sent.
+            if argument == "-fixture-create-unreachable", app.buttons["retry-create"].waitForExistence(timeout: 10) {
+                card.tap()
+            }
+            shoot(app, name, settled: card)
+            app.terminate()
+        }
+    }
+
     @MainActor func testAccessScreens() {
         let unconfigured = XCUIApplication()
         unconfigured.launch()
@@ -498,5 +573,19 @@ final class ScreenTourTests: XCTestCase {
         upgrade.buttons["continue"].tap()
         _ = upgrade.staticTexts["Update required"].waitForExistence(timeout: 5)
         shoot(upgrade, "access-04-update-required")
+        upgrade.terminate()
+
+        let ended = XCUIApplication()
+        ended.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
+        ended.launch()
+        ended.buttons["continue"].tap()
+        if ended.buttons["Sign out other sessions"].waitForExistence(timeout: 10) { ended.buttons["Sign out other sessions"].tap() }
+        _ = ended.buttons["sign-in-again"].waitForExistence(timeout: 10)
+        shoot(ended, "access-05-signed-out")
+        ended.terminate()
+
+        let removed = launch(["-fixture-access-removed"])
+        _ = removed.buttons["switch-organization"].waitForExistence(timeout: 20)
+        shoot(removed, "access-06-access-removed")
     }
 }

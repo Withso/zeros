@@ -8,11 +8,18 @@ struct BoundRefresh: Codable, Sendable {
     let sub: String
     let sid: String
     var refresh: String
+    /// How this device signed in and when, for the Account screen. A refresh keeps both; a sign-in saved before
+    /// they were kept has neither.
+    var method: String? = nil
+    var since: Date? = nil
 }
 
 struct PendingRevoke: Codable, Sendable {
     let bound: BoundRefresh
     let scope: AuthScope
+
+    /// A sign-out of every session: of this person's (`sub`), or with nil of anyone's.
+    func everywhere(of person: String? = nil) -> Bool { scope == .all && (person == nil || bound.sub == person) }
 }
 
 struct UnboundRefresh: Codable, Sendable {
@@ -20,6 +27,9 @@ struct UnboundRefresh: Codable, Sendable {
     let sid: String
     let refresh: String
     var revoke: AuthScope?
+    /// Carried to the bound record once an updated app can bind this sign-in.
+    var method: String? = nil
+    var since: Date? = nil
 }
 
 // Logical slots share one Keychain item: moving active → pending must be atomic across a crash.

@@ -97,8 +97,8 @@ private struct AccountHeader: View {
     }
 }
 
-/// Who you are signed in as, with the account's action, as on the board's Account screen.
-private struct AccountView: View {
+/// Who you are signed in as, how and since when, with the account's action, as on the board's Account screen.
+struct AccountView: View {
     let session: SessionStore
     let user: CloudMeUser
     @State private var signingOut = false
@@ -108,6 +108,14 @@ private struct AccountView: View {
             Group {
                 Section { AccountHeader(user: user) }
                 Section {
+                    // How and when this iPhone signed in, as the board writes them; a sign-in saved before the app kept
+                    // them shows neither.
+                    if let method = session.native?.signIn?.method.flatMap(Self.methodName) {
+                        LabeledContent { Text(method) } label: { Text("Signed in with") }
+                    }
+                    if let since = session.native?.signIn?.since {
+                        LabeledContent { Text("Signed in \(since, format: .dateTime.day().month())") } label: { Text("This iPhone") }
+                    }
                     LabeledContent("Organizations", value: session.organizations.count.formatted())
                 }
                 Section {
@@ -132,6 +140,23 @@ private struct AccountView: View {
         .disabled(session.native?.working == true)
         .navigationTitle("Account")
         .signOutDialog(session: session, isPresented: $signingOut)
+    }
+}
+
+extension AccountView {
+    /// The sign-in provider's method, named as on the Account board ("Google"). Nil for one it doesn't name.
+    static func methodName(_ method: String) -> LocalizedStringResource? {
+        switch method {
+        case "GoogleOAuth": "Google"
+        case "GitHubOAuth": "GitHub"
+        case "AppleOAuth": "Apple"
+        case "MicrosoftOAuth": "Microsoft"
+        case "Password": "Email and password"
+        case "MagicAuth": "Email code"
+        case "Passkey": "Passkey"
+        case "SSO": "Single sign-on"
+        default: nil
+        }
     }
 }
 
