@@ -205,6 +205,69 @@ describe("organisation MCP admission on Local", () => {
     await fixture.runtime.refreshLocal(read, true);
     expect(fixture.forced).toHaveLength(calls);
   });
+  describe("a Personal workspace's chats across an organization switch or sign-out (D91)", () => {
+    const own = (name: string, url: string): GatewayBackend => ({ name, url, auth: "oauth", source: "user" });
+    const registry = (gatewayBackends: GatewayBackend[]) => organizationLocalServers({ servers: [], gatewayBackends, unavailable: [], disabled: [] });
+    const personal = (organizationId: string): McpWorkspaceIdentity => ({ organizationId, deviceOwned: true, placement: "local", repoRoot: "/repo", path: "/worktree" });
+    const fixtureFor = (bothRun = false) => {
+      const fixture = setup([{ id: two, name: "linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth", }], bothRun);
+      fixture.setWorkspace(personal(one));
+      return { ...fixture, names: () => fixture.backends().map(backend => [backend.name, backend.url]) };
+    };
+
+    it("keeps This computer's sign-in servers in the workspace's gateway when the organization changes, and the next chat brings the new one's", async () => {
+      const fixture = fixtureFor();
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("notes", "https://notes.test/mine")]));
+      expect(fixture.names()).toEqual([["notes", "https://notes.test/mine"], ["linear", "https://example.test/org-linear"]]);
+      const before = fixture.backends().find(backend => backend.name === "linear")!;
+
+      fixture.setWorkspace(personal(two));
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("notes", "https://notes.test/mine")]));
+      // The gateway the running chats use was never stopped.
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      expect(fixture.names()).toEqual([["notes", "https://notes.test/mine"], ["linear", "https://example.test/org-linear"]]);
+      // The first organization's copy can no longer sign in.
+      await expect(before.authorization!(false)).rejects.toThrow(/account or workspace/);
+      await fixture.runtime.reset();
+    });
+
+    it("keeps only This computer's sign-in servers, under the names the chats know, after the person signs out", async () => {
+      const fixture = fixtureFor(true);
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("linear", "https://linear.test/mine")]));
+      expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/mine"], ["linear", "https://example.test/org-linear"]]);
+      const organization = fixture.backends().find(backend => backend.name === "linear")!;
+
+      fixture.switchAccount();
+      await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/mine"]]);
+      await expect(organization.authorization!(false)).rejects.toThrow(/account or workspace/);
+
+      // This computer's changes still reach it, and removing the workspace stops it.
+      await fixture.runtime.refreshLocal(async () => registry([own("linear", "https://linear.test/work")]));
+      expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/work"]]);
+      await fixture.runtime.remove("workspace");
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+      const calls = fixture.forced.length;
+      await fixture.runtime.refreshLocal(async () => registry([own("linear", "https://linear.test/work")]));
+      expect(fixture.forced).toHaveLength(calls);
+    });
+
+    it("stops the gateway when This computer has no sign-in servers left for it", async () => {
+      const fixture = fixtureFor();
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([]));
+      await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+    });
+
+    it("stops an organization workspace's gateway when the account changes, as its chats end", async () => {
+      const fixture = fixtureFor();
+      fixture.setWorkspace({ organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" });
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("notes", "https://notes.test/mine")]));
+      await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+    });
+  });
   it("turns a disabled This computer name into a shadowing name", () => {
     const local = organizationLocalServers({
       servers: [{ name: "notes", transport: "stdio", command: "notes" }],
