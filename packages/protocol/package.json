@@ -15,6 +15,7 @@
     "./cloud-runtime-connection": "./src/cloud-runtime-connection.ts",
     "./remote-host": "./src/remote-host.ts",
     "./remote-pairing": "./src/remote-pairing.ts",
+    "./remote-agents": "./src/remote-agents.ts",
     "./relay/admission": "./src/relay/admission.ts",
     "./relay/pairing": "./src/relay/pairing.ts",
     "./relay/replies": "./src/relay/replies.ts",

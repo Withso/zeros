@@ -366,6 +366,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
     'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
+    // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
+    'agents.list': 'run-agent',
 
     PTY_CREATE: 'terminal', PTY_WRITE: 'terminal', PTY_RESIZE: 'terminal', PTY_KILL: 'terminal', PTY_LIST: 'terminal',
   } satisfies Record<string, RemoteCapability>,
