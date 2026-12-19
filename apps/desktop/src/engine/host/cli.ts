@@ -206,6 +206,11 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
 
 /** Serves in the foreground until stopped. Controllers are admitted only once recovery finished. */
 async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise<number> {
+  // A direct host listens on Unix sockets with owner-only modes; Windows serves only as a Relay host.
+  if (process.platform === "win32") {
+    io.err("Direct SSH hosting requires macOS or Linux.");
+    return HOST_CLI_EXIT.failed;
+  }
   const running = await serveHost(hostServeSteps({
     ...deps.launch,
     root: profile,
