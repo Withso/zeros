@@ -6,7 +6,11 @@ const unit = (profile: string, launcher = root + "/zeros.cjs") =>
   `[Service]\nExecStart="/usr/bin/node" "--no-global-search-paths" "${launcher}" "host" "service" "run" "--profile" "${profile}"\n`;
 
 /** Three host services: two from this installation (one running), one from another. */
-function machine(options: { serves?: (profile: string, version: number) => boolean; stopFails?: boolean; removeFails?: boolean } = {}) {
+function machine(options: {
+  serves?: (profile: string, version: number) => boolean; stopFails?: boolean; removeFails?: boolean;
+  /** The version whose first start migrates a profile, leaving a pre-migration backup as host-db does. */
+  migratesOn?: number;
+} = {}) {
   const files: Record<string, string> = {
     "/home/u/.config/systemd/user/build.zeros.host.a.service": unit("/srv/a"),
     "/home/u/.config/systemd/user/build.zeros.host.b.service": unit("/srv/b"),
@@ -15,8 +19,10 @@ function machine(options: { serves?: (profile: string, version: number) => boole
   const running = new Set(["/srv/a", "/srv/c"]);
   let version = 1;
   const calls: string[] = [], log: string[] = [];
+  const data = new Map<string, string[]>([["/srv/a/data", ["zeros.db", "host.db"]], ["/srv/b/data", []], ["/srv/c/data", []]]);
   const deps: ServiceUpdateDeps = {
     inventory: { platform: "linux", home: "/home/u", readDir: () => Object.keys(files).map(f => f.split("/").pop()!), readFile: f => files[f]! },
+    readDir: dir => data.get(dir) ?? [],
     healthMs: 0, pause: () => {}, log: line => log.push(line),
     cli: args => {
       const profile = args.at(-1)!;
@@ -27,7 +33,11 @@ function machine(options: { serves?: (profile: string, version: number) => boole
         running.delete(profile);
         return { status: 0, output: "" };
       }
-      if (args[1] === "service" && args[2] === "start") { running.add(profile); return { status: 0, output: "" }; }
+      if (args[1] === "service" && args[2] === "start") {
+        running.add(profile);
+        if (version === options.migratesOn) data.get(profile + "/data")!.push("host.db.pre-migration-v14-20261219T000000Z.bak");
+        return { status: 0, output: "" };
+      }
       if (args[1] === "status") return { status: running.has(profile) && (options.serves?.(profile, version) ?? true) ? 0 : 3, output: "" };
       return { status: 2, output: "" };
     },
@@ -55,8 +65,9 @@ describe("updating with host services", () => {
     expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(new UpdateRefused(
       "Version 2 did not serve for the host service for /srv/a, so it was removed and the services run the previous version again. " +
       "A later update skips version 2 unless it is given --retry."));
-    expect(m.calls.slice(-4)).toEqual(["host status --profile /srv/a", "host service stop --profile /srv/a", "reject 2",
-      "host service start --profile /srv/a"]);
+    // The previous version must serve as well before the run reports it.
+    expect(m.calls.slice(-5)).toEqual(["host status --profile /srv/a", "host service stop --profile /srv/a", "reject 2",
+      "host service start --profile /srv/a", "host status --profile /srv/a"]);
     expect(m.version()).toBe(1);
     expect(m.running.has("/srv/a")).toBe(true);
   });
@@ -80,5 +91,47 @@ describe("updating with host services", () => {
     expect(() => serviceAwareUpdate(root, () => { throw new Error("bad package"); }, n.deps)).toThrow("bad package");
     expect(n.calls.at(-1)).toBe("host service start --profile /srv/a");
     expect(n.running.has("/srv/a")).toBe(true);
+  });
+
+  it("leaves a service stopped, never reporting success, when the new version migrated its profile", () => {
+    const m = machine({ serves: (_, version) => version === 1, migratesOn: 2 });
+    let refused: unknown;
+    try { serviceAwareUpdate(root, m.publish, m.deps); } catch (error) { refused = error; }
+    expect(refused).toBeInstanceOf(UpdateRefused);
+    expect((refused as UpdateRefused).exit).toBe(8);
+    expect((refused as UpdateRefused).message).toMatch(
+      /Version 2 did not serve for the host service for \/srv\/a, so it was removed\..*host service for \/srv\/a stays stopped: version 2 began migrating its profile.*\/srv\/a\/data\/host\.db\.pre-migration-v14-20261219T000000Z\.bak/s);
+    expect((refused as UpdateRefused).message).not.toMatch(/run the previous version again/);
+    // Nothing starts on the profile the previous version cannot open.
+    expect(m.calls.slice(m.calls.indexOf("reject 2"))).toEqual(["reject 2"]);
+    expect(m.running.has("/srv/a")).toBe(false);
+  });
+
+  it("checks that the previous version serves again, and stops and names any that does not", () => {
+    const m = machine({ serves: () => false });
+    let refused: unknown;
+    try { serviceAwareUpdate(root, m.publish, m.deps); } catch (error) { refused = error; }
+    expect((refused as UpdateRefused).exit).toBe(8);
+    expect((refused as UpdateRefused).message).toMatch(/host service for \/srv\/a did not serve on the previous version either.*zeros host service start --profile \/srv\/a/s);
+    expect(m.calls.slice(-3)).toEqual(["host service start --profile /srv/a", "host status --profile /srv/a", "host service stop --profile /srv/a"]);
+    expect(m.running.has("/srv/a")).toBe(false);
+  });
+
+  it("holds the update lock for the whole run, and refuses a second update before stopping anything", () => {
+    const m = machine();
+    const held: string[] = [];
+    expect(serviceAwareUpdate(root, m.publish, { ...m.deps, lock: () => {
+      held.push("lock");
+      return () => held.push("release after " + m.calls.at(-1));
+    } })).toBe(2);
+    expect(held).toEqual(["lock", "release after host status --profile /srv/a"]);
+    const busy = machine();
+    expect(() => serviceAwareUpdate(root, busy.publish, { ...busy.deps, lock: () => { throw new UpdateRefused("Another update is running."); } }))
+      .toThrow("Another update is running.");
+    expect(busy.calls).toEqual([]);
+    const failing = machine({ stopFails: true });
+    let released = false;
+    expect(() => serviceAwareUpdate(root, failing.publish, { ...failing.deps, lock: () => () => { released = true; } })).toThrow(UpdateRefused);
+    expect(released).toBe(true);
   });
 });

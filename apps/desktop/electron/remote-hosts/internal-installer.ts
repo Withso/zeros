@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { acquireHostProfileLock } from "../../src/engine/host/profile-lock";
+import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
@@ -103,7 +103,7 @@ function publish(root: string, from: string, current: number, owned: () => void)
 }
 
 function installedVersions(root: string) {
-  const versions = readdirSync(root).filter(name => !["install.lock", "run.lock", "zeros.cjs", REJECTED].includes(name)).map(name => {
+  const versions = readdirSync(root).filter(name => !["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED].includes(name)).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -157,6 +157,19 @@ function writeRejected(root: string, version: number | null) {
   if (!windows) syncDirectory(root);
 }
 
+/** Held by `update` from its first service stop to its last start, and by `update --roll-back`. */
+const UPDATE_LOCK = "update.lock";
+
+function updateLock(root: string) {
+  let held;
+  try { held = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, UPDATE_LOCK) }); } catch (error) {
+    if (error instanceof HostProfileBusyError)
+      throw new UpdateRefused("Another update or roll-back of this installation is running. Wait for it to finish, then retry.");
+    throw error;
+  }
+  return () => held.release();
+}
+
 /** Removes the newest version, which must be the rejected one, under both locks. */
 function rollBack(root: string, expected?: { version: number; dev: bigint; ino: bigint }) {
   locked(root, (owned, newest) => {
@@ -203,12 +216,13 @@ function main(args: string[]) {
   if (action === "update" && __filename === join(dirname(__filename), "zeros.cjs")) {
     const root = dirname(__filename);
     if (args.length === 2 && dest === "--roll-back") {
-      rollBack(root);
+      const release = updateLock(root);
+      try { rollBack(root); } finally { release(); }
       return console.log("Removed the rejected version. Start each stopped service again, for example zeros host service start --profile <folder>.");
     }
     const retry = args.length === 3 && source === "--retry";
     if (dest && (args.length === 2 || retry))
-      return console.log("Installed internal host version", serviceAwareUpdate(root, () => publishNext(root, dest, retry)));
+      return console.log("Installed internal host version", serviceAwareUpdate(root, () => publishNext(root, dest, retry), { lock: () => updateLock(root) }));
   }
   const installing = action === "install" && args.length === 3;
   const root = installing ? dest! : dirname(__filename);

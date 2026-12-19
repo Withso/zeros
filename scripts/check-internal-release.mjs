@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -60,6 +60,8 @@ try {
   run("update", b, "--retry");
   assert.match(run("build-version"), /version 2/);
   assert.throws(() => readFileSync(join(root, "rejected-build")));
+  // The update lock is released with each run.
+  assert.equal(existsSync(join(root, "update.lock")), false);
   const live = join(root, "build-2", "sqlite.node"), saved = readFileSync(live);
   writeFileSync(live, "modified");
   invoke(installed, ["--help"], false);
