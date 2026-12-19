@@ -445,7 +445,11 @@ describe("host execution boundary", () => {
           value += chunk.toString();
         });
         tracked.wait().then(
-          () => resolve(Number(value.trim())),
+          () => {
+            const priority = value.trim();
+            if (/^-?\d+$/.test(priority)) resolve(Number(priority));
+            else reject(new Error("no priority reported: " + JSON.stringify(value)));
+          },
           (error) => reject(error),
         );
       });
@@ -463,8 +467,9 @@ describe("host execution boundary", () => {
       );
       // Without the request (and with a target argument that merely looks
       // like the supervisor flag) priority is inherited unchanged.
+      // Node reads options after `-e` as its own, so `--` hands the look-alike to the script.
       expect(
-        await readPriority([...grandchild, "--priority", "below-normal"]),
+        await readPriority([...grandchild, "--", "--priority", "below-normal"]),
       ).toBe(own);
     } finally {
       await prepared.stopAndProve().catch(() => undefined);
