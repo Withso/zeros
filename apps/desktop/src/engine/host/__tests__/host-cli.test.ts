@@ -407,6 +407,48 @@ describe("workspace commands on the admin channel", () => {
     } finally { await channel.stop(); }
   });
 
+  it("takes requests that prove the token, as on Windows, and refuses a reply without the proof", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const status = { profileRoot: layout.root } as HostStatus;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => status, idleMs: 300 });
+    await channel.start();
+    const paths = hostAdminPaths(layout.runtimeDir);
+    const token = fs.readFileSync(paths.tokenFile, "utf8");
+    try {
+      expect(await callHostAdmin(layout.root, { op: "status" }, 5_000, { prove: true })).toEqual({ ok: true, status });
+      // A proof made with another token, or a token sent next to a proof, closes the connection.
+      const nonce = "a".repeat(32);
+      for (const frame of [
+        { type: "admin", id: "a", nonce, profileRoot: layout.root, op: "status", mac: "0".repeat(64) },
+        { type: "admin", id: "a", token, nonce, profileRoot: layout.root, op: "status" },
+      ]) expect(await adminExchange(paths.socketPath, [frame])).toEqual({ results: [], closed: true });
+      // A connection that sends nothing receives nothing and is closed when idle.
+      const idle = net.createConnection(paths.socketPath);
+      const received: Buffer[] = [];
+      idle.on("data", chunk => received.push(chunk));
+      await new Promise(resolve => idle.once("close", resolve));
+      expect(received).toEqual([]);
+    } finally { await channel.stop(); }
+
+    // Something else listening under the channel's name cannot answer for the host.
+    fs.writeFileSync(paths.tokenFile, token, { mode: 0o600 });
+    const impostor = net.createServer(socket => socket.on("data", () =>
+      socket.write(encodeRemoteFrame({ type: "result", id: "1", result: { ok: true, stopping: true }, proof: "0".repeat(64) }))));
+    await new Promise<void>(resolve => impostor.listen(paths.socketPath, resolve));
+    fs.chmodSync(paths.socketPath, 0o600);
+    try {
+      await expect(callHostAdmin(layout.root, { op: "stop" }, 5_000, { prove: true }))
+        .rejects.toThrow("Something other than this profile's host answered.");
+      // Without the proof the CLI has only the socket's owner and mode to go on, as before.
+      expect(await callHostAdmin(layout.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
+    } finally {
+      await new Promise(resolve => impostor.close(resolve));
+      fs.rmSync(paths.tokenFile, { force: true });
+    }
+  });
+
   it("refuses workspace and Relay pairing commands on a host that cannot answer them", async () => {
     const profile = tempProfile();
     provision(profile);
