@@ -160,6 +160,9 @@ public struct AccountStreamFollower: Sendable {
     private var answered: Set<String> = []
     /// Answered workspaces whose last answer was complete (`chats` not null) and granted history.
     private var proven: Set<String> = []
+    /// Answered workspaces whose last answer was complete while the server offered live states: a chat it didn't name
+    /// is idle.
+    private var liveAnswered: Set<String> = []
     private var liveChats: [String: [String: (revision: Int, state: AccountStreamLiveState)]] = [:]
     private var publishedLive: [String: [String: AccountStreamLiveState]] = [:]
     private var sentAt: [Date] = []
@@ -198,6 +201,15 @@ public struct AccountStreamFollower: Sendable {
         return answered.contains(id) ? .unproven : .pending
     }
 
+    /// Whether the stream proves one workspace's live states right now: open and live, offering them, and its last
+    /// answer for the workspace named every chat. Then a chat with no live state is idle, not unknown. History
+    /// coverage alone proves nothing about them: a server without live states still grants history.
+    public func provesLive(of workspaceId: String) -> Bool {
+        let id = workspaceId.lowercased()
+        guard ready, live, liveOffered, wanted[id] != nil, !excluded.contains(id) else { return false }
+        return liveAnswered.contains(id)
+    }
+
     public mutating func opened() {
         let held = wanted
         self = AccountStreamFollower()
@@ -223,6 +235,7 @@ public struct AccountStreamFollower: Sendable {
             pages.removeAll()
             answered.removeAll()
             proven.removeAll()
+            liveAnswered.removeAll()
             liveChats.removeAll()
             lastFollow = .distantPast
             return [.resynced] + sendFollow(now: now) + liveEffect()
@@ -286,6 +299,7 @@ public struct AccountStreamFollower: Sendable {
     private mutating func forget(_ id: String) {
         answered.remove(id)
         proven.remove(id)
+        liveAnswered.remove(id)
         liveChats[id] = nil
     }
 
@@ -319,6 +333,7 @@ public struct AccountStreamFollower: Sendable {
             answered.insert(workspace)
             guard let answer, let chats = answer.chats else {
                 proven.remove(workspace)
+                liveAnswered.remove(workspace)
                 continue
             }
             if answer.history { proven.insert(workspace) } else { proven.remove(workspace) }
@@ -329,6 +344,7 @@ public struct AccountStreamFollower: Sendable {
                 }
             }
             guard liveOffered else { continue }
+            liveAnswered.insert(workspace)
             // The answer is complete for this workspace: a chat it does not name is idle. A live frame that arrived
             // while it was paged can be newer, so the higher revision wins.
             var next: [String: (revision: Int, state: AccountStreamLiveState)] = [:]

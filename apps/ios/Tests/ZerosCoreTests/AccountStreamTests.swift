@@ -175,6 +175,39 @@ struct AccountStreamTests {
         #expect(follower.coverage(of: one) == .pending)
     }
 
+    /// Live states are proven only by a live stream that offers them, once a complete answer named every chat: then a
+    /// chat with none is idle. History alone proves nothing about them, and neither does a live frame before the answer.
+    @Test func liveStatesAreProvenOnlyByACompleteAnswerOfAStreamThatOffersThem() throws {
+        var plain = try readyFollower(features: "[]").0
+        _ = plain.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[]}]}
+            """#), now: start)
+        #expect(plain.coverage(of: one) == .proven && !plain.provesLive(of: one))
+
+        var (follower, _) = try readyFollower()
+        #expect(!follower.provesLive(of: one))
+        _ = follower.receive(try frame(#"""
+            {"type":"live","workspaceId":"\#(one)","chatId":"a","revision":2,"state":"working"}
+            """#), now: start)
+        #expect(!follower.provesLive(of: one))
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":false,
+             "receipts":true,"chats":[]}]}
+            """#), now: start)
+        #expect(follower.provesLive(of: one.uppercased()) && !follower.provesLive(of: two))
+        _ = follower.receive(try frame(#"{"type":"state","state":"paused"}"#), now: start)
+        #expect(!follower.provesLive(of: one))
+        _ = follower.receive(try frame(#"{"type":"state","state":"resync"}"#), now: start.addingTimeInterval(1))
+        #expect(!follower.provesLive(of: one))
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s2","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":null}]}
+            """#), now: start)
+        // More chats than the answer could name: one it leaves out isn't known to be idle.
+        #expect(!follower.provesLive(of: one))
+    }
+
     @Test func followChangesAreSpacedAndBatchedWithinTheRequestBudget() throws {
         var (follower, _) = try readyFollower()
         let many = (0..<600).map { AccountStreamTarget(organizationId: org, workspaceId: String(format: "00000000-0000-4000-8000-%012d", $0)) }

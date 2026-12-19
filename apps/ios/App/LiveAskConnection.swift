@@ -30,13 +30,21 @@ final class LiveAskConnection {
     /// What you chose and wrote on each question card, by ask id. A reconnect drops the cards and the workspace sends
     /// them again, so these outlive the socket; each goes once its question settles. Kept in memory only.
     @ObservationIgnored private var drafts: [String: QuestionDraft] = [:]
+    /// When this phone first saw each ask, by ask id, for "Waiting for you · 1m". The workspace doesn't say when it
+    /// asked; like the drafts, these outlive the socket and the screen, so reopening the chat doesn't restart the time.
+    @ObservationIgnored private var seen: [String: Date] = [:]
     @ObservationIgnored private let transport: any ShellTransport
     @ObservationIgnored private let now: () -> Date
+    /// The phone's own clock, for "Waiting for you · 1m", which the screen counts on against the time it shows. `now`
+    /// stamps what is sent, and a test or the fixture can hold it still.
+    @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private let uuid: () -> UUID
 
-    init(transport: any ShellTransport, now: @escaping () -> Date, uuid: @escaping () -> UUID) {
+    init(transport: any ShellTransport, now: @escaping () -> Date, clock: @escaping () -> Date = Date.init,
+         uuid: @escaping () -> UUID) {
         self.transport = transport
         self.now = now
+        self.clock = clock
         self.uuid = uuid
     }
 
@@ -48,6 +56,14 @@ final class LiveAskConnection {
     func draft(for askID: String) -> QuestionDraft? { drafts[askID] }
 
     func keep(_ draft: QuestionDraft, for askID: String) { drafts[askID] = draft }
+
+    /// When the ask was first seen here; the first call notes now.
+    func firstSeen(_ askID: String) -> Date {
+        if let date = seen[askID] { return date }
+        let date = clock()
+        seen[askID] = date
+        return date
+    }
 
     /// Keeps the socket open until the task is cancelled. A workspace that refuses the phone ends the run; one that is
     /// stopped is asked again later without waking it, in case it is started elsewhere; anything else retries after
@@ -106,7 +122,10 @@ final class LiveAskConnection {
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
-            if case let .settled(chat, askID) = frame, chat == nil || chat == session?.chatId { drafts[askID] = nil }
+            if case let .settled(chat, askID) = frame, chat == nil || chat == session?.chatId {
+                drafts[askID] = nil
+                seen[askID] = nil
+            }
             for reply in session?.receive(frame) ?? [] {
                 try await socket.send(reply.encoded(id: nextID(), at: now()))
             }

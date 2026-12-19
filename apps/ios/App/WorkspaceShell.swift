@@ -133,6 +133,16 @@ struct WorkspaceShell: View {
                 })
                 scope.apply(.live(working), visibleChat: nil)
             }
+            if FixtureTransport.working {
+                // The agent run's chat is at work, as the account stream would say once its workspace is read.
+                Task {
+                    for _ in 0..<100 where scope.workspaces.workspaceID(matching: FixtureTransport.workingWorkspaceID) == nil {
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    scope.apply(.live([FixtureTransport.workingWorkspaceID: [FixtureTransport.workingChatID: .working]]),
+                                visibleChat: nil)
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("-fixture-offline") {
                 scope.chats.connectivity(online: false)
                 return
@@ -142,6 +152,7 @@ struct WorkspaceShell: View {
         }
         .onChange(of: streamTargets, initial: true) { _, targets in
             guard let native = session.native else { return }
+            scope.chats.provesLive = { [weak native] in native?.stream?.provesLive(of: $0) ?? false }
             native.streamEffects = { [weak scope, weak native, reads] effect in
                 scope?.apply(effect, visibleChat: reads.visible)
                 if effect == .coverageChanged, let scope { reads.coverageChanged(native?.stream, in: scope) }

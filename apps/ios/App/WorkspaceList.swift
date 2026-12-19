@@ -38,6 +38,25 @@ struct WorkspaceList: View {
         return ListExtras.repositories(rows.map(\.repository))
     }
 
+    /// Swipe a working row to stop it, as on the Send board: at once, like Stop in the chat, and any queue in that chat
+    /// pauses. Only where you may run the agent.
+    @ViewBuilder private func stopAction(_ row: CloudWorkspaceDocument) -> some View {
+        let workspace = scope.key.workspace(row.id)
+        if store.status(of: row) == .working, store.canStartSession(in: workspace) {
+            Button {
+                let running = (store.live[row.id.lowercased()] ?? [:]).filter { $0.value.isRunning }.map(\.key)
+                for chat in running {
+                    guard let chatStore = scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)) else { continue }
+                    Task { await chatStore.sender.stopTurn() }
+                }
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .tint(.red)
+            .accessibilityIdentifier("stop-" + row.id)
+        }
+    }
+
     private var isRepository: Bool {
         if case .repository = list { return true }
         return false
@@ -71,7 +90,10 @@ struct WorkspaceList: View {
             }
             ForEach(sections(rows), id: \.title) { section in
                 Section {
-                    ForEach(section.rows, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row, leadsWithStatus: isRepository) }
+                    ForEach(section.rows, id: \.id) { row in
+                        WorkspaceRowLink(scope: scope, row: row, leadsWithStatus: isRepository)
+                            .swipeActions(edge: .trailing) { stopAction(row) }
+                    }
                 } header: {
                     if let title = section.title {
                         Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
@@ -210,6 +232,11 @@ struct RepositoryChips: View {
                 .padding(.horizontal, 12).frame(minHeight: 44).contentShape(.rect)
         }
     }
+}
+
+extension AccountStreamLiveState {
+    /// A turn that Stop can end.
+    var isRunning: Bool { self == .queued || self == .working || self == .waiting }
 }
 
 extension WorkspaceAgentStatus {
