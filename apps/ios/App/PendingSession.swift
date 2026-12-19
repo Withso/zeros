@@ -202,10 +202,11 @@ private struct PendingComposerArea: View {
 
     /// The tick: the words join anything already typed and join the queue as one message. Words that land once the
     /// screen has gone, or turned into its session, wait unsent: in that session, or in the New workspace composer.
+    /// Either way they stay with the send this screen waited for, even if another began meanwhile.
     private func sendSpoken(_ words: String) {
         guard !words.isEmpty else { return }
-        guard !voice.leftWhileFinishing, draft.handedTo == nil else {
-            draft.keep(spoken: words, in: scope)
+        guard !voice.leftWhileFinishing, draft.pending?.round == pending.round, !draft.handed(pending.round) else {
+            draft.keep(spoken: words, in: scope, from: pending.round)
             return
         }
         draft.text = VoiceText.join(draft.text, words)
@@ -214,8 +215,8 @@ private struct PendingComposerArea: View {
 
     private func keepSpoken() {
         guard let leaving = voice.leave() else { return }
-        let draft = draft, scope = scope
-        Task { draft.keep(spoken: await leaving.value, in: scope) }
+        let draft = draft, scope = scope, round = pending.round
+        Task { draft.keep(spoken: await leaving.value, in: scope, from: round) }
     }
 }
 

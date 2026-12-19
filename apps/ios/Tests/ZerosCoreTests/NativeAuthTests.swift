@@ -48,6 +48,16 @@ private actor Script {
     func rejectMe() { refuseMe = true }
     func disableClient() { disabledClient = true }
     var revokeScopes: [String] = []
+    /// Revokes wait here until released, as a server slow to answer.
+    var holdingRevokes = false
+    var held: [CheckedContinuation<Void, Never>] = []
+    var waitingRevokes: Int { held.count }
+    func holdRevokes(_ on: Bool) { holdingRevokes = on }
+    func releaseRevokes() {
+        let waiting = held
+        held = []
+        for revoke in waiting { revoke.resume() }
+    }
     var revokeReplies: [Int] = []
     var emptyRevokeBody = false
     var staleRevoke = false
@@ -125,6 +135,7 @@ private actor Script {
             revokes += 1
             revokeScopes.append(body?["scope"] ?? "")
             if req.value(forHTTPHeaderField: "Authorization") != "Bearer " + lastAccess { staleRevoke = true }
+            if holdingRevokes { await withCheckedContinuation { held.append($0) } }
             if !revokeReplies.isEmpty { status = revokeReplies.removeFirst() }
             else if failRevoke { status = 503 }
             switch status {
@@ -172,10 +183,35 @@ private struct Harness {
         _ = try await session.complete(callback(start))
     }
 
+    /// A launch: the saved sign-in restored, then the owed sign-outs it sends once it is done.
+    func launch() async throws -> CloudMeResponse? {
+        let session = actor()
+        let me = try await session.restore()
+        await session.owedSignOutsSent()
+        return me
+    }
+
     func wasPurged() async -> Bool {
         let key = ChatCacheKey(environment: "alpha", accountID: script.account, organizationID: "org", workspaceID: "w", chatID: "c")
         do { _ = try await cache.read(key); return false } catch ChatCacheError.accountPurged { return true } catch { return false }
     }
+}
+
+/// Counts calls made from any thread.
+private final class Tally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func add() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
+}
+
+/// Waits, up to two seconds, until `done` holds.
+private func waitUntil(_ done: () async -> Bool) async throws {
+    for _ in 0..<200 {
+        if await done() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("Timed out waiting")
 }
 
 private final class LoginClock: @unchecked Sendable {
@@ -500,18 +536,18 @@ struct NativeAuthTests {
         #expect(try await s.signOutOutcome(.all) == .owed)
         #expect(await h.wasPurged())
         // Still unreachable at the next launch: it stays owed.
-        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.launch() == nil)
         #expect(await h.script.revokes == 2)
         #expect(!h.vault.empty)
         // The provider can't be reached either: the same token waits for the launch after.
         await h.script.setLimit(1)
-        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.launch() == nil)
         #expect(await h.script.revokes == 2)
         #expect(!h.vault.empty)
         // Online again: the server hears it, and nothing is left to send.
         await h.script.configure()
-        #expect(try await h.actor().restore() == nil)
-        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.launch() == nil)
+        #expect(try await h.launch() == nil)
         #expect(await h.script.revokes == 3)
         #expect(await h.script.revokeScopes == ["all", "all", "all"])
         #expect(await !h.script.staleRevoke)
@@ -527,10 +563,74 @@ struct NativeAuthTests {
         #expect(try await s.signOutOutcome(.all) == .owed)
         await h.script.configure(invalid: !refused)
         if refused { await h.script.setRevokeReplies([403]) }
-        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.launch() == nil)
         #expect(h.vault.empty)
-        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.launch() == nil)
         #expect(await h.script.revokes == (refused ? 2 : 1))
+    }
+
+    /// A server slow to answer an owed sign-out never holds the app at its opening screen: the launch ends first and the
+    /// sign-out is sent after it. The refresh token it was rotated to is kept before it is sent, so a launch cut short
+    /// there leaves the next one a token the provider still takes.
+    @Test func aLaunchNeverWaitsForAnOwedSignOut() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        await h.script.configure()
+        await h.script.holdRevokes(true)
+        let cut = h.actor(), launched = Tally()
+        let launch = Task { if try await cut.restore() == nil { launched.add() } }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        try await waitUntil { launched.count == 1 }
+        let rotated = await h.script.rotation
+        #expect(try h.vault.read()?.pending.first?.bound.refresh == rotated)
+        // That launch ends while the server still holds its sign-out; the next one sends it with the kept token.
+        await h.script.holdRevokes(false)
+        #expect(try await h.launch() == nil)
+        #expect(h.vault.empty)
+        await h.script.releaseRevokes()
+        try await launch.value
+        await cut.owedSignOutsSent()
+        #expect(await h.script.revokes == 3)
+        #expect(h.vault.empty)
+    }
+
+    /// A sign-out from Update required that the server didn't hear waits with the other owed sign-outs, so signing in
+    /// again works at once, and the next launch sends it.
+    @Test func anUnheardSignOutOfAnUnboundSignInLeavesSignInOpen() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.requireUpgrade()
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) { try await h.login(session) }
+        await h.script.configure(offline: true)
+        #expect(try await session.signOutOutcome(.current) == .owed)
+        #expect(try h.vault.read()?.unbound == nil)
+        #expect(try h.vault.read()?.pending.count == 1)
+        _ = try await session.begin()
+        await h.script.configure()
+        await h.script.requireUpgrade(false)
+        #expect(try await h.launch() == nil)
+        #expect(await h.script.revokes == 2)
+        #expect(await h.script.revokeScopes.last == "current")
+        #expect(h.vault.empty)
+    }
+
+    /// One saved by an earlier build, with the unbound sign-in itself, moves to the owed sign-outs at launch.
+    @Test func anEarlierBuildsUnheardUnboundSignOutIsSentAtLaunch() async throws {
+        let h = Harness()
+        await h.script.requireUpgrade()
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) { try await h.login(h.actor()) }
+        var record = try #require(try h.vault.read())
+        record.unbound?.revoke = .all
+        try h.vault.write(record)
+        await h.script.requireUpgrade(false)
+        let next = h.actor()
+        #expect(try await next.restore() == nil)
+        _ = try await next.begin()
+        await next.owedSignOutsSent()
+        #expect(await h.script.revokes == 1)
+        #expect(await h.script.revokeScopes == ["all"])
+        #expect(h.vault.empty)
     }
 
     @Test(arguments: [3_570.0, 3_650.0])
@@ -599,7 +699,7 @@ struct NativeAuthTests {
         #expect(try await s.signOutOutcome(.all) == (status == 401 ? AuthSignOut.refused : .owed))
         #expect(await h.script.grants == 2)
         #expect(await h.script.revokes == 2)
-        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.launch() == nil)
         #expect(await h.script.revokes == (status == 401 ? 2 : 3))
         #expect(h.vault.empty)
     }

@@ -52,6 +52,8 @@ nonisolated struct PendingMessage: Identifiable, Sendable, Equatable {
 /// A new workspace from the moment you send until its session opens (Decision 8): what it is made from, and the
 /// messages that wait for it.
 nonisolated struct PendingWorkspace: Sendable, Equatable {
+    /// Which send this is, counted from one: words spoken under its screen stay with it, wherever they land.
+    let round: Int
     let request: CloudWorkspaceCreateRequest
     /// The board's "From main · Cloud · Claude Code": the base branch and the agent's name, as picked.
     let branch: String?
@@ -88,11 +90,15 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The try on its way, so a test can wait for it.
     private(set) var attempt: Task<ChatCacheKey?, Never>?
     /// A session a create opened with words it couldn't send, in its composer. That session isn't listed anywhere
-    /// until a message creates it, so this is the way back to it until a message is saved there or its composer is
-    /// emptied. Its store is held, so the composer you come back to is the one you left.
+    /// until a message creates it, so this is the way back to it until the server lists it or nothing waits there:
+    /// its composer is empty and the server took every message saved there. Its store is held, so the composer you
+    /// come back to is the one you left.
     private(set) var unsent: (chat: ChatCacheKey, store: ChatStore)?
-    /// The session that took the waiting screen's place: words spoken there that arrive late go to its composer.
-    private(set) var handedTo: ChatCacheKey?
+    /// Sends so far: each one's waiting screen is its own, however late its words land.
+    private var rounds = 0
+    /// The sessions that took a waiting screen's place, by its send: words spoken there that arrive late go to that
+    /// session's composer, never to a later one's.
+    @ObservationIgnored private var handedTo: [Int: ChatCacheKey] = [:]
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
     @ObservationIgnored private var moved: [String: ChatStore] = [:]
     private var intent = CloudCreateIntent()
@@ -142,9 +148,9 @@ final class WorkspaceDraft: AttachmentComposer {
         failure = nil
         // Only this workspace's session may open the screens that wait for it.
         opened = nil
-        handedTo = nil
-        pending = PendingWorkspace(request: request, branch: branch ?? repository.defaultBranch, agentName: agentName,
-                                   agent: picked)
+        rounds += 1
+        pending = PendingWorkspace(round: rounds, request: request, branch: branch ?? repository.defaultBranch,
+                                   agentName: agentName, agent: picked)
         enqueue()
         retry(in: scope)
         return true
@@ -173,8 +179,8 @@ final class WorkspaceDraft: AttachmentComposer {
         next.since = Date()
         next.failure = nil
         pending = next
-        let request = next.request
-        attempt = Task { await run(request, in: scope) }
+        let request = next.request, round = next.round
+        attempt = Task { await run(request, round: round, in: scope) }
     }
 
     /// The message leaves the card and goes back to the composer, ahead of anything written there since.
@@ -234,7 +240,7 @@ final class WorkspaceDraft: AttachmentComposer {
 
     /// Creates the workspace, starts a session in it and hands the waiting messages to that session's own durable
     /// queue, in order. Returns that session.
-    private func run(_ request: CloudWorkspaceCreateRequest, in scope: OrganizationStores) async -> ChatCacheKey? {
+    private func run(_ request: CloudWorkspaceCreateRequest, round: Int, in scope: OrganizationStores) async -> ChatCacheKey? {
         // A create cut short when the app closed is saved: the same request again reuses its key. Until the journal
         // answers, it is unknown whether one is saved, so nothing gets a new key.
         if !restored, let journal, let owner {
@@ -312,13 +318,13 @@ final class WorkspaceDraft: AttachmentComposer {
         if showing {
             handOver(to: store)
             opened = chat
-            handedTo = chat
+            handedTo[round] = chat
         } else if !held, presenting != nil {
             // You left its screen for the New workspace one, which waited for it: the session opens there instead,
             // with what that composer holds. Words still being read from the screen you left follow them there.
             handOver(to: store)
             opened = chat
-            handedTo = chat
+            handedTo[round] = chat
         }
         pending?.running = false
         // The screen that shows it turns into the session, then lets it go; with no screen it goes now.
@@ -341,23 +347,28 @@ final class WorkspaceDraft: AttachmentComposer {
         if let store = moved.removeValue(forKey: attachment.id) { store.imported(attachment) } else { place(attachment) }
     }
 
-    /// Words spoken under the waiting session that arrive after it turned into its session go to that session's
-    /// composer; otherwise they stay here. Neither sends them.
-    func keep(spoken words: String, in scope: OrganizationStores) {
+    /// Whether the session made for this send took its waiting screen's place.
+    func handed(_ round: Int) -> Bool { handedTo[round] != nil }
+
+    /// Words spoken under a send's waiting screen that arrive after that screen turned into its session go to that
+    /// session's composer, even once a later send has its own; otherwise they stay here. Neither sends them.
+    func keep(spoken words: String, in scope: OrganizationStores, from round: Int) {
         guard !words.isEmpty else { return }
-        if let chat = handedTo, let store = scope.chats.store(for: chat) {
+        if let chat = handedTo[round], let store = scope.chats.store(for: chat) {
             store.draft = VoiceText.join(store.draft, words)
         } else {
             text = VoiceText.join(text, words)
         }
     }
 
-    /// The unsent words still wait in their session. A message saved there, or a session the server lists, ends the
-    /// way back, and so does a composer you emptied.
+    /// The unsent words still wait in their session: in its composer, or saved there with the server yet to take
+    /// them. A message on its way proves nothing about what is still in the composer, and one being saved can come
+    /// back to it. A session the server lists ends the way back, and so does a session with nothing left to send.
     var unsentWaits: Bool {
         guard let store = unsent?.store else { return false }
-        let saved = !store.sender.queue.isEmpty || store.metadata != nil || store.transcript.value?.groups.isEmpty == false
-        return !saved && (!store.draft.isEmpty || !store.attachments.isEmpty)
+        let listed = store.metadata != nil || store.transcript.value?.groups.isEmpty == false
+        let held = !store.draft.isEmpty || !store.attachments.isEmpty || !store.sender.queue.entries.isEmpty
+        return !listed && held
     }
 
     /// Why the last workspace wasn't made or its words weren't sent, while that still holds.
@@ -392,7 +403,7 @@ final class WorkspaceDraft: AttachmentComposer {
         picked = nil
         failure = nil
         unsent = nil
-        handedTo = nil
+        handedTo = [:]
         moved = [:]
         pending = nil
         opened = nil

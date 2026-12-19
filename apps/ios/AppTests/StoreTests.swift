@@ -848,7 +848,8 @@ struct StoreTests {
         let photo = PromptAttachment(id: "photo", name: "Photo.jpg", content: .text("photo"))
         draft.imported(DraftAttachment(id: "photo", name: "Photo.jpg", state: .ready(photo)))
         #expect(store.attachments.last?.ready == photo && draft.attachments.isEmpty)
-        draft.keep(spoken: "with the logs", in: scope)
+        let first = try #require(draft.pending?.round)
+        draft.keep(spoken: "with the logs", in: scope, from: first)
         #expect(store.draft == "And the README with the logs" && draft.text.isEmpty)
         draft.leftPending()
 
@@ -856,6 +857,7 @@ struct StoreTests {
         draft.pendingShown = true
         draft.text = "Tidy the docs"
         #expect(draft.send(in: scope))
+        let second = try #require(draft.pending?.round)
         draft.text = "Caption"
         draft.attachments = [notes]
         draft.pendingShown = false
@@ -864,16 +866,62 @@ struct StoreTests {
         let nextStore = try #require(scope.chats.store(for: next))
         #expect(draft.text == "Caption" && draft.attachments.map(\.id) == ["notes"])
         #expect(nextStore.draft.isEmpty && nextStore.attachments.isEmpty)
-        draft.keep(spoken: "later", in: scope)
+        draft.keep(spoken: "later", in: scope, from: second)
         #expect(draft.text == "Caption later" && nextStore.draft.isEmpty)
     }
 
+    /// Words spoken under one waiting screen stay with its send, however late they land: in the session that took
+    /// that screen's place, never in a later send's session, or in the New workspace composer when none did.
+    @Test func lateWordsStayWithTheSendTheyWereSpokenFor() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        func made(_ words: String, watched: Bool) async throws -> (round: Int, store: ChatStore) {
+            draft.pendingShown = true
+            draft.text = words
+            #expect(draft.send(in: scope))
+            let round = try #require(draft.pending?.round)
+            if !watched {
+                draft.pendingShown = false
+                draft.leftPending()
+            }
+            let chat = try #require(await draft.attempt?.value)
+            if watched { draft.leftPending() }
+            return (round, try #require(scope.chats.store(for: chat)))
+        }
+        // The first session is made after you left its screen; the next two take their waiting screens' places.
+        let first = try await made("Run the tests", watched: false)
+        let second = try await made("Tidy the docs", watched: true)
+        let third = try await made("Check the build", watched: true)
+        #expect(Set([first.round, second.round, third.round]).count == 3)
+        #expect(!draft.handed(first.round) && draft.handed(second.round) && draft.handed(third.round))
+        #expect(draft.text.isEmpty && second.store.draft.isEmpty && third.store.draft.isEmpty)
+
+        draft.keep(spoken: "with the logs", in: scope, from: first.round)
+        #expect(draft.text == "with the logs" && first.store.draft.isEmpty)
+        #expect(second.store.draft.isEmpty && third.store.draft.isEmpty)
+        draft.keep(spoken: "and the README", in: scope, from: second.round)
+        #expect(second.store.draft == "and the README" && third.store.draft.isEmpty)
+        draft.keep(spoken: "later", in: scope, from: third.round)
+        #expect(third.store.draft == "later" && second.store.draft == "and the README" && draft.text == "with the logs")
+    }
+
     /// Words a new workspace's session couldn't send wait in its composer. That session isn't listed anywhere until a
-    /// message creates it, so the New workspace composer keeps a way back to it until they are sent there or cleared,
-    /// even after its screen took the waiting one's place.
+    /// message creates it, so the New workspace composer keeps a way back to it until the server takes them or they are
+    /// cleared, even after its screen took the waiting one's place. A message still being saved there can come back
+    /// to the composer, and one saved says nothing about words still in it, so neither ends the way back.
     @Test func unsentWordsKeepAWayBackUntilTheyAreSentOrCleared() async throws {
+        let cache = HeldQueueSaves()
         let app = AppDependencies(transport: UnreadableAgents(), credentials: { FixtureTransport.account },
-                                  cache: GRDBChatCache.inMemory(), now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+                                  cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope)
         await scope.workspaces.loadRepositories()
@@ -899,11 +947,64 @@ struct StoreTests {
         #expect(!draft.unsentWaits && draft.shownFailure == nil)
         store.draft = "Run the tests"
         #expect(draft.unsentWaits)
-        // Sent from there: the session is on its way to being listed.
-        try await store.sender.send(store.draft, attachments: [], options: SendOptions(continuing: nil))
+
+        // Sent from there, then back to New workspace while it saves: until the save answers, the way back stays.
+        await store.sender.load()
+        await cache.hold()
+        let options = SendOptions(continuing: nil)
+        let sending = Task { try await store.sender.send("Run the tests", attachments: [], options: options) }
+        try await waitUntil { await cache.heldSaves == 1 }
+        #expect(store.sender.queue.entries.map(\.text) == ["Run the tests"])
+        draft.settleUnsent()
+        #expect(draft.unsent != nil && draft.unsentWaits)
+        // It wasn't saved: it leaves the queue, the words are still in the composer, and so is the way back to them.
+        await cache.release(failing: true)
+        await #expect(throws: SendError.notSaved) { try await sending.value }
+        draft.settleUnsent()
+        #expect(store.sender.queue.entries.isEmpty && store.draft == "Run the tests")
+        #expect(draft.unsentWaits && draft.openUnsent(in: scope) == chat)
+
+        // Saved and taken by the server, with more words left in the composer: those still wait to be sent.
+        try await store.sender.send("Run the tests", attachments: [], options: options)
+        store.draft = "And the README"
+        await store.sender.posting?.value
+        #expect(store.sender.queue.entries.isEmpty && store.sender.queue.delivered?.text == "Run the tests")
+        #expect(draft.unsentWaits && draft.shownFailure == .unsent)
+        // Cleared there: nothing is left to go back for.
+        store.draft = ""
         #expect(!draft.unsentWaits && draft.shownFailure == nil)
         draft.settleUnsent()
         #expect(draft.unsent == nil && draft.failure == nil)
+    }
+
+    /// With nothing active, Home says there are no workspaces only once it knows the archived list too: until that
+    /// read answers it shows its loading rows, and after a failed one it says so, with a retry. Unknown is never none.
+    @Test func homeNeverTakesAnUnreadArchivedListForNone() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let failing = FailingReads()
+        let transport = ListTransport { owner, query in
+            guard query.archived == .only else {
+                return try JSONDecoder().decode(CloudWorkspaceListResponse.self,
+                                                from: Data(#"{"teamSharing":1,"workspaces":[],"nextCursor":null}"#.utf8))
+            }
+            if await failing.on { throw URLError(.timedOut) }
+            return try await fixture.workspaces(owner, query: query)
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
+        await store.load()
+        let active = try #require(store.page(store.activeFilter)?.value)
+        #expect(store.documents(store.activeFilter).isEmpty && active.nextCursor == nil)
+        // Read to its end and empty, but the archived list isn't read yet: Home is still loading.
+        #expect(store.archivedCount == nil && !store.archivedUnreadable)
+        await store.openHome()
+        #expect(store.archivedCount == nil && store.archivedUnreadable)
+        // Try again reads it.
+        failing.on = false
+        await store.load(filter: store.archivedFilter)
+        #expect(store.archivedCount == 1 && !store.archivedUnreadable)
+        #expect(await transport.queries.map(\.archived) == [.exclude, .only, .only])
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
@@ -1208,9 +1309,74 @@ struct StoreTests {
         #expect(bounded.truncated && bounded.visible.utf8.count <= TranscriptText.displayLimit)
         #expect(!bounded.visible.contains("\u{fffd}"))
     }
+
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        for _ in 0..<200 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Timed out")
+    }
 }
 
 @MainActor private final class Calls { var count = 0 }
+
+/// The archived list's reads fail while this is on.
+@MainActor private final class FailingReads { var on = true }
+
+/// The in-memory store, except that a send queue's saves can wait, and the next one can then fail.
+private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal {
+    private let base = GRDBChatCache.inMemory()
+    private var holding = false
+    private var failing = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    var heldSaves: Int { held.count }
+    func hold() { holding = true }
+    /// Lets the waiting saves go; with `failing`, the first of them fails.
+    func release(failing fails: Bool) {
+        holding = false
+        failing = fails
+        for save in held { save.resume() }
+        held = []
+    }
+
+    func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) async throws {
+        if holding { await withCheckedContinuation { held.append($0) } }
+        if failing {
+            failing = false
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        try await base.save(queue, for: chat)
+    }
+    func sendQueue(_ chat: ChatCacheKey) async throws -> ChatSendQueue { try await base.sendQueue(chat) }
+    func chatsWithSends(_ account: ChatCacheKey.Account) async throws -> [ChatCacheKey] {
+        try await base.chatsWithSends(account)
+    }
+    func read(_ key: ChatCacheKey) async throws -> ChatCacheRead { try await base.read(key) }
+    func commit(_ next: TranscriptSnapshot, replacing read: ChatCacheRead) async throws -> ChatCacheCommit {
+        try await base.commit(next, replacing: read)
+    }
+    func purge(_ scope: ChatCacheKey.Workspace) async throws { try await base.purge(scope) }
+    func activate(_ scope: ChatCacheKey.Workspace) async throws { try await base.activate(scope) }
+    func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws {
+        try await base.purgeOrganizations(of: account, keeping: organizationIDs)
+    }
+    func purge(_ scope: ChatCacheKey.Account) async throws { try await base.purge(scope) }
+    func activate(_ account: ChatCacheKey.Account) async throws { try await base.activate(account) }
+    func createIntent(_ account: ChatCacheKey.Account, organizationID: String) async throws -> CloudCreateIntent {
+        try await base.createIntent(account, organizationID: organizationID)
+    }
+    func save(_ intent: CloudCreateIntent, account: ChatCacheKey.Account, organizationID: String) async throws {
+        try await base.save(intent, account: account, organizationID: organizationID)
+    }
+    func preference(_ name: String, account: ChatCacheKey.Account) async throws -> Data? {
+        try await base.preference(name, account: account)
+    }
+    func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) async throws {
+        try await base.save(preference: value, named: name, account: account)
+    }
+}
 
 private actor ListTransport: ShellTransport {
     var historyReads: [CloudHistoryRequest] = []

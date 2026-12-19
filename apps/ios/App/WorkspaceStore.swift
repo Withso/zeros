@@ -74,6 +74,9 @@ final class WorkspaceStore {
     var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
     /// The archived list has more pages than were read, so its count is only where it starts.
     var archivedCountIsPartial: Bool { page(archivedFilter)?.value?.nextCursor != nil }
+    /// The archived list's read failed with nothing read before it: whether any are archived is unknown, so Home with
+    /// nothing active can't say there are none.
+    var archivedUnreadable: Bool { archivedCount == nil && page(archivedFilter)?.failed == true }
 
     /// Personal organizations read one list of the latest 200, archived included, and filter it here.
     func readFilter(_ filter: ListFilter) -> ListFilter { isPersonal ? ListFilter() : filter }

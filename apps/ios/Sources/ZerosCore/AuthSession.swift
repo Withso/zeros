@@ -49,6 +49,8 @@ public actor AuthSession {
     private var flight: Task<Access, Error>?
     private var wake: Task<Void, Never>?
     private var transitioning = false
+    /// The owed sign-outs being sent after a launch.
+    private var owedSend: Task<Void, Never>?
     private var terminal: AuthFailure?
     private var cursor: Int64?
     private var unboundAccess: String?
@@ -134,57 +136,39 @@ public actor AuthSession {
         if let terminal { throw terminal }
         guard !transitioning else { throw AuthFailure.busy }
         if let current { return current.me }
-        guard var record = try vault.read() else { return nil }
+        guard let saved = try vault.read() else { return nil }
+        // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
+        // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
+        // app at its opening screen, and it never restores a login.
+        defer { sendOwedSignOutsLater() }
         transitioning = true
         defer { transitioning = false }
-        for owner in record.cleanup {
+        for owner in saved.cleanup {
             try await cache.purge(owner)
         }
-        record.cleanup.removeAll()
-        try vault.write(record.empty ? nil : record)
-        // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
-        // out when you're online" holds. It never restores a login.
-        var index = 0
-        while index < record.pending.count {
-            let item = record.pending[index]
-            if let refresh = await retryRevoke(.bound(item.bound), scope: item.scope) {
-                var bound = item.bound
-                bound.refresh = refresh
-                record.pending[index] = PendingRevoke(bound: bound, scope: item.scope)
-                index += 1
-            } else {
-                record.pending.remove(at: index)
+        try changeVault { record in
+            record.cleanup.subtract(saved.cleanup)
+            // One for a sign-in no account was bound to waits with the others, so it never holds up a new sign-in.
+            if let unbound = record.unbound, let scope = unbound.revoke {
+                record.unbound = nil
+                record.pending.append(owed(unbound, scope: scope))
             }
-            try vault.write(record.empty ? nil : record)
         }
+        guard let record = try vault.read() else { return nil }
         if let unbound = record.unbound {
-            if let scope = unbound.revoke {
-                if let refresh = await retryRevoke(.unbound(unbound), scope: scope) {
-                    var owed = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: refresh, method: unbound.method,
-                                              since: unbound.since)
-                    owed.revoke = scope
-                    record.unbound = owed
-                } else {
-                    record.unbound = nil
-                }
-                try vault.write(record.empty ? nil : record)
-                return nil
-            }
             let reply: TokenReply
             do { reply = try await rotateUnbound(unbound) }
             catch let error as AuthFailure where error == .invalidGrant || error == .binding {
-                record.unbound = nil
-                try vault.write(record.empty ? nil : record)
+                try changeVault { $0.unbound = nil }
                 if error == .binding { throw error }
                 return nil
             }
-            record.unbound = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token,
-                                            method: unbound.method, since: unbound.since)
-            try vault.write(record)
+            let rotated = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token,
+                                         method: unbound.method, since: unbound.since)
+            try changeVault { $0.unbound = rotated }
             do { return try await bind(reply, method: unbound.method, since: unbound.since) }
             catch let error as AuthFailure where !error.isUpgrade {
-                record.unbound = nil
-                try vault.write(record.empty ? nil : record)
+                try changeVault { $0.unbound = nil }
                 throw error
             }
         }
@@ -193,36 +177,83 @@ public actor AuthSession {
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
     }
 
-    private enum OwedSignOut {
-        case bound(BoundRefresh), unbound(UnboundRefresh)
+    /// Finishes once the sign-outs a launch is sending have each had their try.
+    func owedSignOutsSent() async { await owedSend?.value }
+
+    private func sendOwedSignOutsLater() {
+        guard owedSend == nil else { return }
+        owedSend = Task {
+            await sendOwedSignOuts()
+            owedSend = nil
+        }
     }
 
-    /// One more try at a sign-out the server didn't hear. Nil once it is settled: the server answered either way, or
-    /// the session is already gone. Otherwise the refresh token to try with at the next launch.
-    private func retryRevoke(_ owed: OwedSignOut, scope: AuthScope) async -> String? {
-        let refresh: String
-        switch owed {
-        case .bound(let bound): refresh = bound.refresh
-        case .unbound(let unbound): refresh = unbound.refresh
+    /// One try at each sign-out the server didn't hear; the ones still unheard wait for the next launch. Each change is
+    /// written on a fresh read of the vault, so a sign-in, a refresh or a sign-out made meanwhile stays.
+    private func sendOwedSignOuts() async {
+        guard let owed = try? vault.read()?.pending else { return }
+        for item in owed {
+            var refresh = item.bound.refresh
+            let settled = await retryRevoke(item.bound, scope: item.scope) { rotated in
+                try self.changeOwed(sid: item.bound.sid, refresh: refresh, to: rotated)
+                refresh = rotated
+            }
+            if settled { try? changeOwed(sid: item.bound.sid, refresh: refresh, to: nil) }
         }
+    }
+
+    /// One try at a sign-out the server didn't hear. True once it is settled: the server answered either way, or the
+    /// session is already gone.
+    private func retryRevoke(_ bound: BoundRefresh, scope: AuthScope, keep: (String) throws -> Void) async -> Bool {
         let reply: TokenReply
         do {
-            switch owed {
-            case .bound(let bound):
-                reply = try await rotate(bound, retry: false)
-                guard let hints = try? reply.hints(config: wire.config), hints.sub == bound.sub,
-                      hints.sid == bound.sid else { return nil }
-            case .unbound(let unbound):
-                reply = try await rotateUnbound(unbound)
-            }
+            reply = try await rotate(bound, retry: false)
         } catch let failure as AuthFailure where failure == .invalidGrant || failure == .binding {
-            return nil
+            return true
         } catch let error as AuthHTTPError where !error.isTransient {
-            return nil
+            return true
         } catch {
-            return refresh
+            return false
         }
-        return await revoke(reply.access_token, scope: scope) == .transient ? reply.refresh_token : nil
+        guard let hints = try? reply.hints(config: wire.config), hints.sub == bound.sub, hints.sid == bound.sid else {
+            return true
+        }
+        // Rotation is irreversible upstream: the new token is kept before more awaits, so a launch cut short while the
+        // sign-out is sent still holds the token the provider issued. Should it not keep, the sign-out is sent anyway.
+        try? keep(reply.refresh_token)
+        return await revoke(reply.access_token, scope: scope) != .transient
+    }
+
+    /// The owed sign-out of session `sid` that still holds `refresh`, on a fresh read of the vault: given the refresh
+    /// token it was rotated to, or dropped once settled.
+    private func changeOwed(sid: String, refresh: String, to next: String?) throws {
+        try changeVault { record in
+            guard let index = record.pending.firstIndex(where: { $0.bound.sid == sid && $0.bound.refresh == refresh })
+            else { return }
+            if let next {
+                var bound = record.pending[index].bound
+                bound.refresh = next
+                record.pending[index] = PendingRevoke(bound: bound, scope: record.pending[index].scope)
+            } else {
+                record.pending.remove(at: index)
+            }
+        }
+    }
+
+    /// A sign-out of a sign-in no Zeros account was bound to, kept with the owed ones. It names no account: nothing of
+    /// it was saved on this iPhone.
+    private func owed(_ unbound: UnboundRefresh, scope: AuthScope) -> PendingRevoke {
+        PendingRevoke(bound: BoundRefresh(account: .init(environment: wire.config.environment, accountID: ""),
+                                          sub: unbound.sub, sid: unbound.sid, refresh: unbound.refresh,
+                                          method: unbound.method, since: unbound.since),
+                      scope: scope)
+    }
+
+    /// Changes the saved record on a fresh read, with no wait in between, so what another step saved meanwhile stays.
+    private func changeVault(_ change: (inout AuthRecord) -> Void) throws {
+        var record = try vault.read() ?? AuthRecord()
+        change(&record)
+        try vault.write(record.empty ? nil : record)
     }
 
     private func saveActive(_ bound: BoundRefresh) throws {
@@ -484,7 +515,7 @@ public actor AuthSession {
         transitioning = true
         defer { transitioning = false }
         if let flight { _ = try? await flight.value }
-        if var record = try vault.read(), var unbound = record.unbound {
+        if var unbound = try vault.read()?.unbound {
             var result: RevokeResult = .needsFreshBearer
             if let unboundAccess { result = await revoke(unboundAccess, scope: scope) }
             if result == .needsFreshBearer {
@@ -493,15 +524,18 @@ public actor AuthSession {
                     unbound = .init(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token,
                                     method: unbound.method, since: unbound.since)
                     unbound.revoke = scope
-                    record.unbound = unbound
-                    try vault.write(record)
+                    let rotated = unbound
+                    try changeVault { $0.unbound = rotated }
                     result = await revoke(reply.access_token, scope: scope)
                 } catch AuthFailure.invalidGrant { result = scope == .current ? .revoked : .refused }
                 catch { result = .transient }
             }
-            unbound.revoke = scope
-            record.unbound = result == .transient ? unbound : nil
-            try vault.write(record.empty ? nil : record)
+            let unheard = result == .transient ? owed(unbound, scope: scope) : nil
+            // Unheard, it waits with the other owed sign-outs, so it never holds up a new sign-in.
+            try changeVault { record in
+                record.unbound = nil
+                if let unheard { record.pending.append(unheard) }
+            }
             unboundAccess = nil
             terminal = nil
             await signedOut()
@@ -577,7 +611,6 @@ public actor AuthSession {
         }
         await signedOut()
         try await cache.purge(bound.account)
-        record.cleanup.remove(bound.account)
-        try vault.write(record.empty ? nil : record)
+        try changeVault { $0.cleanup.remove(bound.account) }
     }
 }

@@ -24,12 +24,17 @@ struct WorkspaceHome: View {
         let active = store.documents(store.activeFilter)
         let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
         let page = store.page(store.activeFilter)
+        // The active list was read to its end and holds nothing.
+        let none = active.isEmpty && page?.value != nil && page?.value?.nextCursor == nil
         // Nothing to show: an empty first page, or a failed read with nothing saved. The View menu has nothing to
         // arrange then, as on the board.
-        let empty = active.isEmpty && (page?.failed == true || (page?.value != nil && page?.value?.nextCursor == nil))
+        let empty = active.isEmpty && (page?.failed == true || none)
+        // With nothing active, Home says there are no workspaces only once it knows the archived list too: unknown is
+        // never shown as none. A personal organization's one list holds its archived workspaces.
+        let archivedReading = none && store.archivedCount == nil && !store.archivedUnreadable
         List {
             if active.isEmpty {
-                if page?.value == nil && page?.failed != true {
+                if (page?.value == nil && page?.failed != true) || archivedReading {
                     HomeLoading(wide: typeSize.isAccessibilitySize)
                 }
                 // Archived workspaces stay reachable while nothing else is left.
@@ -69,7 +74,9 @@ struct WorkspaceHome: View {
             if active.isEmpty, let page {
                 if page.failed {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load() }
-                } else if page.value != nil && page.value?.nextCursor == nil {
+                } else if none, store.archivedUnreadable {
+                    WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: store.archivedFilter) }
+                } else if none, store.archivedCount != nil {
                     // Words only: over the Archived row they let taps through to it, at any text size.
                     Group {
                         if cloud {
@@ -90,7 +97,8 @@ struct WorkspaceHome: View {
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
-        .refreshable { await store.load() }
+        // Home's Archived row counts too, so a pull reads it again with the list.
+        .refreshable { await store.openHome(refresh: true) }
         .safeAreaInset(edge: .top) {
             if let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
                 StaleBanner(notice: notice, chats: scope.chats) { await store.load() }
