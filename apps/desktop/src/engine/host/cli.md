@@ -121,7 +121,7 @@ To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHAN
 
 A continuous mirror seals a checkpoint under the current CLI login's unlock phrase; add `--remember` to do the same with `--once`. On a later run add `--resume`, keeping the same preview, account, workspace and physical directory. A successful resume still requires fresh server authorization. It never restores a saved access grant.
 
-A resumed mirror replaces the same folder's earlier run of this CLI login, for example after a crash, and that run stops at its next grant. Any other second mirror of the workspace under this login is refused while the first one is in use; stop it, or run `zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>` first.
+A resumed mirror replaces the same folder's earlier run of this CLI login, for example after a crash, and that run stops at its next grant. A run that stopped before its new folder existed is replaced the same way, with or without `--resume`. Any other second mirror of the workspace under this login is refused while the first one is in use; stop it, or run `zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>` first.
 
 Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
 

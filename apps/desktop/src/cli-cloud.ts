@@ -57,6 +57,11 @@ const checkpoint = z.strictObject({
   /** The enrollment request in flight, sealed before it is sent, so a run that loses its reply replays it. */
   pending: z.uuid().optional(),
 });
+/** The record before a new folder exists: the folder is created only after the first connection, but a crash in
+ * between must still let the next run prove or replay its enrollment. */
+const enrollment = z.strictObject({ device: binding.optional(), pending: z.uuid().optional() });
+/** The enrollment fields of either record. */
+const proof = z.object(enrollment.shape);
 
 function metadataDigest(folder: string, incoming?: string) {
   const meta = join(folder, ".zeros-sync");
@@ -115,20 +120,32 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   // A continuous mirror always keeps its sealed record: without it a crashed run could neither resume its folder nor
   // replace its own registration, and a restart service has nothing to resume from.
   const storage = persistence || !once ? account.mirrorRecord(key) : undefined;
-  let root: BigIntStats | undefined, saved: z.infer<typeof checkpoint> | undefined;
+  let root: BigIntStats | undefined, saved: z.infer<typeof enrollment> | undefined;
   try {
     if (persistence === "--resume" && storage) {
-      root = resumeFolder(folder, storage.read());
-      saved = checkpoint.parse(storage.read());
-    } else requireNewFolder(folder);
+      const prior = enrollment.safeParse(storage.read());
+      if (prior.success) requireNewFolder(folder);
+      else root = resumeFolder(folder, storage.read());
+      saved = prior.success ? prior.data : checkpoint.parse(storage.read());
+    } else {
+      requireNewFolder(folder);
+      // A new folder at this path may still prove the registration a crashed run left. A record sealed under an
+      // earlier login's phrase proves nothing.
+      if (storage?.exists()) try { saved = proof.parse(storage.read()); } catch { saved = undefined; }
+    }
   } catch (error) {
     storage?.release();
     throw error;
   }
-  // Updates the sealed record as it is now: a seal may have replaced the checkpoint read at start.
+  // Updates the sealed record as it is now: a seal may have replaced the checkpoint read at start. Until this run
+  // seals a folder, the record holds only its enrollment.
+  const resumed = !!root;
+  let sealed = resumed;
   const record = (fields: Partial<z.infer<typeof checkpoint>>) => {
-    if (!storage?.exists()) return;
-    const { pending: _, ...rest } = { ...checkpoint.parse(storage.read()), ...fields };
+    if (!storage) return;
+    const current = storage.exists() ? storage.read() : {};
+    const { pending: _, ...rest } = { ...sealed ? checkpoint.parse(current)
+      : { device: (enrollment.safeParse(current).data ?? saved)?.device }, ...fields };
     storage.write(fields.pending ? { ...rest, pending: fields.pending } : rest);
   };
   // The server may commit an enrollment whose reply is lost. `inFlight` is sealed before it is sent, so a later run
@@ -214,6 +231,13 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       // The mirror never wakes a stopped workspace. Its next start resumes the sync.
       if (response.status === 409 && response.code === "cloud_workspace_not_running") throw new RetryablePull(60_000, true);
       if (response.status === 409 && response.code === "device_registration_changed") {
+        // A relink the server committed whose reply was lost: replaying the same request returns its registration,
+        // and is refused if the mirror was ended since.
+        if (inFlight && !relinked) {
+          await enroll(true);
+          out("Cloud mirror link renewed.");
+          return grant(true);
+        }
         // Disconnected, or replaced by a newer run: this run's enrollment is no longer its to end.
         ended = true;
         throw new MirrorError("This mirror was disconnected or replaced by another zeros connect.");
@@ -237,6 +261,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const persistent = persistentIdentityOf(folder, root, systemIdentityPlatform);
       if (!current()) throw new MirrorError("Cloud mirror folder changed.");
       storage.write({ dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs), persistent, metadata, previous, device });
+      sealed = true;
     };
     const beforeStatePublish = (text: string) => {
       if (lastDigest && metadataDigest(folder) !== lastDigest) throw new MirrorError("Cloud mirror metadata changed.");
@@ -277,7 +302,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
           root = lstatSync(folder, { bigint: true });
         }
         if (!current()) throw new MirrorError("Cloud mirror folder changed.");
-        if (!engine && persistence === "--resume" && storage) {
+        if (!engine && resumed && storage) {
           const verified = resumeFolder(folder, storage.read());
           if (verified.dev !== root.dev || verified.ino !== root.ino || !current()) throw new MirrorError("Cloud mirror folder changed.");
         }

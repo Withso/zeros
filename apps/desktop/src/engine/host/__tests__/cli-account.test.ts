@@ -845,3 +845,67 @@ it.each(["lapsed", "ended", "disconnected"] as const)("relinks a running mirror 
     expect(deps.send.mock.calls.filter(([url]) => url.endsWith("/disconnect"))).toHaveLength(scenario === "ended" ? 0 : 1);
   }
 });
+
+it("carries on with a relink the server committed when its reply was lost", async () => {
+  const { args, deps, runCloudCli, dial, lines, device } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  // The server's current registration and the request that set it.
+  let current = device, request: string | undefined, dropped = false;
+  const bodies: Array<Record<string, unknown>> = [], grants: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      if (body.requestId === request) return Response.json(current);
+      request = body.requestId;
+      if (!body.relink) return Response.json(current);
+      current = { deviceId: device.deviceId, registrationId: randomUUID(), instanceId: randomUUID() };
+      if (!dropped) { dropped = true; throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }); }
+      return Response.json(current);
+    }
+    if (url.endsWith("/grant")) {
+      const presented = new Headers(init.headers).get("x-zeros-device-registration")!;
+      grants.push(presented);
+      if (presented !== current.registrationId) return Response.json({ error: { code: "device_registration_changed" } }, { status: 409 });
+      if (grants.length === 1) return Response.json({ error: { code: "sync_link_lapsed" } }, { status: 403 });
+    }
+    return send(url, init);
+  });
+  const stop = new AbortController();
+  const waits: number[] = [];
+  const code = await runCloudCli(args.slice(0, -1), { ...deps, dial, signal: stop.signal,
+    wait: async ms => { waits.push(ms); if (ms === 30_000) stop.abort(); } });
+  expect(code).toBe(0);
+  expect(bodies.map(body => !!body.relink)).toEqual([false, true, true]);
+  expect(bodies[2]!.requestId).toBe(bodies[1]!.requestId);
+  expect(grants).toEqual([device.registrationId, device.registrationId, current.registrationId]);
+  expect(lines).not.toContain("This mirror was disconnected or replaced by another zeros connect.");
+  expect(lines).toContain("Cloud mirror link renewed.");
+  expect(waits).toEqual([1_000, 30_000]);
+  // Only the person's stop ends the mirror, and it ends the relinked registration.
+  const disconnect = deps.send.mock.calls.filter(([url]) => url.endsWith("/disconnect"));
+  expect(disconnect.map(([, init]) => JSON.parse(String(init.body)).requestId)).toEqual([bodies[1]!.requestId]);
+});
+
+it.each([[], ["--resume"]])("proves a registration a crashed run left before its new folder existed (%s)", async (...extra: string[]) => {
+  const { args, deps, runCloudCli, dial, device, folder } = await mirrorFixture();
+  const { existsSync } = await import("node:fs");
+  const send = deps.send.getMockImplementation()!;
+  const bodies: Array<Record<string, unknown>> = [];
+  let crash = true;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) bodies.push(JSON.parse(String(init.body)));
+    // A run that stops before its folder exists, and whose cleanup never lands, as a crash does.
+    if (crash && url.endsWith("/grant")) return Response.json({ error: { code: "mac_not_connected" } }, { status: 403 });
+    if (crash && url.endsWith("/disconnect")) return new Response(null, { status: 503 });
+    return send(url, init);
+  });
+  const continuous = args.slice(0, -1);
+  expect(await runCloudCli(continuous, { ...deps, dial })).toBe(1);
+  expect(existsSync(folder)).toBe(false);
+  crash = false;
+  const stop = new AbortController();
+  expect(await runCloudCli([...continuous, ...extra], { ...deps, dial, signal: stop.signal, wait: async () => stop.abort() })).toBe(0);
+  expect(bodies[1]).toEqual({ platform: process.platform, requestId: expect.any(String),
+    takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+});
