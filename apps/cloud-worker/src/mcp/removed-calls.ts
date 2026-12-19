@@ -5,11 +5,12 @@ const QUALIFIED = /^(?:MCP )?mcp__(.+?)__.+$/;
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-/** The Zeros server a tool call names, by id: Claude's and Cursor's qualified
- * `mcp__<server key>__<tool>`, or Codex's `server`. Undefined for any other tool. */
+/** The Zeros server a tool call names, by id: Codex's `server`, the cloud Cursor
+ * driver's bare `providerIdentifier`, or Claude's and Cursor's qualified
+ * `mcp__<server key>__<tool>`. Undefined for any other tool. */
 export function mcpCallServerId(update: { title?: unknown; rawInput?: unknown }): string | undefined {
   const input = record(update.rawInput);
-  const keys = [typeof input.server === "string" ? input.server : undefined,
+  const keys = [...[input.server, input.providerIdentifier].map(value => typeof value === "string" ? value : undefined),
     ...[input.toolName, input.providerIdentifier, update.title].map(value => typeof value === "string" ? QUALIFIED.exec(value.trim())?.[1] : undefined)];
   for (const key of keys) {
     const match = key ? SERVER_KEY.exec(key) : null;
