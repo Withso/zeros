@@ -1,11 +1,14 @@
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import type {
   ContentBlock, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
   SessionNotification, StopReason,
 } from "@zeros/protocol/agent-events";
-import { remoteDecisionOption } from "@zeros/protocol/remote-agents";
+import { remoteDecisionOption, RemoteAgentUpdateSchema, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
 import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
+import { remoteToolUpdate } from "./agent-updates";
+import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
 import { verifiedExecutable } from "./pinned-executable";
 import { permissionText } from "./permission-text";
 import { HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
@@ -50,12 +53,45 @@ export const HOST_TURN_BUDGET_MS = 60 * 60_000;
 export const HOST_IDLE_SESSIONS = 8;
 /** How long a cancelled provider has to stop before its session is ended; the chat then opens a new one. */
 export const HOST_CANCEL_GRACE_MS = 10_000;
-/** Reply text goes out in pieces of at most this many UTF-16 units (each well under a transcript entry), at most this often. */
-const TEXT_PIECE = 16_384;
-const TEXT_FLUSH_MS = 150;
+/**
+ * Reply text goes out in pieces of at most this many UTF-16 units. A piece
+ * fits one update and one transcript entry even when every unit is escaped in JSON.
+ */
+const TEXT_PIECE = 8_192;
+/** Activity is gathered this long before it goes out: a tool's changes within it go out as one update. */
+export const HOST_UPDATE_FLUSH_MS = 100;
+/**
+ * Updates one turn sends, at most, per second and in one burst. The four
+ * turns a host runs stay within the Relay's limit for one host socket (50
+ * messages a second, bursts of 200). Prompts and the turn's end aren't held
+ * back by it; what waits before them goes out first.
+ */
+export const HOST_UPDATE_RATE = Object.freeze({ perSecond: 10, burst: 5 });
+/** Distinct updates a turn may have waiting; a provider that outruns this ends its turn. */
+export const HOST_OUTBOX_MAX = 256;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
+export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
+
+/** What the sessions need of the credential tripwire (safeguard 3). */
+export interface HostSessionTripwire {
+  /** Reads the provider logins again: `force` at a turn start, otherwise only when one may have changed. */
+  refresh(force?: boolean): void;
+  stream(): TripwireStream;
+  scan(text: string): string | null;
+  matched(name: string, turnId: string): void;
+  zero(): void;
+  /** The host profile's private runtime folder: scratch for reading login files, and where the admin token is. */
+  useRuntime?(folder: string): void;
+}
+
+type TextKind = "agent_message_chunk" | "agent_thought_chunk";
+/** Reply or thinking text not yet published, kept with the message it belongs to. */
+type TextPiece = { kind: TextKind; messageId?: string; parentToolId?: string; text: string };
+type ActivityUpdate = Exclude<RemoteAgentUpdate, { sessionUpdate: TextKind }>;
+/** What a turn has yet to publish, in order: text, and each tool's or the mode's latest state. */
+type Outgoing = { kind: "text"; piece: TextPiece } | { kind: "activity"; key: string; update: ActivityUpdate };
 
 interface Turn {
   chatId: string;
@@ -70,11 +106,23 @@ interface Turn {
   /** Set once the turn ends, so ending it is never taken for a cancel. */
   finished: boolean;
   grace?: ReturnType<typeof setTimeout>;
-  /** Text not yet published and its timer, the bytes the turn replied, and each provider message's text so far. */
-  buffer: string;
+  /** What is not yet published and its timer, the bytes the turn replied, and each provider message's text so far. */
+  outbox: Outgoing[];
   flushTimer?: ReturnType<typeof setTimeout>;
+  /** Updates the turn may still send now, and when that was last worked out. */
+  tokens: number;
+  refilledAt: number;
+  /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
+  shown: Map<string, string>;
+  statuses: Map<string, string>;
   bytes: number;
   messages: Map<string, string>;
+  /** The tripwire's scan of reply and of thinking text, and the message each last held text belongs to. */
+  scans: Record<TextKind, { stream: TripwireStream; key: Omit<TextPiece, "text"> } | undefined>;
+  /** Set when the output matched a credential: nothing more of the turn is published, and its session ends. */
+  tripped: boolean;
+  /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
+  overflowed: boolean;
 }
 
 type Pending =
@@ -92,9 +140,11 @@ export type HostSessionStart = {
  * account's own provider logins. A turn starts only on the runtime the
  * inventory pinned, checked again before a session opens, and only while
  * `authorize` holds. Losing it, the run budget or the host stopping cancels
- * the turn, also while it waits on a prompt. Reply text, permission prompts
- * and questions reach the adapter as host agent events; the provider's other
- * activity is not published yet.
+ * the turn, also while it waits on a prompt. Reply and thinking text, tool
+ * calls with their plans and to-do lists, mode changes, permission prompts and
+ * questions reach the adapter as host agent events. Every field is checked by
+ * the credential tripwire before it is published: a match ends the turn as
+ * failed, with a fixed text, and ends its session.
  */
 export class HostAgentSessions {
   private readonly turns = new Map<string, Turn>();
@@ -118,6 +168,7 @@ export class HostAgentSessions {
     private readonly emit: (event: HostAgentEvent) => void,
     private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
     private readonly home: string = homedir(),
+    private readonly tripwire?: HostSessionTripwire,
   ) {}
 
   /**
@@ -134,7 +185,7 @@ export class HostAgentSessions {
     if (!runtime || !input.authorize()) return false;
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}), abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      buffer: "", bytes: 0, messages: new Map(),
+      outbox: [], tokens: HOST_UPDATE_RATE.burst, refilledAt: Date.now(), shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     turn.ended = this.run(turn, input, runtime).finally(() => {
@@ -182,10 +233,14 @@ export class HostAgentSessions {
     for (const turn of turns) turn.abort.abort();
     await Promise.allSettled(turns.map(turn => turn.ended));
     const gateway = this.gateway;
-    if (!gateway) return;
+    if (!gateway) {
+      this.tripwire?.zero();
+      return;
+    }
     await Promise.allSettled([...this.sessions.values()].map(session => gateway.endSession(session.provider, session.sessionId)));
     this.sessions.clear();
     await gateway.dispose();
+    this.tripwire?.zero();
   }
 
   private async run(turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime): Promise<void> {
@@ -205,6 +260,8 @@ export class HostAgentSessions {
     let complete = false;
     let failed = false;
     try {
+      // The logins as they are now: a sign-in since the last turn counts from this one.
+      this.tripwire?.refresh(true);
       const gateway = (this.gateway ??= this.createGateway(this.events));
       const sessionId = await this.openSession(gateway, turn, input, runtime);
       if (!allowed()) return;
@@ -223,10 +280,182 @@ export class HostAgentSessions {
       clearTimeout(budget);
       if (turn.grace) clearTimeout(turn.grace);
       turn.abort.abort();
-      this.flush(turn);
-      if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
-      this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason: complete ? "end_turn" : "cancelled" });
+      if (turn.tripped) {
+        // The provider's context holds what matched: the chat's next turn opens a new session.
+        this.endSessionOf(turn);
+        this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_TRIPWIRE_TEXT });
+      } else {
+        this.releaseHeld(turn);
+        this.flushAll(turn);
+        if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
+        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
+      }
+      const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
+      this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
     }
+  }
+
+  /** Ends the chat's session once the turn that tripped the wire has ended. */
+  private endSessionOf(turn: Turn): void {
+    const session = this.sessions.get(turn.chatId);
+    if (!session || session.sessionId !== turn.sessionId) return;
+    this.sessions.delete(turn.chatId);
+    void this.gateway?.endSession(session.provider, session.sessionId).catch(() => undefined);
+  }
+
+  /**
+   * The output matched a credential the host holds. Nothing held or given is
+   * published, prompts waiting on the turn are withdrawn, and the turn ends.
+   * The log names only the source.
+   */
+  private trip(turn: Turn, source: string): void {
+    if (turn.tripped) return;
+    turn.tripped = true;
+    turn.outbox = [];
+    if (turn.flushTimer) clearTimeout(turn.flushTimer);
+    turn.flushTimer = undefined;
+    this.tripwire?.matched(source, turn.turnId);
+    for (const [id, pending] of this.pending) {
+      if (pending.turnId !== turn.turnId) continue;
+      this.pending.delete(id);
+      if (pending.kind === "permission") this.gateway?.answerPermission(id, { outcome: { outcome: "cancelled" } });
+      else this.gateway?.answerQuestion(id, { outcome: { outcome: "dismissed" } }, pending.request.nativeRequestId);
+    }
+    turn.abort.abort();
+  }
+
+  /** The source a field the turn would publish matches, checking each string on its own. */
+  private matches(values: unknown[]): string | null {
+    const tripwire = this.tripwire;
+    if (!tripwire) return null;
+    tripwire.refresh();
+    const strings: string[] = [];
+    const walk = (value: unknown, depth: number) => {
+      if (typeof value === "string") strings.push(value);
+      else if (depth < 8 && value && typeof value === "object") for (const child of Object.values(value)) walk(child, depth + 1);
+    };
+    for (const value of values) walk(value, 0);
+    for (const text of strings) {
+      const match = tripwire.scan(text);
+      if (match) return match;
+    }
+    return null;
+  }
+
+  /** Publishes the text the tripwire still holds: shorter than any match, so it can go out before a prompt or at the end. */
+  private releaseHeld(turn: Turn): void {
+    for (const kind of ["agent_message_chunk", "agent_thought_chunk"] as const) {
+      const scan = turn.scans[kind];
+      if (scan) this.buffer(turn, { ...scan.key, text: scan.stream.release() });
+    }
+  }
+
+  private buffer(turn: Turn, piece: TextPiece): void {
+    if (!piece.text) return;
+    const last = turn.outbox.at(-1);
+    if (last?.kind === "text" && last.piece.kind === piece.kind && last.piece.messageId === piece.messageId
+      && last.piece.parentToolId === piece.parentToolId) last.piece.text += piece.text;
+    else this.enqueue(turn, { kind: "text", piece: { ...piece } });
+  }
+
+  /**
+   * A tool's or the mode's new state. While an earlier one waits, the two
+   * become one update with the later fields, so a burst of changes goes out
+   * as the state they end in.
+   */
+  private queueActivity(turn: Turn, update: ActivityUpdate): void {
+    const key = update.sessionUpdate === "current_mode_update" ? "\0mode" : update.toolCallId;
+    for (let index = turn.outbox.length - 1; index >= 0; index--) {
+      const entry = turn.outbox[index]!;
+      if (entry.kind !== "activity" || entry.key !== key) continue;
+      const merged = mergedActivity(entry.update, update);
+      if (merged) {
+        entry.update = merged;
+        this.schedule(turn);
+        return;
+      }
+      break;
+    }
+    this.enqueue(turn, { kind: "activity", key, update });
+  }
+
+  private enqueue(turn: Turn, entry: Outgoing): void {
+    turn.outbox.push(entry);
+    if (turn.outbox.length > HOST_OUTBOX_MAX) {
+      if (!turn.overflowed) console.error(`Host agent turn stopped: ${turn.outbox.length} updates were waiting to be delivered`);
+      turn.overflowed = true;
+      turn.abort.abort();
+      return;
+    }
+    this.schedule(turn);
+  }
+
+  /** Sends what waits once the gathering window has passed and the turn may send again. */
+  private schedule(turn: Turn): void {
+    if (turn.flushTimer || !turn.outbox.length || turn.tripped) return;
+    this.refill(turn);
+    const wait = Math.max(HOST_UPDATE_FLUSH_MS, Math.ceil((1 - turn.tokens) * 1000 / HOST_UPDATE_RATE.perSecond));
+    turn.flushTimer = setTimeout(() => this.drain(turn), wait);
+  }
+
+  private refill(turn: Turn): void {
+    const now = Date.now();
+    const elapsed = Math.max(0, now - turn.refilledAt);
+    turn.tokens = Math.min(HOST_UPDATE_RATE.burst, turn.tokens + elapsed * HOST_UPDATE_RATE.perSecond / 1000);
+    turn.refilledAt = now;
+  }
+
+  /** Publishes, in order, as much as the turn's rate allows; the rest waits for the next window. */
+  private drain(turn: Turn): void {
+    turn.flushTimer = undefined;
+    if (turn.tripped) return;
+    this.refill(turn);
+    while (turn.outbox.length && turn.tokens >= 1) if (this.sendNext(turn)) turn.tokens -= 1;
+    this.schedule(turn);
+  }
+
+  /** Publishes everything waiting, before a prompt or the turn's end, which must follow it. */
+  private flushAll(turn: Turn): void {
+    if (turn.flushTimer) clearTimeout(turn.flushTimer);
+    turn.flushTimer = undefined;
+    this.refill(turn);
+    let sent = 0;
+    while (turn.outbox.length) if (this.sendNext(turn)) sent++;
+    turn.tokens = Math.max(0, turn.tokens - sent);
+  }
+
+  /**
+   * Publishes the first waiting update: one piece of text, never cut short or
+   * dropped, or a tool's state without output it already showed. False when
+   * that left nothing to send.
+   */
+  private sendNext(turn: Turn): boolean {
+    const entry = turn.outbox[0]!;
+    if (entry.kind === "text") {
+      const { kind, messageId, parentToolId, text } = entry.piece;
+      let piece = text.slice(0, TEXT_PIECE);
+      // A piece never ends in half a surrogate pair.
+      if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
+      entry.piece.text = text.slice(piece.length);
+      if (!entry.piece.text) turn.outbox.shift();
+      const update = {
+        sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
+      } as RemoteAgentUpdate;
+      this.publish(turn, { kind: "update", turnId: turn.turnId, update });
+      return true;
+    }
+    turn.outbox.shift();
+    let update: ActivityUpdate = entry.update;
+    if (update.sessionUpdate !== "current_mode_update" && update.content) {
+      const content = createHash("sha256").update(JSON.stringify(update.content)).digest("base64url");
+      if (turn.shown.get(update.toolCallId) === content) {
+        const { content: _same, ...rest } = update;
+        update = rest;
+        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return false;
+      } else turn.shown.set(update.toolCallId, content);
+    }
+    this.publish(turn, { kind: "update", turnId: turn.turnId, update });
+    return true;
   }
 
   /** The chat's session, opened on the pinned runtime once the file is proven to still be the one pinned. */
@@ -295,18 +524,6 @@ export class HostAgentSessions {
     }
   }
 
-  private flush(turn: Turn): void {
-    if (turn.flushTimer) clearTimeout(turn.flushTimer);
-    turn.flushTimer = undefined;
-    while (turn.buffer) {
-      let piece = turn.buffer.slice(0, TEXT_PIECE);
-      // A piece never ends in half a surrogate pair.
-      if (piece.length < turn.buffer.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
-      turn.buffer = turn.buffer.slice(piece.length);
-      this.publish(turn, { kind: "text", turnId: turn.turnId, text: piece });
-    }
-  }
-
   /** The running turn this session's activity belongs to. Late activity of an earlier or cancelled turn belongs to none. */
   private activeTurn(sessionId: string, turnId?: string): Turn | undefined {
     const turn = this.bySession.get(sessionId);
@@ -314,20 +531,44 @@ export class HostAgentSessions {
   }
 
   private onUpdate({ sessionId, turnId, update }: SessionNotification): void {
-    // A subagent's text belongs to its task, which the host doesn't publish yet.
-    if (update.sessionUpdate !== "agent_message_chunk" || update.content.type !== "text" || update.parentToolId) return;
     const turn = this.activeTurn(sessionId, turnId);
     if (!turn) return;
-    let text = update.content.text;
-    const id = update.messageId;
-    if (id) {
-      const before = turn.messages.get(id) ?? "";
-      if (update.textMode === "replace") {
+    if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
+      if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
+      this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
+        update.parentToolId ?? undefined);
+      return;
+    }
+    // A tool still running shows less of its output: its completion shows it all.
+    let running = false;
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      const status = typeof update.status === "string" ? update.status : turn.statuses.get(update.toolCallId);
+      if (status && (turn.statuses.has(update.toolCallId) || turn.statuses.size < HOST_OUTBOX_MAX * 4)) turn.statuses.set(update.toolCallId, status);
+      running = status === "pending" || status === "in_progress";
+    }
+    const projected = remoteToolUpdate(update, { checkout: turn.cwd, home: this.home }, { running });
+    if (!projected) return;
+    const match = this.matches([projected]);
+    if (match) {
+      this.trip(turn, match);
+      return;
+    }
+    // Text the provider sent before this update goes out first.
+    this.releaseHeld(turn);
+    this.queueActivity(turn, projected as ActivityUpdate);
+  }
+
+  private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {
+    let text = chunk;
+    if (messageId) {
+      const key = `${kind}\0${messageId}`;
+      const before = turn.messages.get(key) ?? "";
+      if (mode === "replace") {
         // Published text can't be taken back: only a replacement that extends it adds anything.
         if (!text.startsWith(before)) return;
-        turn.messages.set(id, text);
+        turn.messages.set(key, text);
         text = text.slice(before.length);
-      } else turn.messages.set(id, before + text);
+      } else turn.messages.set(key, before + text);
     }
     if (!text) return;
     turn.bytes += Buffer.byteLength(text, "utf8");
@@ -335,9 +576,23 @@ export class HostAgentSessions {
       turn.abort.abort();
       return;
     }
-    turn.buffer += text;
-    if (turn.buffer.length >= TEXT_PIECE) this.flush(turn);
-    else turn.flushTimer ??= setTimeout(() => this.flush(turn), TEXT_FLUSH_MS);
+    const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
+    if (!this.tripwire) this.buffer(turn, { ...key, text });
+    else {
+      this.tripwire.refresh();
+      const scan = turn.scans[kind] ??= { stream: this.tripwire.stream(), key };
+      // Held text belongs to the message before: it goes out under that message, and the scan carries on across it.
+      if (scan.key.messageId !== key.messageId || scan.key.parentToolId !== key.parentToolId) {
+        this.buffer(turn, { ...scan.key, text: scan.stream.release() });
+        scan.key = key;
+      }
+      const result = scan.stream.push(text);
+      if ("match" in result) {
+        this.trip(turn, result.match);
+        return;
+      }
+      this.buffer(turn, { ...key, text: result.release });
+    }
   }
 
   private onPermission(permissionId: string, request: RequestPermissionRequest): void {
@@ -348,10 +603,18 @@ export class HostAgentSessions {
       this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
       return;
     }
-    this.flush(turn);
-    this.pending.set(permissionId, { turnId: turn.turnId, kind: "permission", options: request.options });
     // What the person approves is the action itself, not the model's account of it.
     const title = permissionText(request, { checkout: turn.cwd, home: this.home }, REMOTE_PROMPT_LIMITS.title);
+    // Checked as the provider gave it, before escaping, and as shown.
+    const match = this.matches([request.toolCall.title, request.toolCall.rawInput, request.contextItems, request.title, title]);
+    if (match) {
+      this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
+      this.trip(turn, match);
+      return;
+    }
+    this.releaseHeld(turn);
+    this.flushAll(turn);
+    this.pending.set(permissionId, { turnId: turn.turnId, kind: "permission", options: request.options });
     this.publish(turn, {
       kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title,
     });
@@ -367,10 +630,17 @@ export class HostAgentSessions {
       this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
       return;
     }
-    this.flush(turn);
-    this.pending.set(questionId, { turnId: turn.turnId, kind: "question", request });
     const choices = question.options.map(option => option.label.trim()).filter(Boolean);
     const prompt = [question.prompt.trim(), ...(choices.length ? [`Choices: ${choices.join(", ")}`] : [])].join("\n");
+    const match = this.matches([prompt]);
+    if (match) {
+      this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
+      this.trip(turn, match);
+      return;
+    }
+    this.releaseHeld(turn);
+    this.flushAll(turn);
+    this.pending.set(questionId, { turnId: turn.turnId, kind: "question", request });
     this.publish(turn, {
       kind: "question", turnId: turn.turnId, providerRequestId: questionId, prompt: boundRemoteText(prompt, REMOTE_PROMPT_LIMITS.prompt),
       ...(request.expiresAt !== undefined ? { deadline: request.expiresAt } : {}),
@@ -388,4 +658,12 @@ export function questionAnswer(request: QuestionRequest, text: string): Question
   if ((question.allowOther || !question.options.length) && wanted)
     return { outcome: { outcome: "answered", answers: [{ questionId: question.id, selectedOptionIds: [], freeText: text.trim() }] } };
   return { outcome: { outcome: "dismissed" } };
+}
+
+/** Two states of one tool, or of the mode, as one update with the later fields; null when that wouldn't fit one update. */
+function mergedActivity(earlier: ActivityUpdate, later: ActivityUpdate): ActivityUpdate | null {
+  if (later.sessionUpdate === "current_mode_update" || earlier.sessionUpdate === "current_mode_update") return later;
+  const announced = earlier.sessionUpdate === "tool_call" || later.sessionUpdate === "tool_call";
+  const merged = RemoteAgentUpdateSchema.safeParse({ ...earlier, ...later, sessionUpdate: announced ? "tool_call" : "tool_call_update" });
+  return merged.success ? merged.data as ActivityUpdate : null;
 }

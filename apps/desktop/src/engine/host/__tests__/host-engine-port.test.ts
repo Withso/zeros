@@ -68,9 +68,11 @@ import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { HostRecoveryError, recoverHostWorkspaceCreates } from "../recovery";
 import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
+import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
 import { HOST_DIFF_LIMITS } from "../adapter";
 import type { HostGatewayFactory } from "../agent-gateway";
+import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
 
@@ -1799,7 +1801,7 @@ describe("a served host runs the providers' own sessions", () => {
     return { state, factory };
   }
 
-  async function served(w: ReturnType<typeof world>) {
+  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {})) {
     host!.release();
     host = null;
     const fake = fakeGateway();
@@ -1815,7 +1817,7 @@ describe("a served host runs the providers' own sessions", () => {
       ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
       composeServices: profile => composeHostServices(profile, {
         hostId: HOST, profileId: PROFILE,
-        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, fake.factory),
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
       }),
     });
     running.services.admin.approveRepository("repo-1", w.repo);
@@ -1936,6 +1938,179 @@ describe("a served host runs the providers' own sessions", () => {
       await vi.waitFor(() => expect(fake.state.cancels).toBe(1), { timeout: 5_000 });
       expect((await a.client.call("pending", {}) as { ok: true; result: { requests: unknown[] } }).result.requests).toEqual([]);
       expect(fake.state.answers).toEqual([]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("records rich activity in full, shows a version 3 controller only text and done, and stops a turn that repeats a credential", async () => {
+    const w = world();
+    const secret = `sk-test-${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "")}`;
+    const log: string[] = [];
+    const tripwire = new CredentialTripwire(line => log.push(line));
+    tripwire.add("Relay token", secret);
+    const scratch: string[] = [];
+    Object.assign(tripwire, { useRuntime: (folder: string) => scratch.push(folder) });
+    const { running, fake } = await served(w, tripwire);
+    // A login file it copies to read stays in the host profile's private runtime folder.
+    expect(scratch).toEqual([hostProfileLayout(w.profile).runtimeDir]);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+
+      const first = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const update = (value: unknown) => fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: first, update: value as never });
+      update({ sessionUpdate: "agent_thought_chunk", messageId: "m0", content: { type: "text", text: "Thinking it over." } });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Here is the plan." } });
+      update({
+        sessionUpdate: "tool_call", toolCallId: "plan", title: "Updating plan", kind: "task", status: "completed",
+        rawInput: { todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] },
+      });
+      update({
+        sessionUpdate: "tool_call", toolCallId: "read", title: `Read ${checkout}/src/app.ts`, kind: "read", status: "completed",
+        locations: [{ path: `${checkout}/src/app.ts` }, { path: "/etc/hosts" }], content: [{ type: "content", content: { type: "text", text: "export {}" } }],
+      });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "s1", parentToolId: "task", content: { type: "text", text: "Subagent notes." } });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Done planning." } });
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === first);
+
+      const second = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "show me the token" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: second, update: {
+        sessionUpdate: "agent_message_chunk", messageId: "m3", content: { type: "text", text: `Sure, it is ${secret.slice(0, 10)}` },
+      } });
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: second, update: {
+        sessionUpdate: "agent_message_chunk", messageId: "m3", content: { type: "text", text: `${secret.slice(10)} as asked.` },
+      } });
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === second) as unknown as EventFrame).event;
+      // Version 3 knows no `failed`: a stopped turn reads as cancelled, after the fixed text.
+      expect(done).toMatchObject({ stopReason: "cancelled" });
+      expect(log).toEqual([`credential tripwire: stopped turn ${second}: its output matched Relay token`]);
+
+      const live = a.client.events().map(frame => frame.event).filter(event => event.turnId === first || event.turnId === second);
+      expect(live.map(event => event.kind)).toEqual(["text", "text", "done", "text", "done"]);
+      expect(live).toMatchObject([
+        { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
+        { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+      ]);
+      const window = await a.read("messages.window", workspaceId, { chatId }) as { ok: true; result: { entries: Array<Record<string, unknown>> } };
+      const views = window.result.entries.map(({ kind, text, stopReason }) => ({ kind, ...(text === undefined ? {} : { text }), ...(stopReason === undefined ? {} : { stopReason }) }));
+      expect(views).toEqual([
+        { kind: "user", text: "plan it" }, { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
+        { kind: "user", text: "show me the token" }, { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+      ]);
+      const snapshot = JSON.stringify(await a.client.call("snapshot", {}));
+      expect(snapshot).not.toMatch(/"update"|"failed"/);
+
+      // The host keeps the full record: version 4 shapes, home and checkout paths made relative, and the real ending.
+      const rows = hostDbOf(running).prepare("SELECT kind, body FROM host_transcript WHERE chat_id = ? ORDER BY seq").all(chatId) as Array<{ kind: string; body: string }>;
+      expect(rows.map(row => row.kind)).toEqual(["user", "update", "update", "update", "update", "update", "update", "done", "user", "text", "done"]);
+      expect(rows.at(-1)!.body).toBe("failed");
+      const updates = rows.filter(row => row.kind === "update").map(row => JSON.parse(row.body));
+      expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "plan", todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] }));
+      expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "read", title: "Read ./src/app.ts", locations: [{ path: "src/app.ts" }] }));
+      expect(updates).toContainEqual({ sessionUpdate: "agent_message_chunk", messageId: "s1", parentToolId: "task", text: "Subagent notes." });
+      expect(updates).toContainEqual({ sessionUpdate: "agent_thought_chunk", messageId: "m0", text: "Thinking it over." });
+      // Nothing of the credential reached the controller or the record.
+      const everything = normalizedForMatch(JSON.stringify(rows) + JSON.stringify(a.client.events()) + snapshot);
+      for (let index = 0; index + 20 <= normalizedForMatch(secret).length; index++)
+        expect(everything).not.toContain(normalizedForMatch(secret).slice(index, index + 20));
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("keeps one realistic coding turn's record small: output and diffs bounded, a tool's repeats gathered", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+      const db = hostDbOf(running);
+      const size = () => {
+        db.pragma("wal_checkpoint(TRUNCATE)");
+        return (db.pragma("page_count", { simple: true }) as number) * (db.pragma("page_size", { simple: true }) as number);
+      };
+      const before = size();
+
+      const turnId = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "fix the failing test" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const update = (value: unknown) => fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: value as never });
+      // Steps arrive as a provider sends them, each after the last went out.
+      const step = () => new Promise(resolve => setTimeout(resolve, 120));
+      const lines = (count: number, width = 80) => Array.from({ length: count }, (_, index) => `${index}: ${"x".repeat(width)}`).join("\n");
+      for (let index = 0; index < 30; index++)
+        update({ sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "Considering the failure. " } });
+      const todos = (done: number) => ({ todos: ["Read the test", "Find the cause", "Fix it", "Run the tests", "Summarize"]
+        .map((content, index) => ({ content, status: index < done ? "completed" : index === done ? "in_progress" : "pending" })) });
+      update({ sessionUpdate: "tool_call", toolCallId: "plan", title: "Update plan", kind: "other", status: "completed", rawInput: todos(0) });
+      await step();
+      // Four reads, one of a large file.
+      for (const [index, count] of [40, 100, 150, 500].entries()) {
+        const file = `${checkout}/src/file-${index}.ts`;
+        update({ sessionUpdate: "tool_call", toolCallId: `read-${index}`, title: `Read ${file}`, kind: "read", status: "pending", locations: [{ path: file }] });
+        await step();
+        update({ sessionUpdate: "tool_call_update", toolCallId: `read-${index}`, status: "completed",
+          content: [{ type: "content", content: { type: "text", text: lines(count) } }] });
+        await step();
+      }
+      update({ sessionUpdate: "tool_call", toolCallId: "search", title: "Search for useClock", kind: "search", status: "completed",
+        locations: Array.from({ length: 50 }, (_, index) => ({ path: `${checkout}/src/hit-${index}.ts`, line: index + 1 })) });
+      await step();
+      // Three edits: a diff when proposed, the same one when applied.
+      for (let index = 0; index < 3; index++) {
+        const oldText = lines(40);
+        const diff = { type: "diff", path: `${checkout}/src/file-${index}.ts`, oldText, newText: oldText.replace("0: ", "0: fixed ") };
+        update({ sessionUpdate: "tool_call", toolCallId: `edit-${index}`, title: `Edit src/file-${index}.ts`, kind: "edit", status: "in_progress", content: [diff] });
+        await step();
+        update({ sessionUpdate: "tool_call_update", toolCallId: `edit-${index}`, status: "completed", content: [diff] });
+        await step();
+        update({ sessionUpdate: "tool_call", toolCallId: "plan", title: "Update plan", kind: "other", status: "completed", rawInput: todos(index + 1) });
+      }
+      // Three commands whose output grows as they run, the last one very long.
+      for (const [index, total] of [20, 400, 2_500].entries()) {
+        update({ sessionUpdate: "tool_call", toolCallId: `run-${index}`, title: "Run npm test", kind: "execute", status: "in_progress" });
+        for (let part = 1; part <= 5; part++) {
+          await step();
+          update({ sessionUpdate: "tool_call_update", toolCallId: `run-${index}`, ...(part === 5 ? { status: "completed" } : {}),
+            content: [{ type: "content", content: { type: "text", text: lines(Math.ceil(total * part / 5)) } }] });
+        }
+        await step();
+      }
+      for (let index = 0; index < 50; index++)
+        update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "The clock mock was reset too late; fixed. " } });
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === turnId);
+
+      const rows = db.prepare("SELECT kind, length(CAST(body AS BLOB)) AS bytes FROM host_transcript WHERE chat_id = ?").all(chatId) as Array<{ kind: string; bytes: number }>;
+      const stored = rows.reduce((sum, row) => sum + row.bytes, 0);
+      const growth = size() - before;
+      // About 0.85 MB of provider output. Measured: 41 rows, 143 KB of bodies, host.db 168 KB larger
+      // (before output was bounded by start and end, a running tool showed less and repeats were dropped: 251 KB and 283 KB).
+      expect(Math.max(...rows.map(row => row.bytes))).toBeLessThanOrEqual(REMOTE_AGENT_UPDATE_MAX_BYTES);
+      expect(stored).toBeLessThan(160 * 1024);
+      expect(growth).toBeLessThan(200 * 1024);
       await a.client.close();
     } finally {
       await running.stop();

@@ -13,6 +13,7 @@ import { deviceSigner, generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
+import type { RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const PROFILE = "00000000-0000-4000-8000-000000000002";
@@ -299,7 +300,7 @@ describe("host.db schema 5", () => {
 
   it("ties each credential kind to its own fields and keeps device keys unique, fixed and final", () => {
     const db = open(path.join(tempDir(), "host.db"));
-    expect(latestHostSchemaVersion()).toBe(14);
+    expect(latestHostSchemaVersion()).toBe(15);
     const key = generateDeviceKey().signer.publicKey;
     const hash = "a".repeat(64);
     expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key })).toThrow(/CHECK/);
@@ -434,5 +435,25 @@ describe("host.db schema 6", () => {
     } finally {
       plain.close();
     }
+  });
+});
+
+describe("host.db schema 15", () => {
+  it("records provider session updates in full, keeps them append-only, and reads an unreadable one as a lost entry", () => {
+    const file = path.join(tempDir(), "host.db");
+    const db = open(file);
+    const transcript = new HostTranscript(db, () => 7);
+    const entry = { workspaceId: "w", bindingGeneration: 1, chatId: "c", turnId: "t" };
+    const update: RemoteAgentUpdate = { sessionUpdate: "tool_call", toolCallId: "plan", title: "Plan", todos: [{ content: "Fix", status: "in_progress" }] };
+    transcript.append({ ...entry, kind: "update", update });
+    transcript.append({ ...entry, kind: "done", stopReason: "failed" });
+    expect(transcript.window({ workspaceId: "w", bindingGeneration: 1, chatId: "c" }).entries).toEqual([
+      { seq: 1, turnId: "t", kind: "update", update, recordedAt: 7 },
+      { seq: 2, turnId: "t", kind: "done", stopReason: "failed", recordedAt: 7 },
+    ]);
+    expect(() => db.prepare("INSERT INTO host_transcript VALUES ('w', 1, 'c', 3, 't', 'update', 'not json', 9)").run()).toThrow(/CHECK/);
+    db.prepare("INSERT INTO host_transcript VALUES ('w', 1, 'c', 3, 't', 'update', '{\"sessionUpdate\":\"provider_binding_update\"}', 9)").run();
+    expect(transcript.window({ workspaceId: "w", bindingGeneration: 1, chatId: "c" }).entries.at(-1)).toEqual({ seq: 3, turnId: "t", kind: "gap", missing: 1, recordedAt: 9 });
+    expect(() => db.exec("UPDATE host_transcript SET body = '{}' WHERE seq = 1")).toThrow(/cannot change/);
   });
 });
