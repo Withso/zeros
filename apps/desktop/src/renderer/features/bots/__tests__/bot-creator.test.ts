@@ -67,6 +67,23 @@ describe("BotCreator", () => {
     expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ projectId: null }));
   });
 
+  it("animates only the large preview, in the gallery and in Customize; tiles stay still", async () => {
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
+      scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+    }))));
+    await settle();
+    const preview = () => document.querySelector("[data-bots-creator-stage] canvas")!;
+    expect(preview().getAttribute("data-motion")).toBe("idle");
+    const tiles = [...document.querySelectorAll("[data-slot='avatar-tile'] canvas")];
+    expect(tiles.length).toBeGreaterThan(0);
+    expect(tiles.every((tile) => tile.getAttribute("data-motion") === "still")).toBe(true);
+    act(() => { document.querySelector<HTMLButtonElement>("[data-bots-customize]")!.click(); });
+    await settle();
+    expect(preview().getAttribute("data-motion")).toBe("idle");
+    expect([...document.querySelectorAll("[data-view='customize'] [data-slot='avatar-tile'] canvas")]
+      .every((tile) => tile.getAttribute("data-motion") === "still")).toBe(true);
+  });
+
   it("explains an organization with no models instead of waiting on a project", async () => {
     client.getBotOptions.mockResolvedValue({ agents: [] });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {

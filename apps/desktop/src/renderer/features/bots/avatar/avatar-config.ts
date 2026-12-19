@@ -127,6 +127,11 @@ function mechDefaults(type: MechType, color: AvatarColor, shading: AvatarShading
   return { version: 1, type, color, shading, glowColor: GLOW_COLORS[0] };
 }
 
+/** A shape's untouched look in one colour. */
+export function avatarDefaults(type: AvatarType, color: AvatarColor): BotAvatarConfig {
+  return isMechType(type) ? mechDefaults(type, color, defaultShading("mech")) : plushDefaults(type, color, defaultShading("plush"));
+}
+
 /** A schema-valid avatar from anything: unknown or foreign fields are dropped
  * and missing or invalid ones take their defaults. */
 export function normalizeAvatar(input: unknown): BotAvatarConfig {

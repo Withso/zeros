@@ -141,7 +141,7 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
         <div className={cn("grid shrink-0 place-items-center", customizing ? "h-38" : "h-59")} data-bots-creator-stage="">
           {/* The pencil sits on the avatar's lower right, wherever the stage centres it. */}
           <div className="relative">
-            <BotAvatar avatar={avatar} size={customizing ? 140 : 228} motion="still" label={`${trimmed || "New Bot"}’s avatar`} />
+            <BotAvatar avatar={avatar} size={customizing ? 140 : 228} motion="idle" label={`${trimmed || "New Bot"}’s avatar`} />
             {!customizing && (
               <Tooltip label="Customize avatar">
                 <IconButton

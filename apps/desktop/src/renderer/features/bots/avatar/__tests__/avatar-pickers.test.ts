@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The shape gallery, colour row and Customize tabs, in jsdom without a 2D
 // canvas: portraits stay empty sized boxes and nothing throws.
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -96,6 +96,45 @@ describe("AvatarShapeGrid", () => {
     await act(async () => other.click());
     const tile = shuffledShapes(5).find((t) => t.type === other.dataset.value)!;
     expect(picks.at(-1)).toMatchObject({ type: tile.type, color: tile.color });
+  });
+});
+
+describe("AvatarShapeGrid per-shape edits", () => {
+  // The owner's selection lives outside the grid, as in New Bot; every pick and edit flows through it.
+  let current: BotAvatarConfig;
+  let edit: (next: BotAvatarConfig) => void;
+  function Owner({ start }: { start: BotAvatarConfig }) {
+    const [value, setValue] = useState(start);
+    current = value;
+    edit = (next) => act(() => setValue(next));
+    return createElement(AvatarShapeGrid, { value, seed: 3, onChange: setValue });
+  }
+  const pick = (type: string) => act(async () => { host.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${type}"]`)!.click(); });
+
+  it("an edit to the selected shape stays on that shape; others keep their own look", async () => {
+    await render(createElement(Owner, { start: normalizeAvatar({ type: "ghost", color: AVATAR_COLORS[2] }) }));
+    const ghost = normalizeAvatar({ type: "ghost", color: AVATAR_COLORS[2], shading: "crisp", eyeShape: "sparkle", hat: "crown" });
+    edit(ghost);
+    const tile = shuffledShapes(3).find((entry) => entry.type === "clover")!;
+    await pick("clover");
+    expect(current).toEqual(normalizeAvatar({ type: "clover", color: tile.color }));
+    // A cog is untouched by plush edits, too.
+    const cog = shuffledShapes(3).find((entry) => entry.type === "cog")!;
+    await pick("cog");
+    expect(current).toEqual(normalizeAvatar({ type: "cog", color: cog.color }));
+  });
+
+  it("keeps each shape's edits when switching back and forth", async () => {
+    await render(createElement(Owner, { start: normalizeAvatar({ type: "ghost", color: AVATAR_COLORS[2] }) }));
+    const ghost = normalizeAvatar({ type: "ghost", color: AVATAR_COLORS[5], shading: "crisp", glasses: "round" });
+    edit(ghost);
+    await pick("cog");
+    const cog = normalizeAvatar({ type: "cog", color: AVATAR_COLORS[9], shading: "flat", glowColor: GLOW_COLORS[2] });
+    edit(cog);
+    await pick("ghost");
+    expect(current).toEqual(ghost);
+    await pick("cog");
+    expect(current).toEqual(cog);
   });
 });
 
