@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { checkoutPath, CheckoutRefused, CheckoutUncertain, MAX_ENTRIES, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
@@ -45,30 +45,52 @@ export async function operationInProgress(root: string) {
   return kind ? { kind, target: await resolve(root, PSEUDO_REFS[kind]) } : null;
 }
 
+// Bounds each command line: Windows refuses one longer than about 32K characters.
+const PATHSPECS_PER_CALL = 500;
+
+async function listFiles(root: string, options: string[], names: string[], icase: boolean) {
+  const magic = icase ? ":(icase,literal)" : ":(literal)";
+  const listed: string[] = [];
+  for (let start = 0; start < names.length; start += PATHSPECS_PER_CALL) {
+    const specs = names.slice(start, start + PATHSPECS_PER_CALL).map(name => magic + name);
+    listed.push(...(await read(root, ["ls-files", "-z", ...options, "--", ...specs])).split("\0").filter(Boolean));
+  }
+  return listed;
+}
+
 // Every file Git does not track that the merge would overwrite, ignored ones included: a true merge writes each file the
-// target adds even with --no-overwrite-ignore (Git 2.50 ort). Tracked changes were refused first, so an added path that
-// exists here is untracked, unless it is a tracked folder the target replaces with a file.
+// target adds even with --no-overwrite-ignore (Git 2.50 ort). Tracked changes were refused first. On a case-insensitive
+// checkout (core.ignorecase) an added path can find a tracked file or folder under another case, as a case-only rename
+// does, so names compare case-insensitively.
 async function untrackedInTheWay(root: string, target: string) {
   const added = (await read(root, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target, "--"]))
     .split("\0").filter(Boolean);
+  const icase = await read(root, ["config", "--bool", "core.ignorecase"]).then(value => value.trim() === "true", () => false);
+  const fold = (name: string) => icase ? name.toLowerCase() : name;
+  // Each prefix is examined once, however many added files share it: this runs on the host's event loop.
+  const stats = new Map<string, Stats | undefined>();
+  const stat = (prefix: string) => {
+    if (!stats.has(prefix)) stats.set(prefix, lstatSync(path.join(root, prefix), { throwIfNoEntry: false }));
+    return stats.get(prefix);
+  };
   const found = new Set<string>(), files = new Set<string>(), folders = new Set<string>();
   for (const name of added) {
     const parts = name.split("/");
     for (let depth = 1; depth <= parts.length; depth++) {
       const prefix = parts.slice(0, depth).join("/");
-      const stat = lstatSync(path.join(root, prefix), { throwIfNoEntry: false });
-      if (!stat) break;
-      if (depth === parts.length) (stat.isDirectory() ? folders : found).add(prefix);
-      else if (!stat.isDirectory()) { files.add(prefix); break; }
+      const existing = stat(prefix);
+      if (!existing) break;
+      if (depth === parts.length) (existing.isDirectory() ? folders : files).add(prefix);
+      else if (!existing.isDirectory()) { files.add(prefix); break; }
     }
   }
-  // A tracked file where the target has a folder is an ordinary change or conflict.
-  const candidates = [...files, ...folders];
-  if (candidates.length) {
-    const tracked = (await read(root, ["ls-files", "-z", "--", ...candidates.map(name => ":(literal)" + name)])).split("\0").filter(Boolean);
-    for (const name of files) if (!tracked.includes(name)) found.add(name);
-    for (const name of folders) if (!tracked.some(file => file.startsWith(name + "/"))) found.add(name);
-  }
+  if (!files.size && !folders.size) return { total: 0, paths: [], truncated: false };
+  // A tracked file in the target's way is an ordinary change or conflict.
+  const tracked = new Set((await listFiles(root, [], [...files], icase)).map(fold));
+  for (const name of files) if (!tracked.has(fold(name))) found.add(name);
+  // Git clears a folder in the target's way of its tracked files and empty folders, and refuses to lose anything else in it.
+  const inside = await listFiles(root, ["--others", "--directory", "--no-empty-directory"], [...folders].map(name => name + "/"), icase);
+  for (const name of inside) found.add(name.replace(/\/$/, ""));
   const all = [...found].sort();
   const paths = all.filter(name => checkoutPath.safeParse(name).success).slice(0, MAX_ENTRIES);
   return { total: all.length, paths, truncated: paths.length < all.length };
@@ -126,7 +148,7 @@ export async function mergeIncoming(root: string, incoming: string, params: Para
   if (head !== expectedHead) throw new CheckoutUncertain();
   const progress = await operationInProgress(root);
   if (!progress) {
-    // Refused before changing anything, such as for untracked files inside a folder the target replaces.
+    // Refused before changing anything, for a reason found only by Git itself.
     if (await gitIndexFingerprint(root) === before && await read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]) === worktree)
       return null;
     throw new CheckoutUncertain();

@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { dirname, join, relative } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { checkoutReadResults, checkoutWriteResults, checkoutWrites } from "../../../../shared/remote-checkout-contract";
 import { getWorkspaceById } from "../../git/state";
 import { RealHostEnginePort } from "../engine-port";
@@ -12,6 +12,26 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+// Where the temporary folder is case-sensitive, lstat inside `fs.folded` answers as a case-insensitive volume would.
+const fs = vi.hoisted(() => ({ folded: undefined as string | undefined, lstats: [] as string[] }));
+vi.mock("node:fs", async load => {
+  const real = await load<typeof import("node:fs")>();
+  const lstatSync = ((target: string, options?: object) => {
+    fs.lstats.push(String(target));
+    const root = fs.folded, rest = root ? relative(root, target) : "";
+    if (!root || !rest || rest.startsWith("..")) return real.lstatSync(target, options as never);
+    let found = root;
+    for (const part of rest.split(/[\\/]/)) {
+      const match = real.existsSync(found) && real.lstatSync(found).isDirectory()
+        ? real.readdirSync(found).find(name => name.toLowerCase() === part.toLowerCase()) : undefined;
+      if (!match) return real.lstatSync(target, options as never);
+      found = join(found, match);
+    }
+    return real.lstatSync(found, options as never);
+  }) as typeof real.lstatSync;
+  return { ...real, lstatSync, default: { ...real, lstatSync } };
+});
 
 async function checkout() {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), "hm-"));
@@ -57,14 +77,14 @@ async function checkout() {
     return result as Record<string, unknown>;
   };
   const commitIn = (cwd: string, files: Record<string, string | null>, message: string) => {
-    for (const [name, text] of Object.entries(files)) {
-      if (text === null) git(cwd, "rm", "-q", "--", name);
-      else {
-        mkdirSync(dirname(join(cwd, name)), { recursive: true });
-        writeFileSync(join(cwd, name), text);
-        git(cwd, "add", "--", name);
-      }
+    const removed = Object.keys(files).filter(name => files[name] === null);
+    const written = Object.keys(files).filter(name => files[name] !== null);
+    if (removed.length) git(cwd, "rm", "-q", "--", ...removed);
+    for (const name of written) {
+      mkdirSync(dirname(join(cwd, name)), { recursive: true });
+      writeFileSync(join(cwd, name), files[name]!);
     }
+    if (written.length) git(cwd, "add", "--", ...written);
     git(cwd, "commit", "-q", "-m", message);
     return git(cwd, "rev-parse", "HEAD");
   };
@@ -81,7 +101,7 @@ async function checkout() {
     indexFingerprint: string; files: { path: string; index: string; worktree: string }[];
     operation: { kind: string; target: string | null } | null;
   }>;
-  return { repo, path, git, base, workspaceId, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
+  return { folder, repo, path, git, base, workspaceId, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
 }
 
 it("stops a diverged merge at its conflicts, shows each side, and records the reviewed resolution", async () => {
@@ -241,15 +261,27 @@ it("merges past untracked files and reports only those the merge would overwrite
 
   rmSync(join(c.path, "added.txt"));
   rmSync(join(c.path, "nested"), { recursive: true });
-  // Git itself refuses to replace a tracked folder holding an untracked file: nothing changed, so nothing is uncertain.
+  // Git refuses to replace a tracked folder that holds files it does not track: those are named, a folder of them once.
   c.commitIn(c.path, { "kept/a.txt": "kept\n" }, "folder");
   const folder = c.head();
   const replacing = c.publish({ "kept/a.txt": null, kept: "now a file\n" }, folder);
   writeFileSync(join(c.path, "kept", "b.txt"), "untracked inside\n");
-  expect(await c.change("git.merge", { ...ff, expectedHead: folder, expectedTarget: replacing, includeUntracked: true })).toBeNull();
+  mkdirSync(join(c.path, "kept", "cache"));
+  writeFileSync(join(c.path, "kept", "cache", "x"), "untracked deeper\n");
+  const replace = { ...ff, expectedHead: folder, expectedTarget: replacing, includeUntracked: true };
+  expect(await c.change("git.merge", replace)).toEqual({ state: "untracked", sha: folder, paths: ["kept/b.txt", "kept/cache"], truncated: false });
   expect(c.head()).toBe(folder);
+  rmSync(join(c.path, "kept", "b.txt"));
+  rmSync(join(c.path, "kept", "cache", "x"));
+  // Git removes empty folders in the way, as it does an untracked one where a file arrives.
+  mkdirSync(join(c.path, "loose", "empty"), { recursive: true });
+  const arriving = c.publish({ loose: "a file\n" }, replacing);
+  const both = { ...replace, expectedTarget: arriving };
+  writeFileSync(join(c.path, "loose", "empty", "x"), "mine\n");
+  expect(await c.change("git.merge", both)).toEqual({ state: "untracked", sha: folder, paths: ["loose"], truncated: false });
+  rmSync(join(c.path, "loose", "empty", "x"));
+  expect(await c.change("git.merge", both)).toEqual({ state: "merged", sha: arriving });
   c.git(c.path, "reset", "-q", "--hard", c.base);
-  rmSync(join(c.path, "kept"), { recursive: true });
   c.git(c.repo, "update-ref", "refs/remotes/zeros/" + c.workspaceId, ahead);
   expect(await c.change("git.merge", { ...ff, includeUntracked: true })).toEqual({ state: "merged", sha: ahead });
   expect(readFileSync(join(c.path, "notes.txt"), "utf8")).toBe("mine\n");
@@ -271,9 +303,48 @@ it("merges past untracked files and reports only those the merge would overwrite
   expect(c.git(c.path, "status", "--porcelain")).toBe("?? notes.txt\n?? staged.txt");
 });
 
-it("lists at most a page of colliding paths and counts the rest", async () => {
+it("compares names case-insensitively where the checkout ignores case", async () => {
   const c = await checkout();
-  const files = Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`f${String(i).padStart(3, "0")}.txt`, "published\n"]));
+  const probe = join(c.folder, "Probe");
+  writeFileSync(probe, "");
+  if (!existsSync(probe.toLowerCase())) {
+    fs.folded = c.path;
+    onTestFinished(() => { fs.folded = undefined; });
+    c.git(c.repo, "config", "core.ignorecase", "true");
+  }
+  expect(c.git(c.repo, "config", "--bool", "core.ignorecase")).toBe("true");
+  const ff = { mode: "ff-only", expectedHead: c.base, includeUntracked: true };
+
+  // A case-only rename finds its own tracked file under the old name.
+  const renamed = c.publish({ "README.md": null, "Readme.md": "fixture\n" });
+  expect(await c.change("git.merge", { ...ff, expectedTarget: renamed })).toEqual({ state: "merged", sha: renamed });
+
+  // A tracked folder replaced by a file of another case is an ordinary change.
+  const folder = c.commitIn(c.path, { "build/out.txt": "built\n" }, "folder");
+  const replacing = c.publish({ "build/out.txt": null, Build: "a file now\n" }, folder);
+  expect(await c.change("git.merge", { ...ff, expectedHead: folder, expectedTarget: replacing })).toEqual({ state: "merged", sha: replacing });
+
+  // An untracked file of another case is still in the way.
+  writeFileSync(join(c.path, "notes.txt"), "mine\n");
+  const arriving = c.publish({ "Notes.txt": "published\n" }, replacing);
+  expect(await c.change("git.merge", { ...ff, expectedHead: replacing, expectedTarget: arriving }))
+    .toEqual({ state: "untracked", sha: replacing, paths: ["Notes.txt"], truncated: false });
+});
+
+it("examines a missing folder once however many arriving files it holds", async () => {
+  const c = await checkout();
+  const files = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`gen/part-${i % 10}/f${i}.ts`, "generated\n"]));
+  const ahead = c.publish(files);
+  writeFileSync(join(c.path, "notes.txt"), "mine\n");
+  fs.lstats = [];
+  expect(await c.change("git.merge", { mode: "ff-only", expectedHead: c.base, expectedTarget: ahead, includeUntracked: true }))
+    .toEqual({ state: "merged", sha: ahead });
+  expect(fs.lstats.filter(target => target.startsWith(join(c.path, "gen")))).toEqual([join(c.path, "gen")]);
+});
+
+it("lists at most a page of colliding paths, found over several Git calls, and counts the rest", async () => {
+  const c = await checkout();
+  const files = Object.fromEntries(Array.from({ length: 605 }, (_, i) => [`f${String(i).padStart(3, "0")}.txt`, "published\n"]));
   const ahead = c.publish(files);
   for (const name of Object.keys(files)) writeFileSync(join(c.path, name), "mine\n");
   const reply = await c.change("git.merge", { mode: "ff-only", expectedHead: c.base, expectedTarget: ahead, includeUntracked: true });

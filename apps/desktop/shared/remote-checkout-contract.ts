@@ -81,6 +81,7 @@ export const checkoutWrites = {
   "git.fetch": empty,
   // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
   // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
+  // Older hosts refuse the field as invalid params, so a controller sends it only to a host whose protocol version accepts it.
   "git.merge": z.strictObject({
     mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, includeUntracked: z.literal(true).optional(),
   }),
