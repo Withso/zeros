@@ -13,7 +13,7 @@ import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { groupWriteIsPrivate } from "../private-group";
 import { openHostProfile } from "../start";
-import { profileRoot as privateRoot } from "./profile-fixtures";
+import { onWindows, posixOnly, profileRoot as privateRoot, windowsOnly } from "./profile-fixtures";
 
 vi.mock("../private-group", async load => {
   const real = await load<typeof import("../private-group")>();
@@ -37,10 +37,6 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-const onWindows = process.platform === "win32";
-const posixOnly = it.skipIf(onWindows);
-const windowsOnly = it.runIf(onWindows);
 
 const profileRoot = (root = path.join(temp(), "profile")) => privateRoot(root);
 
