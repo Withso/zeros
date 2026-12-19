@@ -100,15 +100,17 @@ Add `--remember` to the original Cloud connect command to seal a checkpoint unde
 
 Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground and stops at login expiry.
 
-## Synchronize one Cloud file to another workspace
+## Synchronize selected Cloud files to another workspace
 
-This Dev command runs under the signed-in creator's two editor connections. It requires two running single-repository workspaces in the same organization and preview. Start with matching UTF-8 text in each checkout at the same relative path. The maximum size is 96 KiB.
+This Dev command runs under the signed-in creator's two editor connections. It requires two running single-repository workspaces in the same organization and preview. Start with matching UTF-8 text in each checkout at the same relative path. The maximum size is 96 KiB per file.
 
 ```sh
-zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts
+zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts --file src/types.ts
 ```
 
-The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access. Only use this for an explicitly selected, non-sensitive file.
+Repeat `--file` for up to eight distinct, non-sensitive paths. The CLI checks every selected file for conflicts before starting a pass. Each write has its own checkpoint. A disconnection or a concurrent edit can interrupt a pass after some files have been saved. Rerun the same command after resolving conflicts. Files that already match need no write.
+
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
 
 ## Installed-host integration checks
 

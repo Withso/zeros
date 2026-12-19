@@ -111,15 +111,43 @@ async function editor(account: VerifiedCliAccount, workspace: string, deps: Copy
 }
 
 class Conflict extends Error {}
+class SourceChanged extends Error {}
+
+type MirrorFile = {
+  path: string;
+  binding: ReturnType<VerifiedCliAccount["mirrorRecord"]>;
+  prior?: z.infer<typeof baseline>;
+};
+
+function releaseFiles(files: MirrorFile[]) {
+  const failures: unknown[] = [];
+  for (const file of files) {
+    try { file.binding.release(); } catch (error) { failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures);
+}
+
+const MAX_FILES = 8;
+function selectedFiles(options: readonly string[]) {
+  if (!options.length || options.length > 2 * MAX_FILES || options.length % 2) return;
+  const files = new Set<string>();
+  for (let i = 0; i < options.length; i += 2) {
+    const path = options[i + 1]!;
+    if (options[i] !== "--file" || !allowedFile.safeParse(path).success || files.has(path)) return;
+    files.add(path);
+  }
+  return [...files];
+}
 
 /** Both workspaces must be live, single-repository workspaces belonging to this creator.
  * Passive device grants cannot open a destination editor. */
 export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
-  const [action, flag, a, preview, lease, to, b, file, path, option] = args;
+  const [action, flag, a, preview, lease, to, b, ...options] = args;
+  const once = options.at(-1) === "--once";
+  const paths = selectedFiles(once ? options.slice(0, -1) : options);
   if (action !== "connect" || flag !== "--cloud" || preview !== "--preview" || !lease || to !== "--to-cloud" ||
-      file !== "--file" || !a || !b || !path || !z.uuid().safeParse(a).success || !z.uuid().safeParse(b).success ||
-      a.toLowerCase() === b.toLowerCase() || !allowedFile.safeParse(path).success ||
-      !(args.length === 9 || (args.length === 10 && option === "--once"))) return 2;
+      !a || !b || !paths || !z.uuid().safeParse(a).success || !z.uuid().safeParse(b).success ||
+      a.toLowerCase() === b.toLowerCase()) return 2;
   const from = a.toLowerCase(), destination = b.toLowerCase();
   const out = deps.out ?? console.log;
   const stop = new AbortController();
@@ -129,14 +157,18 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
   process.once("SIGTERM", quit);
   try {
     return await runCliAccount(["whoami", preview, lease], deps, async account => {
-      const key = hash(JSON.stringify(["file", account.accountId, from, destination, path]));
-      const binding = account.mirrorRecord(key);
+      const files: MirrorFile[] = [];
       let source: Awaited<ReturnType<typeof editor>> | undefined;
       let target: typeof source;
       const terminate = () => { source?.close(); target?.close(); };
       try {
         let announced = false;
-        let prior = binding.exists() ? baseline.parse(binding.read()) : undefined;
+        for (const path of paths) {
+          const key = hash(JSON.stringify(["file", account.accountId, from, destination, path]));
+          const file: MirrorFile = { path, binding: account.mirrorRecord(key) };
+          files.push(file);
+          if (file.binding.exists()) file.prior = baseline.parse(file.binding.read());
+        }
         for (;;) {
           signal.throwIfAborted();
           const cycle = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
@@ -151,38 +183,46 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
           try {
             source ??= await editor(account, from, deps, cycle, signal);
             target ??= await editor(account, destination, deps, cycle, signal);
-            const current = await target.read(path);
-            const text = await source.read(path);
-            const actual = hash(current);
-            const latest = hash(text);
-            // Equal files also cover a manual resolution to a new third version.
-            if (actual !== latest) {
-              // Equality resolves a lost reply. If the source moved again
-              // before reconciliation, never infer which writer produced
-              // the pending digest. Require an explicit manual resolution.
-              if (!prior || actual !== prior.confirmed) throw new Conflict();
-              if (await owner(from) !== organization || await owner(destination) !== organization ||
-                  !target.live() || !source.live()) throw disconnected();
-              await target.write(path, text, current);
+            // Check every destination before the first write. The worker still
+            // compares each file at publication to catch a concurrent edit.
+            const plan = [];
+            for (const file of files) {
+              const current = await target.read(file.path);
+              const text = await source.read(file.path);
+              if (current !== text && file.prior?.confirmed !== hash(current)) throw new Conflict();
+              plan.push({ file, current, text });
             }
-            if (await target.read(path) !== text) throw new Conflict();
-            if (!source.live() || !target.live()) throw disconnected();
-            if (prior?.confirmed !== latest || prior.sending) binding.write({ confirmed: latest });
-            prior = { confirmed: latest };
+            for (const { file, current, text } of plan) {
+              if (files.length > 1 && await source.read(file.path) !== text) throw new SourceChanged();
+              if (current !== text) {
+                if (await owner(from) !== organization || await owner(destination) !== organization ||
+                    !target.live() || !source.live()) throw disconnected();
+                await target.write(file.path, text, current);
+              }
+              if (await target.read(file.path) !== text) throw new Conflict();
+              if (!source.live() || !target.live()) throw disconnected();
+              const latest = hash(text);
+              if (file.prior?.confirmed !== latest || file.prior.sending) file.binding.write({ confirmed: latest });
+              file.prior = { confirmed: latest };
+            }
           } finally { cycle.removeEventListener("abort", terminate); }
-          if (option === "--once") { out("Cloud file synchronized."); return 0; }
+          const message = files.length === 1 ? "Cloud file synchronized." : "Cloud files synchronized.";
+          if (once) { out(message); return 0; }
           if (!announced) {
-            out("Cloud file synchronized. Watching for changes until login expiry or Ctrl+C.");
+            out(message + " Watching for changes until login expiry or Ctrl+C.");
             announced = true;
           }
           if (deps.wait) await deps.wait(30_000);
           else await sleep(30_000, undefined, { signal });
         }
-      } finally { terminate(); binding.release(); }
+      } finally {
+        try { terminate(); } finally { releaseFiles(files); }
+      }
     });
   } catch (error) {
     if (signal.aborted) { out("Cloud file sync stopped."); return 0; }
-    out(error instanceof Conflict ? "Cloud file differs on the destination. Resolve it before continuing."
+    out(error instanceof SourceChanged ? "Cloud source changed during sync. Check both workspaces and try again."
+      : error instanceof Conflict ? "Cloud file differs on the destination. Resolve it before continuing."
       : "Cloud file sync interrupted. Check both workspaces and access before reconnecting.");
     return 1;
   } finally {

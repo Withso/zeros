@@ -19,7 +19,7 @@ import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host
 const binding = z.strictObject({ deviceId: z.uuid(), registrationId: z.uuid(), instanceId: z.uuid() });
 const usage = [
   "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> [--once] [--remember|--resume]",
-  "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--once]",
+  "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--file <path> ...] [--once]",
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>",
 ].join("\n");
 type Dependencies = CopyOptions & { dial?: DirectDeps["dial"]; signal?: AbortSignal };
