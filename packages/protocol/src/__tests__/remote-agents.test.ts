@@ -1,0 +1,163 @@
+import { describe, expect, it } from 'vitest';
+import {
+  authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_SESSIONS_VERSION, REMOTE_AGENT_UPDATE_MAX_BYTES,
+  RemoteAgentPathSchema, RemoteAgentRowSchema, RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema,
+  RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
+  remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonForVersion, remoteUpdateText, speaksAgentSessions,
+  type RemoteAgentRow, type RemotePermissionOption,
+} from '../remote-agents';
+import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
+import { remoteOperationCapability, RemoteGrantSchema, type RemoteGrant, type RemotePrincipal } from '../remote-host';
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
+const NOW = 1_800_000_000_000;
+const me: RemotePrincipal = { hostId: uuid(1), profileId: uuid(2), controllerId: uuid(3), grantEpoch: 2 };
+const grant = (change: Partial<RemoteGrant> = {}): RemoteGrant => RemoteGrantSchema.parse({
+  hostId: me.hostId, profileId: me.profileId, controllerId: me.controllerId, epoch: 2, issuedAt: NOW - 1000,
+  repositories: { web: ['read', 'edit', 'run-agent', 'terminal'], api: ['read', 'run-agent'] },
+  ...change,
+});
+
+const row = (change: Partial<RemoteAgentRow> = {}): RemoteAgentRow => ({
+  provider: 'codex',
+  installed: { version: '0.175.0', supported: true },
+  runtime: { source: 'packaged', version: '0.175.0', supported: true },
+  signIn: 'signed-in', allowed: true, unavailable: [],
+  ...change,
+});
+
+describe('agent sessions version', () => {
+  it('is defined but not yet offered by either side', () => {
+    expect(REMOTE_AGENT_SESSIONS_VERSION).toBe(REMOTE_STRUCTURED_REFUSALS_VERSION + 1);
+    expect(REMOTE_DEVICE_KEY_VERSIONS).not.toContain(REMOTE_AGENT_SESSIONS_VERSION);
+    expect(speaksAgentSessions(3)).toBe(false);
+    expect(speaksAgentSessions(4)).toBe(true);
+  });
+
+  it('registers agents.list under Run agent', () => {
+    expect(remoteOperationCapability('agents.list')).toBe('run-agent');
+  });
+});
+
+describe('real provider session authority', () => {
+  it('needs Run agent, Read, Edit and Terminal in the repository', () => {
+    expect(REMOTE_AGENT_CAPABILITIES).toEqual(['run-agent', 'read', 'edit', 'terminal']);
+    expect(authorizeRemoteAgent(grant(), me, 'web', NOW)).toEqual({ ok: true });
+    expect(authorizeRemoteAgent(grant(), me, 'api', NOW)).toEqual({ ok: false, reason: 'capability-not-granted' });
+    expect(authorizeRemoteAgent(grant(), me, 'docs', NOW)).toEqual({ ok: false, reason: 'repository-not-granted' });
+    for (const missing of REMOTE_AGENT_CAPABILITIES) {
+      const held = REMOTE_AGENT_CAPABILITIES.filter(capability => capability !== missing);
+      expect(authorizeRemoteAgent(grant({ repositories: { web: [...held] } }), me, 'web', NOW))
+        .toEqual({ ok: false, reason: 'capability-not-granted' });
+    }
+    expect(authorizeRemoteAgent(grant({ revokedAt: NOW - 1 }), me, 'web', NOW)).toEqual({ ok: false, reason: 'revoked' });
+    expect(authorizeRemoteAgent(grant(), { ...me, grantEpoch: 1 }, 'web', NOW)).toEqual({ ok: false, reason: 'stale-grant' });
+  });
+
+  it('lists the repositories that hold every capability, and none once the grant lapses', () => {
+    expect(remoteRepositoriesWith(grant(), me, REMOTE_AGENT_CAPABILITIES, NOW)).toEqual(['web']);
+    expect(remoteRepositoriesWith(grant(), me, ['run-agent'], NOW)).toEqual(['web', 'api']);
+    expect(remoteRepositoriesWith(grant({ expiresAt: NOW }), me, ['run-agent'], NOW)).toEqual([]);
+    expect(remoteRepositoriesWith(undefined, me, ['run-agent'], NOW)).toEqual([]);
+  });
+});
+
+describe('agents.list', () => {
+  it('accepts a bounded report of each provider once', () => {
+    const report = {
+      checkedAt: NOW,
+      agents: [
+        row({ models: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', efforts: ['low', 'high'] }],
+          permissionModes: [{ id: 'default', name: 'Ask each time' }, { id: 'plan', name: 'Plan' }] }),
+        row({ provider: 'cursor', actsWithoutAsking: false, unavailable: ['needs-opt-in'], runtime: { source: 'bundled', version: null, supported: true } }),
+        row({ provider: 'antigravity', installed: null, runtime: null, signIn: 'unavailable', unavailable: ['not-installed'] }),
+        row({ provider: 'opencode', runtime: { source: 'managed', version: '2.4.4', supported: true }, repinnedAt: NOW - 5, models: [{ id: 'anthropic/claude-haiku', name: 'Haiku' }] }),
+      ],
+    };
+    expect(RemoteAgentsListResultSchema.parse(report)).toEqual(report);
+    expect(RemoteAgentsListParamsSchema.parse({})).toEqual({});
+    expect(RemoteAgentsListParamsSchema.safeParse({ provider: 'codex' }).success).toBe(false);
+  });
+
+  it('refuses host detail, duplicates and malformed rows', () => {
+    for (const extra of [{ executable: '/home/user/.local/bin/codex' }, { sha256: 'a'.repeat(64) }, { email: 'a@b.example' }])
+      expect(RemoteAgentRowSchema.safeParse({ ...row(), ...extra }).success).toBe(false);
+    expect(RemoteAgentsListResultSchema.safeParse({ checkedAt: NOW, agents: [row(), row()] }).success).toBe(false);
+    expect(RemoteAgentRowSchema.safeParse(row({ actsWithoutAsking: true })).success).toBe(false);
+    expect(RemoteAgentRowSchema.safeParse(row({ installed: { version: 'v1.2', supported: true } })).success).toBe(false);
+    expect(RemoteAgentRowSchema.safeParse(row({ unavailable: ['changed', 'changed'] })).success).toBe(false);
+    expect(RemoteAgentRowSchema.safeParse(row({ models: [{ id: 'has space', name: 'x' }] })).success).toBe(false);
+    expect(RemoteAgentRowSchema.safeParse(row({ permissionModes: [{ id: '1plan', name: 'x' }] })).success).toBe(false);
+  });
+});
+
+describe('permission options', () => {
+  const options: RemotePermissionOption[] = [
+    { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
+    { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'never', name: 'Never', kind: 'reject_always' },
+    { optionId: 'no', name: 'Deny', kind: 'reject_once' },
+  ];
+
+  it('maps an earlier allow or deny to the once-only option, never a lasting one', () => {
+    expect(remoteDecisionOption(options, 'allow')).toBe('yes');
+    expect(remoteDecisionOption(options, 'deny')).toBe('no');
+    expect(remoteDecisionOption(options.filter(option => option.kind.endsWith('always')), 'allow')).toBeUndefined();
+  });
+
+  it('requires distinct options and answers with one id', () => {
+    expect(RemotePermissionOptionsSchema.parse(options)).toEqual(options);
+    expect(RemotePermissionOptionsSchema.safeParse([]).success).toBe(false);
+    expect(RemotePermissionOptionsSchema.safeParse([options[1], options[1]]).success).toBe(false);
+    expect(RemotePermissionOptionsSchema.safeParse([{ ...options[1], kind: 'allow_forever' }]).success).toBe(false);
+    expect(RemoteOptionAnswerSchema.safeParse({ optionId: 'yes' }).success).toBe(true);
+    expect(RemoteOptionAnswerSchema.safeParse({ optionId: 'yes', decision: 'allow' }).success).toBe(false);
+  });
+});
+
+describe('stop reasons', () => {
+  it('shows earlier sessions failed and interrupted turns as cancelled', () => {
+    expect(remoteStopReasonForVersion('end_turn', 3)).toBe('end_turn');
+    expect(remoteStopReasonForVersion('failed', 3)).toBe('cancelled');
+    expect(remoteStopReasonForVersion('interrupted', 2)).toBe('cancelled');
+    expect(remoteStopReasonForVersion('interrupted', 4)).toBe('interrupted');
+  });
+});
+
+describe('agent activity', () => {
+  it('accepts only workspace- or home-relative paths', () => {
+    for (const path of ['src/app.ts', './README.md', '~/.gitconfig', 'a/b/c'])
+      expect(RemoteAgentPathSchema.safeParse(path).success, path).toBe(true);
+    for (const path of ['/home/user/repo/x', '../x', 'a/../../b', '~/../etc', 'C:/x', 'a\\b', '~/', '~', '.', '', 'a\0b'])
+      expect(RemoteAgentPathSchema.safeParse(path).success, path).toBe(false);
+  });
+
+  it('accepts the bounded update subset and projects only assistant text', () => {
+    const tool = {
+      sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Edit src/app.ts', kind: 'edit', status: 'pending',
+      locations: [{ path: 'src/app.ts', line: 3 }],
+      content: [{ type: 'diff', path: 'src/app.ts', oldText: 'a', newText: 'b' }, { type: 'text', text: 'ok' }],
+    } as const;
+    expect(RemoteAgentUpdateSchema.parse(tool)).toEqual(tool);
+    expect(remoteUpdateText(RemoteAgentUpdateSchema.parse(tool))).toBeNull();
+    const text = RemoteAgentUpdateSchema.parse({ sessionUpdate: 'agent_message_chunk', text: 'Done.' });
+    expect(remoteUpdateText(text)).toBe('Done.');
+    expect(remoteUpdateText(RemoteAgentUpdateSchema.parse({ sessionUpdate: 'agent_thought_chunk', text: 'hm' }))).toBeNull();
+    expect(RemoteAgentUpdateSchema.parse({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' }))
+      .toEqual({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' });
+  });
+
+  it('refuses raw provider fields, host paths, unknown kinds and oversized updates', () => {
+    const base = { sessionUpdate: 'tool_call_update', toolCallId: 't1' };
+    expect(RemoteAgentUpdateSchema.safeParse({ ...base, rawInput: { command: 'ls' } }).success).toBe(false);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...base, locations: [{ path: '/etc/passwd' }] }).success).toBe(false);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...base, kind: 'shell' }).success).toBe(false);
+    expect(RemoteAgentUpdateSchema.safeParse({ sessionUpdate: 'provider_binding_update', providerBinding: {} }).success).toBe(false);
+    expect(RemoteToolKindSchema.options).toContain('execute');
+    const big = 'x'.repeat(60_000);
+    const diff = { type: 'diff', path: 'a', oldText: big, newText: big };
+    expect(RemoteAgentUpdateSchema.safeParse({ ...base, content: [diff] }).success).toBe(false);
+    expect(JSON.stringify({ ...base, content: [diff] }).length).toBeGreaterThan(REMOTE_AGENT_UPDATE_MAX_BYTES);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...base, content: [{ ...diff, oldText: undefined }] }).success).toBe(true);
+  });
+});

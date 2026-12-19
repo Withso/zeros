@@ -1,0 +1,235 @@
+/**
+ * Real provider sessions on a remote host (`zeros.remote` device-key version 4):
+ * the agents a host reports, what a session needs of its owner, and the shapes
+ * of the agent activity, permission options and outcomes a host may offer.
+ * Schemas are strict and bounded so either side can refuse anything else.
+ */
+import { z } from 'zod';
+import type { PermissionOptionKind, ToolCallStatus, ToolKind } from './agent-events';
+import {
+  authorizeRemote,
+  remoteGrantStanding,
+  type RemoteCapability,
+  type RemoteDecision,
+  type RemoteGrant,
+  type RemotePrincipal,
+} from './remote-host';
+
+/**
+ * Version 3 plus real provider sessions. Neither side negotiates it yet:
+ * `REMOTE_DEVICE_KEY_VERSIONS` gains it in the change that makes a host and a
+ * controller both speak it, so no peer is offered events it cannot parse.
+ */
+export const REMOTE_AGENT_SESSIONS_VERSION = 4;
+
+export function speaksAgentSessions(version: number): boolean {
+  return version >= REMOTE_AGENT_SESSIONS_VERSION;
+}
+
+export const REMOTE_AGENT_PROVIDERS = ['claude', 'codex', 'cursor', 'opencode', 'antigravity'] as const;
+export const RemoteAgentProviderSchema = z.enum(REMOTE_AGENT_PROVIDERS);
+export type RemoteAgentProvider = z.infer<typeof RemoteAgentProviderSchema>;
+
+/**
+ * What a real provider session, or a provider sign-in, needs of its owner in
+ * one repository. A provider's own tools run as the host account, and files a
+ * controller can edit (hooks, rules, plugins) can run at session start, so
+ * Run agent alone would let Edit reach unsandboxed execution.
+ */
+export const REMOTE_AGENT_CAPABILITIES = Object.freeze(
+  ['run-agent', 'read', 'edit', 'terminal'] as const satisfies readonly RemoteCapability[],
+);
+
+/** Whether the principal holds every capability a real provider session needs in this repository. */
+export function authorizeRemoteAgent(
+  grant: RemoteGrant | undefined,
+  principal: RemotePrincipal,
+  repositoryId: string,
+  now: number,
+): RemoteDecision {
+  for (const capability of REMOTE_AGENT_CAPABILITIES) {
+    const decision = authorizeRemote(grant, principal, repositoryId, capability, now);
+    if (!decision.ok) return decision;
+  }
+  return { ok: true };
+}
+
+/** The granted repositories in which the principal holds every listed capability; none for a grant that no longer stands. */
+export function remoteRepositoriesWith(
+  grant: RemoteGrant | undefined,
+  principal: RemotePrincipal,
+  capabilities: readonly RemoteCapability[],
+  now: number,
+): string[] {
+  if (!grant || !remoteGrantStanding(grant, principal, now).ok) return [];
+  return Object.keys(grant.repositories).filter(repositoryId =>
+    capabilities.every(capability => authorizeRemote(grant, principal, repositoryId, capability, now).ok));
+}
+
+const time = z.number().int().nonnegative().safe();
+const label = z.string().min(1).max(256);
+const semver = z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/);
+/** Provider-chosen identifiers (models, option ids): printable, no whitespace or control characters. */
+const nativeId = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
+
+/** A provider permission mode as its Local adapter names it (for example default, acceptEdits, plan). */
+export const RemoteAgentModeIdSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/);
+
+/**
+ * Where the runtime a host would start comes from, in the Local adapters'
+ * resolution order: `packaged` ships with the host, `managed` is a pinned
+ * download in the host profile, `bundled` comes from a source checkout's
+ * dependencies, `installed` is the CLI in the host account.
+ */
+export const RemoteAgentRuntimeSourceSchema = z.enum(['override', 'packaged', 'managed', 'bundled', 'installed']);
+
+export const RemoteAgentSignInSchema = z.enum(['signed-in', 'signed-out', 'configured', 'not-configured', 'unverified', 'unavailable']);
+export type RemoteAgentSignIn = z.infer<typeof RemoteAgentSignInSchema>;
+
+/** Why a provider can't start a session now. An empty list means it can. */
+export const RemoteAgentUnavailableSchema = z.enum([
+  'not-installed', 'unsupported-version', 'unsupported-platform', 'signed-out', 'unverified', 'not-allowed', 'changed',
+  'needs-opt-in',
+]);
+
+const distinct = (values: readonly string[]) => new Set(values).size === values.length;
+
+/**
+ * One provider as the host reports it. Never names a path, digest, account or
+ * plan: those stay on the host. `installed` is the CLI found in the host
+ * account; `runtime` is what a session would run, which can be a packaged
+ * runtime with the same account's login.
+ */
+export const RemoteAgentRowSchema = z.object({
+  provider: RemoteAgentProviderSchema,
+  installed: z.object({ version: semver.nullable(), supported: z.boolean() }).strict().nullable(),
+  runtime: z.object({ source: RemoteAgentRuntimeSourceSchema, version: semver.nullable(), supported: z.boolean() }).strict().nullable(),
+  signIn: RemoteAgentSignInSchema,
+  allowed: z.boolean(),
+  /** Cursor only: the host owner accepted that it acts without asking before each action. */
+  actsWithoutAsking: z.boolean().optional(),
+  unavailable: z.array(RemoteAgentUnavailableSchema).max(8).refine(distinct, 'Each reason once'),
+  /** When the host last pinned a changed runtime at the same path. */
+  repinnedAt: time.optional(),
+  models: z.array(z.object({ id: nativeId, name: label, efforts: z.array(nativeId).max(16).optional() }).strict())
+    .max(128).refine(models => distinct(models.map(model => model.id)), 'Each model once').optional(),
+  permissionModes: z.array(z.object({ id: RemoteAgentModeIdSchema, name: label }).strict())
+    .max(16).refine(modes => distinct(modes.map(mode => mode.id)), 'Each mode once').optional(),
+}).strict().refine(row => row.actsWithoutAsking === undefined || row.provider === 'cursor', 'Only Cursor acts without asking');
+export type RemoteAgentRow = z.infer<typeof RemoteAgentRowSchema>;
+
+/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists. */
+export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional() }).strict();
+export const RemoteAgentsListResultSchema = z.object({
+  agents: z.array(RemoteAgentRowSchema).max(REMOTE_AGENT_PROVIDERS.length).refine(rows => distinct(rows.map(row => row.provider)), 'Each provider once'),
+  checkedAt: time,
+}).strict();
+export type RemoteAgentsList = z.infer<typeof RemoteAgentsListResultSchema>;
+
+const OPTION_KINDS: Record<PermissionOptionKind, true> = {
+  allow_once: true, allow_always: true, allow_always_project: true, reject_once: true, reject_always: true,
+};
+export const RemotePermissionOptionKindSchema = z.enum(Object.keys(OPTION_KINDS) as [PermissionOptionKind, ...PermissionOptionKind[]]);
+
+/** The options a host offers by default: an answer that applies to this request only. */
+export const REMOTE_ONCE_OPTION_KINDS: readonly PermissionOptionKind[] = Object.freeze(['allow_once', 'reject_once']);
+
+export const RemotePermissionOptionSchema = z.object({ optionId: nativeId, name: label, kind: RemotePermissionOptionKindSchema }).strict();
+export const RemotePermissionOptionsSchema = z.array(RemotePermissionOptionSchema).min(1).max(8)
+  .refine(options => distinct(options.map(option => option.optionId)), 'Each option once');
+export type RemotePermissionOption = z.infer<typeof RemotePermissionOptionSchema>;
+
+/** A version 4 permission answer: one of the options the prompt offered. */
+export const RemoteOptionAnswerSchema = z.object({ optionId: nativeId }).strict();
+
+/** The option an earlier controller's allow or deny selects: the first once-only option of that kind. */
+export function remoteDecisionOption(options: readonly RemotePermissionOption[], decision: 'allow' | 'deny'): string | undefined {
+  const kind: PermissionOptionKind = decision === 'allow' ? 'allow_once' : 'reject_once';
+  return options.find(option => option.kind === kind)?.optionId;
+}
+
+/** Capabilities a host may refuse a provider's request for, without offering it. Version 3 knows only Edit. */
+export const RemoteRefusedCapabilitySchema = z.enum(['edit', 'terminal']);
+export type RemoteRefusedCapability = z.infer<typeof RemoteRefusedCapabilitySchema>;
+
+/** Shown to a version 3 session in place of a Terminal refusal. Fixed: it never carries host detail. */
+export const REMOTE_TERMINAL_REFUSAL_FALLBACK_TEXT = 'Terminal was not granted for this turn.';
+
+/** `failed`: the provider could not complete the turn. `interrupted`: the host stopped or restarted during it. */
+export const RemoteStopReasonSchema = z.enum(['end_turn', 'cancelled', 'failed', 'interrupted']);
+export type RemoteStopReason = z.infer<typeof RemoteStopReasonSchema>;
+
+/** Earlier sessions know only `end_turn` and `cancelled`: any other ending reads as cancelled. */
+export function remoteStopReasonForVersion(reason: RemoteStopReason, version: number): RemoteStopReason {
+  return speaksAgentSessions(version) || reason === 'end_turn' ? reason : 'cancelled';
+}
+
+const TOOL_KINDS: Record<ToolKind, true> = {
+  read: true, edit: true, delete: true, move: true, search: true, list: true, web_search: true, execute: true,
+  think: true, fetch: true, switch_mode: true, subagent: true, task: true, mcp: true, question: true, skill: true,
+  tool_search: true, task_create: true, task_update: true, background_task: true, compaction: true,
+  model_switch: true, budget_stop: true, harness_switch: true, other: true,
+};
+export const RemoteToolKindSchema = z.enum(Object.keys(TOOL_KINDS) as [ToolKind, ...ToolKind[]]);
+const TOOL_STATUSES: Record<ToolCallStatus, true> = { pending: true, in_progress: true, completed: true, failed: true };
+export const RemoteToolStatusSchema = z.enum(Object.keys(TOOL_STATUSES) as [ToolCallStatus, ...ToolCallStatus[]]);
+
+/**
+ * A path in agent activity: relative to the workspace checkout, or to the host
+ * account's home as `~/…`. Hosts rewrite or drop every other path before
+ * publishing, so no host folder or user name reaches a controller this way.
+ */
+export const RemoteAgentPathSchema = z.string().min(1).max(4096).refine(path => {
+  if (path === '~' || path.includes('\0') || path.includes('\\') || /^[A-Za-z]:/.test(path)) return false;
+  const relative = path.startsWith('~/') ? path.slice(2) : path;
+  if (!relative || relative.startsWith('/')) return false;
+  const segments = relative.split('/');
+  return !segments.includes('..') && segments.some(segment => segment !== '' && segment !== '.');
+}, 'Use a workspace-relative or home-relative path');
+
+/** The most text one update carries, in UTF-16 code units per field. */
+export const REMOTE_AGENT_TEXT_LIMITS = Object.freeze({ message: 32_768, title: 4096, toolText: 16_384, diff: 65_536 });
+/** The most one update may take as JSON, in UTF-8 bytes: what one host transcript entry holds. */
+export const REMOTE_AGENT_UPDATE_MAX_BYTES = 100_000;
+
+const toolCallId = z.string().min(1).max(128);
+const location = z.object({ path: RemoteAgentPathSchema, line: z.number().int().positive().safe().optional() }).strict();
+const toolContent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.toolText) }).strict(),
+  z.object({
+    type: z.literal('diff'), path: RemoteAgentPathSchema,
+    oldText: z.string().max(REMOTE_AGENT_TEXT_LIMITS.diff).optional(), newText: z.string().max(REMOTE_AGENT_TEXT_LIMITS.diff),
+  }).strict(),
+]);
+const toolFields = {
+  kind: RemoteToolKindSchema.optional(),
+  status: RemoteToolStatusSchema.optional(),
+  locations: z.array(location).max(32).optional(),
+  content: z.array(toolContent).max(16).optional(),
+  parentToolId: toolCallId.optional(),
+};
+const messageId = z.string().min(1).max(128).optional();
+
+const updateKinds = z.discriminatedUnion('sessionUpdate', [
+  z.object({ sessionUpdate: z.literal('agent_message_chunk'), messageId, text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.message) }).strict(),
+  z.object({ sessionUpdate: z.literal('agent_thought_chunk'), messageId, text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.message) }).strict(),
+  z.object({ sessionUpdate: z.literal('tool_call'), toolCallId, title: z.string().max(REMOTE_AGENT_TEXT_LIMITS.title), ...toolFields }).strict(),
+  z.object({ sessionUpdate: z.literal('tool_call_update'), toolCallId, title: z.string().max(REMOTE_AGENT_TEXT_LIMITS.title).optional(), ...toolFields }).strict(),
+  z.object({ sessionUpdate: z.literal('current_mode_update'), currentModeId: RemoteAgentModeIdSchema }).strict(),
+]);
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+
+/**
+ * The agent activity a version 4 host publishes: a bounded subset of the
+ * Local session updates, so a controller can render it with the same
+ * components. Anything a host can't fit is left out, never truncated mid-field.
+ */
+export const RemoteAgentUpdateSchema = updateKinds
+  .refine(update => utf8Length(JSON.stringify(update)) <= REMOTE_AGENT_UPDATE_MAX_BYTES, 'Update too large');
+export type RemoteAgentUpdate = z.infer<typeof RemoteAgentUpdateSchema>;
+
+/** What an earlier session is shown of an update: assistant text, or nothing at all. */
+export function remoteUpdateText(update: RemoteAgentUpdate): string | null {
+  return update.sessionUpdate === 'agent_message_chunk' && update.text ? update.text : null;
+}
