@@ -11,6 +11,14 @@ export function mcpGatewayServerKey(name: string): string {
   return name.replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "") || "server";
 }
 
+/** How a chat names a server it reached by gateway key (B9): the label its
+ * Tools list shows, the This computer name a renamed server is saved under,
+ * and a Zeros server's id. The engine's notices read it; kept here, free of
+ * the gateway server, since the Electron main process reaches the agent
+ * gateway that answers it. */
+export interface McpNoticeName { label?: string; localName?: string; serverId?: string }
+export type McpNoticeNames = (serverKey: string) => McpNoticeName | undefined;
+
 /** The fields of a tool message this reads. */
 export interface McpToolLike {
   toolKind?: string | undefined;

@@ -3,7 +3,7 @@
 // renderer shows it as a toast above the composer. Opening a chat or a server
 // that is merely signed out records nothing: only a failed call does.
 
-import { mcpScriptCallFailures, mcpToolErrorText, mcpToolIdentity, type McpToolLike } from "../../../shared/mcp-tool-identity";
+import { mcpScriptCallFailures, mcpToolErrorText, mcpToolIdentity, type McpNoticeNames, type McpToolLike } from "../../../shared/mcp-tool-identity";
 import { z } from "zod";
 import { ackMcpChatNotices, listMcpServers, listPendingMcpChatNotices, recordMcpChatNotice, type McpChatNotice, type McpChatNoticeReason } from "../db/mcp-servers";
 import { openZerosDb } from "../db";
@@ -21,12 +21,6 @@ export interface McpChatNoticePayload {
    * toast's Sign in and Add back. */
   serverId?: string;
 }
-
-/** How the chat names a server it reached by gateway key (B9): the label its
- * Tools list shows, the This computer name a renamed server is saved under,
- * and a Zeros server's id. */
-export interface McpNoticeName { label?: string; localName?: string; serverId?: string }
-export type McpNoticeNames = (serverKey: string) => McpNoticeName | undefined;
 
 type FailureKind = "sign-in" | "key-rejected" | "missing-tool" | "failed";
 
