@@ -86,6 +86,11 @@ export async function start(
         if(kind==="storage"){
           this.ctx.storage.kv.delete("usage");return;
         }
+        if(kind==="daily"||kind==="rollover"){
+          const u=this.ctx.storage.kv.get("usage");
+          this.ctx.storage.kv.put("usage",kind==="daily"?{...u,messages:1000000+u.reservedMessages}:{...u,day:u.day-1});
+          return;
+        }
         const role=kind==="progress"||kind==="stale"?"host":"client";
         const ws=this.ctx.getWebSockets(role)[0];
         const a=ws.deserializeAttachment();

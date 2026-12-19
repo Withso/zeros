@@ -111,3 +111,20 @@ it("wakes a paced pump after the refill instead of dropping or spinning", async 
   expect(a.out).toEqual([]);
   await expect.poll(() => a.out, { timeout: 2000 }).toEqual(["event 0", "event 1", "event 2"]);
 });
+
+it("paces at a new share from then on, keeping what was already spent", () => {
+  let now = 0;
+  const pace = new RelayPace(0.45, () => now);
+  now = 10_000;
+  for (let i = 0; i < 90; i++) pace.spend("bulk", 1);
+  expect(pace.wait("bulk", 1)).toBeGreaterThan(0);
+  pace.setShare(0.8);
+  // 40 records a second now refill the empty bucket.
+  expect(pace.wait("bulk", 1)).toBe(25);
+  now += 10_000;
+  for (let i = 0; i < 160; i++) {
+    expect(pace.wait("bulk", 1)).toBe(0);
+    pace.spend("bulk", 1);
+  }
+  expect(pace.wait("bulk", 1)).toBe(25);
+});

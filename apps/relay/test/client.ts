@@ -15,17 +15,18 @@ export function signed(pair: ReturnType<typeof ed25519.keygen>) {
     sign: (bytes: Uint8Array) => encode(ed25519.sign(bytes, pair.secretKey)),
   };
 }
-export function request(path: string, proof: unknown) {
+export function request(path: string, proof: unknown, extra: Record<string, string> = {}) {
   return mf.dispatchFetch(base + path, {
     headers: {
+      ...extra,
       ...(path === "/certificate" ? {} : { upgrade: "websocket" }),
       Authorization:
         "Bearer " + Buffer.from(JSON.stringify(proof)).toString("base64url"),
     },
   });
 }
-export async function open(path: string, proof: unknown) {
-  const res = await request(path, proof);
+export async function open(path: string, proof: unknown, extra: Record<string, string> = {}) {
+  const res = await request(path, proof, extra);
   expect(res.status).toBe(101);
   const socket = res.webSocket!;
   const messages: (string | ArrayBuffer)[] = [];
@@ -47,7 +48,7 @@ export async function open(path: string, proof: unknown) {
     send: (v: unknown) => socket.send(JSON.stringify(v)),
   };
 }
-export async function setup() {
+export async function setup(hostHeaders: Record<string, string> = {}) {
   const registration = await ticket();
   expect(await register(registration.headers)).toBe(201);
   const { pair, roomId, slot } = registration;
@@ -61,8 +62,9 @@ export async function setup() {
       ),
     );
     const proof = { roomId, slot, at, nonce, signature };
-    const host = await open("/host", proof);
-    const { epoch, challenge } = await host.json();
+    const host = await open("/host", proof, hostHeaders);
+    const ready = await host.json();
+    const { epoch, challenge } = ready;
     const publisher = new PassPublisher(signer, roomId, epoch, challenge);
     const pending = new WeakMap<Pass, ReturnType<typeof publisher.issue>>();
     const book = {
@@ -81,7 +83,7 @@ export async function setup() {
       });
       return pass;
     }
-    return { host, book, publish, proof, publication };
+    return { host, book, publish, proof, publication, ready };
   };
   return { ...registration, connect, ...(await connect()) };
 }

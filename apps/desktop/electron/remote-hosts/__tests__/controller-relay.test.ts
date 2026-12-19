@@ -4,18 +4,19 @@ import { setTimeout as delay } from "node:timers/promises";
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished } from "vitest";
 import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { RemoteHostController, type ConnectOptions } from "../controller";
+import { RemoteHostController, type ConnectOptions, type ControllerRelay, type RemoteControllerDeps } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
 import { pairWithHarness, profileText, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
 import { relayFixture } from "./relay-fixture";
 
-async function setup(script: CarrierScript = {}, rotateSoon = false) {
+async function setup(script: CarrierScript = {}, rotateSoon = false,
+  wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay })) {
   const { h, port, connector, authority, restartConnector, publish, forget } = await relayFixture(rotateSoon);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
   const relay = new DevControllerRelay({ enabled: true, port, store, sealing, keys });
-  const controller = c.controller = new RemoteHostController({ profile, store, keys, notices, open, relay, timeoutMs: 3000 });
+  const controller = c.controller = new RemoteHostController({ profile, store, keys, notices, open, timeoutMs: 3000, ...wrap(relay) });
   onTestFinished(() => {
     controller.shutdown();
     rmSync(c.dir, { recursive: true, force: true });
@@ -108,6 +109,44 @@ it("reads a room Relay no longer knows as expired, and opens nothing else", asyn
   const opened = c.open.opened;
   expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-room-expired" } });
   expect(c.open.opened).toBe(opened);
+});
+
+it("dials a host whose room used its daily allowance only after 00:00 UTC, at a random point in the next ten minutes", async () => {
+  const DAY = 86_400_000, MINUTE = 60_000;
+  // Tomorrow's 23:50 UTC, so pairing and grants made now stay valid.
+  const midnight = (Math.floor(Date.now() / DAY) + 2) * DAY;
+  let now: number | undefined;
+  let dials = 0, refuse = false;
+  const c = await setup({}, false, relay => ({
+    now: () => now ?? Date.now(),
+    random: () => 0.5,
+    relay: {
+      invitations: relay.invitations,
+      enable: input => relay.enable(input),
+      admit: async input => {
+        dials += 1;
+        return refuse ? { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily" } } : relay.admit(input);
+      },
+    },
+  }));
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  refuse = true;
+  now = midnight - 10 * MINUTE;
+  const retryAt = midnight + 5 * MINUTE;
+  const held = { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily", retryAt } };
+  expect(await c.controller.connect(HOST)).toEqual(held);
+  expect(dials).toBe(1);
+  expect(c.controller.status(HOST).reading).toEqual(held.reading);
+  for (const at of [midnight - 1_000, midnight, retryAt - 1]) {
+    now = at;
+    expect(await c.controller.connect(HOST)).toEqual(held);
+  }
+  expect(dials).toBe(1);
+  now = retryAt;
+  refuse = false;
+  expect((await c.connect()).closed).toBe(false);
+  expect(dials).toBe(2);
 });
 
 it("rejects a damaged SSH request without issuing passes", async () => {
