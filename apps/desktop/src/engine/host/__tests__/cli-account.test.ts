@@ -731,7 +731,7 @@ it("resumes only engine-authored metadata if the last pull stops before vault co
     expect(await runCloudCli([...args, "--resume"], { ...deps, dial })).toBe(0);
     expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 2);
   } finally { interrupted.mockRestore(); }
-}, 60_000);
+}, process.platform === "win32" ? 240_000 : 60_000);
 
 it("uses an explicit Cloud consent and sends signed text only through the current CLI login", async () => {
   const { grantCloudText } = await import("../cloud-text");

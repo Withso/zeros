@@ -80,7 +80,8 @@ describe("host profile ownership", () => {
     expect(() => acquireHostProfileLock(layout)).toThrow(HostProfileBusyError);
     const owner = JSON.parse(fs.readFileSync(layout.lockFile, "utf8"));
     expect(owner).toMatchObject({ kind: "zeros-host", bootId: first.bootId, profileRoot: layout.root, pid: process.pid, token: first.token });
-    expect(fs.statSync(layout.lockFile).mode & 0o777).toBe(0o600);
+    // Windows reports 0666 for every writable file; the profile's access list protects the lock there.
+    if (process.platform !== "win32") expect(fs.statSync(layout.lockFile).mode & 0o777).toBe(0o600);
     first.release();
     const second = acquireHostProfileLock(layout);
     expect(second.bootId).not.toBe(first.bootId);
