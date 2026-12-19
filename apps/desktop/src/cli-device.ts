@@ -1,0 +1,312 @@
+// `zeros connect zc-…` pairs this computer with a Cloud workspace from a chat; `zeros machine status|forget` shows and
+// removes the pairing. Dev previews only (`--preview zd-<id>/<lease>`), like the rest of the CLI login.
+//
+// The pairing: redeem the code with this computer's machine key, show the workspace and a comparison code, and ask the
+// person to check it against the Zeros app. Only after they type "yes" does this computer confirm, and only after the
+// app confirmed too, with a signature over this computer's key that this computer verifies itself, is the app's
+// approver key pinned. The control plane relays keys and signatures but cannot complete a pairing on either side's
+// behalf: a key it swapped shows a different code on the two screens.
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { homedir, hostname } from "node:os";
+import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
+} from "@zeros/protocol/device-commands";
+import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+import { MachineBusyError, openMachineStore, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
+import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
+
+const PREVIEW = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const MACHINE_USAGE = [
+  "Usage: zeros connect zc-<code> --preview zd-<id>/<lease> [--name <name>]",
+  "       zeros machine status --preview zd-<id>/<lease>",
+  "       zeros machine forget --preview zd-<id>/<lease> [--local-only]",
+].join("\n");
+
+/** The login's paired-machine access (cli-account.ts). */
+export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest">;
+export type DeviceCliDeps = CliAccountDependencies & {
+  /** Asks the person at this terminal; absent without one. */
+  prompt?: (question: string) => Promise<string>;
+  /** Platform storage of the machine key; tests pass a Linux user-file store. */
+  machineStore?: SealedKeyStoreDeps;
+  /** Opens the CLI login and runs `step` with it (cli-account.ts); tests pass a fake. */
+  account?: (preview: string, step: (account: MachineAccount) => Promise<number>) => Promise<number>;
+  platform?: NodeJS.Platform;
+  computerName?: () => string;
+  pollMs?: number;
+};
+
+const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
+const keyId = (publicKey: string) => createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex");
+/** Names shown verbatim from the server, with control characters made visible and nothing else changed. */
+const shown = (text: string) => [...text].map(character => {
+  const code = character.charCodeAt(0);
+  return code < 32 || (code >= 0x7f && code <= 0x9f) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
+}).join("");
+const fingerprint = (publicKey: string) => keyId(publicKey).slice(0, 16).replace(/(.{4})(?!$)/g, "$1 ");
+
+const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
+/** An Ed25519 signature check over raw base64url key and signature; anything malformed fails. */
+function verifies(publicKey: string, message: Uint8Array, signature: string): boolean {
+  try {
+    const raw = Buffer.from(publicKey, "base64url"), signed = Buffer.from(signature, "base64url");
+    if (raw.length !== 32 || signed.length !== 64) return false;
+    return verify(null, message, createPublicKey({ key: Buffer.concat([SPKI_ED25519, raw]), format: "der", type: "spki" }), signed);
+  } catch { return false; }
+}
+
+/** The computer's name as the pairing shows it, bounded and printable; the platform's name when it has none. */
+export function machineName(raw: string, platform: "darwin" | "linux" | "win32"): string {
+  const cleaned = [...raw.normalize("NFC")].filter(character => character.charCodeAt(0) >= 32 && character !== "\u007f").join("").trim().slice(0, 128).trim();
+  return cleaned || { darwin: "Mac", linux: "Linux computer", win32: "Windows computer" }[platform];
+}
+
+function terminalPrompt(question: string): Promise<string> {
+  const lines = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  return lines.question(question).finally(() => lines.close());
+}
+
+const REDEEM_REFUSED: Record<string, string> = {
+  not_found: "This code isn't valid for this account. It may have expired, been replaced by a newer code or been cancelled. Ask for a new code in the Cloud chat.",
+  pairing_used: "This code was already used. Ask for a new code in the Cloud chat.",
+  machine_proof_invalid: "Zeros didn't accept this computer's machine key. Run zeros machine forget, then pair again with a new code.",
+  machine_session_changed: "This computer's pairing belongs to another login. Run zeros machine status to see it.",
+  rate_limited: "Too many pairing attempts. Wait a few minutes, then try again.",
+  invalid_request: "That isn't a pairing code. Copy the zc- code from the Cloud chat.",
+};
+
+export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps = {}): Promise<number> {
+  const out = deps.out ?? console.log;
+  const [command, ...rest] = args;
+  const take = (flag: string) => {
+    const index = rest.indexOf(flag);
+    if (index < 0) return undefined;
+    const value = rest[index + 1];
+    rest.splice(index, 2);
+    return value ?? "";
+  };
+  const has = (flag: string) => {
+    const index = rest.indexOf(flag);
+    if (index >= 0) rest.splice(index, 1);
+    return index >= 0;
+  };
+  const preview = take("--preview");
+  if (!preview || !PREVIEW.test(preview)) { out(MACHINE_USAGE); return 2; }
+  const lease = preview.replace("/", "-"), home = deps.home ?? homedir();
+  const account = deps.account ?? ((value, step) => runCliAccount(["whoami", "--preview", value], deps, step));
+  const open = () => {
+    try { return openMachineStore(home, lease, deps.machineStore); } catch (error) {
+      if (error instanceof MachineBusyError) { out(error.message); return null; }
+      throw error;
+    }
+  };
+  try {
+    if (command === "connect") {
+      const name = take("--name");
+      const code = rest.length === 1 ? normalizeDevicePairingCode(rest[0]!) : null;
+      if (!code || name === "") { out(MACHINE_USAGE); return 2; }
+      const prompt = deps.prompt ?? (process.stdin.isTTY && process.stdout.isTTY ? terminalPrompt : undefined);
+      if (!prompt) { out("Pairing needs a person at this terminal to compare codes. Run zeros connect in an interactive terminal."); return 2; }
+      const platform = deps.platform ?? process.platform;
+      if (platform !== "darwin" && platform !== "linux" && platform !== "win32") { out("Pairing needs macOS, Linux or Windows."); return 1; }
+      return await account(preview, async login => {
+        const store = open();
+        if (!store) return 1;
+        try {
+          return await pair(login, store, rest[0]!, machineName(name ?? (deps.computerName ?? hostname)(), platform), platform, prompt, deps);
+        } finally { store.release(); }
+      });
+    }
+    if (command === "machine" && rest[0] === "status" && rest.length === 1) {
+      const store = open();
+      if (!store) return 1;
+      try {
+        const state = await store.read();
+        if (state.kind === "none") { out("This computer isn't paired in this preview."); return 0; }
+        if (state.kind !== "ready") { out(state.message); return 1; }
+        const { record } = state;
+        out(record.machineId ? `Paired machine ${record.machineId}.` : "This computer has a machine key but no completed pairing.");
+        out(`Machine key ${fingerprint(record.publicKey)}, sealed: ${store.storage() ?? "unknown"}. ${store.storage() ? store.protection[store.storage()!] : ""}`.trim());
+        for (const approver of record.approvers)
+          out(`Approves commands: Zeros app key ${fingerprint(approver.publicKey)}, pinned ${approver.pinnedAt} for workspace ${approver.workspaceId}.`);
+        out("zeros logout keeps this pairing. The next zeros login moves it to the new login.");
+        return 0;
+      } finally { store.release(); }
+    }
+    if (command === "machine" && rest[0] === "forget") {
+      rest.shift();
+      const localOnly = has("--local-only");
+      if (rest.length) { out(MACHINE_USAGE); return 2; }
+      const forget = (store: MachineStore) => {
+        out(store.forget() ? "Removed this computer's machine key and pairing record." : "This computer had no machine identity in this preview.");
+        return 0;
+      };
+      const local = async () => {
+        const store = open();
+        if (!store) return 1;
+        try {
+          const state = await store.read();
+          if (state.kind === "ready" && state.record.machineId && !localOnly) return null;
+          if (localOnly && state.kind === "ready" && state.record.machineId)
+            out("The pairing still shows in Zeros until you remove it there, under the account's machines.");
+          return forget(store);
+        } finally { store.release(); }
+      };
+      const done = await local();
+      if (done !== null) return done;
+      // Revoke first: a computer that forgot its key could never remove its pairing in Zeros again.
+      return await account(preview, async login => {
+        const store = open();
+        if (!store) return 1;
+        try {
+          const state = await store.read();
+          if (state.kind === "ready" && state.record.machineId) {
+            const reply = await login.deviceRequest("DELETE", `/v1/cloud-v2/machines/${state.record.machineId}`);
+            if (reply.status !== 204 && reply.status !== 404) {
+              out("Zeros didn't confirm removing this computer's pairing, so nothing was removed here. Retry, or use --local-only.");
+              return 1;
+            }
+            out("Removed this computer's pairing in Zeros.");
+          }
+          return forget(store);
+        } finally { store.release(); }
+      });
+    }
+  } catch (error) {
+    out(error instanceof SealedKeyStoreError ? error.message : "The machine command failed. Check the preview and retry.");
+    return 1;
+  }
+  out(MACHINE_USAGE);
+  return 2;
+}
+
+async function pair(login: MachineAccount, store: MachineStore, typed: string, name: string, platform: "darwin" | "linux" | "win32",
+  prompt: (question: string) => Promise<string>, deps: DeviceCliDeps): Promise<number> {
+  const out = deps.out ?? console.log, wait = deps.wait ?? sleep, pollMs = deps.pollMs ?? 2_000;
+  const shell = platform === "win32" ? "powershell" : "posix";
+  const state = await store.read();
+  if (state.kind === "damaged" || state.kind === "retry") { out(state.message); return 1; }
+  let identity: { record: MachineRecord; signer: MachineSigner };
+  if (state.kind === "none") {
+    const created = await store.create();
+    out(`Created a machine key for this computer. ${created.storage === "user-file" ? store.protection["user-file"] : ""}`.trim());
+    identity = created;
+  } else identity = state;
+  // A paired computer signed in again: move its pairing to this login first, with a proof naming the login it leaves.
+  if (identity.record.machineId && identity.record.boundSessionId !== login.sessionId) {
+    const moved = await rebind(login, identity, out);
+    if (moved === "gone") {
+      out("This computer's pairing was removed in Zeros. Pairing it again as a new machine.");
+      store.forget();
+      identity = await store.create();
+    } else if (moved !== "moved") return 1;
+    else store.save(identity.record);
+  }
+  const code = normalizeDevicePairingCode(typed)!;
+  const redeem = () => {
+    const requestId = crypto.randomUUID(), machineKey = identity.signer.publicKey, machineId = identity.record.machineId;
+    const signature = identity.signer.sign(deviceMachineProofMessage({ action: "redeem", userId: login.accountId, sessionId: login.sessionId,
+      code, requestId, machineKey, name, platform, shell, hardwareHash: null, machineId }));
+    return login.deviceRequest("POST", "/v1/cloud-v2/device-pairings/redeem",
+      { code: typed, requestId, machineKey, name, platform, shell, hardwareHash: null, machineId, signature });
+  };
+  let redeemed = await redeem();
+  // A paired computer whose pairing was removed in Zeros gets the same 404 as a bad code: check which, and pair the
+  // computer again as a new machine with the same, still unused, code.
+  if (redeemed.status === 404 && identity.record.machineId && await removedInZeros(login, identity.record.machineId)) {
+    out("This computer's pairing was removed in Zeros. Pairing it again as a new machine.");
+    store.forget();
+    identity = await store.create();
+    redeemed = await redeem();
+  }
+  if (redeemed.status !== 200) {
+    out(REDEEM_REFUSED[redeemed.code ?? ""] ?? (redeemed.status === 429 ? REDEEM_REFUSED.rate_limited! : "Zeros couldn't check this code. Retry shortly."));
+    return 1;
+  }
+  const machineId = identity.record.machineId;
+  const first = DevicePairingDeviceViewSchema.safeParse(redeemed.data);
+  if (!first.success) { out("Zeros sent an unexpected pairing reply. Nothing was paired."); return 1; }
+  const view = first.data, approverKey = view.approverKey;
+  const comparison = devicePairingComparisonCode({ sha256 }, view.pairingId, approverKey, identity.signer.publicKey);
+  out(`Pair "${shown(name)}" with the Cloud workspace "${shown(view.workspace.name)}"?`);
+  out(`Comparison code: ${comparison}`);
+  out("The Zeros app shows a code for this pairing. Pair only if it is the same code, and you asked for it.");
+  const cancel = async () => { await login.deviceRequest("DELETE", `/v1/cloud-v2/device-pairings/${view.pairingId}`).catch(() => undefined); };
+  let answer: string;
+  try { answer = (await prompt("Type yes if the codes match: ")).trim(); } catch { answer = ""; }
+  if (answer !== "yes") { await cancel(); out("Pairing cancelled. Nothing was paired."); return 1; }
+  const confirm = await login.deviceRequest("POST", `/v1/cloud-v2/device-pairings/${view.pairingId}/confirm`, {
+    signature: identity.signer.sign(deviceMachineProofMessage({ action: "confirm", userId: login.accountId, pairingId: view.pairingId,
+      sessionId: login.sessionId, approverKey })) });
+  if (confirm.status !== 200) { out(confirmRefused(confirm.code)); return 1; }
+  out("Confirmed on this computer. Waiting for the Zeros app to confirm the same code…");
+  const deadline = Date.parse(view.expiresAt);
+  for (;;) {
+    const read = await login.deviceRequest("GET", `/v1/cloud-v2/device-pairings/${view.pairingId}`);
+    const current = read.status === 200 ? DevicePairingDeviceViewSchema.safeParse(read.data) : undefined;
+    if (current?.success && current.data.approverKey !== approverKey) { await cancel(); out("The pairing changed while it waited. Nothing was paired."); return 1; }
+    if (current?.success && current.data.state === "confirmed") {
+      const { appSignature, machineId: paired } = current.data;
+      // Pin only what this computer verified itself: the app's signature over this computer's key, under the key it
+      // compared, rebuilt here from the fields this computer holds.
+      if (!appSignature || !paired || !UUID.test(paired) || (machineId && paired !== machineId) || !verifies(approverKey, deviceApproverProofMessage({
+        action: "confirm", userId: login.accountId, pairingId: view.pairingId, workspaceId: view.workspace.id, chatId: view.chatId,
+        machineKey: identity.signer.publicKey }), appSignature)) {
+        out("The app's confirmation didn't verify, so this computer pinned nothing. Ask for a new code and pair again.");
+        return 1;
+      }
+      const approvers = identity.record.approvers.filter(entry => entry.keyId !== keyId(approverKey));
+      identity.record = { ...identity.record, machineId: paired, boundSessionId: login.sessionId,
+        approvers: [...approvers, { keyId: keyId(approverKey), publicKey: approverKey, pairingId: view.pairingId, workspaceId: view.workspace.id,
+          pinnedAt: new Date().toISOString() }].slice(-32) };
+      store.save(identity.record);
+      out(`Paired with "${shown(view.workspace.name)}". zeros logout keeps this pairing; zeros machine forget removes it.`);
+      return 0;
+    }
+    if (current?.success && (current.data.state === "cancelled" || current.data.state === "expired") || read.status === 404) {
+      out(current?.success && current.data.state === "expired" ? "The code expired before the app confirmed. Ask for a new code."
+        : "The pairing was cancelled. Nothing was paired.");
+      return 1;
+    }
+    if (Date.now() > deadline + 5_000) { await cancel(); out("The code expired before the app confirmed. Ask for a new code."); return 1; }
+    await wait(read.retryAfter ?? pollMs);
+  }
+}
+
+function confirmRefused(code: string | undefined): string {
+  if (code === "pairing_expired") return "The code expired. Ask for a new code.";
+  if (code === "pairing_cancelled") return "The pairing was cancelled in the Zeros app. Nothing was paired.";
+  if (code === "machine_session_changed") return "Sign in on this computer again, then ask for a new code.";
+  return "Zeros didn't accept this computer's confirmation. Ask for a new code and pair again.";
+}
+
+async function rebind(login: MachineAccount, identity: { record: MachineRecord; signer: MachineSigner }, out: (line: string) => void):
+  Promise<"moved" | "gone" | "refused"> {
+  const { machineId, boundSessionId: from } = identity.record;
+  if (!machineId || !from) return "refused";
+  const requestId = crypto.randomUUID();
+  const reply = await login.deviceRequest("POST", `/v1/cloud-v2/machines/${machineId}/session`, { requestId, from,
+    signature: identity.signer.sign(deviceMachineProofMessage({ action: "session", userId: login.accountId, machineId, from,
+      sessionId: login.sessionId, requestId })) });
+  if (reply.status === 200) {
+    identity.record = { ...identity.record, boundSessionId: login.sessionId };
+    out("Moved this computer's pairing to the current login.");
+    return "moved";
+  }
+  if (reply.status === 404) return "gone";
+  out(reply.status === 403 || reply.code === "machine_session_changed"
+    ? "Zeros has this computer's pairing under another login or key than the one recorded here. Run zeros machine forget, then pair again."
+    : "Zeros couldn't move this computer's pairing to the current login. Retry shortly.");
+  return "refused";
+}
+
+/** True only when Zeros listed all of this account's machines and `machineId` is not among them. */
+async function removedInZeros(login: MachineAccount, machineId: string): Promise<boolean> {
+  const listed = await login.deviceRequest("GET", "/v1/cloud-v2/machines");
+  const machines = listed.status === 200 ? DeviceMachinesReplySchema.safeParse(listed.data) : undefined;
+  return machines?.success === true && machines.data.machines.length < DEVICE_MACHINE_LIMITS.listed
+    && !machines.data.machines.some(machine => machine.machineId === machineId);
+}

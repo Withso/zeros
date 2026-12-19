@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { remoteComparisonCode, type RemoteCryptoSuite } from "./remote-pairing";
 
 // A paired machine (a CLI on Linux, Windows or a Mac) and the proofs its key gives the control plane. The control plane
 // deploys without @zeros/protocol: cloud/local-commands/machine-contract.ts mirrors this module, held by a parity test.
@@ -126,3 +127,13 @@ export const DevicePairingAppViewSchema = z.object({ pairingId: uuid, state: z.e
   machine: z.object({ key: DeviceMachineKeySchema, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS),
     shell: z.enum(DEVICE_MACHINE_SHELLS), hardwareHash: z.string().nullable() }).strict().nullable(),
   deviceConfirmed: z.boolean(), appConfirmed: z.boolean(), machineId: uuid.nullable() }).strict();
+
+/** What both sides of a device pairing compare: the pairing and both public keys, in a fixed order. A server that
+ * swapped either key makes the two screens show different codes. */
+export function devicePairingTranscript(pairingId: string, approverKey: string, machineKey: string): string {
+  return JSON.stringify(["zeros-device-pairing-v1", pairingId, approverKey, machineKey]);
+}
+/** The six-character comparison code the app and the device each show (remoteComparisonCode over the transcript). */
+export function devicePairingComparisonCode(crypto: Pick<RemoteCryptoSuite, "sha256">, pairingId: string, approverKey: string, machineKey: string): string {
+  return remoteComparisonCode({ sha256: crypto.sha256, verify: () => false }, devicePairingTranscript(pairingId, approverKey, machineKey), pairingId);
+}

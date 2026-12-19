@@ -108,6 +108,21 @@ export type VerifiedCliAccount = {
   /** `retryAfter`: on a refusal, how long the server asked to wait (ms, at most five minutes). */
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
+  /** The WorkOS session this login holds; a paired machine is bound to it. */
+  readonly sessionId: string;
+  /** A paired machine's own routes (DEVICE_ROUTES) only, with post()'s reply contract; 201 is JSON too, 204 is null. A
+   * body travels only with PUT and POST. */
+  deviceRequest(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown):
+    Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
+};
+
+const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** What deviceRequest may reach: pairing from a Cloud chat and the account's paired machines. */
+const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
+  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines)$`),
+  PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
+  POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/confirm)|machines/${ID}/session)$`),
+  DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines)/${ID}$`),
 };
 
 /** `service`: failures before `onVerified` return the service exit codes instead of 1. `storedUnlock`: open the login
@@ -495,6 +510,22 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       // Only success payloads are JSON contracts. An error keeps its
       // status, and its route code when present, even if the body is HTML or empty.
       if (reply.status !== 200) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        const after = retryAfter(reply, now());
+        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
+      }
+      return { status: reply.status, data: await json(reply) };
+    },
+    get sessionId() { return live.sessionId; },
+    async deviceRequest(method, path, body) {
+      if (!Object.hasOwn(DEVICE_ROUTES, method) || !DEVICE_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
+      const sends = method === "PUT" || method === "POST";
+      const reply = await authorized(token => request(base + path, {
+        method, ...(sends && { body: JSON.stringify(body ?? {}) }),
+        headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+      }));
+      if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
+      if (reply.status !== 200 && reply.status !== 201) {
         const code = errorCode.safeParse(await json(reply).catch(() => null));
         const after = retryAfter(reply, now());
         return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };

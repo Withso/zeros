@@ -1,0 +1,258 @@
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify, type KeyObject } from "node:crypto";
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  DevicePairingRedeemRequestSchema, deviceApproverProofMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
+} from "@zeros/protocol/device-commands";
+import { runMachineCli, type MachineAccount } from "../../../cli-device";
+import { openMachineStore } from "../../../cli-machine-store";
+
+const preview = "zd-1234abcd/12345678abcd", lease = "zd-1234abcd-12345678abcd";
+const code = "zc-abcde-fghij-kmnpq-rstuv-wxyz23";
+const machineStore = { platform: "linux" as const, exists: () => false };
+const SPKI = Buffer.from("302a300506032b6570032100", "hex");
+const raw = (key: KeyObject) => key.export({ format: "der", type: "spki" }).subarray(SPKI.length).toString("base64url");
+const keyOf = (value: string) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(value, "base64url")]), format: "der", type: "spki" });
+const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
+
+type Options = { swapMachineKey?: boolean; appNeverConfirms?: boolean; redeemCode?: string; status?: number };
+/** A control plane for one account that checks every proof the way the real one does, and an app that confirms. */
+function setup(options: Options = {}) {
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-"));
+  onTestFinished(() => rmSync(home, { force: true, recursive: true }));
+  const lines: string[] = [];
+  const userId = randomUUID(), workspaceId = randomUUID(), chatId = "chat-1";
+  const app = generateKeyPairSync("ed25519"), approverKey = raw(app.publicKey);
+  const machines = new Map<string, { key: string; session: string }>();
+  let pairing: { id: string; state: "pending" | "redeemed" | "confirmed" | "cancelled"; machineKey?: string; machineRef: string | null;
+    deviceConfirmed: boolean; appSignature: string | null; session?: string } | null = null;
+  const issue = () => { pairing = { id: randomUUID(), state: "pending", machineRef: null, deviceConfirmed: false, appSignature: null }; };
+  issue();
+  const shown: string[] = [];
+  const view = () => ({ pairingId: pairing!.id, state: pairing!.state, workspace: { id: workspaceId, name: "Payments\u001b[31m" }, chatId, approverKey,
+    expiresAt: new Date(Date.now() + 600_000).toISOString(), deviceConfirmed: pairing!.deviceConfirmed,
+    appSignature: pairing!.state === "confirmed" ? pairing!.appSignature : null, machineId: pairing!.state === "confirmed" ? pairing!.machineRef : null });
+  const calls: string[] = [];
+  const login: MachineAccount = {
+    accountId: userId, sessionId: "session-1",
+    deviceRequest: vi.fn(async (method, path, body?: unknown) => {
+      calls.push(`${method} ${path}`);
+      const input = body as Record<string, string>;
+      if (options.status) return { status: options.status, data: null, ...(options.status === 429 && { code: "rate_limited", retryAfter: 60_000 }) };
+      if (method === "POST" && path === "/v1/cloud-v2/device-pairings/redeem") {
+        const parsed = DevicePairingRedeemRequestSchema.parse(body);
+        if (normalizeDevicePairingCode(parsed.code) !== normalizeDevicePairingCode(options.redeemCode ?? code) || pairing!.state === "cancelled")
+          return { status: 404, data: null, code: "not_found" };
+        if (pairing!.state !== "pending") return { status: 409, data: null, code: "pairing_used" };
+        const ok = verify(null, deviceMachineProofMessage({ action: "redeem", userId, sessionId: login.sessionId,
+          code: normalizeDevicePairingCode(parsed.code)!, requestId: parsed.requestId, machineKey: parsed.machineKey, name: parsed.name,
+          platform: parsed.platform, shell: parsed.shell, hardwareHash: parsed.hardwareHash, machineId: parsed.machineId }),
+        keyOf(parsed.machineKey), Buffer.from(parsed.signature, "base64url"));
+        if (!ok) return { status: 403, data: null, code: "machine_proof_invalid" };
+        if (parsed.machineId) {
+          const machine = machines.get(parsed.machineId);
+          if (!machine) return { status: 404, data: null, code: "not_found" };
+          if (machine.session !== login.sessionId) return { status: 409, data: null, code: "machine_session_changed" };
+        }
+        Object.assign(pairing!, { state: "redeemed", machineKey: parsed.machineKey, machineRef: parsed.machineId, session: login.sessionId });
+        // The person reads the code the app shows, computed from what the server gave the app.
+        const appSees = options.swapMachineKey ? raw(generateKeyPairSync("ed25519").publicKey) : parsed.machineKey;
+        shown.push(devicePairingComparisonCode({ sha256 }, pairing!.id, approverKey, appSees));
+        if (!options.appNeverConfirms) pairing!.appSignature = sign(null, deviceApproverProofMessage({ action: "confirm", userId,
+          pairingId: pairing!.id, workspaceId, chatId, machineKey: appSees }), app.privateKey).toString("base64url");
+        return { status: 200, data: view() };
+      }
+      const id = pairing!.id;
+      if (method === "POST" && path === `/v1/cloud-v2/device-pairings/${id}/confirm`) {
+        const ok = verify(null, deviceMachineProofMessage({ action: "confirm", userId, pairingId: id, sessionId: login.sessionId, approverKey }),
+          keyOf(pairing!.machineKey!), Buffer.from(input.signature!, "base64url"));
+        if (!ok) return { status: 403, data: null, code: "machine_proof_invalid" };
+        pairing!.deviceConfirmed = true;
+        if (pairing!.appSignature) {
+          pairing!.state = "confirmed";
+          pairing!.machineRef ??= randomUUID();
+          machines.set(pairing!.machineRef, { key: pairing!.machineKey!, session: pairing!.session! });
+        }
+        return { status: 200, data: view() };
+      }
+      if (method === "GET" && path === `/v1/cloud-v2/device-pairings/${id}`) return { status: 200, data: view() };
+      if (method === "DELETE" && path === `/v1/cloud-v2/device-pairings/${id}`) { pairing!.state = "cancelled"; return { status: 204, data: null }; }
+      if (method === "GET" && path === "/v1/cloud-v2/machines")
+        return { status: 200, data: { machines: [...machines.keys()].map(machineId => ({ machineId, name: "Build box", platform: "linux", shell: "posix",
+          hardwareHash: null, current: true, sessionExpiresAt: null, createdAt: new Date().toISOString(), lastSeenAt: null })) } };
+      const session = /^\/v1\/cloud-v2\/machines\/([0-9a-f-]{36})\/session$/.exec(path);
+      if (method === "POST" && session) {
+        const machine = machines.get(session[1]!);
+        if (!machine) return { status: 404, data: null, code: "not_found" };
+        const ok = verify(null, deviceMachineProofMessage({ action: "session", userId, machineId: session[1]!, from: input.from!,
+          sessionId: login.sessionId, requestId: input.requestId! }), keyOf(machine.key), Buffer.from(input.signature!, "base64url"));
+        if (!ok || input.from !== machine.session) return { status: 403, data: null, code: "machine_proof_invalid" };
+        machine.session = login.sessionId;
+        return { status: 200, data: { machine: {} } };
+      }
+      const revoke = /^\/v1\/cloud-v2\/machines\/([0-9a-f-]{36})$/.exec(path);
+      if (method === "DELETE" && revoke) return machines.delete(revoke[1]!) ? { status: 204, data: null } : { status: 404, data: null };
+      return { status: 500, data: null };
+    }),
+  };
+  const answers: string[] = [];
+  const prompt = vi.fn(async (question: string) => { lines.push(question); return answers.shift() ?? ""; });
+  const deps = { home, out: (line: string) => lines.push(line), prompt, machineStore, platform: "linux" as const, computerName: () => "build-box",
+    wait: async () => undefined, pollMs: 1, account: async (value: string, step: (account: MachineAccount) => Promise<number>) => {
+      expect(value).toBe(preview);
+      return step(login);
+    } };
+  const run = (...args: string[]) => runMachineCli(args, deps);
+  const record = async () => {
+    const store = openMachineStore(home, lease, machineStore);
+    try { return await store.read(); } finally { store.release(); }
+  };
+  return { home, lines, login, calls, run, answers, prompt, shown, record, issue, approverKey, machines, deps,
+    pairing: () => pairing!, workspaceId };
+}
+
+it("pairs only after the person compares codes, and pins the app's key after verifying its signature over this machine", async () => {
+  const t = setup();
+  t.answers.push("yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  // The code this computer printed is the one the app showed for the same keys.
+  expect(t.lines.join("\n")).toContain(`Comparison code: ${t.shown[0]}`);
+  // Server-supplied names are shown, never interpreted by the terminal.
+  expect(t.lines.join("\n")).not.toContain("\u001b");
+  expect(read.record).toMatchObject({ machineId: t.pairing().machineRef, boundSessionId: "session-1",
+    approvers: [{ publicKey: t.approverKey, pairingId: t.pairing().id, workspaceId: t.workspaceId }] });
+  expect(read.signer.publicKey).toBe(t.pairing().machineKey);
+  // The machine key never reaches the record file or the output.
+  const files = readdirSync(join(t.home, ".zeros-cli-dev")).sort();
+  expect(files).toEqual(expect.arrayContaining([`${lease}.machine-key`, `${lease}.machine.json`]));
+});
+
+it("pins nothing when the app confirmed a different machine key than this one", async () => {
+  const t = setup({ swapMachineKey: true });
+  t.answers.push("yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  expect(t.lines.join("\n")).toContain("didn't verify");
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  expect(read.record).toMatchObject({ machineId: null, boundSessionId: null, approvers: [] });
+});
+
+it("cancels the pairing unless the person types yes, and refuses without a terminal", async () => {
+  const t = setup();
+  t.answers.push("y");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  expect(t.pairing().state).toBe("cancelled");
+  expect(t.calls).not.toContain(`POST /v1/cloud-v2/device-pairings/${t.pairing().id}/confirm`);
+  const headless = setup();
+  expect(await runMachineCli(["connect", code, "--preview", preview], { ...headless.deps, prompt: undefined })).toBe(2);
+  expect(headless.calls).toEqual([]);
+});
+
+it("explains refusals without pairing", async () => {
+  const used = setup({ redeemCode: "zc-22222-22222-22222-22222-222222" });
+  expect(await used.run("connect", code, "--preview", preview)).toBe(1);
+  expect(used.lines.join("\n")).toContain("isn't valid for this account");
+  const limited = setup({ status: 429 });
+  expect(await limited.run("connect", code, "--preview", preview)).toBe(1);
+  expect(limited.lines.join("\n")).toContain("Too many pairing attempts");
+  const malformed = setup();
+  expect(await malformed.run("connect", "zc-not-a-code", "--preview", preview)).toBe(2);
+  expect(await malformed.run("connect", code, "--preview", "zd-1/nope")).toBe(2);
+  expect(malformed.calls).toEqual([]);
+});
+
+it("moves a paired machine to a new login with a proof naming the old one, then adds the workspace under the same machine", async () => {
+  const t = setup();
+  t.answers.push("yes", "yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const first = await t.record();
+  if (first.kind !== "ready") throw new Error(first.kind);
+  (t.login as { sessionId: string }).sessionId = "session-2";
+  t.issue();
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const second = await t.record();
+  if (second.kind !== "ready") throw new Error(second.kind);
+  expect(t.calls).toContain(`POST /v1/cloud-v2/machines/${first.record.machineId}/session`);
+  expect(second.record).toMatchObject({ machineId: first.record.machineId, boundSessionId: "session-2", publicKey: first.record.publicKey });
+  expect(second.record.approvers).toHaveLength(1);
+});
+
+it("pairs as a new machine when its earlier pairing was removed in Zeros", async () => {
+  const t = setup();
+  t.answers.push("yes", "yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const first = await t.record();
+  if (first.kind !== "ready") throw new Error(first.kind);
+  t.machines.clear();
+  t.issue();
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const second = await t.record();
+  if (second.kind !== "ready") throw new Error(second.kind);
+  expect(second.record.machineId).not.toBe(first.record.machineId);
+  expect(second.record.publicKey).not.toBe(first.record.publicKey);
+});
+
+it("forgets by revoking in Zeros first, and keeps everything when Zeros doesn't confirm", async () => {
+  const t = setup();
+  t.answers.push("yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  expect(await t.run("machine", "status", "--preview", preview)).toBe(0);
+  expect(t.lines.join("\n")).toContain(`Paired machine ${read.record.machineId}`);
+  const failing = t.login.deviceRequest;
+  t.login.deviceRequest = async () => ({ status: 503, data: null });
+  expect(await t.run("machine", "forget", "--preview", preview)).toBe(1);
+  expect((await t.record()).kind).toBe("ready");
+  t.login.deviceRequest = failing;
+  expect(await t.run("machine", "forget", "--preview", preview)).toBe(0);
+  expect(t.calls.at(-1)).toBe(`DELETE /v1/cloud-v2/machines/${read.record.machineId}`);
+  expect(t.machines.size).toBe(0);
+  expect((await t.record()).kind).toBe("none");
+  expect(readdirSync(join(t.home, ".zeros-cli-dev")).filter(name => name.includes(".machine") && !name.endsWith(".lock"))).toEqual([]);
+});
+
+it("forgets locally without a login when asked, or when the computer was never paired", async () => {
+  const t = setup();
+  t.answers.push("yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const account = vi.fn(async () => 1);
+  expect(await runMachineCli(["machine", "forget", "--preview", preview, "--local-only"], { ...t.deps, account })).toBe(0);
+  expect(account).not.toHaveBeenCalled();
+  expect((await t.record()).kind).toBe("none");
+  expect(await runMachineCli(["machine", "forget", "--preview", preview], { ...t.deps, account })).toBe(0);
+  expect(account).not.toHaveBeenCalled();
+});
+
+it("keeps the machine identity through logout and a new login", async () => {
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-"));
+  onTestFinished(() => rmSync(home, { force: true, recursive: true }));
+  const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(),
+    refreshToken: randomUUID(), expiresAt: 300000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
+  const grant = () => Response.json({ device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device",
+    interval: 5, expires_in: 300 });
+  const queue: Response[] = [];
+  const said: string[] = [];
+  const deps = { home, out: (line: string) => { said.push(line); }, secret: async () => "synthetic phrase for tests", wait: async () => undefined, now: () => 100,
+    send: async (url: string) => url.endsWith("/v1/me") ? Response.json({ user: { id: randomUUID() } })
+      : url.endsWith("/v1/auth/sessions/end-current") ? new Response(null, { status: 204 }) : queue.shift()!,
+    client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "active" as const, session }) } };
+  const { runCliAccount } = await import("../../../cli-account");
+  queue.push(grant(), Response.json({ fixture: true }));
+  expect(await runCliAccount(["login", "--preview", preview], deps), said.join("\n")).toBe(0);
+  const store = openMachineStore(home, lease, machineStore);
+  const created = await store.create();
+  store.release();
+  expect(await runCliAccount(["logout", "--preview", preview], deps)).toBe(0);
+  queue.push(grant(), Response.json({ fixture: true }));
+  expect(await runCliAccount(["login", "--preview", preview], deps), said.join("\n")).toBe(0);
+  const again = openMachineStore(home, lease, machineStore);
+  try {
+    const read = await again.read();
+    expect(read.kind === "ready" && read.signer.publicKey).toBe(created.signer.publicKey);
+  } finally { again.release(); }
+});

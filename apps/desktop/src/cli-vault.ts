@@ -56,7 +56,7 @@ function publicVault(vault: ReturnType<typeof vaultFiles>) {
 const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
 const loginBinding = (lease: string) => "zeros.cli.login.v1/" + lease;
 
-function vaultRoot(home: string) {
+export function vaultRoot(home: string) {
   const root = join(canonicalHostPath(home), ".zeros-cli-dev");
   if (!lstatSync(root, { throwIfNoEntry: false })) {
     if (windows) createPrivateWindowsProfile(root);

@@ -1,5 +1,6 @@
 import { runCliAccount } from "./cli-account";
 import { runCloudCli } from "./cli-cloud";
+import { runMachineCli } from "./cli-device";
 import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
@@ -20,9 +21,11 @@ async function main(args: string[]) {
   }
   if (action === "agents") return agentCli(options);
   if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
+  if (action === "machine" || (action === "connect" && /^zc-/i.test(options[0] ?? ""))) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
-  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, agents or host.\n" +
+  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
+    "To pair this computer from a Cloud chat, use connect zc-<code> --preview <slot>/<lease>; host pair <code> --profile <folder> approves a device.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
