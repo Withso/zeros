@@ -72,6 +72,16 @@ private actor Script {
         held = []
         for revoke in waiting { revoke.resume() }
     }
+    /// Refresh grants wait here until released, as a provider slow to answer.
+    var holdingGrants = false
+    var heldGrants: [CheckedContinuation<Void, Never>] = []
+    var waitingGrants: Int { heldGrants.count }
+    func holdGrants(_ on: Bool) { holdingGrants = on }
+    func releaseGrants() {
+        let waiting = heldGrants
+        heldGrants = []
+        for grant in waiting { grant.resume() }
+    }
     var revokeReplies: [Int] = []
     var emptyRevokeBody = false
     var staleRevoke = false
@@ -101,6 +111,9 @@ private actor Script {
             #expect(url.host == "api.workos.com")
             #expect(body?["client_secret"] == nil)
             grants += 1
+            if holdingGrants, body?["grant_type"] == "refresh_token" {
+                await withCheckedContinuation { heldGrants.append($0) }
+            }
             if rateLimits > 0 {
                 rateLimits -= 1
                 status = 429
@@ -863,6 +876,30 @@ struct NativeAuthTests {
         #expect(await h.script.revokes == 0)
         #expect(h.vault.empty)
         #expect(await h.wasPurged())
+    }
+
+    /// A refresh on its way when you sign out everywhere can find the session already ended. Nothing is left to send
+    /// the sign-out of every session with, so it isn't reported as heard: only this iPhone's sign-out holds.
+    @Test func aSignOutEverywhereThatARefreshEndedFirstIsNotReportedAsHeard() async throws {
+        let h = Harness(), clock = LoginClock()
+        let s = h.actor(now: clock.now)
+        try await h.login(s)
+        clock.advance(3_650)
+        await h.script.configure(invalid: true)
+        await h.script.holdGrants(true)
+        let refreshing = Task { try await s.access() }
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        let signingOut = Task { try await s.signOutOutcome(.all) }
+        // The sign-out has begun, and waits for the refresh on its way.
+        try await waitUntil {
+            do { _ = try await s.restore(); return false } catch { return true }
+        }
+        await h.script.releaseGrants()
+        _ = try? await refreshing.value
+        #expect(try await signingOut.value == .refused)
+        #expect(await h.script.revokes == 0)
+        #expect(try await h.launch() == nil)
+        #expect(await h.script.revokes == 0)
     }
 
     @Test(arguments: [false, true])

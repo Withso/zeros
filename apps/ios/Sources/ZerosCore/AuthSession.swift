@@ -608,7 +608,9 @@ public actor AuthSession {
             await signedOut()
             return AuthSignOut(result)
         }
-        guard var bound = try vault.read()?.active else { return .revoked }
+        // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
+        // only this device's holds: one of every session wasn't heard.
+        guard var bound = try vault.read()?.active else { return scope == .current ? .revoked : .refused }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
             result = await revoke(current.value, scope: scope)
