@@ -24,11 +24,9 @@ struct PendingSession: View {
                 }
                 .defaultScrollAnchor(.center, for: .alignment)
                 .scrollBounceBehavior(.basedOnSize)
-                // The card and composer take the height they need first, and the top scrolls in what is left. Offered
-                // half the screen, as the stack offers each part by default, the card was squeezed at the largest text
-                // size and its words ran up out of it and under Retry (runs 50426178028 and 50445008219). The card
-                // isn't held to its full height: where the screen can't hold it and the composer, as with the keyboard
-                // up on a small iPhone, it gives way rather than push the composer under the keyboard.
+                // The card and composer take their full height first, and the top scrolls in what is left. Offered half
+                // the screen, as the stack offers each part by default, the card was squeezed at the largest text size
+                // and its words ran up out of it and under Retry (runs 50426178028 and 50445008219).
                 PendingComposerArea(scope: scope, pending: pending)
                     .layoutPriority(1)
             } else {
@@ -40,7 +38,10 @@ struct PendingSession: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Where the card and composer are taller than the screen, as with the keyboard up at the largest text sizes on
+        // a small iPhone, they keep to the bottom: the composer stays above the keyboard and the card's top goes under
+        // the bar instead.
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottom)
         .background(ZerosColor.canvas)
         .navigationTitle("New session")
         .navigationBarTitleDisplayMode(.inline)
@@ -141,6 +142,10 @@ private struct PendingComposerArea: View {
         VStack(spacing: 8) {
             if pending.running || pending.made || pending.failure != nil || !pending.messages.isEmpty {
                 PendingCard(scope: scope, pending: pending)
+                    // Never squeezed. Where it gave way to share the height, the large text check read its words and
+                    // the words above it as Dynamic Type only partly supported (run 50452679097); held to its full
+                    // height, the same screen passed it (run 50449963920).
+                    .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             if let problem = voice.problem {
