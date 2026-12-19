@@ -1,5 +1,22 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
+
+const os = vi.hoisted(() => ({ unnamed: false }));
+vi.mock("node:os", async load => {
+  const real = await load<typeof import("node:os")>();
+  const userInfo = ((...args: Parameters<typeof real.userInfo>) => {
+    if (os.unnamed) throw Object.assign(new Error("no passwd entry"), { code: "ENOENT" });
+    return real.userInfo(...args);
+  }) as typeof real.userInfo;
+  return { ...real, userInfo, default: { ...real, userInfo } };
+});
+
+// First in the file: the answer is cached per group.
+it("refuses, without throwing, for an account that has no name", () => {
+  os.unnamed = true;
+  try { expect(groupWriteIsPrivate({ gid: process.getgid?.() ?? 0 })).toBe(false); }
+  finally { os.unnamed = false; }
+});
 
 const PASSWD = "root:x:0:0:root:/root:/bin/bash\nme:x:1000:1000::/home/me:/bin/bash\nother:x:1001:1001::/home/other:/bin/bash\n";
 
@@ -15,6 +32,7 @@ it("accepts group write only through the account's own primary group with no oth
   for (const doubt of [
     source({ platform: "darwin" }),
     source({ uid: undefined }),
+    source({ user: "" }),
     source({ gid: 1001 }),
     source({ group: "staff:x:1000:\n" }),
     source({ group: "me:x:1000:other\n" }),

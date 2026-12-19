@@ -24,8 +24,13 @@ function getent(database: "group" | "passwd", key?: string): string | null {
   } catch { return null; }
 }
 
+function account(): string {
+  // A UID without a passwd entry, as in a container started with an arbitrary UID, has no name to match.
+  try { return userInfo().username; } catch { return ""; }
+}
+
 const system = (): PrivateGroupSource => ({
-  platform: process.platform, uid: process.getuid?.(), gid: process.getgid?.(), user: userInfo().username, getent,
+  platform: process.platform, uid: process.getuid?.(), gid: process.getgid?.(), user: account(), getent,
 });
 
 function lookup(gid: number, source: PrivateGroupSource): boolean {
