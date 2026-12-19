@@ -6,7 +6,25 @@ import type {
 } from "@zeros/protocol/agent-extensions";
 import type { McpServerRegistration } from "../types";
 import { MCP_GATEWAY_SERVER_NAME } from "./capability";
-import type { GatewayBackendStatus, McpGateway } from "./server";
+
+/** What this reads of a gateway backend's status (server.ts's
+ * GatewayBackendStatus). Kept here, as organization-runtime.ts does: the
+ * Electron main process reaches this file through the agent gateway, and the
+ * gateway server isn't part of it. */
+interface GatewayBackendStatus {
+  name: string;
+  state: "connected" | "needs-auth" | "error";
+  toolCount: number;
+  detail?: string;
+}
+
+/** The gateway calls a chat's view makes (server.ts's McpGateway). */
+interface ChatGateway {
+  getStatuses(): readonly GatewayBackendStatus[];
+  canSignInFromChat(name: string): boolean;
+  signingIn(): string | null;
+  signInFromChat(name: string): Promise<{ authorizationUrl: string }>;
+}
 
 /** What a chat's Tools list reads from the Zeros gateway that fronts its
  * sign-in and API-key servers. */
@@ -23,9 +41,7 @@ export interface McpGatewayChatView {
 }
 
 /** A gateway's view for chats. */
-export function mcpGatewayChatView(
-  gateway: Pick<McpGateway, "getStatuses" | "canSignInFromChat" | "signingIn" | "signInFromChat">,
-): McpGatewayChatView {
+export function mcpGatewayChatView(gateway: ChatGateway): McpGatewayChatView {
   return {
     statuses: () => gateway.getStatuses(),
     canSignInFromChat: (name) => gateway.canSignInFromChat(name),
