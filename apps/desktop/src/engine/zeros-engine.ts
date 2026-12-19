@@ -10326,7 +10326,8 @@ export class ZerosEngine {
   }
 
   private async retireOrganizationMcp(): Promise<void> {
-    const retire = this.organizationMcp.reset();
+    // Chats in a workspace this Mac owns keep This computer's sign-in servers (D91).
+    const retire = this.organizationMcp.accountChanged();
     const stopProcesses = this.launchedMcp.removeWhere(entry => entry.organization);
     const sessions = new Set<string>();
     for (const [sessionId, workspaceId] of this.sessionWorkspace) {
