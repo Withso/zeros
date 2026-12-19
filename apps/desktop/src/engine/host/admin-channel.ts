@@ -228,6 +228,9 @@ export class HostAdminChannel {
           }
           socket.write(reply);
           socket.setTimeout(IDLE_MS);
+        }).catch(() => {
+          // An answer that cannot be sent ends only this connection; the chain stays settled.
+          socket.destroy();
         });
         this.answering.add(answer);
         void answer.finally(() => this.answering.delete(answer));

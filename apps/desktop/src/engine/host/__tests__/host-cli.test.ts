@@ -8,7 +8,7 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import type { HostAdmin } from "../admin";
-import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
@@ -392,6 +392,19 @@ describe("workspace commands on the admin channel", () => {
     await stopping;
     expect(fs.existsSync(tokenFile)).toBe(false);
     await expect(answered).rejects.toThrow();
+  });
+
+  it("closes a connection whose answer cannot be sent, and keeps answering others", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const admin = { workspaces: { list: () => [{ unsendable: 1n }], retire: () => true, remove: vi.fn() } } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      await expect(callHostAdmin(layout.root, { op: "workspaces.list" })).rejects.toThrow(HostAdminChannelError);
+      expect(await callHostAdmin(layout.root, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 })).toEqual({ ok: true, retired: true });
+    } finally { await channel.stop(); }
   });
 
   it("refuses workspace commands on a host whose engine cannot remove checkouts", async () => {
