@@ -13,6 +13,8 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
+import { relayIssuer } from "./remote-hosts/relay-issuer.js";
+import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
@@ -467,6 +469,10 @@ export function createApp(
       app.route("/", remote.owner);
       app.route("/", remote.host);
     }
+    // A preview's one deployment secret. Its HKDF labels keep these keys apart
+    // from the router's HMAC answers, which accept only a hex challenge.
+    if (config.previewRouterProof)
+      app.route("/", createRelayIssuerRoutes({ pool, issuer: relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
   }
 
   app.route("/", createFeedbackRoutes(config.feedback));
