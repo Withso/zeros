@@ -505,6 +505,23 @@ disabled_tools = ["wipe"]
       expect(setup.host.resolve).not.toHaveBeenCalled();
     });
 
+    it("says GitHub couldn't confirm access to the repository when that is why (B11)", async () => {
+      const setup = fixture();
+      const send = vi.fn();
+      const control = new McpHostControl(send);
+      setup.host.resolve.mockImplementationOnce(() => {
+        const pending = control.resolve({ organizationId: ORG_A, repository: "acme/web", runtimeId: randomUUID() });
+        control.accept({ type: "host.mcp.response", requestId: (JSON.parse(send.mock.calls[0]![0] as string) as { requestId: string }).requestId,
+          error: "MCP request could not complete.", code: "github_access" });
+        return pending;
+      });
+      const unavailable: UnavailableMcpServer[] = [];
+      expect(shape(await setup.resolve(workspace("ws_github", ORG_A), {}, unavailable))).toEqual(THIS_COMPUTER);
+      expect(unavailable).toEqual([{ name: "Organization and Myself servers",
+        detail: "GitHub couldn't confirm your access to this repository, so this chat started with This computer's servers only. Check Settings → GitHub, then start a new chat." }]);
+      await setup.organization.reset();
+    });
+
     it("still stops a chat whose start was cancelled", async () => {
       const setup = fixture();
       const controller = new AbortController();

@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { hostProfileLayout } from "../profile";
+import { lockOwnerIdentity } from "../../../../../../scripts/exclusive-file-lock.mjs";
 
 const repo = path.resolve(__dirname, "../../../../../..");
 const fixture = path.join(__dirname, "fixtures", "host-race-child.ts");
@@ -106,5 +107,60 @@ describe("host profile ownership", () => {
     fs.writeFileSync(layout.lockFile, JSON.stringify({ pid: 999999, token: "x" }));
     expect(() => acquireHostProfileLock(layout)).toThrow(/not a Zeros host lock/);
     expect(fs.existsSync(layout.lockFile)).toBe(true);
+  });
+});
+
+// A lock outlives a power loss or a container restart, and the PID it names
+// is then likely alive again as an unrelated process, or as this one.
+describe("a host lock left by a run that no longer exists", () => {
+  const sleepers: ReturnType<typeof spawn>[] = [];
+  afterEach(() => { for (const child of sleepers.splice(0)) child.kill(); });
+  async function sleeper() {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    sleepers.push(child);
+    await new Promise(resolve => child.once("spawn", resolve));
+    return child.pid!;
+  }
+  function leave(layout: ReturnType<typeof hostProfileLayout>, owner: Record<string, unknown>) {
+    fs.mkdirSync(layout.runtimeDir, { recursive: true });
+    fs.writeFileSync(layout.lockFile, JSON.stringify({ kind: "zeros-host", bootId: randomUUID(), profileRoot: layout.root, token: "earlier", ...owner }));
+  }
+  const identity = lockOwnerIdentity();
+
+  it.runIf(identity.machineBoot !== null)("takes over a live PID recorded in an earlier boot", async () => {
+    const layout = hostProfileLayout(tempRoot());
+    leave(layout, { pid: await sleeper(), at: Date.now(), machineBoot: "an-earlier-boot", started: null });
+    acquireHostProfileLock(layout).release();
+  });
+
+  it("takes over a live PID whose process started after the lock was written", async () => {
+    const layout = hostProfileLayout(tempRoot());
+    const pid = await sleeper();
+    leave(layout, { pid, at: Date.now() - 3_600_000, machineBoot: identity.machineBoot, started: identity.started === null ? null : "1" });
+    acquireHostProfileLock(layout).release();
+  });
+
+  it("still refuses the live owner of the same boot, and names its PID", async () => {
+    const layout = hostProfileLayout(tempRoot());
+    const pid = await sleeper();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    leave(layout, { pid, at: Date.now(), ...lockOwnerIdentity(pid) });
+    expect(() => acquireHostProfileLock(layout)).toThrow(new RegExp(`process ${pid}\\b.*already running`));
+  });
+
+  it("takes over a lock naming this process when this process does not hold it", () => {
+    const layout = hostProfileLayout(tempRoot());
+    leave(layout, { pid: process.pid, at: Date.now(), ...identity });
+    acquireHostProfileLock(layout).release();
+  });
+
+  it("judges an older record without an identity by when it was written", async () => {
+    const layout = hostProfileLayout(tempRoot());
+    const pid = await sleeper();
+    const booted = Date.now() - os.uptime() * 1000;
+    leave(layout, { pid, at: booted - 600_000 });
+    acquireHostProfileLock(layout).release();
+    leave(layout, { pid, at: Date.now() });
+    expect(() => acquireHostProfileLock(layout)).toThrow(/already running/);
   });
 });

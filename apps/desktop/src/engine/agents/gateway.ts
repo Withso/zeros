@@ -5,9 +5,19 @@ import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAM
 import type { McpGatewayCaller, McpGatewayCallers } from "./gateway/callers";
 import { McpToolApprovals } from "./gateway/tool-approvals";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
+import {
+  deliveredMcpInventory,
+  executionMcpDelivery,
+  gatewayRowServer,
+  withZerosMcp,
+  type ExecutionMcpDelivery,
+  type McpGatewayChatView,
+} from "./gateway/chat-tools";
 import { mcpServerEnvironment } from "./mcp-process-env";
+import { mcpGatewayServerKey, type McpNoticeNames } from "../../../shared/mcp-tool-identity";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
 import { McpCheckoutNotOnGitHubError, organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
+import { McpHostRefusal } from "./gateway/host-control";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { materializeMcpServerRegistration, unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -74,7 +84,7 @@ import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
 import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
 import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
-import { agentProviderHas } from "@zeros/protocol/agent-providers";
+import { AGENT_PROVIDERS, agentProviderHas, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import {
   applyUserProviderConfig,
   providerAuthMode,
@@ -1395,6 +1405,12 @@ const ORGANIZATION_MCP_UNAVAILABLE: UnavailableMcpServer = {
   name: "Organization and Myself servers",
   detail: "Zeros couldn't load your organization's and Myself servers, so this chat started with This computer's only. Check you're online and signed in, then start a new chat.",
 };
+/** The same row when GitHub didn't confirm access to the chat's repository,
+ * which the organization's servers resolve for (B11). */
+const ORGANIZATION_MCP_NO_GITHUB_ACCESS: UnavailableMcpServer = {
+  name: ORGANIZATION_MCP_UNAVAILABLE.name,
+  detail: "GitHub couldn't confirm your access to this repository, so this chat started with This computer's servers only. Check Settings → GitHub, then start a new chat.",
+};
 
 /** Stamp the resolved worktree path into the spawn env as `ZEROS_WORKTREE_PATH`
  *  — the same idiomatic signal Zeros already sets for terminals and git hooks
@@ -1703,6 +1719,10 @@ export class AgentGateway {
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
   /** Labels for the execution's servers that run under a generated name (D21, D49). */
   private readonly executionMcpLabels = new Map<string, ReadonlyMap<string, string>>();
+  /** How the execution's chat notices name its servers (B9): This computer
+   * servers renamed beside a Zeros one, by their saved name, and each Zeros
+   * server's id, by the name it runs under. */
+  private readonly executionMcpNoticeNames = new Map<string, { renamed?: ReadonlyMap<string, string>; ids?: ReadonlyMap<string, string> }>();
   /** Servers this person's Used in leaves out of the execution's repository,
    * by name, that the chat's Tools list shows as Off for this repository (U6). */
   private readonly executionMcpOffHere = new Map<string, readonly string[]>();
@@ -1710,6 +1730,10 @@ export class AgentGateway {
    * knows (a both-run rename) to their configured name, with its checkout and
    * the ones its routes now treat as removed. */
   private readonly executionLocalMcpRoutes = new Map<string, { root: string; names: ReadonlyMap<string, string>; removed: ReadonlySet<string> }>();
+  /** The MCP servers Zeros gave each execution, for its Tools list: each
+   * server by name, also for an agent that reports none (OpenCode,
+   * Antigravity), without Zeros' own tool servers (Cust-MCP-Chat #3). */
+  private readonly executionMcpDelivery = new Map<string, ExecutionMcpDelivery>();
   /** Sessions already given the one-shot cwd hint (see the `selfReportsCwd` trait).
    *  First prompt per session only — the agent's server keeps it in history. */
   private readonly sessionsCwdHinted = new Set<string>();
@@ -4288,6 +4312,14 @@ export class AgentGateway {
   private mcpSecretResolver?: (servers: McpServerRegistration[], env: Record<string, string>) => void;
   setMcpSecretResolver(resolve: NonNullable<AgentGateway["mcpSecretResolver"]>): void { this.mcpSecretResolver = resolve; }
   registerGatewayCatalog(url: string, revision: () => string): void { this.gatewayCatalogs.set(url, revision); }
+  /** The Zeros gateway at a chat's gateway address: its servers' rows and
+   * Sign in in the chat's Tools list. */
+  private mcpGatewayAt?: (url: string) => McpGatewayChatView | undefined;
+  setMcpGatewayLookup(lookup: NonNullable<AgentGateway["mcpGatewayAt"]>): void { this.mcpGatewayAt = lookup; }
+  private executionMcpGateway(executionId: string): McpGatewayChatView | undefined {
+    const url = this.executionMcpDelivery.get(executionId)?.gatewayUrl;
+    return url ? this.mcpGatewayAt?.(url) : undefined;
+  }
   setGatewayServer(endpoint: McpGatewayEndpoint | null, revision?: () => string): void {
     this.gatewayServer = endpoint;
     const url = endpoint?.url;
@@ -4411,7 +4443,8 @@ export class AgentGateway {
         );
         // A checkout with no GitHub origin has no repository to resolve Used in
         // for: a workspace this Mac owns quietly keeps This computer's servers.
-        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError)) unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
+        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError))
+          unavailable.push(error instanceof McpHostRefusal && error.code === "github_access" ? ORGANIZATION_MCP_NO_GITHUB_ACCESS : ORGANIZATION_MCP_UNAVAILABLE);
         this.recordMcpOffHere(executionId, local.offHere);
         const endpoint = local.gatewayBackends.length > 0 && this.scopedMcpGateway
           ? await this.scopedMcpGateway(mainRepoRoot ?? cwd, local.gatewayBackends)
@@ -4428,6 +4461,7 @@ export class AgentGateway {
       if (executionId) {
         if (delivery.labels?.size) this.executionMcpLabels.set(executionId, delivery.labels);
         else this.executionMcpLabels.delete(executionId);
+        this.executionMcpNoticeNames.set(executionId, { ...(delivery.renamed?.size ? { renamed: delivery.renamed } : {}), ...(delivery.ids?.size ? { ids: delivery.ids } : {}) });
       }
       this.recordMcpOffHere(executionId, [...(local.offHere ?? []), ...(delivery.offHere ?? [])]);
       const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
@@ -4623,7 +4657,9 @@ export class AgentGateway {
     else this.executionMcpOffHere.delete(executionId);
   }
 
-  private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[], started: readonly McpServerRegistration[]): void {
+  private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[], started: readonly McpServerRegistration[],
+    configured: readonly McpServerRegistration[] = started): void {
+    this.executionMcpDelivery.set(executionId, executionMcpDelivery(configured, started));
     // A command server behind a gateway route starts when the agent connects:
     // its route reports that start, or why it couldn't (McpServerRoutes logs).
     const routedCommand = (server: McpServerRegistration) => server.transport !== "stdio" && server.zerosRoute === true &&
@@ -5710,12 +5746,14 @@ export class AgentGateway {
     };
     this.executionOwnership.set(executionId, executionOwner);
     const unavailableMcp: UnavailableMcpServer[] = [];
+    let configuredMcp: readonly McpServerRegistration[] = [];
     const { mcpServers, preparedBoundary, protectionAttestation } =
       await this.withProvisionalTerritory(
         executionId,
         territorySet.contributions,
         async () => {
           let mcpServers = await this.resolveSessionMcp(agentId, cwd, mainRepoRoot, providerEnv, opts.workspaceId, opts.admissionSignal, unavailableMcp, executionId);
+          configuredMcp = mcpServers;
           this.bindMcpGatewayCaller(mcpServers, providerEnv, { agentId, executionId });
           if (actor === "agent-code") {
             mcpServers = await this.sessionTools.admit(
@@ -5887,7 +5925,7 @@ export class AgentGateway {
     // Optional benchmark mode only: pre-admit the next spare of this shape.
     this.replenishWarmSessionBoundary(preparedBoundary, protectionAttestation);
     this.executionToAgent.set(session.executionId, agentId);
-    this.recordUnavailableMcp(agentId, session.executionId, unavailableMcp, mcpServers);
+    this.recordUnavailableMcp(agentId, session.executionId, unavailableMcp, mcpServers, configuredMcp);
     this.executionAuthFingerprint.set(session.executionId, authFingerprint);
     this.executionConnectionSources.set(session.executionId, {
       cwd,
@@ -6023,6 +6061,7 @@ export class AgentGateway {
     };
     this.executionOwnership.set(executionId, executionOwner);
     const unavailableMcp: UnavailableMcpServer[] = [];
+    let configuredMcp: readonly McpServerRegistration[] = [];
     const { mcpServers, preparedBoundary, protectionAttestation } =
       await this.withProvisionalTerritory(
         executionId,
@@ -6038,6 +6077,7 @@ export class AgentGateway {
             unavailableMcp,
             executionId,
           );
+          configuredMcp = configuredMcpServers;
           this.bindMcpGatewayCaller(configuredMcpServers, providerEnv, { agentId, executionId });
           const mcpServers = await this.sessionTools.admit(
             {
@@ -6202,7 +6242,7 @@ export class AgentGateway {
     // either path.
     this.replenishWarmSessionBoundary(preparedBoundary, protectionAttestation);
     this.executionToAgent.set(executionId, agentId);
-    this.recordUnavailableMcp(agentId, executionId, unavailableMcp, mcpServers);
+    this.recordUnavailableMcp(agentId, executionId, unavailableMcp, mcpServers, configuredMcp);
     this.executionAuthFingerprint.set(executionId, authFingerprint);
     this.executionConnectionSources.set(executionId, {
       cwd,
@@ -6551,8 +6591,10 @@ export class AgentGateway {
     this.executionToMainRepoRoot.delete(sessionId);
     this.executionUnavailableMcp.delete(sessionId);
     this.executionMcpLabels.delete(sessionId);
+    this.executionMcpNoticeNames.delete(sessionId);
     this.executionMcpOffHere.delete(sessionId);
     this.executionLocalMcpRoutes.delete(sessionId);
+    this.executionMcpDelivery.delete(sessionId);
     this.mcpCallers?.revoke(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
     this.sessionsCwdHinted.delete(sessionId);
@@ -7435,6 +7477,26 @@ export class AgentGateway {
     return { adapter, port: resolveAgentCapabilityPorts(adapter).sessionTools };
   }
 
+  /** How this execution's chat notices name a server it reached by gateway
+   * key (B9): the label its Tools list shows, a renamed This computer
+   * server's saved name, and a Zeros server's id. */
+  mcpNoticeNames(executionId: string): McpNoticeNames | undefined {
+    const labels = this.executionMcpLabels.get(executionId);
+    const { renamed, ids } = this.executionMcpNoticeNames.get(executionId) ?? {};
+    if (!labels?.size && !renamed?.size && !ids?.size) return undefined;
+    const byKey = <T>(names: Iterable<[string, T]> | undefined, serverKey: string) => {
+      for (const [name, value] of names ?? []) if (mcpGatewayServerKey(name) === serverKey) return { name, value };
+      return undefined;
+    };
+    return (serverKey) => {
+      const label = byKey(labels, serverKey)?.value;
+      const localName = byKey([...(renamed ?? [])].map(([saved, running]) => [running, saved] as [string, string]), serverKey)?.value;
+      const serverId = byKey(ids, serverKey)?.value;
+      return label || localName || serverId
+        ? { ...(label ? { label } : {}), ...(localName ? { localName } : {}), ...(serverId ? { serverId } : {}) } : undefined;
+    };
+  }
+
   async readSessionTools(
     agentId: string,
     sessionId: string,
@@ -7444,12 +7506,12 @@ export class AgentGateway {
     if (adoption) await adoption;
     const { adapter, port } = this.sessionToolsPort(agentId, sessionId, cwd);
     const unavailable = this.executionUnavailableMcp.get(sessionId);
-    if (!port)
-      return withUnavailableMcp({
-        state: "unsupported",
-        entries: [],
-        detail: "This agent does not report tool connections.",
-      }, unavailable);
+    const delivery = this.executionMcpDelivery.get(sessionId);
+    const gateway = this.executionMcpGateway(sessionId);
+    if (!port) {
+      const { groups: _groups, ...delivered } = deliveredMcpInventory(delivery, gateway, this.agentProductName(agentId));
+      return withUnavailableMcp(delivered, unavailable);
+    }
     let snapshot: SessionToolsSnapshot;
     try {
       const result = await port.list({ sessionId });
@@ -7461,7 +7523,12 @@ export class AgentGateway {
         "Could not read this chat's tool connections. Refresh to retry.",
       );
     }
-    return withUnavailableMcp(snapshot, unavailable);
+    return withUnavailableMcp(withZerosMcp(snapshot, delivery, gateway), unavailable);
+  }
+
+  /** The agent's product name for the Tools list's own words. */
+  private agentProductName(agentId: string): string {
+    return isAgentProviderId(agentId) ? AGENT_PROVIDERS[agentId].productName : "This agent";
   }
 
   async readSessionToolInventory(
@@ -7473,20 +7540,28 @@ export class AgentGateway {
     if (adoption) await adoption;
     const { adapter, port } = this.sessionToolsPort(agentId, sessionId, cwd);
     const offHere = this.executionMcpOffHere.get(sessionId) ?? [];
-    if (!port?.inventory) {
-      const result = await this.readSessionTools(agentId, sessionId, cwd);
-      return withExcludedMcpServers({ ...result, groups: sessionToolGroups(result) }, offHere, mcpOffHereId);
-    }
+    const delivery = this.executionMcpDelivery.get(sessionId);
+    const gateway = this.executionMcpGateway(sessionId);
     let snapshot: SessionToolsInventorySnapshot;
-    try {
-      const result = await port.inventory({ sessionId });
-      if (this.sessionToolsPort(agentId, sessionId, cwd).adapter !== adapter)
-        throw new Error("Session changed");
-      snapshot = sessionToolsInventorySnapshotSchema.parse(result);
-    } catch {
-      throw new Error(
-        "Could not read this chat’s tool inventory. Refresh to retry.",
-      );
+    if (!port) {
+      // An agent that reports no tools of its own (OpenCode, Antigravity)
+      // lists the servers Zeros gave it.
+      snapshot = deliveredMcpInventory(delivery, gateway, this.agentProductName(agentId));
+    } else if (!port.inventory) {
+      const result = await this.readSessionTools(agentId, sessionId, cwd);
+      return withExcludedMcpServers(withMcpLabels({ ...result, groups: sessionToolGroups(result) }, this.executionMcpLabels.get(sessionId)),
+        offHere, mcpOffHereId);
+    } else {
+      try {
+        const result = await port.inventory({ sessionId });
+        if (this.sessionToolsPort(agentId, sessionId, cwd).adapter !== adapter)
+          throw new Error("Session changed");
+        snapshot = withZerosMcp(sessionToolsInventorySnapshotSchema.parse(result), delivery, gateway);
+      } catch {
+        throw new Error(
+          "Could not read this chat’s tool inventory. Refresh to retry.",
+        );
+      }
     }
     // Labels go on last: a labeled server that could not start is listed by
     // its own name, so no other server takes its label by spelling. Servers
@@ -7506,6 +7581,16 @@ export class AgentGateway {
     const adoption = this.sessionToolsAdoption(agentId, sessionId, cwd);
     if (adoption) await adoption;
     const { adapter, port } = this.sessionToolsPort(agentId, sessionId, cwd);
+    // A server the Zeros gateway fronts signs in through Zeros, whatever the agent.
+    const gateway = this.executionMcpGateway(sessionId);
+    const fronted = gatewayRowServer(gateway, toolId);
+    if (gateway && fronted !== null) {
+      try {
+        return await gateway.signInFromChat(fronted);
+      } catch {
+        throw new Error("Could not start sign-in. Refresh the tool list and retry.");
+      }
+    }
     if (!port?.authenticate)
       throw new Error(
         "This provider does not support tool authentication here.",

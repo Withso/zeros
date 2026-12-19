@@ -25,7 +25,9 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
-import { remoteRepositoriesWith, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import {
+  remoteRepositoriesWith, RemoteAgentsListResultSchema, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
+} from "@zeros/protocol/remote-agents";
 import {
   checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
@@ -186,14 +188,19 @@ export type HostAgentEvent =
   | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
-  | { kind: "done"; turnId: string; stopReason: "end_turn" | "cancelled" };
+  /** A provider session's activity, as a version 4 controller sees it. */
+  | { kind: "update"; turnId: string; update: RemoteAgentUpdate }
+  | { kind: "done"; turnId: string; stopReason: RemoteStopReason };
 
 /** What a controller may see of agent activity: remote ids only. */
 export type RemoteHostEvent =
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
   | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
   | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
-  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: "end_turn" | "cancelled" }
+  /** A provider session's activity. Recorded in full; a session that doesn't speak agent sessions sees its reply text or nothing. */
+  | { kind: "update"; workspaceId: string; chatId: string; turnId: string; update: RemoteAgentUpdate }
+  /** `failed` and `interrupted` reach a session that doesn't speak agent sessions as `cancelled`. */
+  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: RemoteStopReason }
   /** The agent asked for something the turn's owner isn't granted, so the host never offered it. Visible like text. */
   | { kind: "refused"; workspaceId: string; chatId: string; turnId: string; capability: "edit"; reason: "capability-not-granted" };
 
@@ -614,8 +621,10 @@ export class HostAdapter {
     // Held while the turn's start is in flight: a failed start publishes nothing.
     // The host-owned transcript records each entry in the same synchronous
     // step that publishes it, so a snapshot and its cursor always agree.
+    // Recorded and published in full; each session is shown the form its version takes (transport/remote-refusals.ts).
     const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
       if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
+      else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
       else if (payload.kind === "done") this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
       else if (payload.kind === "refused")
         this.recordTranscript(turn, { kind: "refused", capability: payload.capability, reason: payload.reason });
@@ -629,6 +638,9 @@ export class HostAdapter {
     switch (event.kind) {
       case "text":
         publish(scope("transcript"), { kind: "text", ...base, text: event.text });
+        return;
+      case "update":
+        publish(scope("transcript"), { kind: "update", ...base, update: event.update });
         return;
       case "permission":
       case "question": {

@@ -17,6 +17,12 @@ import { ControlPlaneError } from "../team/control-plane";
 import { formatCompactAge } from "../agent/format-age";
 import type { ChatEffort } from "../../state/store";
 import { displayModelLabel, effortLabel, resolveModelOption } from "../agent/model-catalog";
+import type { Channel } from "../../config/release-channel";
+
+/** Alpha and Production offer Bots to engineers who keep the Internal switch on.
+ * Dev builds also follow their control plane, whose preview owners hold no staff role. */
+export const botsOffered = (channel: Channel, internalUser: boolean, internalActive: boolean) =>
+  internalActive || (channel === "dev" && !internalUser);
 
 export type BotsTab = "personal" | "archived";
 

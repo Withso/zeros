@@ -48,12 +48,17 @@ export interface SyncResult {
   stopped?: SyncSnapshotReply["stopped"];
   /** The real clone: in step with the cloud HEAD, Git missing on this Mac, or a failed update (retried next cycle). */
   git?: "ok" | "missing" | "failed";
+  /** After a failed update: when it is next attempted (engine clock), or once sooner in that wait for a new cloud HEAD. */
+  gitRetryAt?: number;
   storage?: WorkspaceSyncStorage;
   /** For the [workspace-sync] log: counts only, never paths. */
   stats?: { kind: "full" | "delta"; files: number; bytes: number; deletes: number };
 }
 
 const META = ".zeros-sync", OVERWRITTEN_DAYS = 7, OVERWRITTEN_BYTES = 500 * 1024 * 1024;
+/** Waits after consecutive failed Git updates. A failure that repeats (an object fsck rejects, a full disk, a read-only
+ * .git) would otherwise download the whole bundle again on every pull. */
+const GIT_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 const IGNORED_IN_EMPTY = new Set([".DS_Store", META]);
 
 /** Order 3's Mac half, in Electron main only: one cloud checkout mirrored into
@@ -68,6 +73,9 @@ export class SyncEngine {
   private committing: Promise<void> = Promise.resolve();
   private counts = { files: 0, bytes: 0, deletes: 0 };
   private readonly budget = new ByteBudget(SYNC_LIMITS.macInFlightBytes);
+  /** The last failed Git update: how many in a row, the cloud HEAD it targeted, when the next attempt is due, and
+   * whether this window's one early attempt for a new HEAD was already spent. */
+  private gitRetry: { failures: number; head: string; at: number; early: boolean } | undefined;
   private constructor(readonly root: string, private readonly identity: SyncIdentity, private state: SyncState, private readonly deps: SyncEngineDeps) {}
 
   static async open(folder: string, identity: SyncIdentity, deps: Partial<SyncEngineDeps> = {}): Promise<SyncEngine> {
@@ -275,7 +283,8 @@ export class SyncEngine {
       this.requireCurrent();
       const storage = await this.deps.git.storage?.(stats.files > 0 || stats.deletes > 0).catch(() => undefined);
       this.requireCurrent();
-      return { state: "in_sync", problems, skipped, stats, ...(git ? { git } : {}), ...(storage ? { storage } : {}) };
+      return { state: "in_sync", problems, skipped, stats, ...(git ? { git } : {}), ...(git === "failed" && this.gitRetry ? { gitRetryAt: this.gitRetry.at } : {}),
+        ...(storage ? { storage } : {}) };
     } catch (error) {
       await this.commit();
       if (error instanceof SyncChangedError) return { state: "retry", problems: [], skipped };
@@ -288,17 +297,28 @@ export class SyncEngine {
     if (!source.bootstrap || !source.bundleRead) return undefined;
     const current = this.state.git;
     if (!await this.deps.git.available()) return "missing";
+    const target = head.branch + "\0" + head.sha;
     try {
-      if (current?.head === head.sha && current.branch === head.branch && await this.deps.git.current?.(current)) return "ok";
+      if (current?.head === head.sha && current.branch === head.branch && await this.deps.git.current?.(current)) {
+        this.gitRetry = undefined;
+        return "ok";
+      }
+      // One new cloud HEAD per window is tried at once; later ones wait for the window, so a workspace that commits
+      // often cannot start a download on every pull.
+      if (this.gitRetry && this.deps.now() < this.gitRetry.at && (this.gitRetry.head === target || this.gitRetry.early)) return "failed";
       this.requireCurrent();
       const next = await this.deps.git.apply({ bootstrap: source.bootstrap.bind(source), bundleRead: source.bundleRead.bind(source) }, current);
       if (next === "too_many_bytes") return next;
       this.state.git = next;
       await this.commit();
+      this.gitRetry = undefined;
       return "ok";
     } catch (error) {
       if (this.deps.retryGitFailure?.(error)) throw error;
-      // The files stay in sync; the clone is finished next cycle (nothing was recorded).
+      // The files stay in sync; nothing was recorded, so the clone is finished at a later attempt.
+      const failures = (this.gitRetry?.failures ?? 0) + 1;
+      const early = !!this.gitRetry && this.deps.now() < this.gitRetry.at;
+      this.gitRetry = { failures, head: target, early, at: this.deps.now() + GIT_RETRY_MS[Math.min(failures, GIT_RETRY_MS.length) - 1]! };
       return "failed";
     }
   }

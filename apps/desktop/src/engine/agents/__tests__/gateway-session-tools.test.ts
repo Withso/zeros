@@ -68,6 +68,25 @@ describe("session tools authority", () => {
     } finally { await f.gateway.dispose(); }
   });
 
+  it("names a chat's servers for its notices as its Tools list does (B9)", async () => {
+    const f = fixture();
+    const internal = f.gateway as unknown as {
+      executionMcpLabels: Map<string, ReadonlyMap<string, string>>;
+      executionMcpNoticeNames: Map<string, { renamed?: ReadonlyMap<string, string>; ids?: ReadonlyMap<string, string> }>;
+    };
+    try {
+      expect(f.gateway.mcpNoticeNames("session-a")).toBeUndefined();
+      internal.executionMcpLabels.set("session-a", new Map([["Linear-acme", "Linear · Acme"], ["Linear-this-computer", "Linear · This computer"]]));
+      internal.executionMcpNoticeNames.set("session-a", { renamed: new Map([["Linear", "Linear-this-computer"]]), ids: new Map([["Linear-acme", "srv_linear"], ["Acme Wiki", "srv_wiki"]]) });
+      const names = f.gateway.mcpNoticeNames("session-a")!;
+      expect(names("Linear-acme")).toEqual({ label: "Linear · Acme", serverId: "srv_linear" });
+      expect(names("Linear-this-computer")).toEqual({ label: "Linear · This computer", localName: "Linear" });
+      // By the gateway's key for the name the server runs under.
+      expect(names("Acme_Wiki")).toEqual({ serverId: "srv_wiki" });
+      expect(names("Figma")).toBeUndefined();
+    } finally { await f.gateway.dispose(); }
+  });
+
   it("labels only the server it names when another server's name differs by punctuation", async () => {
     const f = fixture();
     f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],

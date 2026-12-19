@@ -205,6 +205,27 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("New Bot gallery shows every state, the preview follows its tile, and edits stay with their shape", true);
     check("New Bot is created without a project, a project read or a picker",
       !reads.some(read => read.includes("/cloud-projects")));
+
+    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
+    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+    await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
+    const showBots = on => page.evaluate(async value => {
+      const { setInternalFeatureEnabled } = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
+      setInternalFeatureEnabled("bots", value);
+    }, on);
+    try {
+      await showBots(false);
+      await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
+      await expect(page.locator("[data-bots-message]")).toContainText("Bots are turned off");
+      await expect(page.locator("[data-bot-user-message]")).toHaveCount(0);
+    } finally {
+      await showBots(true);
+    }
+    await expect(page.locator("[data-rail-bots]")).toBeVisible();
+    await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
+    check("An engineer's Internal switch hides Bots and brings them back", true);
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);

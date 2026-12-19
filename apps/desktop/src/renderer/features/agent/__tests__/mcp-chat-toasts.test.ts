@@ -36,6 +36,11 @@ describe("MCP chat toast copy", () => {
     expect(mcpChatToastCopy({ reason: "failed", serverName: "Figma" }).action).toBe("Retry");
   });
 
+  it("sends a rejected API key to Customize, as its Needs attention row does (B8)", () => {
+    expect(mcpChatToastCopy({ reason: "key-rejected", serverName: "Sentry" }))
+      .toEqual({ text: "Sentry’s API key was rejected. The agent continued without it.", action: "Fix" });
+  });
+
   it("says the chat waits when a cloud chat's sign-in expired (Cust-MCP-Chat #5, D36)", () => {
     expect(mcpChatToastCopy({ reason: "sign-in-expired", serverName: "Linear" }))
       .toEqual({ text: "Linear needs you to sign in again. The chat waits for it.", action: "Sign in" });
@@ -47,10 +52,15 @@ describe("Local chat notices", () => {
     expect(localMcpChatToasts({ notices: [
       { serverKey: "Linear", reason: "removed", payload: { serverName: "Linear", restoreId: "id-1" } },
       { serverKey: "Acme_Wiki", reason: "failed", payload: null },
+      { serverKey: "Sentry", reason: "key-rejected", payload: { serverName: "Sentry" } },
+      // A Zeros server under its generated name (D49) keeps its id and label (B9).
+      { serverKey: "Linear-acme", reason: "sign-in-needed", payload: { serverName: "Linear · Acme", serverId: "srv_linear" } },
       { serverKey: "x", reason: "bogus" },
     ] })).toEqual([
       { key: "Linear:removed", serverKey: "Linear", reason: "removed", serverName: "Linear", source: "local", restoreId: "id-1" },
       { key: "Acme_Wiki:failed", serverKey: "Acme_Wiki", reason: "failed", serverName: "Acme Wiki", source: "local" },
+      { key: "Sentry:key-rejected", serverKey: "Sentry", reason: "key-rejected", serverName: "Sentry", source: "local" },
+      { key: "Linear-acme:sign-in-needed", serverKey: "Linear-acme", reason: "sign-in-needed", serverName: "Linear · Acme", source: "local", serverId: "srv_linear" },
     ]);
     expect(localMcpChatToasts(null)).toEqual([]);
   });

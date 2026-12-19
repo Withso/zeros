@@ -1,7 +1,7 @@
 import {
   acquireExclusiveLock,
   LockBusyError,
-  pidAlive,
+  ownerAlive,
 } from "../../../../../../../scripts/exclusive-file-lock.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -71,8 +71,8 @@ async function installUnderLock(
     try {
       release = acquireExclusiveLock({
         file: root + ".lock",
-        classify: ({ owner }) =>
-          owner?.pid && pidAlive(owner.pid) ? "live" : "stale",
+        // A PID alone outlives a reboot; ownerAlive also checks the run it names.
+        classify: ({ owner }) => (owner && ownerAlive(owner) ? "live" : "stale"),
       });
     } catch (error) {
       if (!(error instanceof LockBusyError)) throw error;

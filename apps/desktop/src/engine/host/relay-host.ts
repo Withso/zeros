@@ -21,18 +21,19 @@ import { readHostIdentity } from "./host-db";
 import { HostProfileBusyError } from "./profile-lock";
 import { hostUnlockKey } from "./internal-launch";
 import {
-  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
+  assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
+import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
   "[--repository <id>=<folder>]... [--grant <capability,...>] [--terminal]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
-export const RELAY_ROOM_GONE_EXIT = 4;
+export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
 const ROOM_FILE = "relay-room";
 const repositoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
@@ -163,7 +164,7 @@ function unlockProfile(root: string, phrase: string) {
   const layout = hostProfileLayout(root);
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
-  if (canonicalHostPath(root) !== root) throw new Error();
+  assertHostRealPath(root);
   assertHostProfilePathsSafe(layout);
   if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
   const profile = openHostProfile({ root }, { expectRoot: lstatSync(root, { bigint: true }) });
@@ -185,7 +186,8 @@ function unlockProfile(root: string, phrase: string) {
 function unlocked(root: string, phrase: string) {
   if (phrase.length < 12 || phrase.length > 1024) throw new Refused("Host unavailable. Check the profile and unlock phrase.");
   try { return unlockProfile(root, phrase); } catch (error) {
-    throw new Refused(error instanceof HostProfileBusyError ? "This host is already running. Stop it first."
+    throw new Refused(error instanceof HostProfileRealPathError ? error.message
+      : error instanceof HostProfileBusyError ? "This host is already running. Stop it first."
       : "Host unavailable. Run host init first, and check the profile and unlock phrase.");
   }
 }

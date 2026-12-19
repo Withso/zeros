@@ -365,8 +365,14 @@ describe("MCP gateway explicit SSE", () => {
     cleanups.push(() => agent.close());
     const tools = await agent.listTools();
     backend.expire(true);
-    await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).catch(() => {});
+    const said = (result: unknown) => JSON.stringify(result);
+    const first = await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).then(said, (error: unknown) => String(error));
     expect(gw.getStatuses()[0]).toMatchObject({ state: "error", detail: expect.stringMatching(/API key/i) });
+    // The agent, and the chat's notice (B8), hear a rejected key, not a sign-in.
+    expect(first).toContain("reports's API key was rejected. Update it in Zeros, then try again.");
+    expect(first).not.toMatch(/\b401\b|sign[- ]in/i);
+    const again = await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).then(said, (error: unknown) => String(error));
+    expect(again).toContain("reports's API key was rejected.");
   });
 
   it("cancels a browser sign-in without accepting a late callback", async () => {
@@ -410,6 +416,30 @@ describe("MCP gateway explicit SSE", () => {
     await started;
     expect(gw.getStatuses()).toMatchObject([
       { state: "error", detail: expect.stringMatching(/timed out/i) },
+    ]);
+  }, 1_500);
+
+  it("connects backends at once, so two silent servers hold startup for one timeout, not two", async () => {
+    const first = await sseBackend();
+    const second = await sseBackend();
+    first.hold();
+    second.hold();
+    const vault = new OAuthVault();
+    for (const backend of [first, second]) vault.setTokens(canonicalResourceUri(backend.url), { access_token: "fixture", token_type: "Bearer" });
+    const gw = gateway(vault);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = gw.start([
+      { name: "reports", transport: "sse", url: first.url, auth: "oauth", source: "user" },
+      { name: "billing", transport: "sse", url: second.url, auth: "oauth", source: "user" },
+    ]);
+    // Both are asked before either times out.
+    await vi.waitFor(() => expect(Math.min(first.requests.length, second.requests.length)).toBeGreaterThan(0));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await started;
+    // Statuses keep the configured order.
+    expect(gw.getStatuses()).toMatchObject([
+      { name: "reports", state: "error", detail: expect.stringMatching(/timed out/i) },
+      { name: "billing", state: "error", detail: expect.stringMatching(/timed out/i) },
     ]);
   }, 1_500);
 
@@ -684,6 +714,40 @@ describe("MCP gateway explicit SSE", () => {
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("<h1>Signed in to reports</h1>");
     await expect(signedIn).resolves.toMatchObject({ state: "connected" });
+  });
+
+  it("signs in from a chat's Tools list: hands back the link instead of opening it, then finishes from the browser", async () => {
+    const backend = await sseBackend(true);
+    const opened = vi.fn();
+    const gw = gateway(new OAuthVault(), opened);
+    await gw.start([
+      { name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user" },
+      { name: "keyed", transport: "sse", url: backend.url, auth: "header", headerName: "Authorization", source: "user" },
+    ]);
+    expect(gw.canSignInFromChat("reports")).toBe(true);
+    // An API-key server, and one the gateway doesn't front, aren't signed in from a chat.
+    expect(gw.canSignInFromChat("keyed")).toBe(false);
+    expect(gw.canSignInFromChat("missing")).toBe(false);
+    await expect(gw.signInFromChat("keyed")).rejects.toThrow(/Customize/);
+    const { authorizationUrl } = await gw.signInFromChat("reports");
+    expect(opened).not.toHaveBeenCalled();
+    expect(gw.signingIn()).toBe("reports");
+    const auth = new URL(authorizationUrl);
+    const callback = new URL(auth.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("code", "fixture-code");
+    callback.searchParams.set("state", auth.searchParams.get("state")!);
+    expect((await fetch(callback)).status).toBe(200);
+    await vi.waitFor(() => expect(gw.getStatuses().find((status) => status.name === "reports")?.state).toBe("connected"));
+    expect(gw.signingIn()).toBeNull();
+  });
+
+  it("refuses a chat sign-in for an organization server, which signs in through the control plane", async () => {
+    const backend = await sseBackend(true);
+    const gw = gateway(new OAuthVault());
+    await gw.start([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", source: "user",
+      authorizationKey: "fixture", authorization: async () => ({}) }]);
+    expect(gw.canSignInFromChat("reports")).toBe(false);
+    await expect(gw.signInFromChat("reports")).rejects.toThrow(/Customize/);
   });
 
   it("shows the browser the error page when the provider refuses the code", async () => {

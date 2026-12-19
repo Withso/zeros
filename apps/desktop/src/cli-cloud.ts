@@ -190,7 +190,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const enrolled = await account.post(path + "device", { platform: process.platform, requestId: attempt,
         ...(proof && { takeover: { registrationId: proof.registrationId, instanceId: proof.instanceId } }), ...(relink && { relink: true }) })
         .catch((error: unknown) => {
-          if (relink && !(error instanceof CliLoginEnded)) throw new RetryablePull();
+          if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+          if (relink || error instanceof CliLoginPending) throw new RetryablePull();
           throw error;
         });
       if (enrolled.status >= 400 && enrolled.status < 500) {
@@ -214,7 +215,14 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       attempt = randomUUID();
       record({ device });
     };
-    await enroll(false);
+    // A login the server briefly refuses (CliLoginPending) does not stop a starting mirror; anything else does.
+    for (let retries = 0; ; retries++) {
+      try { await enroll(false); break; } catch (error) {
+        if (once || !(error instanceof RetryablePull)) throw error;
+        await (deps.wait ? deps.wait(retryMs[Math.min(retries, retryMs.length - 1)]!)
+          : sleep(retryMs[Math.min(retries, retryMs.length - 1)]!, undefined, { signal }));
+      }
+    }
     const sameFolder = () => {
       if (!root) return false;
       const live = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
@@ -286,16 +294,19 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     const wait = (ms: number) => deps.wait ? deps.wait(ms) : sleep(ms, undefined, { signal });
     // Each path the mirror lacks, and the Git state, is printed when it first appears or its reason changes.
     const reported = new Map<string, string>();
-    let gitState: SyncResult["git"] = "ok";
+    let gitState = "ok";
     const notice = (result: SyncResult) => {
       const fresh = [...result.skipped, ...result.problems].filter(({ path, reason }) => reported.get(path) !== reason);
       for (const { path, reason } of fresh) if (reported.size < 10_000 || reported.has(path)) reported.set(path, reason);
       for (const { path, reason } of fresh.slice(0, 20)) out(`Not mirrored: ${quoted(path)}, ${skipText[reason]}.`);
       if (fresh.length > 20) out(`Not mirrored: ${fresh.length - 20} more paths.`);
-      if ((result.git ?? "ok") === gitState) return;
-      gitState = result.git ?? "ok";
-      if (gitState === "missing") out("Git is not installed here. Files keep syncing without the Git checkout.");
-      else if (gitState === "failed") out("Could not update the Git checkout. Files keep syncing, and Git is retried on the next pull.");
+      // A failed update is named once per attempt, with when the engine tries again.
+      const git = result.git ?? "ok", state = git === "failed" ? git + "@" + (result.gitRetryAt ?? "") : git;
+      if (state === gitState) return;
+      gitState = state;
+      if (git === "missing") out("Git is not installed here. Files keep syncing without the Git checkout.");
+      else if (git === "failed") out("Could not update the Git checkout. Files keep syncing, and Git is retried " +
+        (result.gitRetryAt ? `at ${new Date(result.gitRetryAt).toTimeString().slice(0, 5)}.` : "on the next pull."));
       else out("Git checkout recovered.");
     };
     const pull = async () => {

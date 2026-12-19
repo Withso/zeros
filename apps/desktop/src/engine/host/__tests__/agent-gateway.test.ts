@@ -11,6 +11,13 @@ import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/s
 import type { HostAgentEvent } from "../adapter";
 import { hostSessionGateway } from "../agent-gateway";
 import { HostAgentSessions } from "../agent-sessions";
+import { CredentialTripwire } from "../credential-tripwire";
+
+/** The reply a person reads, from the updates a session published. */
+function reply(events: HostAgentEvent[], turnId?: string): string {
+  return events.flatMap(event => event.kind === "update" && (!turnId || event.turnId === turnId)
+    && event.update.sessionUpdate === "agent_message_chunk" && !event.update.parentToolId ? [event.update.text] : []).join("");
+}
 
 let root: string;
 const stops: Array<() => Promise<void>> = [];
@@ -146,7 +153,7 @@ describe("host sessions through the Local agent gateway", () => {
     expect(sessions.answer("permission-1", "permission", { decision: "allow" })).toBe(true);
     await vi.waitFor(() => expect(published.at(-1)).toEqual({ kind: "done", turnId, stopReason: "end_turn" }));
     expect(fake.answers).toEqual([{ outcome: { outcome: "selected", optionId: "once" } }]);
-    expect(published.flatMap(event => event.kind === "text" ? [event.text] : []).join("")).toBe("Editing notes. Done.");
+    expect(reply(published)).toBe("Editing notes. Done.");
 
     // A cancel reaches the provider through the gateway.
     const next = randomUUID();
@@ -165,7 +172,7 @@ describe("host sessions through the Local agent gateway", () => {
     const published: HostAgentEvent[] = [];
     const sessions = new HostAgentSessions(events => hostSessionGateway({
       profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events,
-    }), () => runtime, event => published.push(event));
+    }), () => runtime, event => published.push(event), undefined, undefined, new CredentialTripwire(() => {}));
     stops.push(() => sessions.stop());
     const start = (prompt: string) => {
       const turnId = randomUUID();
@@ -181,8 +188,7 @@ describe("host sessions through the Local agent gateway", () => {
 
     const first = start("hello");
     expect(await done(first)).toMatchObject({ stopReason: "end_turn" });
-    expect(published.filter(event => event.turnId === first && event.kind === "text").map(event => (event as { text: string }).text).join(""))
-      .toBe("Hello");
+    expect(reply(published, first)).toBe("Hello");
 
     // The provider asks before an edit; allowing it selects only its once-only choice.
     const gated = start("gate");

@@ -8,7 +8,7 @@ import {
 } from "./launch";
 import { antigravityPackage } from "./runtime";
 import { acpCredentialSnapshot } from "../../provider-credentials";
-import { antigravityFailureNotice, enrichAntigravityUpdate } from "./updates";
+import { antigravityFailureNotice, enrichAntigravityUpdate, markAntigravityMcpCall } from "./updates";
 import { readAntigravityUsage } from "./usage";
 
 export const antigravityProvider: AcpProviderDescriptor = {
@@ -76,5 +76,6 @@ export const antigravityProvider: AcpProviderDescriptor = {
       return false;
     }
     enrichAntigravityUpdate(update, context.nativeSessionId);
+    markAntigravityMcpCall(update, context.mcpServers ?? []);
   },
 };

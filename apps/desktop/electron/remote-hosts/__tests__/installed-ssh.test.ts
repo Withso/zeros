@@ -50,7 +50,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone prot
     writeFileSync(join(repo, "README.md"), "original");
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
-    expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase]]).exit).toBe(0);
+    expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
     const start = async () => {
       const host = terminal(["host", "start"], [["Host unlock phrase", phrase]]);
       await expect.poll(host.ready, { timeout: 15000 }).toBe(true);

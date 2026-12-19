@@ -205,6 +205,23 @@ export async function runToolsSmoke({ page, check }) {
   await expect(mcpGroup.locator("li")).toHaveCount(3);
   await expect(panel.locator("[data-tool-status]").filter({ hasText: "local ·" })).toHaveCount(0);
   check("Tools lists locally configured MCP servers after Zeros' ones, marked local", true);
+  // 5.A.2: an agent that reports no tools of its own lists what Zeros gave it,
+  // never a lasting "Preparing this chat's tools…".
+  await page.getByRole("button", { name: "OpenCode chat", exact: true }).click();
+  await trigger.click();
+  await expandMcp();
+  await expect(panel).not.toContainText("Preparing");
+  await expect(mcpGroup.locator("li")).toHaveCount(3);
+  await expect(status("gateway:linear")).toHaveText("24 tools");
+  await expect(status("gateway:figma")).toHaveText("Needs sign-in");
+  await expect(status("docs")).toHaveText("Not verified");
+  await expect(panel.getByRole("button", { name: "Sign in to Figma" })).toBeVisible();
+  await expect(trigger).toHaveAccessibleName("Tools, 3 MCP servers");
+  // The frame's 360px popover (Cust-MCP-Chat #3).
+  expect((await panel.boundingBox())?.width).toBe(360);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Chat A", exact: true }).click();
+  check("Tools lists an OpenCode chat's MCP servers instead of waiting to prepare", true);
   for (const fixture of ["Empty inventory", "Unavailable inventory"]) {
     await page.getByRole("button", { name: fixture, exact: true }).click();
     await trigger.click();

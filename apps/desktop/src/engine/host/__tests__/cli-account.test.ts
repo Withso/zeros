@@ -950,7 +950,7 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
   const stop = new AbortController();
   const bytes = Buffer.from("a"), sha256 = createHash("sha256").update(bytes).digest("hex");
   const file = (path: string) => ({ path, size: 1, sha256, mode: 420, mtimeMs: 1 });
-  let pulls = 0;
+  let pulls = 0, bootstraps = 0;
   const dial = vi.fn(() => {
     pulls++;
     const events = new EventEmitter();
@@ -965,6 +965,7 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
           skipped: [{ path: "big.bin", reason: pulls < 3 ? "too_large" : "unsupported" }, { path: "\u001b[2Jodd", reason: "unsupported" },
             { path: "\u009b2J", reason: "unsupported" }, { path: "\u202egnp.txt", reason: "unsupported" }, { path: "tag\u{e0041}", reason: "unsupported" }] });
         if (op === "sync.read") return reply({ bytes: 1, base64: bytes.toString("base64") });
+        if (op === "sync.bootstrap") bootstraps++;
         events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_FAILED" }), false);
       },
     });
@@ -982,9 +983,116 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
     'Not mirrored: "\\u202egnp.txt", not a file, folder or link.',
     'Not mirrored: "tag\\udb40\\udc41", not a file, folder or link.',
     'Not mirrored: "case.txt", differs from another path only in case.',
-    "Could not update the Git checkout. Files keep syncing, and Git is retried on the next pull.",
+    expect.stringMatching(/^Could not update the Git checkout\. Files keep syncing, and Git is retried at \d\d:\d\d\.$/),
     'Not mirrored: "big.bin", not a file, folder or link.',
   ]);
   expect(lines.filter(line => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))).toEqual([]);
   expect(lines).not.toContain("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+  // The failed Git update waits for its retry time instead of starting again on each pull.
+  expect(bootstraps).toBe(1);
+});
+
+it.each(["post", "editor"] as const)("renews once and retries once when Zeros refuses the token (%s)", async kind => {
+  const { run, deps, account, session } = setup();
+  const { runCliAccount, CliRequestRefused } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: renewed })) as never);
+  const bearers: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const bearer = new Headers(init.headers).get("authorization")!;
+    bearers.push(bearer);
+    if (bearer === "Bearer " + session.accessToken) return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+    return Response.json(kind === "editor" ? { ok: true } : { url: "https://worker.example.test/" });
+  });
+  const workspace = randomUUID();
+  const outcome = await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    if (kind === "editor") return verified.editor(workspace, false).then(() => 0, error => error instanceof CliRequestRefused ? error.status : -1);
+    return (await verified.post("/v1/cloud-v2/workspaces/" + workspace + "/sync/grant", {})).status;
+  });
+  expect(outcome).toBe(kind === "editor" ? 0 : 200);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(1);
+  expect(bearers).toEqual(["Bearer " + session.accessToken, "Bearer " + renewed.accessToken]);
+});
+
+it("judges a renewed token by its lifetime as received, not by this computer's slow clock", async () => {
+  const { run, deps, account, session, setTime } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  // This clock runs two minutes behind the issuer's. The renewed token was issued at 400 s by the issuer's clock.
+  const jwt = ["e30", Buffer.from(JSON.stringify({ iat: 400, exp: 700 })).toString("base64url"), "c2ln"].join(".");
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: { ...session, accessToken: jwt, expiresAt: 700000 } })) as never);
+  deps.send.mockImplementation(async () => Response.json({ user: { id: account } }));
+  setTime(280000);
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => verified.expiresAt)).toBe(580000);
+});
+
+it("binds a renewal ticket to its editor instance under a newer login token", async () => {
+  const { run, deps, account, session } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: renewed })) as never);
+  const sent: Headers[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    sent.push(new Headers(init.headers));
+    return Response.json({ ok: true });
+  });
+  const instance = randomUUID(), presented: number[] = [];
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    await verified.editor(randomUUID(), true, undefined, { instance, presented: value => presented.push(value) });
+    await verified.editor(randomUUID(), true, undefined, { instance, notExpiringBefore: session.expiresAt + 1_000, presented: value => presented.push(value) });
+    return 0;
+  })).toBe(0);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(1);
+  expect(sent.map(headers => [headers.get("authorization"), headers.get("x-zeros-client-features"), headers.get("x-zeros-client-instance")])).toEqual([
+    ["Bearer " + session.accessToken, "client-token-rollover-v1", instance], ["Bearer " + renewed.accessToken, "client-token-rollover-v1", instance]]);
+  expect(presented).toEqual([session.expiresAt, renewed.expiresAt]);
+});
+
+it.each(["unauthorized", "session_revoked"] as const)("retries a fresh token Zeros refuses, and ends only a login Zeros ended (%s)", async code => {
+  const { run, deps, account, session, lines } = setup();
+  const { runCliAccount, CliLoginEnded, CliLoginPending } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => ({ status: "active", session: renewed })) as never);
+  let refusals = 0;
+  deps.send.mockImplementation(async url => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    if (code === "session_revoked" || ++refusals <= 3) return Response.json({ error: { code } }, { status: 401 });
+    return Response.json({});
+  });
+  const grant = "/v1/cloud-v2/workspaces/" + randomUUID() + "/sync/grant";
+  const outcomes = await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) results.push(await verified.post(grant, {}).then(reply => String(reply.status),
+      error => error instanceof CliLoginEnded ? "ended" : error instanceof CliLoginPending ? "pending" : "other"));
+    return results as never;
+  }) as unknown as string[];
+  expect(outcomes).toEqual(code === "unauthorized" ? ["pending", "pending", "200"] : ["ended", "ended", "ended"]);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(1);
+  expect(lines.filter(line => line === "Zeros refused a fresh sign-in token. Retrying.")).toHaveLength(code === "unauthorized" ? 1 : 0);
+  if (code === "session_revoked") {
+    // The login Zeros ended signs out without a revocation it cannot confirm.
+    expect(await run("logout")).toBe(0);
+    expect(await run("whoami")).toBe(1);
+    expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
+  }
+});
+
+it("keeps a continuous mirror running through fresh-token refusals", async () => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  let grants = 0;
+  deps.send.mockImplementation(async (url, init) => url.endsWith("/grant") && ++grants <= 2
+    ? Response.json({ error: { code: "unauthorized" } }, { status: 401 }) : send(url, init));
+  const stop = new AbortController(), waits: number[] = [];
+  const code = await runCloudCli(args.slice(0, -1), { ...deps, dial, signal: stop.signal,
+    wait: async ms => { await deps.wait(ms); waits.push(ms); if (ms === 30_000) stop.abort(); } });
+  expect(code).toBe(0);
+  expect(waits).toEqual([1_000, 3_000, 30_000]);
+  expect(lines.filter(line => line === "Zeros refused a fresh sign-in token. Retrying.")).toHaveLength(1);
+  expect(lines).toContain("Cloud mirror connected. Press Ctrl+C to stop.");
 });

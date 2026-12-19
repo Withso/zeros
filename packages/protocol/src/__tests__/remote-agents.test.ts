@@ -150,6 +150,19 @@ describe('agent activity', () => {
       .toEqual({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' });
   });
 
+  it("carries a plan's items on its tool call and a subagent's text apart from the reply", () => {
+    const plan = {
+      sessionUpdate: 'tool_call', toolCallId: 'p1', title: 'Plan', kind: 'task', status: 'completed',
+      todos: [{ content: 'Read the code', status: 'completed' }, { content: 'Fix it', status: 'in_progress' }],
+    } as const;
+    expect(RemoteAgentUpdateSchema.parse(plan)).toEqual(plan);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...plan, todos: [{ content: 'x', status: 'done' }] }).success).toBe(false);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...plan, todos: Array(65).fill({ content: 'x', status: 'pending' }) }).success).toBe(false);
+    const subagent = RemoteAgentUpdateSchema.parse({ sessionUpdate: 'agent_message_chunk', parentToolId: 'task-1', text: 'Found it.' });
+    // An earlier session sees only the assistant's own reply.
+    expect(remoteUpdateText(subagent)).toBeNull();
+  });
+
   it('refuses raw provider fields, host paths, unknown kinds and oversized updates', () => {
     const base = { sessionUpdate: 'tool_call_update', toolCallId: 't1' };
     expect(RemoteAgentUpdateSchema.safeParse({ ...base, rawInput: { command: 'ls' } }).success).toBe(false);
