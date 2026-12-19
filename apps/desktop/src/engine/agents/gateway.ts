@@ -7858,6 +7858,7 @@ export class AgentGateway {
       sessionDirRoot: sessionsRoot(),
       emit: this.events,
       ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
+      ...(this.hostPolicy ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
     };
     const adapter = entry.createAdapter(ctx);
     this.adapters.set(agentId, adapter);

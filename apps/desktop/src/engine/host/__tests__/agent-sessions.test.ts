@@ -13,6 +13,7 @@ import {
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
+import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
 
 const RUNTIME = { provider: "claude", source: "installed", executable: "/opt/agents/claude", sha256: "a".repeat(64), version: "2.1.341" } as const;
 const ONCE: PermissionOption[] = [
@@ -232,6 +233,14 @@ describe("host agent sessions", () => {
     await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(2));
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {} });
+  });
+
+  it("can't move a session out of Ask: Codex commands on a host have network only because a person approves each one", () => {
+    // A new gateway method, such as one that changes a session's mode, fails this until its sandbox and network are decided.
+    type Decided = "newSession" | "prompt" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose";
+    const decided: [Exclude<keyof HostSessionGateway, Decided>] extends [never] ? true : false = true;
+    expect(decided).toBe(true);
+    expect(codexHostProfile("ask")).toBe(CODEX_HOST_PROFILES.ask);
   });
 
   it("refuses a turn it can't run, without opening anything", async () => {

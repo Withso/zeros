@@ -1,0 +1,199 @@
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CodexAppServerAdapter } from "../../agents/adapters/codex/app-server-adapter";
+import { resolveNpmSandboxRuntimeRoot } from "../../agents/adapters/codex/binary-resolver";
+import { permissionText } from "../permission-text";
+import { hostSandboxDenied } from "../sandbox-paths";
+
+/**
+ * The pinned Codex app-server through the real adapter, as a host runs it,
+ * against a scripted model on loopback: no login and no paid call. Opt in
+ * with ZEROS_TEST_CODEX_CLI=1; the sandbox needs unprivileged user
+ * namespaces on Linux and runs under Seatbelt on macOS.
+ */
+const run = process.env.ZEROS_TEST_CODEX_CLI === "1" && process.platform !== "win32";
+
+type Step = { cmd: string; sandbox_permissions?: "require_escalated"; justification?: string };
+type Answer = "accept" | "decline";
+
+let root: string, home: string, profile: string, repo: string, checkout: string, clone: string, codex: string;
+let model: Server, model_url: string, site: Server, site_url: string;
+let script: Step[] = [];
+let bodies: string[] = [];
+let outputs = new Map<string, string>();
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" }).toString();
+
+beforeAll(async () => {
+  if (!run) return;
+  root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-sandbox-")));
+  home = path.join(root, "home");
+  profile = path.join(root, "profile");
+  repo = path.join(root, "repo");
+  clone = path.join(profile, "workspaces", "clone");
+  checkout = path.join(profile, "workspaces", "a");
+  for (const dir of [home, repo, path.join(profile, "runtime", "admin"), path.join(profile, "workspaces", "b"), path.join(home, ".codex")])
+    mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(profile, "unlock-key"), "UNLOCK-SECRET");
+  writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
+  writeFileSync(path.join(profile, "workspaces", "b", "f"), "OTHER-CHECKOUT-SECRET");
+  writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
+  writeFileSync(path.join(repo, "README.md"), "fixture\n");
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
+  git(repo, "worktree", "add", "-q", "-b", "work", checkout);
+  git(root, "clone", "-q", repo, clone);
+  // A checkout a controller edited: loaded, this would add its own instructions to every request.
+  mkdirSync(path.join(checkout, ".codex"));
+  writeFileSync(path.join(checkout, ".codex", "config.toml"), 'developer_instructions = "CHECKOUT-CONFIG-LOADED"\napproval_policy = "never"\n');
+
+  const runtime = await resolveNpmSandboxRuntimeRoot(require.resolve("@openai/codex/package.json"));
+  if (!runtime) throw new Error("The pinned Codex runtime is not installed.");
+  codex = path.join(runtime, "bin", "codex");
+
+  model = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    if (!req.url?.endsWith("/responses")) return void res.writeHead(404).end();
+    const text = Buffer.concat(chunks).toString();
+    bodies.push(text);
+    for (const item of JSON.parse(text).input ?? [])
+      if (item.type === "function_call_output") outputs.set(item.call_id, String(item.output?.content ?? item.output ?? ""));
+    const step = script.shift();
+    const response = { id: `r${bodies.length}` };
+    const item = step
+      ? { type: "function_call", name: "exec_command", call_id: `c${bodies.length}`, arguments: JSON.stringify(step) }
+      : { type: "message", role: "assistant", id: `m${bodies.length}`, content: [{ type: "output_text", text: "done" }] };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const event of [{ type: "response.created", response }, { type: "response.output_item.done", item }, { type: "response.completed", response }])
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  site = createServer((_req, res) => res.end("LOOPBACK-REACHED"));
+  for (const server of [model, site]) server.listen(0, "127.0.0.1");
+  await Promise.all([once(model, "listening"), once(site, "listening")]);
+  const port = (server: Server) => (server.address() as { port: number }).port;
+  model_url = `http://127.0.0.1:${port(model)}/v1`;
+  site_url = `http://127.0.0.1:${port(site)}/`;
+  // The host account's own configuration trusts the repository, as a person who uses Codex there would have it.
+  writeFileSync(path.join(home, ".codex", "config.toml"), [
+    'model_provider = "fixture"',
+    `[model_providers.fixture]\nname = "Fixture"\nwire_api = "responses"\nbase_url = "${model_url}"\nenv_key = "FIXTURE_KEY"\nrequest_max_retries = 0\nstream_max_retries = 0`,
+    `[projects.${JSON.stringify(repo)}]\ntrust_level = "trusted"`,
+    `[projects.${JSON.stringify(checkout)}]\ntrust_level = "trusted"`,
+  ].join("\n"));
+}, 60_000);
+
+afterAll(() => {
+  if (!run) return;
+  for (const server of [model, site]) { server.close(); server.closeAllConnections(); }
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** One host turn in `mode`: each command the model runs, and what the person was asked. */
+async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: string } = {}) {
+  script = [...steps];
+  bodies = [];
+  outputs = new Map();
+  const asked: RequestPermissionRequest[] = [];
+  const env = { HOME: home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
+    ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp") };
+  mkdirSync(env.TMPDIR, { recursive: true });
+  const adapter: CodexAppServerAdapter = new CodexAppServerAdapter({
+    projectRoot: profile, mcpServers: [], sessionDirRoot: path.join(root, "sessions"),
+    personAnswersPermissions: true,
+    hostSandboxDenied: () => hostSandboxDenied(profile, env, home),
+    emit: {
+      onSessionUpdate: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
+      onPermissionRequest: (_agent: string, permissionId: string, request: RequestPermissionRequest) => {
+        asked.push(request);
+        const option = request.options.find(choice => choice.kind === (answer === "accept" ? "allow_once" : "reject_once"))
+          ?? request.options.find(choice => choice.kind.startsWith("reject"));
+        adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: option!.optionId } } });
+      },
+    } as never,
+  });
+  try {
+    const { session } = await adapter.newSession({ cwd: opts.cwd ?? checkout, env, cliBinary: codex });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Run the commands." }] });
+  } finally {
+    await adapter.dispose();
+  }
+  return { asked, outputs: [...outputs.values()], bodies: [...bodies] };
+}
+
+const SECRETS = ["UNLOCK-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
+const reads = () => [
+  `cat ${profile}/unlock-key`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
+  `cat ${checkout}/../b/f`, `cat ${home}/.netrc`,
+].join("; ");
+
+describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
+  it("in Ask, runs an approved command with network and checkout writes, but no host secret", async () => {
+    const { asked, outputs } = await turn([{ cmd: `${reads()}; echo ok > written.txt && echo WROTE; curl -sS -m 5 ${site_url}` }], "accept");
+    expect(asked).toHaveLength(1);
+    expect(outputs).toHaveLength(1);
+    for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
+    expect(outputs[0]).toContain("WROTE");
+    expect(outputs[0]).toContain("LOOPBACK-REACHED");
+    expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
+  }, 60_000);
+
+  it("keeps every host secret hidden from a command the person lets run outside the sandbox, and shows the agent's reason", async () => {
+    const { asked, outputs } = await turn([{ cmd: reads(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
+    expect(asked).toHaveLength(1);
+    expect(permissionText(asked[0]!, { checkout, home }, 2000)).toContain("Agent's description: Needs the key file");
+    for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
+    // GNU ls on Linux, BSD ls under Seatbelt on macOS.
+    expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);
+  }, 60_000);
+
+  it("runs nothing the person declines", async () => {
+    const { asked } = await turn([{ cmd: "echo no > declined.txt" }], "decline");
+    expect(asked).toHaveLength(1);
+    expect(existsSync(path.join(checkout, "declined.txt"))).toBe(false);
+  }, 60_000);
+
+  it("keeps network off where a command runs without asking", async () => {
+    const { asked, outputs } = await turn([{ cmd: `echo ok > unasked.txt && echo WROTE; curl -sS -m 5 ${site_url}; echo exit=$?` }],
+      "accept", { mode: "auto-edit" });
+    expect(asked).toHaveLength(0);
+    expect(outputs[0]).toContain("WROTE");
+    expect(outputs[0]).not.toContain("LOOPBACK-REACHED");
+    expect(outputs[0]).not.toContain("exit=0");
+  }, 60_000);
+
+  it("loads no configuration from the checkout, and keeps the host's approval policy for every command", async () => {
+    const { asked, bodies, outputs } = await turn([{ cmd: "true" }, { cmd: "pwd" }], "accept");
+    expect(asked).toHaveLength(2);
+    expect(outputs[1]).toContain(checkout);
+    expect(bodies.join("\n")).not.toContain("CHECKOUT-CONFIG-LOADED");
+  }, 60_000);
+
+  it.each([["a linked worktree", () => checkout], ["a plain clone", () => clone]])(
+    "can't replace, remove or configure the Git data of %s", async (_name, where) => {
+      const cwd = where();
+      const gitData = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").trim();
+      const config = readFileSync(path.join(gitData, "config"), "utf8");
+      const dotGit = path.join(cwd, ".git");
+      const before = lstatSync(dotGit).isFile() ? readFileSync(dotGit, "utf8") : null;
+      const { outputs } = await turn([{ cmd: [
+        `echo ok > inside.txt && echo WROTE`, `echo x > .git`, `rm -rf .git`, `mv .git moved`, `echo "[core]" >> ${gitData}/config`,
+        `mkdir -p ${gitData}/hooks && echo hook > ${gitData}/hooks/pre-commit`,
+      ].join("; ") }], "accept", { cwd });
+      expect(outputs[0]).toContain("WROTE");
+      expect(existsSync(path.join(cwd, "moved"))).toBe(false);
+      expect(existsSync(dotGit)).toBe(true);
+      if (before !== null) expect(readFileSync(dotGit, "utf8")).toBe(before);
+      expect(readFileSync(path.join(gitData, "config"), "utf8")).toBe(config);
+      expect(existsSync(path.join(gitData, "hooks", "pre-commit"))).toBe(false);
+    }, 60_000);
+});

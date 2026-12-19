@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AgentGateway } from "../gateway";
 import { hostSessionPath, type AgentHostPolicy } from "../host-policy";
-import type { AgentAdapter } from "../types";
+import type { AgentAdapter, AgentAdapterContext } from "../types";
 import type { PreparedBoundary } from "../containment/types";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 import { getLoginShellPath, resetLoginShellPathForTests } from "../adapters/shared/login-shell-path";
@@ -82,7 +82,7 @@ function fixture(hostPolicy?: AgentHostPolicy, failFirst = false) {
   return { gateway, starts };
 }
 
-const policy: AgentHostPolicy = { privateRoots: () => [path.join(root, "profile")] };
+const policy: AgentHostPolicy = { privateRoots: () => [path.join(root, "profile")], sandboxDenied: () => [path.join(root, "profile")] };
 
 describe("a remote host's session environment", () => {
   // Windows has no login shell to read: a host session there starts from the host's own PATH, filtered as the Windows tests below show.
@@ -116,6 +116,16 @@ describe("a remote host's session environment", () => {
     const host = fixture(policy, true);
     await host.gateway.newSession("host-policy-agent", { cwd, workspaceId: "ws", env: {} });
     expect(host.starts.map(start => start.env.PATH)).toEqual(["/usr/bin:/bin", `${bin}:/usr/bin:/bin`]);
+  });
+
+  it("hands each provider adapter the host's sandbox denies, and Local adapters none", async () => {
+    vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
+    const context = async (gateway: AgentGateway) =>
+      (await (gateway as unknown as { adapterFor(agentId: string): Promise<{ ctx: AgentAdapterContext }> }).adapterFor("codex")).ctx;
+    const denied = [path.join(root, "profile"), path.join(root, "home", ".netrc")];
+    const host = await context(fixture({ ...policy, sandboxDenied: () => denied }).gateway);
+    expect(host.hostSandboxDenied?.()).toEqual(denied);
+    expect(await context(fixture().gateway)).not.toHaveProperty("hostSandboxDenied");
   });
 
   it("starts no MCP servers: it never asks for this computer's or an organization's", async () => {
