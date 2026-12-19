@@ -1,0 +1,433 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
+import type { HostAgentEvent } from "../adapter";
+import {
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSIONS, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS, HostAgentSessions,
+  questionAnswer, type HostSessionEvents, type HostSessionGateway, type HostSessionProvider,
+} from "../agent-sessions";
+
+const RUNTIME = { provider: "claude", source: "installed", executable: "/opt/agents/claude", sha256: "a".repeat(64), version: "2.1.341" } as const;
+const ONCE: PermissionOption[] = [
+  { optionId: "always", name: "Always allow", kind: "allow_always" },
+  { optionId: "yes", name: "Allow", kind: "allow_once" },
+  { optionId: "no", name: "Deny", kind: "reject_once" },
+];
+
+/** A gateway whose prompts finish when the test says so, and which records everything the host asked of it. */
+class FakeGateway implements HostSessionGateway {
+  events!: HostSessionEvents;
+  sessions: Array<{ agentId: string; sessionId: string; opts: unknown }> = [];
+  calls: string[] = [];
+  permissionAnswers: Array<[string, unknown]> = [];
+  questionAnswers: Array<[string, unknown, string | undefined]> = [];
+  private prompts = new Map<string, { resolve: (reason: StopReason) => void; reject: (error: Error) => void }>();
+  /** Whether a cancel makes the provider stop. */
+  stopsOnCancel = true;
+  failNewSession = false;
+
+  async newSession(agentId: string, opts: unknown) {
+    if (this.failNewSession) throw new Error("spawn failed");
+    const sessionId = randomUUID();
+    this.sessions.push({ agentId, sessionId, opts });
+    return { sessionId };
+  }
+  prompt(_agentId: string, sessionId: string, _prompt: unknown, turnId?: string) {
+    this.calls.push(`prompt:${sessionId}:${turnId}`);
+    return new Promise<{ stopReason: StopReason }>((resolve, reject) =>
+      this.prompts.set(sessionId, { resolve: stopReason => resolve({ stopReason }), reject }));
+  }
+  async cancel(_agentId: string, sessionId: string) {
+    this.calls.push(`cancel:${sessionId}`);
+    if (this.stopsOnCancel) this.finish(sessionId, "cancelled");
+  }
+  async endSession(_agentId: string, sessionId: string) { this.calls.push(`end:${sessionId}`); }
+  answerPermission(permissionId: string, response: unknown) { this.permissionAnswers.push([permissionId, response]); return true; }
+  answerQuestion(questionId: string, response: unknown, nativeRequestId?: string) {
+    this.questionAnswers.push([questionId, response, nativeRequestId]);
+    return true;
+  }
+  async dispose() { this.calls.push("dispose"); }
+
+  finish(sessionId: string, reason: StopReason = "end_turn") {
+    const prompt = this.prompts.get(sessionId);
+    this.prompts.delete(sessionId);
+    prompt?.resolve(reason);
+  }
+  fail(sessionId: string) {
+    const prompt = this.prompts.get(sessionId);
+    this.prompts.delete(sessionId);
+    prompt?.reject(new Error("provider exited"));
+  }
+  update(sessionId: string, update: SessionUpdate, turnId?: string) {
+    this.events.onSessionUpdate("claude", { sessionId, ...(turnId ? { turnId } : {}), update });
+  }
+  text(sessionId: string, text: string, extra: Record<string, unknown> = {}) {
+    this.update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...extra } as SessionUpdate);
+  }
+  permission(sessionId: string, extra: Partial<RequestPermissionRequest> = {}) {
+    const id = randomUUID();
+    this.events.onPermissionRequest("claude", id, {
+      sessionId, toolCall: { toolCallId: "tool", title: "Run npm test" }, options: ONCE, ...extra,
+    } as RequestPermissionRequest);
+    return id;
+  }
+  question(sessionId: string, extra: Partial<QuestionRequest> = {}) {
+    const id = randomUUID();
+    this.events.onQuestionRequest("claude", id, {
+      sessionId, questionId: id, nativeRequestId: `native-${id}`, source: "native_rpc", blocking: true,
+      questions: [{ id: "q1", prompt: "Which test runner?", allowOther: true, options: [{ id: "o1", label: "Vitest" }, { id: "o2", label: "Jest" }] }],
+      ...extra,
+    } as QuestionRequest);
+    return id;
+  }
+}
+
+function harness(options: { runtime?: boolean; verify?: () => void } = {}) {
+  const gateway = new FakeGateway();
+  const events: HostAgentEvent[] = [];
+  let allowed = true;
+  const created = vi.fn();
+  const sessions = new HostAgentSessions(
+    events => { created(); gateway.events = events; return gateway; },
+    provider => options.runtime === false ? undefined : { ...RUNTIME, provider },
+    event => events.push(event),
+    options.verify ?? (() => {}),
+  );
+  const start = (patch: Partial<Parameters<HostAgentSessions["start"]>[0]> = {}) => {
+    const turnId = patch.turnId ?? randomUUID();
+    const started = sessions.start({
+      chatId: "chat-1", turnId, provider: "claude" as HostSessionProvider, cwd: "/checkout", nativeWorkspaceId: "ws-1",
+      prompt: "hello", authorize: () => allowed, ...patch,
+    });
+    return { started, turnId };
+  };
+  const session = async (index = 0) => {
+    await vi.waitFor(() => expect(gateway.sessions.length).toBeGreaterThan(index));
+    await vi.waitFor(() => expect(gateway.calls.some(call => call.startsWith(`prompt:${gateway.sessions[index]!.sessionId}`))).toBe(true));
+    return gateway.sessions[index]!.sessionId;
+  };
+  const done = (turnId: string) => vi.waitFor(() => {
+    const event = events.find(e => e.kind === "done" && e.turnId === turnId);
+    expect(event).toBeDefined();
+    return event as Extract<HostAgentEvent, { kind: "done" }>;
+  });
+  const texts = (turnId: string) => events.flatMap(e => e.kind === "text" && e.turnId === turnId ? [e.text] : []);
+  return { gateway, events, sessions, start, session, done, texts, created, revoke: () => { allowed = false; } };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("host agent sessions", () => {
+  it("opens one session per chat on the pinned runtime, asking before acting, and streams its reply", async () => {
+    const h = harness();
+    expect(h.created).not.toHaveBeenCalled();
+    const { started, turnId } = h.start();
+    expect(started).toBe(true);
+    const sessionId = await h.session();
+    expect(h.gateway.sessions[0]).toMatchObject({
+      agentId: "claude",
+      opts: { cwd: "/checkout", workspaceId: "ws-1", cliBinary: RUNTIME.executable, env: { ZEROS_PERMISSION_MODE: "default" } },
+    });
+    h.gateway.text(sessionId, "Hel");
+    h.gateway.text(sessionId, "lo");
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+    expect(h.texts(turnId).join("")).toBe("Hello");
+
+    // The next turn continues the same native session.
+    const next = h.start();
+    await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.startsWith(`prompt:${sessionId}`))).toHaveLength(2));
+    h.gateway.finish(sessionId);
+    await h.done(next.turnId);
+    expect(h.gateway.sessions).toHaveLength(1);
+    expect(h.created).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts Codex in Ask and OpenCode in its own asking defaults", async () => {
+    const h = harness();
+    h.start({ provider: "codex" });
+    h.start({ provider: "opencode", chatId: "chat-2" });
+    await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(2));
+    const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
+    expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {} });
+  });
+
+  it("refuses a turn it can't run, without opening anything", async () => {
+    expect(harness({ runtime: false }).start().started).toBe(false);
+    const denied = harness();
+    expect(denied.start({ authorize: () => false }).started).toBe(false);
+    expect(denied.created).not.toHaveBeenCalled();
+
+    const h = harness();
+    expect(h.start().started).toBe(true);
+    // One turn per chat.
+    expect(h.start().started).toBe(false);
+    // Two per controller.
+    expect(h.start({ chatId: "c2", controllerId: "ctl" }).started).toBe(true);
+    expect(h.start({ chatId: "c3", controllerId: "ctl" }).started).toBe(true);
+    expect(h.start({ chatId: "c4", controllerId: "ctl" }).started).toBe(false);
+    expect(HOST_SESSION_LIMITS).toEqual({ host: 4, controller: 2 });
+    // Four on the host.
+    expect(h.start({ chatId: "c5" }).started).toBe(true);
+    expect(h.start({ chatId: "c6" }).started).toBe(false);
+  });
+
+  it("checks the pinned file before a session opens and ends the turn with a fixed message when it changed", async () => {
+    const h = harness({ verify: () => { throw new Error("Changed agent executable"); } });
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
+    expect(h.gateway.sessions).toEqual([]);
+  });
+
+  it("reports a provider failure with the same fixed message and keeps the chat usable", async () => {
+    const h = harness();
+    const first = h.start();
+    const sessionId = await h.session();
+    h.gateway.text(sessionId, "partial");
+    h.gateway.fail(sessionId);
+    expect(await h.done(first.turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.texts(first.turnId)).toEqual(["partial", HOST_FAILED_TURN_TEXT]);
+    expect(h.start().started).toBe(true);
+  });
+
+  it("publishes only what extends a replaced message, and nothing of another turn or a subagent", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    h.gateway.text(sessionId, "Draft", { messageId: "m1" });
+    h.gateway.text(sessionId, "Draft answer", { messageId: "m1", textMode: "replace" });
+    h.gateway.text(sessionId, "Rewritten", { messageId: "m1", textMode: "replace" });
+    h.gateway.text(sessionId, "late", { parentToolId: "task-1" });
+    h.gateway.update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "old" } }, "earlier-turn");
+    h.gateway.update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } } as SessionUpdate);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(h.texts(turnId).join("")).toBe("Draft answer");
+  });
+
+  it("publishes a long reply in bounded pieces and ends a reply past its limit", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    h.gateway.text(sessionId, `${"x".repeat(16_383)}\u{1F600}${"y".repeat(20_000)}`);
+    const pieces = h.texts(turnId);
+    expect(pieces.every(piece => piece.length <= 16_384)).toBe(true);
+    // No piece ends in half a surrogate pair.
+    expect(pieces[0]!.endsWith("x")).toBe(true);
+    h.gateway.text(sessionId, "z".repeat(HOST_REPLY_MAX_BYTES));
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.texts(turnId).join("")).not.toContain("z");
+  });
+
+  it("offers a permission to the turn's owner and answers it with a once-only choice", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    h.gateway.text(sessionId, "Running the tests.");
+    const allow = h.gateway.permission(sessionId);
+    // Text before the prompt is published before it.
+    expect(h.events.slice(-2)).toEqual([
+      { kind: "text", turnId, text: "Running the tests." },
+      { kind: "permission", turnId, providerRequestId: allow, title: "Run npm test" },
+    ]);
+    expect(h.sessions.owns(allow)).toBe(true);
+    expect(h.sessions.answer(allow, "question", { text: "yes" })).toBe(false);
+    expect(h.sessions.answer(allow, "permission", { decision: "allow" })).toBe(true);
+    expect(h.sessions.answer(allow, "permission", { decision: "allow" })).toBe(false);
+    const deny = h.gateway.permission(sessionId, { title: "Edit README.md" });
+    expect(h.events.at(-1)).toMatchObject({ kind: "permission", title: "Edit README.md" });
+    h.sessions.answer(deny, "permission", { decision: "deny" });
+    const noReject = h.gateway.permission(sessionId, { options: [ONCE[1]!] });
+    h.sessions.answer(noReject, "permission", { decision: "deny" });
+    expect(h.gateway.permissionAnswers).toEqual([
+      [allow, { outcome: { outcome: "selected", optionId: "yes" } }],
+      [deny, { outcome: { outcome: "selected", optionId: "no" } }],
+      [noReject, { outcome: { outcome: "cancelled" } }],
+    ]);
+    // A provider's own rule already decided this one: nothing is asked.
+    const before = h.events.length;
+    h.gateway.permission(sessionId, { autoResolution: "allow_once" });
+    expect(h.events).toHaveLength(before);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    // A prompt from no running turn is declined.
+    const stray = h.gateway.permission(sessionId);
+    expect(h.gateway.permissionAnswers.at(-1)).toEqual([stray, { outcome: { outcome: "cancelled" } }]);
+  });
+
+  it("asks one question at a time and answers it with the named choice or free text", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    const id = h.gateway.question(sessionId, { expiresAt: 123 });
+    expect(h.events.at(-1)).toEqual({
+      kind: "question", turnId, providerRequestId: id, prompt: "Which test runner?\nChoices: Vitest, Jest", deadline: 123,
+    });
+    expect(h.sessions.answer(id, "question", { text: " vitest " })).toBe(true);
+    expect(h.gateway.questionAnswers.at(-1)).toEqual([id, {
+      outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["o1"] }] },
+    }, `native-${id}`]);
+    const several = h.gateway.question(sessionId, {
+      questions: [
+        { id: "a", prompt: "One?", options: [], allowOther: true },
+        { id: "b", prompt: "Two?", options: [], allowOther: true },
+      ],
+    });
+    expect(h.gateway.questionAnswers.at(-1)).toEqual([several, { outcome: { outcome: "dismissed" } }, `native-${several}`]);
+    const before = h.events.length;
+    h.gateway.question(sessionId, { blocking: false });
+    expect(h.events).toHaveLength(before);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+  });
+
+  it("maps a text answer to a question's choice, its free text, or a dismissal", () => {
+    const request = (allowOther: boolean, options = [{ id: "o1", label: "Yes" }]) => ({
+      sessionId: "s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking: true,
+      questions: [{ id: "q1", prompt: "?", options, allowOther }],
+    }) as QuestionRequest;
+    expect(questionAnswer(request(false), "YES")).toEqual({ outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["o1"] }] } });
+    expect(questionAnswer(request(true), " other ")).toEqual({ outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: [], freeText: "other" }] } });
+    expect(questionAnswer(request(false, []), "free")).toMatchObject({ outcome: { outcome: "answered" } });
+    expect(questionAnswer(request(false), "other")).toEqual({ outcome: { outcome: "dismissed" } });
+    expect(questionAnswer(request(true), "  ")).toEqual({ outcome: { outcome: "dismissed" } });
+  });
+
+  it("cancels exactly the named turn", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    expect(h.sessions.cancel("chat-1", "other")).toBe(false);
+    expect(h.sessions.cancel("chat-2", turnId)).toBe(false);
+    expect(h.sessions.cancel("chat-1", turnId)).toBe(true);
+    expect(h.sessions.cancel("chat-1", turnId)).toBe(false);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.gateway.calls).toContain(`cancel:${sessionId}`);
+    // A provider that stopped keeps its session for the next turn.
+    h.start();
+    await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.startsWith(`prompt:${sessionId}`))).toHaveLength(2));
+    expect(h.gateway.sessions).toHaveLength(1);
+  });
+
+  it("ends the session of a provider that does not stop when cancelled, and opens a new one next turn", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const h = harness();
+    h.gateway.stopsOnCancel = false;
+    const { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const sessionId = h.gateway.sessions[0]!.sessionId;
+    h.sessions.cancel("chat-1", turnId);
+    await vi.advanceTimersByTimeAsync(HOST_CANCEL_GRACE_MS - 1);
+    expect(h.events.some(e => e.kind === "done")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.events.at(-1)).toEqual({ kind: "done", turnId, stopReason: "cancelled" });
+    expect(h.gateway.calls).toContain(`end:${sessionId}`);
+    h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.gateway.sessions).toHaveLength(2);
+  });
+
+  it("cancels a turn waiting on a prompt within a second of its owner losing access, as when its workspace is retired", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const h = harness();
+    const { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const sessionId = h.gateway.sessions[0]!.sessionId;
+    const prompt = h.gateway.permission(sessionId);
+    h.revoke();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.events.at(-1)).toEqual({ kind: "done", turnId, stopReason: "cancelled" });
+    expect(h.gateway.calls).toContain(`cancel:${sessionId}`);
+    // Its prompt is no longer answerable.
+    expect(h.sessions.owns(prompt)).toBe(false);
+    expect(h.sessions.answer(prompt, "permission", { decision: "allow" })).toBe(false);
+  });
+
+  it("does not count a reply that finished after its owner lost access as complete", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    h.revoke();
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+  });
+
+  it("cancels a turn that runs past its budget", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const h = harness();
+    const { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(HOST_TURN_BUDGET_MS);
+    expect(h.events.at(-1)).toEqual({ kind: "done", turnId, stopReason: "cancelled" });
+  });
+
+  it("stops the provider when its events can't be delivered", async () => {
+    const gateway = new FakeGateway();
+    const delivered: HostAgentEvent[] = [];
+    const sessions = new HostAgentSessions(events => { gateway.events = events; return gateway; }, () => RUNTIME, event => {
+      if (event.kind === "text") throw new Error("host.db full");
+      delivered.push(event);
+    }, () => {});
+    const turnId = randomUUID();
+    sessions.start({ chatId: "c", turnId, provider: "claude", cwd: "/checkout", nativeWorkspaceId: "ws", prompt: "hi", authorize: () => true });
+    await vi.waitFor(() => expect(gateway.calls.some(call => call.startsWith("prompt:"))).toBe(true));
+    gateway.text(gateway.sessions[0]!.sessionId, "x".repeat(20_000));
+    await vi.waitFor(() => expect(delivered).toEqual([{ kind: "done", turnId, stopReason: "cancelled" }]));
+  });
+
+  it("keeps a bounded number of idle sessions, ending the least recently used", async () => {
+    const h = harness();
+    const run = async (chatId: string) => {
+      const { turnId } = h.start({ chatId });
+      await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.endsWith(`:${turnId}`))).toHaveLength(1));
+      const sessionId = h.gateway.calls.find(call => call.endsWith(`:${turnId}`))!.split(":")[1]!;
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      return sessionId;
+    };
+    const first = await run("chat-0");
+    for (let index = 1; index < HOST_IDLE_SESSIONS; index++) await run(`chat-${index}`);
+    // Using the first chat again makes the second the least recently used.
+    await run("chat-0");
+    await run("chat-new");
+    expect(h.gateway.calls.filter(call => call.startsWith("end:"))).toEqual([`end:${h.gateway.sessions[1]!.sessionId}`]);
+    expect(await run("chat-0")).toBe(first);
+  });
+
+  it("stops every turn and session, and starts nothing afterwards", async () => {
+    const h = harness();
+    const one = h.start();
+    const two = h.start({ chatId: "chat-2" });
+    await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(2));
+    await h.sessions.stop();
+    expect(h.events.filter(e => e.kind === "done").map(e => e.turnId).sort()).toEqual([one.turnId, two.turnId].sort());
+    expect(h.gateway.calls.filter(call => call.startsWith("end:"))).toHaveLength(2);
+    expect(h.gateway.calls.at(-1)).toBe("dispose");
+    expect(h.start({ chatId: "chat-3" }).started).toBe(false);
+  });
+
+  it("ends a session that opened while the host was stopping", async () => {
+    const h = harness();
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    const newSession = h.gateway.newSession.bind(h.gateway);
+    h.gateway.newSession = async (agentId, opts) => { await opened; return newSession(agentId, opts); };
+    const { turnId } = h.start();
+    const stopping = h.sessions.stop();
+    open();
+    await stopping;
+    expect(h.events.filter(e => e.kind === "done")).toEqual([{ kind: "done", turnId, stopReason: "cancelled" }]);
+    expect(h.gateway.calls).toContain(`end:${h.gateway.sessions[0]!.sessionId}`);
+  });
+
+  it("ends a turn whose session couldn't open with the fixed message", async () => {
+    const h = harness();
+    h.gateway.failNewSession = true;
+    const { turnId } = h.start();
+    await h.done(turnId);
+    expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
+  });
+});

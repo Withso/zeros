@@ -39,7 +39,7 @@ vi.mock("../../git/default-branch", async importOriginal => {
   };
 });
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
@@ -70,6 +70,9 @@ import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
 import { HOST_DIFF_LIMITS } from "../adapter";
+import type { HostGatewayFactory } from "../agent-gateway";
+import type { HostAgentInventory } from "../agent-inventory";
+import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -1767,3 +1770,171 @@ describe("a served host refuses an edit its turn's owner isn't granted", () => {
 function hostDbOf(running: { profile: unknown }) {
   return (running.profile as OpenHostProfile).hostDb;
 }
+
+describe("a served host runs the providers' own sessions", () => {
+  const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
+
+  /** A gateway that answers each prompt as the test scripts it, recording what the host asked. */
+  function fakeGateway() {
+    const state = {
+      events: null as HostSessionEvents | null,
+      opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string> }>,
+      answers: [] as unknown[],
+      cancels: 0,
+      finish: new Map<string, (reason: "end_turn" | "cancelled") => void>(),
+    };
+    const gateway: HostSessionGateway = {
+      async newSession(agentId, opts) {
+        state.opened.push({ agentId, ...opts });
+        return { sessionId: `session-${state.opened.length}` };
+      },
+      prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
+      async cancel(_agentId, sessionId) { state.cancels += 1; state.finish.get(sessionId)?.("cancelled"); },
+      async endSession() {},
+      answerPermission(_id, response) { state.answers.push(response); return true; },
+      answerQuestion() { return true; },
+      async dispose() {},
+    };
+    const factory: HostGatewayFactory = ({ events }) => { state.events = events; return gateway; };
+    return { state, factory };
+  }
+
+  async function served(w: ReturnType<typeof world>) {
+    host!.release();
+    host = null;
+    const fake = fakeGateway();
+    // The pinned runtime: checked against its digest before each session opens.
+    const executable = path.join(w.t, "agent-cli");
+    fs.writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
+    const runtime = {
+      provider: "claude", source: "installed", executable, version: "2.1.341",
+      sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
+    };
+    const inventory = { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: () => runtime } as unknown as HostAgentInventory;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, fake.factory),
+      }),
+    });
+    running.services.admin.approveRepository("repo-1", w.repo);
+    return { running, fake, runtime };
+  }
+
+  it("runs a chat's provider in the managed checkout, with prompts answered by the turn's owner", async () => {
+    const w = world();
+    const { running, fake, runtime } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      expect(getWorkspaceById(native)).toMatchObject({ agentId: "fixture" });
+      // A new chat names its provider; a saved one keeps it.
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID() } })))
+        .toMatchObject({ ok: false });
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID(), agentId: "cursor" } })))
+        .toEqual({ ok: false, reason: "invalid-params" });
+      const chatId = randomUUID();
+      expect(await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } })).toMatchObject({ chat: { agentId: "claude" } });
+      expect(await a.operate("chats.upsert", destination, { chat: { chatId, title: "Tests" } })).toMatchObject({ chat: { agentId: "claude", title: "Tests" } });
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId, agentId: "codex" } })))
+        .toMatchObject({ ok: false });
+
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "run the tests" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      expect(fake.state.opened).toEqual([{
+        agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: runtime.executable,
+        env: { ZEROS_PERMISSION_MODE: "default" },
+      }]);
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running them." } } });
+      fake.state.events!.onPermissionRequest("claude", "perm-1", {
+        sessionId: "session-1", toolCall: { toolCallId: "t", title: "npm test" },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }],
+      });
+      const permission = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission") as unknown as EventFrame)
+        .event as { requestId: string; resolverEpoch: number; title: string };
+      expect(permission.title).toBe("npm test");
+      expect(await a.client.call("answer", { request: {
+        principal: a.principal,
+        answer: { destination: { hostId: HOST, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" },
+        response: { decision: "allow" },
+      } })).toEqual({ ok: true, result: { answered: true } });
+      expect(fake.state.answers).toEqual([{ outcome: { outcome: "selected", optionId: "yes" } }]);
+      fake.state.finish.get("session-1")!("end_turn");
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done") as unknown as EventFrame).event;
+      expect(done).toMatchObject({ turnId, stopReason: "end_turn" });
+      const text = a.client.events().map(frame => frame.event).filter(event => event.kind === "text");
+      expect(text).toMatchObject([{ text: "Running them." }]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("starts no provider for an owner without Edit and Terminal, and cancels a turn whose checkout moved", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const runner = running.services.admin.issueController({ repositories: { "repo-1": EDITOR } });
+      const r = await controllerOn(running.services.transport.socketPath!, runner.controllerId, runner.secret);
+      const { workspaceId } = await r.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await r.operate("chats.upsert", destination, { chat: { chatId, agentId: "codex" } });
+      expect(await r.client.call("operate", operation(r.principal, "AGENT_PROMPT", destination, { chatId, prompt: "hi" })))
+        .toMatchObject({ ok: false });
+      expect(fake.state.events).toBeNull();
+      await r.client.close();
+
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "hi" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      expect(fake.state.opened[0]).toMatchObject({ agentId: "codex", env: { ZEROS_PERMISSION_MODE: "ask" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+      fs.renameSync(checkout, `${checkout}-moved`);
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done", 5_000) as unknown as EventFrame).event;
+      expect(done).toMatchObject({ turnId, stopReason: "cancelled" });
+      expect(fake.state.cancels).toBe(1);
+      fs.renameSync(`${checkout}-moved`, checkout);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("cancels a turn waiting on a permission when its workspace is retired", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "opencode" } });
+      await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "edit" });
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      fake.state.events!.onPermissionRequest("opencode", "perm-1", {
+        sessionId: "session-1", toolCall: { toolCallId: "t", title: "Edit notes" },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }],
+      });
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission");
+      const bindings = new HostWorkspaceBindings(hostDbOf(running));
+      expect(bindings.retire(bindings.get(workspaceId)!)).toBe(true);
+      await vi.waitFor(() => expect(fake.state.cancels).toBe(1), { timeout: 5_000 });
+      expect((await a.client.call("pending", {}) as { ok: true; result: { requests: unknown[] } }).result.requests).toEqual([]);
+      expect(fake.state.answers).toEqual([]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+});

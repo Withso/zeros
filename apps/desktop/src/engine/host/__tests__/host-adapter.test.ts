@@ -327,7 +327,7 @@ describe("host adapter", () => {
     const cases: Array<[string, RemoteDestination, unknown]> = [
       ["workspace.create", repo(), { repoRoot: "/Users/me/web" }],
       ["workspace.create", repo(), { baseBranch: "--upload-pack=x" }],
-      ["workspace.create", repo(), { agentId: "claude" }],
+      ["workspace.create", repo(), { agentId: "cursor" }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID(), folder: "/Users/me/web" } }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID().toUpperCase() } }],
       ["AGENT_PROMPT", ws(workspaceId), { chatId: randomUUID(), prompt: "hi", workspaceId: "ws_abc123-web" }],

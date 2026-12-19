@@ -1,0 +1,192 @@
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PromptResponse, RequestPermissionResponse, StopReason } from "@zeros/protocol/agent-events";
+import type { AgentAdapter, AgentGatewayEvents } from "../../agents/types";
+import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
+import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
+import type { HostAgentEvent } from "../adapter";
+import { hostSessionGateway } from "../agent-gateway";
+import { HostAgentSessions } from "../agent-sessions";
+
+let root: string;
+const stops: Array<() => Promise<void>> = [];
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-host-gateway-")));
+  // The host account's login shell reports a PATH that includes the checkout and the profile.
+  const shell = path.join(root, "shell");
+  await writeFile(shell, '#!/bin/sh\n/bin/cat "$0.path"\n');
+  await chmod(shell, 0o755);
+  await writeFile(`${shell}.path`, `${root}/checkout/node_modules/.bin:${root}/profile/bin:/usr/bin:/bin\n`);
+  vi.stubEnv("SHELL", shell);
+  vi.stubEnv("ZEROS_USER_SETTINGS_DIR", path.join(root, "settings"));
+  vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
+  setStateRootForTesting(path.join(root, "state"));
+});
+
+afterEach(async () => {
+  await Promise.all(stops.splice(0).map(stop => stop()));
+  closeState();
+  setStateRootForTesting(null);
+  resetLoginShellPathForTests();
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function checkoutAndRuntime(name: string, script: string) {
+  const checkout = path.join(root, "checkout");
+  await mkdir(path.join(checkout, "node_modules", ".bin"), { recursive: true });
+  await mkdir(path.join(root, "profile", "bin"), { recursive: true });
+  insertWorkspace({
+    id: "ws-1", organizationId: null, placement: "local", repoSlug: "repo", repoRoot: checkout, branch: "zeros/a", baseBranch: "main",
+    path: checkout, status: "in-progress", createdAt: Date.now(), lastActiveAt: Date.now(), archivedAt: null, stashRef: null,
+    prNumber: null, prState: null, prUrl: null, agentId: "fixture",
+  });
+  const executable = path.join(root, name);
+  await writeFile(executable, script, { mode: 0o755 });
+  const runtime = {
+    provider: "opencode", source: "installed", executable, version: "2.4.4",
+    sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
+  } as const;
+  return { checkout, runtime };
+}
+
+/** An OpenCode adapter stand-in inside the real gateway: it asks before an edit, then replies. */
+function fakeAdapter(events: () => AgentGatewayEvents) {
+  const starts: Array<{ cwd: string; cliBinary?: string; env: Record<string, string> }> = [];
+  const answers: RequestPermissionResponse[] = [];
+  let answered!: (response: RequestPermissionResponse) => void;
+  let cancelled!: () => void;
+  const adapter = {
+    agentId: "opencode",
+    newSession: async (opts: { cwd: string; cliBinary?: string; env: Record<string, string>; executionId: string }) => {
+      starts.push({ cwd: opts.cwd, cliBinary: opts.cliBinary, env: { ...opts.env } });
+      return { session: { executionId: opts.executionId, sessionId: opts.executionId }, initialize: {} };
+    },
+    prompt: async ({ sessionId, turnId }: { sessionId: string; turnId?: string }): Promise<{ stopReason: StopReason; response: PromptResponse }> => {
+      const settled = (stopReason: StopReason) => ({ stopReason, response: { stopReason } });
+      const emit = events();
+      emit.onSessionUpdate("opencode", { sessionId, ...(turnId ? { turnId } : {}), update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Editing notes." },
+      } });
+      const response = await new Promise<RequestPermissionResponse | "cancelled">(resolve => {
+        answered = resolve;
+        cancelled = () => resolve("cancelled");
+        emit.onPermissionRequest("opencode", "permission-1", {
+          sessionId, toolCall: { toolCallId: "edit", title: "Edit notes.md", kind: "edit" },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }],
+        });
+      });
+      if (response === "cancelled") return settled("cancelled");
+      answers.push(response);
+      emit.onSessionUpdate("opencode", { sessionId, ...(turnId ? { turnId } : {}), update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: " Done." },
+      } });
+      return settled("end_turn");
+    },
+    respondToPermission: ({ permissionId, response }: { permissionId: string; response: RequestPermissionResponse }) => {
+      if (permissionId !== "permission-1") return false;
+      answered(response);
+      return true;
+    },
+    cancel: async () => cancelled(),
+    endSession: async () => {},
+    dispose: async () => {},
+  } as unknown as AgentAdapter;
+  return { adapter, starts, answers };
+}
+
+describe("host sessions through the Local agent gateway", () => {
+  it("opens the pinned runtime in the checkout under the host policy, and routes prompts to the person answering", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime("opencode", "#!/bin/sh\nexit 0\n");
+    const { executable } = runtime;
+
+    let gatewayEvents!: AgentGatewayEvents;
+    let fake!: ReturnType<typeof fakeAdapter>;
+    let options!: { personAnswersPermissions: boolean; hostPolicy: unknown };
+    const published: HostAgentEvent[] = [];
+    const sessions = new HostAgentSessions(events => {
+      const gateway = hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
+      const internals = gateway as unknown as { events: AgentGatewayEvents; adapters: Map<string, AgentAdapter> } & typeof options;
+      gatewayEvents = internals.events;
+      options = { personAnswersPermissions: internals.personAnswersPermissions, hostPolicy: internals.hostPolicy };
+      fake = fakeAdapter(() => gatewayEvents);
+      internals.adapters.set("opencode", fake.adapter);
+      return gateway;
+    }, () => runtime, event => published.push(event));
+    stops.push(() => sessions.stop());
+
+    const turnId = randomUUID();
+    expect(sessions.start({ chatId: "chat-1", turnId, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt: "edit", authorize: () => true }))
+      .toBe(true);
+    await vi.waitFor(() => expect(published.some(event => event.kind === "permission")).toBe(true));
+    expect(options).toEqual({ personAnswersPermissions: true, hostPolicy: expect.objectContaining({ privateRoots: expect.any(Function) }) });
+    expect(fake.starts).toHaveLength(1);
+    expect(fake.starts[0]).toMatchObject({ cwd: checkout, cliBinary: executable });
+    // Neither the checkout's nor the profile's executables are on the session's PATH.
+    expect(fake.starts[0]!.env.PATH).toBe("/usr/bin:/bin");
+
+    const permission = published.find(event => event.kind === "permission")!;
+    expect(permission).toEqual({ kind: "permission", turnId, providerRequestId: "permission-1", title: "Edit notes.md" });
+    expect(sessions.answer("permission-1", "permission", { decision: "allow" })).toBe(true);
+    await vi.waitFor(() => expect(published.at(-1)).toEqual({ kind: "done", turnId, stopReason: "end_turn" }));
+    expect(fake.answers).toEqual([{ outcome: { outcome: "selected", optionId: "once" } }]);
+    expect(published.flatMap(event => event.kind === "text" ? [event.text] : []).join("")).toBe("Editing notes. Done.");
+
+    // A cancel reaches the provider through the gateway.
+    const next = randomUUID();
+    sessions.start({ chatId: "chat-1", turnId: next, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt: "again", authorize: () => true });
+    await vi.waitFor(() => expect(published.filter(event => event.kind === "permission")).toHaveLength(2));
+    expect(sessions.cancel("chat-1", next)).toBe(true);
+    await vi.waitFor(() => expect(published.at(-1)).toEqual({ kind: "done", turnId: next, stopReason: "cancelled" }));
+    expect(fake.starts).toHaveLength(1);
+  });
+
+  it("runs the real OpenCode adapter on the pinned runtime, against a local ACP agent", async () => {
+    vi.stubEnv("FIXTURE_AUDIT", "1");
+    const agent = fileURLToPath(new URL("../../agents/adapters/acp/__tests__/fake-agent.mjs", import.meta.url));
+    const { checkout, runtime } = await checkoutAndRuntime("opencode",
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.4; exit 0; fi\nexec "${process.execPath}" "${agent}"\n`);
+    const published: HostAgentEvent[] = [];
+    const sessions = new HostAgentSessions(events => hostSessionGateway({
+      profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events,
+    }), () => runtime, event => published.push(event));
+    stops.push(() => sessions.stop());
+    const start = (prompt: string) => {
+      const turnId = randomUUID();
+      expect(sessions.start({ chatId: "chat-1", turnId, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt, authorize: () => true }))
+        .toBe(true);
+      return turnId;
+    };
+    const done = (turnId: string) => vi.waitFor(() => {
+      const event = published.find(entry => entry.kind === "done" && entry.turnId === turnId);
+      expect(event).toBeDefined();
+      return event;
+    }, { timeout: 15_000 });
+
+    const first = start("hello");
+    expect(await done(first)).toMatchObject({ stopReason: "end_turn" });
+    expect(published.filter(event => event.turnId === first && event.kind === "text").map(event => (event as { text: string }).text).join(""))
+      .toBe("Hello");
+
+    // The provider asks before an edit; allowing it selects only its once-only choice.
+    const gated = start("gate");
+    await vi.waitFor(() => expect(published.some(event => event.turnId === gated && event.kind === "permission")).toBe(true), { timeout: 15_000 });
+    const permission = published.find(event => event.turnId === gated && event.kind === "permission") as Extract<HostAgentEvent, { kind: "permission" }>;
+    expect(permission.title).toBe("Edit notes");
+    expect(sessions.answer(permission.providerRequestId, "permission", { decision: "allow" })).toBe(true);
+    expect(await done(gated)).toMatchObject({ stopReason: "end_turn" });
+
+    // A held turn is cancelled through the provider's own cancel.
+    const held = start("hold without output");
+    // The agent records each prompt it received in the checkout.
+    await vi.waitFor(async () => expect(await readFile(path.join(checkout, "calls.jsonl"), "utf8").catch(() => ""))
+      .toContain('"command":"hold without output"'), { timeout: 15_000 });
+    expect(sessions.cancel("chat-1", held)).toBe(true);
+    expect(await done(held)).toMatchObject({ stopReason: "cancelled" });
+  }, 60_000);
+});
