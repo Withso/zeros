@@ -29,10 +29,15 @@ export type DeviceRow = { cli_mirror_workspace_id: string | null; user_id: strin
 type MacRow = { device_id: string; name: string; connected: boolean; sync_connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null;
   syncing: boolean | null; sync_wanted: boolean | null; machine_id: string | null; online_lease: boolean; device_reachable: boolean };
 const DEVICE_CAP = 20;
-/** Live registrations of the person other than device $2: the cap counts these. */
+/** Live registrations of the person other than device $2: the cap counts these. A CLI mirror counts while its link is
+ * live for sync (which covers the command window) or for 7 days after it last enrolled, so a lapsed one never fills the
+ * cap and a churned one still counts for a week. */
 const OTHER_LIVE = `FROM local_command_devices d
   JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
   WHERE d.user_id=$1 AND d.device_id<>$2 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
+    AND (d.cli_mirror_workspace_id IS NULL OR d.updated_at>clock_timestamp()-interval '7 days'
+      OR EXISTS (SELECT 1 FROM cloud_v2_connected_macs c WHERE c.user_id=d.user_id AND c.device_id=d.device_id
+        AND c.workspace_id=d.cli_mirror_workspace_id AND ${syncLinkLive("c", "d.registration_id")}))
     AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
     AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`;
 const OTHER_LIVE_DEVICES = `SELECT count(*) ${OTHER_LIVE}`;
@@ -344,7 +349,8 @@ export class CloudLocalDevices {
     });
   }
 
-  private async macRows(tx: Tx, userId: string, workspaceId: string): Promise<MacRow[]> {
+  /** A CLI mirror is listed only in the one workspace it mirrors, and only to a reader that understands sync. */
+  private async macRows(tx: Tx, userId: string, workspaceId: string, mirrors = true): Promise<MacRow[]> {
     const { rows } = await tx.query<MacRow>(
       `WITH devices AS (SELECT d.device_id,d.name,d.machine_id,coalesce(d.online_until>clock_timestamp(),false) AS online_lease,coalesce(${connectionLive},false) AS connected,
         coalesce(${syncLive},false) AS sync_connected,
@@ -354,8 +360,9 @@ export class CloudLocalDevices {
         FROM local_command_devices d JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
         LEFT JOIN cloud_v2_connected_macs c ON c.user_id=d.user_id AND c.device_id=d.device_id AND c.workspace_id=$2
         WHERE d.user_id=$1 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
-          AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp()))
-       SELECT *,connected AND device_reachable AS reachable FROM devices ORDER BY active DESC,name,device_id LIMIT 20`, [userId, workspaceId]);
+          AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+          AND (d.cli_mirror_workspace_id IS NULL OR ($3 AND d.cli_mirror_workspace_id=$2)))
+       SELECT *,connected AND device_reachable AS reachable FROM devices ORDER BY active DESC,name,device_id LIMIT 20`, [userId, workspaceId, mirrors]);
     return rows;
   }
 
@@ -383,10 +390,17 @@ export class CloudLocalDevices {
       ...(includeMachines ? { machineId: row.machine_id, online: row.online_lease || row.device_reachable } : {}) }));
   }
 
+  /** The devices a local command may address, by default or by `mac` name: never a CLI mirror. */
+  async commandTargets(tx: Tx, userId: string, workspaceId: string): Promise<ConnectedMac[]> {
+    return this.macs(tx, userId, workspaceId, false, false, false, await this.macRows(tx, userId, workspaceId, false));
+  }
+
   list(user: AuthedUser, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false) {
     return this.workspace(user, workspaceId, async tx => {
       await localUserAuthority(tx, user); await localWorkspace(tx, workspaceId, user.id);
-      return { macs: await this.macs(tx, user.id, workspaceId, includeSync, includeWanted, includeMachines) };
+      // A list without sync fields predates CLI mirrors and would show one as a Mac.
+      return { macs: await this.macs(tx, user.id, workspaceId, includeSync, includeWanted, includeMachines,
+        await this.macRows(tx, user.id, workspaceId, includeSync)) };
     }, true);
   }
 

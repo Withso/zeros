@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { withSystemTx } from "../../db.js";
 import { syncFixture, type SyncFixture } from "./test-fixture.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -183,5 +184,41 @@ suite("Dev CLI mirror enrollment", () => {
     expect((await f.call(path, "POST", { ...input, platform: "other" })).status).toBe(400);
     expect((await f.call(path, "POST", input, { "x-test-actor": f.other.id })).status).not.toBe(200);
     expect((await pool.query("SELECT 1 FROM local_command_devices WHERE user_id=ANY($1::uuid[])", [[f.owner.id, f.other.id]])).rowCount).toBe(0);
+  });
+
+  it("lists a CLI mirror only in its own workspace, and never as a command target", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    const other = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Other",
+      repository: "example/project", branch: "other", baseBranch: "main", computerBuildId: null });
+    const listed = async (workspaceId: string, sync = true) => (await (await f.call(`/v1/cloud-v2/workspaces/${workspaceId}/macs`, "GET", undefined,
+      sync ? { "x-zeros-sync": "1" } : {})).json()).macs.map((mac: { deviceId: string }) => mac.deviceId);
+    expect(await listed(f.workspaceId)).toEqual([mirror.device.deviceId]);
+    expect(await listed(other.id)).toEqual([]);
+    // A list without sync fields predates mirrors and would show one as a Mac.
+    expect(await listed(f.workspaceId, false)).toEqual([]);
+    expect(await withSystemTx(pool, tx => f.devices.commandTargets(tx, f.owner.id, f.workspaceId))).toEqual([]);
+  });
+
+  it.each(["lapsed", "recent", "syncing"] as const)("counts a mirror toward the device cap only while live or recent (%s)", async kind => {
+    f = await syncFixture(pool, { preview: true });
+    const { rows: [session] } = await pool.query("SELECT provider_session_id FROM auth_sessions WHERE user_id=$1 AND status='active' LIMIT 1", [f.owner.id]);
+    // Twenty mirror registrations of this login: lapsed and enrolled more than 7 days ago, enrolled recently, or still syncing.
+    const age = kind === "recent" ? "1 day" : "8 days";
+    await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,
+      registration_hash,name,cli_mirror_workspace_id,updated_at)
+      SELECT $1,gen_random_uuid(),$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),decode(repeat('ab',32),'hex'),'Linux CLI',$3,
+        clock_timestamp()-$4::interval FROM generate_series(1,20)`, [f.owner.id, session.provider_session_id, f.workspaceId, age]);
+    await pool.query(`INSERT INTO cloud_v2_connected_macs(workspace_id,user_id,device_id,registration_id,connected_at,last_used_at,syncing,sync_wanted)
+      SELECT $1,user_id,device_id,registration_id,clock_timestamp()-interval '8 days',clock_timestamp()-interval '8 days',true,true
+      FROM local_command_devices WHERE user_id=$2 AND cli_mirror_workspace_id IS NOT NULL`, [f.workspaceId, f.owner.id]);
+    if (kind === "syncing") await pool.query(`INSERT INTO cloud_v2_sync_check_ins(workspace_id,user_id,device_id,registration_id)
+      SELECT workspace_id,user_id,device_id,registration_id FROM cloud_v2_connected_macs WHERE workspace_id=$1`, [f.workspaceId]);
+    const response = await enroll({});
+    if (kind === "lapsed") expect(response.status).toBe(200);
+    else {
+      expect(response.status).toBe(429);
+      expect((await response.json()).error.code).toBe("local_commands_limited");
+    }
   });
 });
