@@ -1376,7 +1376,7 @@ it.each([["--service"], ["--resume"]])("resumes a new folder a run created but s
 });
 
 it.each([["the folder", ""], ["its metadata", ".zeros-sync"], ["an entry", "sub"]])(
-  "stops for the owner when %s cannot be read, never downloading into it, forgetting a file or resealing", async (_, part) => {
+  "never downloads into, forgets a file in or reseals a mirror when %s cannot be read", async (_, part) => {
   const { args, deps, runCloudCli, folder, lines, home } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
   const { createHash } = await import("node:crypto");
@@ -1401,33 +1401,40 @@ it.each([["the folder", ""], ["its metadata", ".zeros-sync"], ["an entry", "sub"
     });
   });
   const service = [...args.slice(0, -1), "--service"];
-  const run = () => {
+  const run = (pulls = 1) => {
     const stop = new AbortController();
-    return runCloudCli(service, { ...deps, dial: dial as never, signal: stop.signal, wait: async () => stop.abort() });
+    let done = 0;
+    return runCloudCli(service, { ...deps, dial: dial as never, signal: stop.signal, wait: async () => { if (++done >= pulls) stop.abort(); } });
   };
   expect(await run()).toBe(0);
   const records = () => readdirSync(home, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith(".sealed"))
     .map(name => name + ":" + readFileSync(join(home, name), "base64")).sort();
   const sealed = records(), readme = readFileSync(join(folder, "readme.txt"), "utf8");
-  const state = readFileSync(join(folder, ".zeros-sync", "state.json"), "utf8");
+  const state = () => JSON.parse(readFileSync(join(folder, ".zeros-sync", "state.json"), "utf8")).files;
+  const owned = Object.keys(state()).sort();
   dropped = true;
   const blocked = join(folder, part);
   chmodSync(blocked, 0);
   onTestFinished(() => { if (existsSync(blocked)) chmodSync(blocked, 0o700); });
   try { readdirSync(blocked); return; } catch { /* Permissions apply: this run has no capability that bypasses them. */ }
   const dials = dial.mock.calls.length;
-  expect(await run()).toBe(8);
-  // It names the path the system refused, inside the blocked one.
-  expect(lines.at(-1)).toMatch(/^Permission denied for "(.+)"\. Give this user read and write access to it, or choose another folder\.$/);
-  expect(JSON.parse(lines.at(-1)!.slice("Permission denied for ".length).split(". Give")[0]!).startsWith(blocked)).toBe(true);
+  if (part === "sub") {
+    // One entry it may not reach is skipped, named once, and kept; the rest keeps syncing.
+    expect(await run(2)).toBe(0);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe("synthetic contents " + round);
+    expect(lines.filter(line => line === 'Not mirrored: "sub/a.txt", not readable or writable by this user.')).toHaveLength(1);
+  } else {
+    // The folder or its metadata unreadable stops the mirror for the owner, before it enrolls or reads anything.
+    expect(await run()).toBe(8);
+    expect(lines.at(-1)).toMatch(/^Permission denied for "(.+)"\. Give this user read and write access to it, or choose another folder\.$/);
+    expect(JSON.parse(lines.at(-1)!.slice("Permission denied for ".length).split(". Give")[0]!).startsWith(blocked)).toBe(true);
+    expect(dial.mock.calls.length).toBe(dials);
+  }
   chmodSync(blocked, 0o700);
-  // Refused before it enrolls, the record is untouched. Past the folder checks, the relink renews the registration in
-  // the record, but the engine's state, and so the sealed checkpoint, stays as it was.
   if (part !== "sub") expect(records()).toEqual(sealed);
-  expect(readFileSync(join(folder, ".zeros-sync", "state.json"), "utf8")).toBe(state);
-  expect(lines.join("\n")).not.toContain("metadata changed");
-  if (part !== "sub") expect(dial.mock.calls.length).toBe(dials);
   if (part !== "sub") expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(readme);
+  expect(Object.keys(state()).sort()).toEqual(owned);
+  expect(lines.join("\n")).not.toContain("metadata changed");
   // Readable again, the same folder resumes and the file the mirror still owns is deleted as the cloud asks.
   expect(existsSync(join(folder, "sub", "a.txt"))).toBe(true);
   expect(await run()).toBe(0);

@@ -333,7 +333,7 @@ describe("sync engine", () => {
     expect(await readFile(join(s.root, "4.txt"), "utf8")).toBe("4");
   });
 
-  it("never reads metadata it may not open as a fresh state, nor forgets a file it may not reach", async () => {
+  it("never reads metadata it may not open as a fresh state, and skips an entry it may not reach, keeping it", async () => {
     const s = await sandbox(), c = cloud({ "a.txt": "a", "sub/b.txt": "b" });
     expect((await (await open(s.root)).pull(c.source)).state).toBe("in_sync");
     const state = join(s.root, ".zeros-sync", "state.json"), sub = join(s.root, "sub");
@@ -345,15 +345,29 @@ describe("sync engine", () => {
       await expect(open(s.root)).rejects.toMatchObject({ code: "EACCES" });
     } finally { await chmod(state, 0o600); }
     const engine = await open(s.root);
-    c.set({ "a.txt": "a" });
+    const asked: SyncSnapshotRequest[] = [], snapshot = c.source.snapshot;
+    c.source.snapshot = async request => { asked.push(request); return snapshot(request); };
+    // The cloud deletes sub/b.txt as a change from the first view, and edits a.txt.
+    c.set({ "a.txt": "a2" });
+    c.replies.push({ epoch: EPOCH, seq: 1, changes: [c.entry("a.txt")], deletes: ["sub/b.txt"] });
     await chmod(sub, 0);
     try {
-      await expect(engine.pull(c.source)).rejects.toMatchObject({ code: "EACCES" });
-      expect(JSON.parse(await readFile(state, "utf8")).files).toHaveProperty(["sub/b.txt"]);
+      const result = await engine.pull(c.source);
+      expect(result).toMatchObject({ state: "in_sync", problems: [{ path: "sub/b.txt", reason: "permission_denied" }] });
+      expect(await readFile(join(s.root, "a.txt"), "utf8")).toBe("a2");
+      const saved = JSON.parse(await readFile(state, "utf8"));
+      expect(saved.files).toHaveProperty(["sub/b.txt"]);
+      // The cursor stays at the first view, so the next pull asks for the delete again.
+      expect(saved.seq).toBe(0);
     } finally { await chmod(sub, 0o700); }
-    // Reachable again, the file it still owns goes as the cloud asks.
-    expect((await engine.pull(c.source)).state).toBe("in_sync");
+    c.replies.push({ epoch: EPOCH, seq: 1, changes: [c.entry("a.txt")], deletes: ["sub/b.txt"] });
+    expect((await engine.pull(c.source)).problems).toEqual([]);
+    expect(asked.map(request => request.seq)).toEqual([0, 0]);
     await expect(lstat(join(sub, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    // The folder itself unreadable stops the pull instead.
+    await chmod(s.root, 0);
+    try { await expect(engine.pull(c.source)).rejects.toMatchObject({ code: "EACCES", path: s.root }); }
+    finally { await chmod(s.root, 0o700); }
   });
 
   it("puts nothing in place when the cloud changes mid-download or a chunk does not match its sha256", async () => {

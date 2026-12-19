@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, opendir, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotReply,
   type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
@@ -269,6 +269,9 @@ export class SyncEngine {
       }
     }
     const pacer = this.pacer();
+    // The folder or its metadata unreadable stops the pull (one entry only skips): nothing below it can be judged.
+    await probe(this.root);
+    await probe(join(this.root, META));
     try {
       // A first sync builds the clone first, so a long first transfer is already a Git folder.
       const early = head && !this.state.git ? await this.syncGit(source, head) : undefined;
@@ -277,7 +280,8 @@ export class SyncEngine {
       const stats = { kind: full ? "full" as const : "delta" as const, ...this.counts };
       if (this.changedInCycle) { await this.commit(); return { state: "retry", problems: [], skipped, stats }; }
       this.requireCurrent();
-      await this.commit({ epoch: reply.epoch, seq: reply.seq });
+      // An entry skipped for permission is retried: the cursor stays, so the next pull asks for its change again.
+      await (problems.some(problem => problem.reason === "permission_denied") ? this.commit() : this.commit({ epoch: reply.epoch, seq: reply.seq }));
       await this.pruneOverwritten();
       const git = early ?? (head ? await this.syncGit(source, head) : undefined);
       if (git === "too_many_bytes") return { state: "stopped", problems, skipped, stopped: "too_many_bytes", stats };
@@ -328,13 +332,14 @@ export class SyncEngine {
     const { admitted, problems } = admitEntries(entries);
     const wanted = new Set(admitted.map(entry => entry.path));
     // Deletes first: a path can change case or type between views.
-    for (const path of Object.keys(this.state.files)) if (!wanted.has(path)) await this.remove(path);
+    for (const path of Object.keys(this.state.files)) if (!wanted.has(path)) await this.removeOrSkip(path, problems);
     await this.writeAll(source, admitted, pacer, problems, onProgress);
     return problems;
   }
 
   private async applyChanges(source: SyncSource, changes: SyncEntry[], deletes: string[], pacer: Pacer, onProgress: (remaining: number) => void): Promise<SyncProblem[]> {
-    for (const path of deletes) if (isSyncPath(path) && this.state.files[path]) await this.remove(path);
+    const skipped: SyncProblem[] = [];
+    for (const path of deletes) if (isSyncPath(path) && this.state.files[path]) await this.removeOrSkip(path, skipped);
     // Admission judges changes against the paths already mirrored, so a new
     // case twin of an existing file is refused like one in a full inventory.
     const mirrored = Object.entries(this.state.files).filter(([path]) => !changes.some(change => change.path === path))
@@ -342,7 +347,7 @@ export class SyncEngine {
     const { admitted, problems } = admitEntries([...mirrored, ...changes]);
     const changed = new Set(changes.map(change => change.path));
     await this.writeAll(source, admitted.filter(entry => changed.has(entry.path)), pacer, problems, onProgress);
-    return problems;
+    return [...skipped, ...problems];
   }
 
   /** Small files go in batches when the worker serves them; others are read in
@@ -413,8 +418,15 @@ export class SyncEngine {
     return contents;
   }
 
-  /** Write one cloud entry unless the local file is already exactly it. */
+  /** Write one cloud entry unless the local file is already exactly it. An entry this user may not reach is skipped. */
   private async write(source: SyncSource, entry: SyncEntry, pacer: Pacer, content?: Buffer): Promise<SyncProblem["reason"] | undefined> {
+    try { return await this.writeEntry(source, entry, pacer, content); } catch (error) {
+      if (this.entryDenied(error)) return "permission_denied";
+      throw error;
+    }
+  }
+
+  private async writeEntry(source: SyncSource, entry: SyncEntry, pacer: Pacer, content?: Buffer): Promise<SyncProblem["reason"] | undefined> {
     this.requireCurrent();
     const absolute = join(this.root, ...entry.path.split("/"));
     const recordDirectory = (path: string, info: Stats) => {
@@ -486,6 +498,22 @@ export class SyncEngine {
     if (createHash("sha256").update(content).digest("hex") !== entry.sha256) throw new SyncChangedError();
     await writeFile(temp, content, { flag: "wx", mode: 0o600 });
     await chmod(temp, entry.mode);
+  }
+
+  /** A permission refusal for an entry, not for the metadata, which stops the pull. */
+  private entryDenied(error: unknown): boolean {
+    const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
+    const meta = join(this.root, META);
+    return (code === "EACCES" || code === "EPERM") && typeof path === "string" && path.startsWith(this.root + sep) &&
+      path !== meta && !path.startsWith(meta + sep);
+  }
+
+  /** remove(), or a permission_denied problem that keeps the record, so the delete happens once permitted. */
+  private async removeOrSkip(path: string, problems: SyncProblem[]): Promise<void> {
+    try { await this.remove(path); } catch (error) {
+      if (!this.entryDenied(error)) throw error;
+      problems.push({ path, reason: "permission_denied" });
+    }
   }
 
   /** Delete a path this engine wrote, keeping a local edit first. */
@@ -592,6 +620,8 @@ const untouched = (previous: FileState, local: Stats) => local.size === previous
 const localIdentity = (info: Stats): LocalIdentity => ({ device: info.dev, inode: info.ino, birthtimeMs: info.birthtimeMs });
 const matchesIdentity = (info: Stats, identity: LocalIdentity) =>
   info.dev === identity.device && info.ino === identity.inode && info.birthtimeMs === identity.birthtimeMs;
+/** Opens and closes a directory, so a folder this user may not read fails with its own path. */
+const probe = async (path: string) => { await (await opendir(path)).close(); };
 /** A read that fails only for lack of permission is rethrown; any other failure reads as absent, as before. */
 const unlessDenied = (error: NodeJS.ErrnoException): null => {
   if (error.code === "EACCES" || error.code === "EPERM") throw error;

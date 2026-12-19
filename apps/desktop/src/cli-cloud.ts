@@ -68,6 +68,7 @@ const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["re
   context_limit: "over the .context size limit", invalid_path: "not a valid name on this computer", not_nfc: "a name that is not NFC Unicode",
   case_collision: "differs from another path only in case", unsafe_parent: "inside a folder that is not safe to write",
   local_file: "a local file is in the way", type_conflict: "a local file or folder is in the way", changed: "changed while downloading",
+  permission_denied: "not readable or writable by this user",
 };
 
 /** A workspace file name for the terminal: JSON-quoted, with every control, format (bidi override) and line or paragraph
@@ -75,15 +76,17 @@ const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["re
 const quoted = (path: string) => JSON.stringify(path)
   .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 
-/** A permission refusal for the mirror folder, its metadata or an entry: only the person can grant access. */
+/** A permission refusal for the mirror folder, its metadata or an ancestor: only the person can grant access. (The
+ * engine skips a single entry it may not reach as permission_denied and keeps syncing the rest.) */
 function denied(error: unknown, folder: string) {
   const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
   if (code !== "EACCES" && code !== "EPERM" || typeof path !== "string" ||
       !(path === folder || path.startsWith(folder + sep) || folder.startsWith(path + sep))) return undefined;
-  // macOS privacy protection refuses a service with EPERM in Desktop, Documents, Downloads, iCloud Drive and removable volumes.
+  // On macOS EPERM comes from privacy protection (a service in Desktop, Documents, Downloads, iCloud Drive or a
+  // removable volume), but also from an immutable flag or System Integrity Protection.
   return attention(process.platform === "darwin" && code === "EPERM"
-    ? `macOS blocked access to ${quoted(folder)}. Allow it under System Settings › Privacy & Security, or choose a folder ` +
-      "outside Desktop, Documents, Downloads, iCloud Drive and removable volumes."
+    ? `macOS blocked access to ${quoted(folder)}. If this folder is in Desktop, Documents, Downloads, iCloud Drive or a ` +
+      "removable volume, allow it under System Settings › Privacy & Security, or choose another folder."
     : `Permission denied for ${quoted(path)}. Give this user read and write access to it, or choose another folder.`);
 }
 
