@@ -5,6 +5,7 @@ import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/work
 import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { accountVault, CliLoginBusyError, hiddenLine, openAccountVault } from "./cli-vault";
+import { SERVICE_EXIT } from "./engine/host/service-exit";
 
 const workos = "https://api.workos.com/user_management";
 const audience = "https://dev-api.zeros.build";
@@ -27,7 +28,16 @@ export type CliAccountDependencies = {
   client?: Pick<WorkOSDesktopClient, "verifyIssuedSession" | "refresh">;
   wait?: (ms: number) => Promise<void>; now?: () => number;
 };
-class Refused extends Error {}
+/** A refused step, with the service exit code it maps to (engine/host/service-exit.ts). */
+class Refused extends Error {
+  constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
+}
+/** The service exit code for a failure before the caller runs: permanent only when the owner must act. */
+function serviceExit(error: unknown) {
+  if (error instanceof Refused) return error.exit;
+  if (error instanceof CliLoginBusyError || error instanceof TypeError || (error as Error | null)?.name === "TimeoutError") return SERVICE_EXIT.retryLater;
+  return SERVICE_EXIT.failed;
+}
 /** The login was signed out, replaced or refused. Only a new login continues. */
 export class CliLoginEnded extends Error {}
 /** The access token lapsed before renewal succeeded. A later request renews it again. */
@@ -84,8 +94,9 @@ export type VerifiedCliAccount = {
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
 };
 
+/** `service`: failures before `onVerified` return the service exit codes instead of 1. */
 export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
-  onVerified?: (account: VerifiedCliAccount) => Promise<number>) {
+  onVerified?: (account: VerifiedCliAccount) => Promise<number>, options: { service?: boolean } = {}) {
   const [command, flag, lease] = args;
   const out = deps.out ?? console.log;
   if (args.length === 2 && flag === "--help") { out(usage); return 0; }
@@ -114,7 +125,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   });
   const identify = async (access: string) => {
     const reply = await request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
-    if (!reply.ok) throw new Refused("Zeros Dev did not confirm this account.");
+    if (!reply.ok) {
+      const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
+      throw new Refused("Zeros Dev did not confirm this account.", code?.success && ENDED_CODES.has(code.data.error.code) ? SERVICE_EXIT.needsSignIn
+        : reply.status === 401 || reply.status === 429 || reply.status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
+    }
     return z.object({ user: z.object({ id: z.string().uuid() }) }).parse(await json(reply)).user.id;
   };
   const revoke = async (access: string) => {
@@ -192,10 +207,10 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       out("Signed in to Zeros Dev.");
       return 0;
     }
-    if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.");
+    if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
     phrase = await secret("CLI unlock phrase: ");
     const opened = await locked(async vault => {
-      if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.");
+      if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
       const record = saved.parse(vault.open(phrase));
       if (record.session.expiresAt <= now() + RENEW_AHEAD_MS) {
         const prior = record.session;
@@ -203,7 +218,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           expectedSessionId: prior.sessionId });
         if (next.status === "terminal") {
           vault.remove();
-          throw new Refused("Login expired. Run zeros login again.");
+          throw new Refused("Login expired. Run zeros login again.", SERVICE_EXIT.needsSignIn);
         }
         if (next.status !== "active") {
           // WorkOS can rotate the refresh token even if verification is
@@ -212,7 +227,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
             prior.refreshToken = next.replacementRefreshToken;
             vault.save(phrase, saved.parse(record));
           }
-          throw new Refused("Unable to refresh this login. Retry later.");
+          throw new Refused("Unable to refresh this login. Retry later.", SERVICE_EXIT.retryLater);
         }
         record.session = session.parse(next.session);
         received(record.session.accessToken);
@@ -229,11 +244,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     }
     record = opened;
     id = await identify(record.session.accessToken);
-    if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.");
+    if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.", SERVICE_EXIT.needsSignIn);
   } catch (error) {
     out(error instanceof Refused || error instanceof CliLoginBusyError ? error.message
       : "Could not verify the CLI login. Check the preview, terminal and unlock phrase.");
-    return 1;
+    return options.service ? serviceExit(error) : 1;
   }
   if (!onVerified) {
     out("Zeros Dev account " + id);

@@ -176,6 +176,32 @@ A resumed mirror replaces the same folder's earlier run of this CLI login, for e
 
 Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
 
+A second mirror of the same folder under the same CLI login is refused while the first runs: "Another zeros connect is mirroring this folder with this CLI login."
+
+## Run a Dev Cloud mirror as a service
+
+`--service` runs a continuous mirror for a service manager, which starts the command; it takes no other option.
+
+```sh
+zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service
+```
+
+The first start enrolls the new folder, as a continuous mirror does. A stop (SIGTERM or Ctrl-C) leaves its registration open, so a reboot does not disconnect it. Each later start resumes the folder and proves the sealed registration: it may renew the registration only while it is open, never revoked and held by this CLI login. After a Disconnect from the app or `zeros disconnect --cloud`, or a replacement, the next start stops without enrolling again. It still asks for the unlock phrase on every start.
+
+Exit codes (shared with the host service):
+
+| Code | Meaning | Restart |
+| --- | --- | --- |
+| 0 | Stopped by a signal | No |
+| 1 | Any other failure | With back-off |
+| 2 | Bad arguments | No |
+| 5 | Sign in again: the login was signed out, expired or ended | No, until `zeros login` |
+| 6 | Ended: disconnected, replaced, revoked, or no access to the workspace | No |
+| 8 | Needs the owner: the folder or its metadata changed, its record cannot be opened, the workspace exceeds sync limits or has several repositories, or the account is at the device limit | No |
+| 75 | Try later: network, a server error or rate limit, a workspace runtime due an update, a busy login or folder | With back-off |
+
+Without `--service` every failure exits with 1, as before.
+
 ## Synchronize selected Cloud files to another workspace
 
 This Dev command runs under the signed-in creator's two editor connections. It requires two running single-repository workspaces in the same organization and preview. Start with matching UTF-8 text in each checkout at the same relative path. The maximum size is 96 KiB per file.

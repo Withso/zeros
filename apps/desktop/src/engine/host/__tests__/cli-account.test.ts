@@ -943,6 +943,91 @@ it.each([[], ["--resume"]])("proves a registration a crashed run left before its
     takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
 });
 
+it("runs a mirror as a service: a stop keeps its registration, and a start proves it under the strict rule", async () => {
+  const { args, deps, runCloudCli, dial, device, lines } = await mirrorFixture();
+  const service = [...args.slice(0, -1), "--service"];
+  for (const extra of [["--once"], ["--resume"], ["--remember"]]) expect(await runCloudCli([...service, ...extra], { ...deps, dial })).toBe(2);
+  const send = deps.send.getMockImplementation()!;
+  const bodies: Array<Record<string, unknown>> = [];
+  let ended = false;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) {
+      bodies.push(JSON.parse(String(init.body)));
+      if (ended) return Response.json({ error: { code: "mirror_ended" } }, { status: 409 });
+    }
+    return send(url, init);
+  });
+  const run = () => {
+    const stop = new AbortController();
+    return runCloudCli(service, { ...deps, dial, signal: stop.signal, wait: async () => stop.abort() });
+  };
+  // The first start has no record yet and enrolls a new folder; a stop, as at shutdown, leaves the registration open.
+  expect(await run()).toBe(0);
+  expect(bodies[0]).not.toHaveProperty("relink");
+  expect(lines).toContain("Cloud mirror connected.");
+  expect(lines.at(-1)).toBe("Cloud mirror stopped. It stays connected for its next start.");
+  // The next start proves the sealed registration and may only renew it, never enroll afresh.
+  expect(await run()).toBe(0);
+  expect(bodies[1]).toEqual({ platform: process.platform, requestId: expect.any(String), relink: true,
+    takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+  // A Disconnect from the app or the CLI is never undone by a restart.
+  ended = true;
+  const dials = dial.mock.calls.length;
+  expect(await run()).toBe(6);
+  expect(lines.at(-1)).toBe("This mirror was disconnected or replaced by another zeros connect.");
+  expect(bodies).toHaveLength(3);
+  expect(bodies[2]).toMatchObject({ relink: true });
+  expect(dial).toHaveBeenCalledTimes(dials);
+  expect(deps.send.mock.calls.filter(([url]) => url.endsWith("/disconnect"))).toHaveLength(0);
+});
+
+it.each([
+  ["login ended", 401, "session_revoked", 5, "Zeros ended this CLI login. Run zeros logout, then zeros login."],
+  ["lost access", 403, "member_access_revoked", 6, "Cloud sync access unavailable. Check workspace status and access."],
+  ["server error", 500, "internal", 75, "Cloud sync access unavailable. Check workspace status and access."],
+  ["several repositories", 409, "sync_unsupported", 8, "Cloud sync access unavailable. Check workspace status and access."],
+  ["runtime update", 409, "worker_update_required", 75, "Cloud sync access unavailable. Check workspace status and access."],
+] as const)("gives a service exit code a service manager can act on (%s)", async (_name, status, code, exit, message) => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  deps.send.mockImplementation(async (url, init) => url.endsWith("/grant")
+    ? Response.json({ error: { code } }, { status }) : send(url, init));
+  const continuous = args.slice(0, -1);
+  expect(await runCloudCli([...continuous, "--service"], { ...deps, dial })).toBe(exit);
+  expect(lines.at(-1)).toBe(message);
+  expect(deps.send.mock.calls.filter(([url]) => url.endsWith("/disconnect"))).toHaveLength(0);
+  // Without --service the codes stay as they were.
+  expect(await runCloudCli(continuous, { ...deps, dial })).toBe(1);
+});
+
+it("asks for the owner when a service's folder was replaced, and when its login is gone", async () => {
+  const { args, deps, runCloudCli, dial, folder, lines, home } = await mirrorFixture();
+  const { mkdirSync, renameSync } = await import("node:fs");
+  const service = [...args.slice(0, -1), "--service"];
+  const stop = new AbortController();
+  expect(await runCloudCli(service, { ...deps, dial, signal: stop.signal, wait: async () => stop.abort() })).toBe(0);
+  renameSync(folder, folder + "-moved");
+  mkdirSync(folder, { mode: 0o700 });
+  expect(await runCloudCli(service, { ...deps, dial })).toBe(8);
+  expect(lines.at(-1)).toBe("Cloud mirror folder or metadata changed. Choose a new folder.");
+  rmSync(join(home, ".zeros-cli-dev"), { recursive: true, force: true });
+  expect(await runCloudCli(service, { ...deps, dial })).toBe(5);
+  expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
+});
+
+it("names a second mirror of the same folder, and a service retries it later", async () => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const continuous = args.slice(0, -1);
+  const stop = new AbortController();
+  const second: number[] = [];
+  expect(await runCloudCli(continuous, { ...deps, dial, signal: stop.signal, wait: async () => {
+    second.push(await runCloudCli(continuous, { ...deps, dial }), await runCloudCli([...continuous, "--service"], { ...deps, dial }));
+    stop.abort();
+  } })).toBe(0);
+  expect(second).toEqual([1, 75]);
+  expect(lines).toContain("Another zeros connect is mirroring this folder with this CLI login. Stop it first.");
+});
+
 it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
   const { args, deps, runCloudCli, lines } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
@@ -1104,5 +1189,7 @@ it("names the device limit when a mirror enrollment is refused for it", async ()
     ? Response.json({ error: { code: "local_commands_limited" } }, { status: 429 }) : send(url, init));
   expect(await runCloudCli(args, { ...deps, dial })).toBe(1);
   expect(lines.at(-1)).toBe("This account already has 20 connected devices and mirrors. Disconnect ones you no longer use, in the Zeros app or with zeros disconnect --cloud, then try again.");
+  // Only the person can free a slot, so a service stops until then.
+  expect(await runCloudCli([...args.slice(0, -1), "--service"], { ...deps, dial })).toBe(8);
   expect(dial).not.toHaveBeenCalled();
 });
