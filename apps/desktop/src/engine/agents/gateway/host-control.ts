@@ -33,7 +33,13 @@ const failed = () => new Error("MCP request could not complete.");
 const REFUSALS: Record<string, string> = {
   mcp_name_conflict: "You already have a server with this name in Zeros.",
   mcp_limit: "You already have 64 MCP servers in Zeros.",
+  // The main process couldn't admit the repository: GitHub didn't confirm access (B11).
+  github_access: "GitHub couldn't confirm your access to this repository.",
 };
+/** A refusal the person can act on, by its code. */
+export class McpHostRefusal extends Error {
+  constructor(readonly code: string) { super(REFUSALS[code]); this.name = "McpHostRefusal"; }
+}
 
 /** Private engine/main pipe only. No renderer courier, persisted account
  * bearer, idle polling, or late response surviving an account switch. */
@@ -98,7 +104,7 @@ export class McpHostControl {
     const entry = this.finish(msg.requestId);
     if (!entry) return true;
     if (msg.error !== undefined) {
-      entry.reject(typeof msg.code === "string" && Object.hasOwn(REFUSALS, msg.code) ? new Error(REFUSALS[msg.code]) : failed());
+      entry.reject(typeof msg.code === "string" && Object.hasOwn(REFUSALS, msg.code) ? new McpHostRefusal(msg.code) : failed());
       return true;
     }
     const result = RESPONSES[entry.action].safeParse(msg.data);

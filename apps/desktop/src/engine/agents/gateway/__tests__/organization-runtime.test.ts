@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin, type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { checkoutOriginRepository, McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin,
+  type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
 import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-extensions/customize/customize-view-model";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
@@ -145,6 +151,20 @@ describe("organisation MCP admission on Local", () => {
       expect(() => organizationRepositoryOfOrigin(origin), origin).toThrow(/not a GitHub repository/);
       expect(githubRepositoryOfRemote(origin), origin).toBeNull();
     }
+  });
+  it("reads a checkout's origin as Customize does, before a mirror's insteadOf rewrite (B4)", async () => {
+    const git = (args: string[]) => promisify(execFile)("git", args, { encoding: "utf8" });
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-origin-"));
+    try {
+      await git(["-C", repo, "init", "-q"]);
+      // No origin: no repository to resolve for.
+      await expect(checkoutOriginRepository(repo, git)).rejects.toBeInstanceOf(McpCheckoutNotOnGitHubError);
+      await git(["-C", repo, "remote", "add", "origin", "https://github.com/Acme/Widgets.git"]);
+      await git(["-C", repo, "config", "url.https://git-proxy.example.test/proxy/github.com/.insteadOf", "https://github.com/"]);
+      // What `git remote get-url` gives is the mirror, not GitHub.
+      expect((await git(["-C", repo, "remote", "get-url", "origin"])).stdout.trim()).toBe("https://git-proxy.example.test/proxy/github.com/Acme/Widgets.git");
+      await expect(checkoutOriginRepository(repo, git)).resolves.toBe("Acme/Widgets");
+    } finally { fs.rmSync(repo, { recursive: true, force: true }); }
   });
   it("re-reads This computer's servers into an open gateway, a turned-off name still shadowing the organization's (D91)", async () => {
     const fixture = setup([

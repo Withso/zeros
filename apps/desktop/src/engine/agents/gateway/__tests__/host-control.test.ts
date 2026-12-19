@@ -77,6 +77,13 @@ describe("private MCP host control", () => {
     await expect(refused).rejects.toThrow("MCP request could not complete.");
     control.close();
   });
+  it("names a repository GitHub couldn't confirm access to by its code (B11)", async () => {
+    const { control, sent } = setup();
+    const pending = control.resolve(admission);
+    control.accept({ type: "host.mcp.response", requestId: sent[0]!.requestId, error: "MCP request could not complete.", code: "github_access" });
+    await expect(pending).rejects.toMatchObject({ code: "github_access", message: "GitHub couldn't confirm your access to this repository." });
+  });
+
   it("creates and removes a Myself server, answering only refusals a person can act on", async () => {
     const { control, sent, reply } = setup();
     const serverId = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
