@@ -7,8 +7,9 @@ import { sql } from "../../sql-fragment.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import type { LocalDeviceBinding } from "./contract.js";
 import { localUserAuthority, notFound, type CloudLocalDevices } from "./devices.js";
-import { DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, formatDevicePairingCode, normalizeDevicePairingCode,
-  type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingRedeemRequest, type DevicePairingState } from "./machine-contract.js";
+import { DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode,
+  normalizeDevicePairingCode, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest, type DevicePairingRedeemRequest,
+  type DevicePairingState } from "./machine-contract.js";
 import { ed25519Verified, insertMachine, proven } from "./machines.js";
 
 const machineProofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
@@ -16,13 +17,16 @@ const approverProofInvalid = () => new HttpError(403, "approver_proof_invalid", 
 const used = () => new HttpError(409, "pairing_used", "This pairing code was already used; ask for a new one");
 const expired = () => new HttpError(409, "pairing_expired", "This pairing code expired; ask for a new one");
 const cancelled = () => new HttpError(409, "pairing_cancelled", "This pairing was cancelled; ask for a new code");
+const nonceSet = () => new HttpError(409, "pairing_nonce_set", "This pairing's nonce was already sent");
+const nonceEarly = () => new HttpError(409, "pairing_nonce_early", "The other side of this pairing hasn't sent its nonce yet");
 const pairingLimited = () => new HttpError(429, "device_pairing_limited", "Finish or cancel a pending device pairing first");
 
 type PairingRow = { id: string; user_id: string; workspace_id: string; chat_id: string; approver_key_id: string; state: "pending" | "redeemed" | "confirmed" | "cancelled";
   live: boolean; expires_at: Date; redeem_request_id: string | null; redeem_session_id: string | null; machine_key: string | null; machine_name: string | null;
   machine_platform: "darwin" | "linux" | "win32" | null; machine_shell: "posix" | "powershell" | null; machine_hardware_hash: string | null;
   machine_ref: string | null; device_confirmed_at: Date | null; app_confirmed_at: Date | null; app_signature: string | null; failed_redeems: number;
-  approver_key: string; approver_device_id: string; workspace_name: string };
+  approver_key: string; approver_device_id: string; workspace_name: string;
+  approver_commitment: string | null; machine_nonce: string | null; approver_nonce: string | null };
 const SELECT_PAIRING = `SELECT p.*,p.expires_at>clock_timestamp() AS live,k.public_key AS approver_key,k.device_id AS approver_device_id,w.name AS workspace_name
   FROM cloud_v2_device_pairings p JOIN cloud_v2_approver_keys k ON k.user_id=p.user_id AND k.key_id=p.approver_key_id
   JOIN cloud_v2_workspaces w ON w.id=p.workspace_id`;
@@ -60,7 +64,8 @@ export class CloudDevicePairings {
       if (app.machine_ref) throw new HttpError(409, "approver_not_an_app", "Approve devices from the Zeros app");
       await ownWorkspace(tx, workspaceId, user.id);
       if (!ed25519Verified(input.approverKey, deviceApproverProofMessage({ action: "issue", userId: user.id, sessionId: user.authentication!.sessionId!,
-        deviceId: binding.deviceId, workspaceId, chatId: input.chatId, approverKey: input.approverKey }), input.signature)) throw approverProofInvalid();
+        deviceId: binding.deviceId, workspaceId, chatId: input.chatId, approverKey: input.approverKey, approverCommitment: input.approverCommitment }),
+      input.signature)) throw approverProofInvalid();
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const keyId = approverKeyId(input.approverKey);
       await tx.query(`INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id) VALUES($1,$2,$3,$4) ON CONFLICT (user_id,key_id) DO NOTHING`,
@@ -76,9 +81,9 @@ export class CloudDevicePairings {
       if (pending >= DEVICE_PAIRING_LIMITS.pendingPerPerson) throw pairingLimited();
       const id = randomUUID(), body = newCode();
       const { rows } = await tx.query<{ expires_at: Date }>(`WITH clock AS (SELECT clock_timestamp() AS at)
-        INSERT INTO cloud_v2_device_pairings(id,user_id,workspace_id,chat_id,code_digest,approver_key_id,created_at,expires_at)
-        SELECT $1,$2,$3,$4,$5,$6,at,at+make_interval(secs => $7) FROM clock RETURNING expires_at`,
-      [id, user.id, workspaceId, input.chatId, codeDigest(body), keyId, DEVICE_PAIRING_LIMITS.ttlSeconds]);
+        INSERT INTO cloud_v2_device_pairings(id,user_id,workspace_id,chat_id,code_digest,approver_key_id,approver_commitment,created_at,expires_at)
+        SELECT $1,$2,$3,$4,$5,$6,$8,at,at+make_interval(secs => $7) FROM clock RETURNING expires_at`,
+      [id, user.id, workspaceId, input.chatId, codeDigest(body), keyId, DEVICE_PAIRING_LIMITS.ttlSeconds, input.approverCommitment]);
       await localUserAuthority(tx, user, true);
       return { pairingId: id, code: formatDevicePairingCode(body), expiresAt: rows[0]!.expires_at.toISOString() };
     });
@@ -98,7 +103,8 @@ export class CloudDevicePairings {
         if (row.redeem_request_id === input.requestId && row.redeem_session_id === sessionId) return { view: this.deviceView(row) };
         throw used();
       }
-      if (row.state !== "pending" || !row.live) throw notFound();
+      // A pairing issued before commit-reveal has no commitment and is never redeemed.
+      if (row.state !== "pending" || !row.live || !row.approver_commitment) throw notFound();
       if (!proven(input.machineKey, { action: "redeem", userId: user.id, sessionId, code: body, requestId: input.requestId, machineKey: input.machineKey,
         name: input.name, platform: input.platform, shell: input.shell, hardwareHash: input.hardwareHash, machineId: input.machineId }, input.signature))
         return { failed: await this.failed(tx, row) };
@@ -135,7 +141,8 @@ export class CloudDevicePairings {
   private deviceView(row: PairingRow) {
     const confirmed = row.state === "confirmed";
     return { pairingId: row.id, state: stateOf(row), workspace: { id: row.workspace_id, name: row.workspace_name.slice(0, 200) }, chatId: row.chat_id,
-      approverKey: row.approver_key, expiresAt: row.expires_at.toISOString(), deviceConfirmed: row.device_confirmed_at !== null,
+      approverKey: row.approver_key, approverCommitment: row.approver_commitment!, machineNonce: row.machine_nonce, approverNonce: row.approver_nonce,
+      expiresAt: row.expires_at.toISOString(), deviceConfirmed: row.device_confirmed_at !== null,
       appSignature: confirmed ? row.app_signature : null, machineId: confirmed ? row.machine_ref : null };
   }
 
@@ -143,6 +150,7 @@ export class CloudDevicePairings {
     return { pairingId: row.id, state: stateOf(row), chatId: row.chat_id, expiresAt: row.expires_at.toISOString(),
       machine: row.machine_key ? { key: row.machine_key, name: row.machine_name!, platform: row.machine_platform!, shell: row.machine_shell!,
         hardwareHash: row.machine_hardware_hash } : null,
+      machineNonce: row.machine_nonce, approverNonce: row.approver_nonce,
       deviceConfirmed: row.device_confirmed_at !== null, appConfirmed: row.app_confirmed_at !== null,
       machineId: row.state === "confirmed" ? row.machine_ref : null };
   }
@@ -186,14 +194,42 @@ export class CloudDevicePairings {
     return "open";
   }
 
+  /** The device's nonce, once, after the redeem that gave it the app's commitment. */
+  setMachineNonce(user: AuthedUser, pairingId: string, input: DevicePairingNonceRequest) {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const row = await this.redeemed(tx, user, pairingId, true);
+      if (this.gate(row) === "confirmed" || row.machine_nonce !== null) throw nonceSet();
+      await tx.query("UPDATE cloud_v2_device_pairings SET machine_nonce=$2 WHERE id=$1 AND machine_nonce IS NULL", [pairingId, input.nonce]);
+      return this.deviceView(await this.read(tx, pairingId));
+    });
+  }
+
+  /** The app's nonce, once, after the device's is in, and only the one its commitment named. */
+  revealApproverNonce(user: AuthedUser, workspaceId: string, pairingId: string, binding: LocalDeviceBinding, input: DevicePairingNonceRequest) {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      await this.devices.verify(tx, user, binding);
+      const row = await this.issued(tx, user, workspaceId, pairingId, true);
+      if (row.approver_device_id !== binding.deviceId) throw new HttpError(409, "approver_changed", "Confirm this pairing in the app that asked for it");
+      if (this.gate(row) === "confirmed" || row.approver_nonce !== null) throw nonceSet();
+      if (row.machine_nonce === null) throw nonceEarly();
+      const digest = createHash("sha256").update(devicePairingCommitmentMessage(row.approver_key, input.nonce)).digest("hex");
+      if (digest !== row.approver_commitment) throw new HttpError(403, "approver_commitment_invalid", "This nonce is not the one the app committed to");
+      await tx.query("UPDATE cloud_v2_device_pairings SET approver_nonce=$2 WHERE id=$1 AND approver_nonce IS NULL", [pairingId, input.nonce]);
+      return this.appView(await this.read(tx, pairingId));
+    });
+  }
+
   confirmDevice(user: AuthedUser, pairingId: string, input: DevicePairingConfirmRequest) {
     return withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user, true);
       const row = await this.redeemed(tx, user, pairingId, true);
       if (this.gate(row) === "open") {
-        // The machine signs the approver key it was shown, from the bytes this server rebuilds from its own row.
+        if (row.approver_nonce === null) throw nonceEarly();
+        // The machine signs the approver key and nonces it was shown, from the bytes this server rebuilds from its own row.
         if (!proven(row.machine_key!, { action: "confirm", userId: user.id, pairingId, sessionId: user.authentication!.sessionId!,
-          approverKey: row.approver_key }, input.signature)) throw machineProofInvalid();
+          approverKey: row.approver_key, approverNonce: row.approver_nonce, machineNonce: row.machine_nonce! }, input.signature)) throw machineProofInvalid();
         await tx.query(`UPDATE cloud_v2_device_pairings SET device_confirmed_at=coalesce(device_confirmed_at,clock_timestamp()),
           device_signature=coalesce(device_signature,$2) WHERE id=$1`, [pairingId, input.signature]);
         if (row.app_confirmed_at) await this.complete(tx, user, await this.read(tx, pairingId));
@@ -209,8 +245,10 @@ export class CloudDevicePairings {
       const row = await this.issued(tx, user, workspaceId, pairingId, true);
       if (row.approver_device_id !== binding.deviceId) throw new HttpError(409, "approver_changed", "Confirm this pairing in the app that asked for it");
       if (this.gate(row) === "open") {
+        if (row.approver_nonce === null) throw nonceEarly();
         if (!ed25519Verified(row.approver_key, deviceApproverProofMessage({ action: "confirm", userId: user.id, pairingId, workspaceId,
-          chatId: row.chat_id, machineKey: row.machine_key! }), input.signature)) throw approverProofInvalid();
+          chatId: row.chat_id, machineKey: row.machine_key!, approverNonce: row.approver_nonce, machineNonce: row.machine_nonce! }), input.signature))
+          throw approverProofInvalid();
         await tx.query(`UPDATE cloud_v2_device_pairings SET app_confirmed_at=coalesce(app_confirmed_at,clock_timestamp()),
           app_signature=coalesce(app_signature,$2) WHERE id=$1`, [pairingId, input.signature]);
         if (row.device_confirmed_at) await this.complete(tx, user, await this.read(tx, pairingId));

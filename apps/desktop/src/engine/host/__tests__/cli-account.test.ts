@@ -1564,6 +1564,7 @@ it("reaches only the paired-machine routes, with post()'s reply contract, the sh
     expect(verified.sessionId).toBe(session.sessionId);
     replies.push(await verified.deviceRequest("POST", "/v1/cloud-v2/device-pairings/redeem", { code: "zc-x" }));
     replies.push(await verified.deviceRequest("GET", `/v1/cloud-v2/device-pairings/${pairing}`));
+    replies.push(await verified.deviceRequest("POST", `/v1/cloud-v2/device-pairings/${pairing}/nonce`, { nonce: "n" }));
     replies.push(await verified.deviceRequest("POST", `/v1/cloud-v2/device-pairings/${pairing}/confirm`, { signature: "s" }));
     replies.push(await verified.deviceRequest("DELETE", `/v1/cloud-v2/device-pairings/${pairing}`));
     replies.push(await verified.deviceRequest("GET", "/v1/cloud-v2/machines"));
@@ -1572,7 +1573,7 @@ it("reaches only the paired-machine routes, with post()'s reply contract, the sh
     replies.push(await verified.deviceRequest("DELETE", `/v1/cloud-v2/machines/${machine}`));
     for (const [method, path] of [["GET", "/v1/cloud-v2/device-pairings/redeem"], ["POST", "/v1/cloud-v2/machines"],
       ["DELETE", `/v1/cloud-v2/machines/${machine.toUpperCase()}`], ["GET", `/v1/cloud-v2/machines/${machine}/../../workspaces`],
-      ["POST", `/v1/cloud-v2/device-pairings/${pairing}/confirm?x=1`], ["PATCH", `/v1/cloud-v2/machines/${machine}`],
+      ["POST", `/v1/cloud-v2/device-pairings/${pairing}/confirm?x=1`], ["PUT", `/v1/cloud-v2/device-pairings/${pairing}/nonce`], ["PATCH", `/v1/cloud-v2/machines/${machine}`],
       ["GET", `/v1/cloud-v2/workspaces/${machine}/sync/grant`]] as const)
       await verified.deviceRequest(method as "GET", path).then(() => refused.push("sent " + path), () => refused.push("refused"));
     return 0;
@@ -1580,13 +1581,14 @@ it("reaches only the paired-machine routes, with post()'s reply contract, the sh
   expect(outcome).toBe(0);
   expect(refused.every(entry => entry === "refused")).toBe(true);
   expect(sent.map(([method, path]) => `${method} ${path}`)).toEqual([
-    "POST /v1/cloud-v2/device-pairings/redeem", `GET /v1/cloud-v2/device-pairings/${pairing}`, `POST /v1/cloud-v2/device-pairings/${pairing}/confirm`,
+    "POST /v1/cloud-v2/device-pairings/redeem", `GET /v1/cloud-v2/device-pairings/${pairing}`, `POST /v1/cloud-v2/device-pairings/${pairing}/nonce`,
+    `POST /v1/cloud-v2/device-pairings/${pairing}/confirm`,
     `DELETE /v1/cloud-v2/device-pairings/${pairing}`, "GET /v1/cloud-v2/machines", `PUT /v1/cloud-v2/machines/${machine}/registration`,
     `POST /v1/cloud-v2/machines/${machine}/session`, `DELETE /v1/cloud-v2/machines/${machine}`]);
   // A body travels only with PUT and POST.
   expect(sent.filter(([method]) => method === "GET" || method === "DELETE").every(([, , body]) => body === undefined)).toBe(true);
   expect(replies).toEqual([
-    { status: 200, data: { pairing: true } }, { status: 200, data: { machines: [] } }, { status: 502, data: null },
+    { status: 200, data: { pairing: true } }, { status: 200, data: { machines: [] } }, { status: 200, data: { machines: [] } }, { status: 502, data: null },
     { status: 204, data: null }, { status: 200, data: { machines: [] } }, { status: 201, data: { created: true } },
     { status: 429, data: null, code: "rate_limited", retryAfter: 60_000 }, { status: 204, data: null }]);
 });

@@ -121,7 +121,7 @@ const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
   GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines)$`),
   PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
-  POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/confirm)|machines/${ID}/session)$`),
+  POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/session)$`),
   DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines)/${ID}$`),
 };
 

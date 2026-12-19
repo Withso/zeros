@@ -9,7 +9,7 @@ import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRAN
   SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import {
-  DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DevicePairingConfirmRequest, type DevicePairingIssueRequest,
+  DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest,
 } from "@zeros/protocol/device-commands";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 import type { CloudControlRoute } from "../../shared/cloud-request-census";
@@ -125,6 +125,9 @@ export class DeviceControl {
   }
   pairingRead(device: LocalCommandDevice, workspaceId: string, pairingId: string) {
     return this.send("GET", this.pairing(workspaceId, pairingId), { route: "device_pairing", device, schema: DevicePairingAppViewSchema });
+  }
+  pairingReveal(device: LocalCommandDevice, workspaceId: string, pairingId: string, body: DevicePairingNonceRequest) {
+    return this.send("POST", this.pairing(workspaceId, pairingId, "nonce"), { route: "device_pairing", device, body, schema: DevicePairingAppViewSchema });
   }
   pairingConfirm(device: LocalCommandDevice, workspaceId: string, pairingId: string, body: DevicePairingConfirmRequest) {
     return this.send("POST", this.pairing(workspaceId, pairingId, "confirm"), { route: "device_pairing", device, body, schema: DevicePairingAppViewSchema });

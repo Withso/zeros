@@ -1,17 +1,19 @@
 // `zeros connect zc-…` pairs this computer with a Cloud workspace from a chat; `zeros machine status|forget` shows and
 // removes the pairing. Dev previews only (`--preview zd-<id>/<lease>`), like the rest of the CLI login.
 //
-// The pairing: redeem the code with this computer's machine key, show the workspace and a comparison code, and ask the
-// person to check it against the Zeros app. Only after they type "yes" does this computer confirm, and only after the
-// app confirmed too, with a signature over this computer's key that this computer verifies itself, is the app's
-// approver key pinned. The control plane relays keys and signatures but cannot complete a pairing on either side's
-// behalf: a key it swapped shows a different code on the two screens.
-import { createHash, createPublicKey, verify } from "node:crypto";
+// The pairing: redeem the code with this computer's machine key, which returns the app's approver key and its
+// commitment to a nonce; send this computer's own nonce; wait for the app to reveal its nonce and check it against the
+// commitment; then show a comparison code over the pairing, both keys and both nonces, and ask the person to check it
+// against the Zeros app. The code is short, so this order matters: each side's code is fixed before the other side's
+// random value is known, and a relay that substitutes a key matches the two codes with chance 2^-30. Only after the
+// person types "yes" does this computer confirm, and only after the app confirmed too, with a signature over this
+// computer's key and both nonces that this computer verifies itself, is the app's approver key pinned.
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { homedir, hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
+  DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, devicePairingCommitmentMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
 import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
 import { MachineBusyError, openMachineStore, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
@@ -41,10 +43,12 @@ export type DeviceCliDeps = CliAccountDependencies & {
 
 const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
 const keyId = (publicKey: string) => createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex");
-/** Names shown verbatim from the server, with control characters made visible and nothing else changed. */
+/** Bidirectional controls, which could reorder the line a name is shown in. */
+const BIDI = new Set([0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]);
+/** Names shown verbatim from the server, with control and bidirectional characters made visible and nothing else changed. */
 const shown = (text: string) => [...text].map(character => {
   const code = character.charCodeAt(0);
-  return code < 32 || (code >= 0x7f && code <= 0x9f) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
+  return code < 32 || (code >= 0x7f && code <= 0x9f) || BIDI.has(code) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
 }).join("");
 const fingerprint = (publicKey: string) => keyId(publicKey).slice(0, 16).replace(/(.{4})(?!$)/g, "$1 ");
 
@@ -229,51 +233,78 @@ async function pair(login: MachineAccount, store: MachineStore, typed: string, n
   const machineId = identity.record.machineId;
   const first = DevicePairingDeviceViewSchema.safeParse(redeemed.data);
   if (!first.success) { out("Zeros sent an unexpected pairing reply. Nothing was paired."); return 1; }
-  const view = first.data, approverKey = view.approverKey;
-  const comparison = devicePairingComparisonCode({ sha256 }, view.pairingId, approverKey, identity.signer.publicKey);
+  const view = first.data, { pairingId, approverKey, approverCommitment } = view, machineKey = identity.signer.publicKey;
+  const path = `/v1/cloud-v2/device-pairings/${pairingId}`;
+  const cancel = async () => { await login.deviceRequest("DELETE", path).catch(() => undefined); };
+  // Commit-reveal: this computer holds the app's commitment before its own nonce leaves it, and the app reveals its
+  // nonce only after this one is in. Neither side's code can then be chosen after the other's random value is known.
+  if (view.machineNonce !== null || view.approverNonce !== null) { await cancel(); out("Zeros sent an unexpected pairing reply. Nothing was paired."); return 1; }
+  const machineNonce = randomBytes(32).toString("base64url");
+  const sent = await login.deviceRequest("POST", `${path}/nonce`, { nonce: machineNonce });
+  if (sent.status !== 200) {
+    // A lost reply may still have set it; only this computer's own nonce counts.
+    const again = await login.deviceRequest("GET", path);
+    const read = again.status === 200 ? DevicePairingDeviceViewSchema.safeParse(again.data) : undefined;
+    if (!read?.success || read.data.machineNonce !== machineNonce) { await cancel(); out(confirmRefused(sent.code)); return 1; }
+  }
   out(`Pair "${shown(name)}" with the Cloud workspace "${shown(view.workspace.name)}"?`);
+  out("Waiting for the Zeros app to show its code for this pairing…");
+  const unchanged = (current: typeof view) => current.pairingId === pairingId && current.approverKey === approverKey && current.chatId === view.chatId
+    && current.approverCommitment === approverCommitment && current.machineNonce === machineNonce && current.workspace.id === view.workspace.id;
+  const deadline = Date.parse(view.expiresAt);
+  /** Reads the pairing until `done` holds; null after it ended, changed or expired, having said why. */
+  const until = async (done: (current: typeof view) => boolean, waiting: string) => {
+    for (;;) {
+      const read = await login.deviceRequest("GET", path);
+      const current = read.status === 200 ? DevicePairingDeviceViewSchema.safeParse(read.data) : undefined;
+      if (current?.success && !unchanged(current.data)) { await cancel(); out("The pairing changed while it waited. Nothing was paired."); return null; }
+      if (current?.success && done(current.data)) return current.data;
+      if (current?.success && (current.data.state === "cancelled" || current.data.state === "expired") || read.status === 404) {
+        out(current?.success && current.data.state === "expired" ? `The code expired before ${waiting}. Ask for a new code.`
+          : "The pairing was cancelled. Nothing was paired.");
+        return null;
+      }
+      if (Date.now() > deadline + 5_000) { await cancel(); out(`The code expired before ${waiting}. Ask for a new code.`); return null; }
+      await wait(read.retryAfter ?? pollMs);
+    }
+  };
+  const revealed = await until(current => current.approverNonce !== null, "the app showed its code");
+  if (!revealed) return 1;
+  const approverNonce = revealed.approverNonce!;
+  if (createHash("sha256").update(devicePairingCommitmentMessage(approverKey, approverNonce)).digest("hex") !== approverCommitment) {
+    await cancel();
+    out("The app's nonce doesn't match what it committed to, so this pairing was cancelled. Ask for a new code.");
+    return 1;
+  }
+  const comparison = devicePairingComparisonCode({ sha256 }, { pairingId, approverKey, machineKey, approverNonce, machineNonce });
   out(`Comparison code: ${comparison}`);
   out("The Zeros app shows a code for this pairing. Pair only if it is the same code, and you asked for it.");
-  const cancel = async () => { await login.deviceRequest("DELETE", `/v1/cloud-v2/device-pairings/${view.pairingId}`).catch(() => undefined); };
   let answer: string;
   try { answer = (await prompt("Type yes if the codes match: ")).trim(); } catch { answer = ""; }
   if (answer !== "yes") { await cancel(); out("Pairing cancelled. Nothing was paired."); return 1; }
-  const confirm = await login.deviceRequest("POST", `/v1/cloud-v2/device-pairings/${view.pairingId}/confirm`, {
-    signature: identity.signer.sign(deviceMachineProofMessage({ action: "confirm", userId: login.accountId, pairingId: view.pairingId,
-      sessionId: login.sessionId, approverKey })) });
+  const confirm = await login.deviceRequest("POST", `${path}/confirm`, {
+    signature: identity.signer.sign(deviceMachineProofMessage({ action: "confirm", userId: login.accountId, pairingId,
+      sessionId: login.sessionId, approverKey, approverNonce, machineNonce })) });
   if (confirm.status !== 200) { out(confirmRefused(confirm.code)); return 1; }
   out("Confirmed on this computer. Waiting for the Zeros app to confirm the same code…");
-  const deadline = Date.parse(view.expiresAt);
-  for (;;) {
-    const read = await login.deviceRequest("GET", `/v1/cloud-v2/device-pairings/${view.pairingId}`);
-    const current = read.status === 200 ? DevicePairingDeviceViewSchema.safeParse(read.data) : undefined;
-    if (current?.success && current.data.approverKey !== approverKey) { await cancel(); out("The pairing changed while it waited. Nothing was paired."); return 1; }
-    if (current?.success && current.data.state === "confirmed") {
-      const { appSignature, machineId: paired } = current.data;
-      // Pin only what this computer verified itself: the app's signature over this computer's key, under the key it
-      // compared, rebuilt here from the fields this computer holds.
-      if (!appSignature || !paired || !UUID.test(paired) || (machineId && paired !== machineId) || !verifies(approverKey, deviceApproverProofMessage({
-        action: "confirm", userId: login.accountId, pairingId: view.pairingId, workspaceId: view.workspace.id, chatId: view.chatId,
-        machineKey: identity.signer.publicKey }), appSignature)) {
-        out("The app's confirmation didn't verify, so this computer pinned nothing. Ask for a new code and pair again.");
-        return 1;
-      }
-      const approvers = identity.record.approvers.filter(entry => entry.keyId !== keyId(approverKey));
-      identity.record = { ...identity.record, machineId: paired, boundSessionId: login.sessionId,
-        approvers: [...approvers, { keyId: keyId(approverKey), publicKey: approverKey, pairingId: view.pairingId, workspaceId: view.workspace.id,
-          pinnedAt: new Date().toISOString() }].slice(-32) };
-      store.save(identity.record);
-      out(`Paired with "${shown(view.workspace.name)}". zeros logout keeps this pairing; zeros machine forget removes it.`);
-      return 0;
-    }
-    if (current?.success && (current.data.state === "cancelled" || current.data.state === "expired") || read.status === 404) {
-      out(current?.success && current.data.state === "expired" ? "The code expired before the app confirmed. Ask for a new code."
-        : "The pairing was cancelled. Nothing was paired.");
-      return 1;
-    }
-    if (Date.now() > deadline + 5_000) { await cancel(); out("The code expired before the app confirmed. Ask for a new code."); return 1; }
-    await wait(read.retryAfter ?? pollMs);
+  const done = await until(current => current.approverNonce === approverNonce && current.state === "confirmed", "the app confirmed");
+  if (!done) return 1;
+  const { appSignature, machineId: paired } = done;
+  // Pin only what this computer verified itself: the app's signature over this computer's key and both nonces, under the
+  // key it compared, rebuilt here from the fields this computer holds.
+  if (!appSignature || !paired || !UUID.test(paired) || (machineId && paired !== machineId) || !verifies(approverKey, deviceApproverProofMessage({
+    action: "confirm", userId: login.accountId, pairingId, workspaceId: view.workspace.id, chatId: view.chatId, machineKey, approverNonce,
+    machineNonce }), appSignature)) {
+    out("The app's confirmation didn't verify, so this computer pinned nothing. Ask for a new code and pair again.");
+    return 1;
   }
+  const approvers = identity.record.approvers.filter(entry => entry.keyId !== keyId(approverKey));
+  identity.record = { ...identity.record, machineId: paired, boundSessionId: login.sessionId,
+    approvers: [...approvers, { keyId: keyId(approverKey), publicKey: approverKey, pairingId, workspaceId: view.workspace.id,
+      pinnedAt: new Date().toISOString() }].slice(-32) };
+  store.save(identity.record);
+  out(`Paired with "${shown(view.workspace.name)}". zeros logout keeps this pairing; zeros machine forget removes it.`);
+  return 0;
 }
 
 function confirmRefused(code: string | undefined): string {

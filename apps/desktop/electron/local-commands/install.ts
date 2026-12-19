@@ -145,7 +145,8 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     return control.disconnect(device, args.workspaceId, args.deviceId);
   });
   // Pairing a device from a Cloud chat: main signs as this app's approver key; the renderer shows codes and relays choices.
-  const pairing = new AppDevicePairing({ control, keys: sealedApproverKeys(app.getPath("userData"), safeStorageSealing(safeStorage)),
+  let approverKeys: ReturnType<typeof sealedApproverKeys> | undefined;
+  const pairing = new AppDevicePairing({ control, keys: () => approverKeys ??= sealedApproverKeys(app.getPath("userData"), safeStorageSealing(safeStorage)),
     session: () => { const user = enabled ? getSessionUserForMain() : null; return user ? { accountId: user.accountId, sessionId: user.sessionId } : null; },
     device: () => service.currentDevice() });
   const pairingArgs = (args: Record<string, unknown>) => {

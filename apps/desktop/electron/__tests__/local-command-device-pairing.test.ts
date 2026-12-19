@@ -1,9 +1,9 @@
-import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
+import { closeSync, fstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deviceApproverProofMessage, devicePairingComparisonCode } from "@zeros/protocol/device-commands";
+import { deviceApproverProofMessage, devicePairingCommitmentMessage, devicePairingComparisonCode } from "@zeros/protocol/device-commands";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import { sealedApproverKeys } from "../local-commands/approver-key";
 import { DeviceControl } from "../local-commands/control";
@@ -28,11 +28,14 @@ function setup() {
   folders.push(userData);
   const sealing = fixtureSealing();
   const keys = sealedApproverKeys(userData, sealing);
-  const server = { approverKey: "", machineKey: null as string | null, appSignature: null as string | null };
+  const server = { approverKey: "", commitment: "", machineKey: null as string | null, machineNonce: null as string | null,
+    approverNonce: null as string | null, appSignature: null as string | null };
   const calls: string[] = [];
+  const reveals: Array<{ machineKey: string; machineNonce: string }> = [];
+  let afterReveal: (() => void) | undefined;
   const view = () => ({ pairingId, state: server.machineKey ? "redeemed" : "pending", chatId, expiresAt: new Date(Date.now() + 600_000).toISOString(),
     machine: server.machineKey && { key: server.machineKey, name: "build-box", platform: "linux", shell: "posix", hardwareHash: null },
-    deviceConfirmed: false, appConfirmed: server.appSignature !== null, machineId: null });
+    machineNonce: server.machineNonce, approverNonce: server.approverNonce, deviceConfirmed: false, appConfirmed: server.appSignature !== null, machineId: null });
   const fetch = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
     const target = new URL(String(url)), method = init.method ?? "GET", body = init.body ? JSON.parse(String(init.body)) : undefined;
     const headers = new Headers(init.headers);
@@ -41,15 +44,27 @@ function setup() {
     const base = `/v1/cloud-v2/workspaces/${workspaceId}/device-pairings`;
     if (method === "POST" && target.pathname === base) {
       const ok = verify(null, deviceApproverProofMessage({ action: "issue", userId: accountId, sessionId: "session-1", deviceId: device.deviceId,
-        workspaceId, chatId: body.chatId, approverKey: body.approverKey }), keyOf(body.approverKey), Buffer.from(body.signature, "base64url"));
+        workspaceId, chatId: body.chatId, approverKey: body.approverKey, approverCommitment: body.approverCommitment }), keyOf(body.approverKey),
+      Buffer.from(body.signature, "base64url"));
       if (!ok) return Response.json({ error: { code: "approver_proof_invalid" } }, { status: 403 });
-      server.approverKey = body.approverKey;
+      server.approverKey = body.approverKey; server.commitment = body.approverCommitment;
       return Response.json({ pairingId, code: "zc-abcde-fghij-kmnpq-rstuv-wxyz23", expiresAt: new Date().toISOString() }, { status: 201 });
     }
     if (method === "GET" && target.pathname === `${base}/${pairingId}`) return Response.json(view());
+    if (method === "POST" && target.pathname === `${base}/${pairingId}/nonce`) {
+      if (!server.machineNonce || server.approverNonce) return Response.json({ error: { code: "pairing_nonce_set" } }, { status: 409 });
+      if (createHash("sha256").update(devicePairingCommitmentMessage(server.approverKey, body.nonce)).digest("hex") !== server.commitment)
+        return Response.json({ error: { code: "approver_commitment_invalid" } }, { status: 403 });
+      server.approverNonce = body.nonce;
+      reveals.push({ machineKey: server.machineKey!, machineNonce: server.machineNonce });
+      // A relay that learns the nonce here may change what it shows next.
+      afterReveal?.();
+      return Response.json(view());
+    }
     if (method === "POST" && target.pathname === `${base}/${pairingId}/confirm`) {
       const ok = verify(null, deviceApproverProofMessage({ action: "confirm", userId: accountId, pairingId, workspaceId, chatId,
-        machineKey: server.machineKey! }), keyOf(server.approverKey), Buffer.from(body.signature, "base64url"));
+        machineKey: server.machineKey!, approverNonce: server.approverNonce!, machineNonce: server.machineNonce! }), keyOf(server.approverKey),
+      Buffer.from(body.signature, "base64url"));
       if (!ok) return Response.json({ error: { code: "approver_proof_invalid" } }, { status: 403 });
       server.appSignature = body.signature;
       return Response.json(view());
@@ -59,39 +74,76 @@ function setup() {
   }) as unknown as typeof globalThis.fetch;
   const control = new DeviceControl({ fetch, baseUrl: () => "https://api.example.test", token: async () => "synthetic-desktop-bearer" });
   let session: { accountId: string; sessionId: string } | null = { accountId, sessionId: "session-1" };
-  const pairing = new AppDevicePairing({ control, keys, session: () => session, device: () => device });
-  return { userData, sealing, keys, server, calls, pairing, signOut: () => { session = null; } };
+  const opened = vi.fn(() => keys);
+  const pairing = new AppDevicePairing({ control, keys: opened, session: () => session, device: () => device });
+  return { userData, sealing, keys, opened, control, server, calls, reveals, pairing, signOut: () => { session = null; },
+    onReveal: (change: () => void) => { afterReveal = change; } };
 }
 
 describe("pairing a device from a Cloud chat, as its approver", () => {
-  it("issues under a sealed approver key, shows a locally computed code, and signs the machine key the person compared", async () => {
+  it("issues under a sealed approver key, reveals its nonce only after the device's, and signs what gave the code the person saw", async () => {
     const t = setup();
+    // The key store is opened on first use, not when the app starts.
+    expect(t.opened).not.toHaveBeenCalled();
     expect(await t.pairing.issue(workspaceId, chatId)).toMatchObject({ pairingId });
     // The same key is used for the next code; only its sealed form is on disk.
     const signer = await t.keys.load(accountId);
     expect(signer?.publicKey).toBe(t.server.approverKey);
     const files = readdirSync(t.userData, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith("approver-key.json"));
     expect(files).toHaveLength(1);
-    const file = path.join(t.userData, files[0]!);
-    expect(statSync(file).mode & 0o077).toBe(0);
-    expect(readFileSync(file, "utf8")).not.toContain("PRIVATE KEY");
+    const fd = openSync(path.join(t.userData, files[0]!), "r");
+    try {
+      expect(fstatSync(fd).mode & 0o077).toBe(0);
+      expect(readFileSync(fd, "utf8")).not.toContain("PRIVATE KEY");
+    } finally { closeSync(fd); }
     expect((await t.pairing.read(workspaceId, pairingId)).comparisonCode).toBeNull();
-
+    // A device's key alone is not enough: the app reveals nothing and shows no code until the device's nonce is in.
     t.server.machineKey = rawOf();
+    expect((await t.pairing.read(workspaceId, pairingId)).comparisonCode).toBeNull();
+    expect(t.server.approverNonce).toBeNull();
+    t.server.machineNonce = randomBytes(32).toString("base64url");
     const shown = await t.pairing.read(workspaceId, pairingId);
-    expect(shown.comparisonCode).toBe(devicePairingComparisonCode({ sha256 }, pairingId, t.server.approverKey, t.server.machineKey));
+    expect(t.reveals).toEqual([{ machineKey: t.server.machineKey, machineNonce: t.server.machineNonce }]);
+    expect(shown.comparisonCode).toBe(devicePairingComparisonCode({ sha256 }, { pairingId, approverKey: t.server.approverKey, machineKey: t.server.machineKey,
+      approverNonce: t.server.approverNonce!, machineNonce: t.server.machineNonce }));
     expect(shown.machine).toEqual({ name: "build-box", platform: "linux", shell: "posix" });
+    // Reading again never reveals again.
+    await t.pairing.read(workspaceId, pairingId);
+    expect(t.reveals).toHaveLength(1);
     expect(await t.pairing.confirm(workspaceId, pairingId, shown.comparisonCode!)).toMatchObject({ appConfirmed: true });
     expect(t.server.appSignature).not.toBeNull();
   });
 
-  it("refuses to sign when the machine key changed after the person saw the code", async () => {
+  it("refuses what a relay changes after it learned the app's nonce", async () => {
+    for (const field of ["machineKey", "machineNonce"] as const) {
+      const t = setup();
+      await t.pairing.issue(workspaceId, chatId);
+      t.server.machineKey = rawOf(); t.server.machineNonce = randomBytes(32).toString("base64url");
+      t.onReveal(() => { t.server[field] = field === "machineKey" ? rawOf() : randomBytes(32).toString("base64url"); });
+      await expect(t.pairing.read(workspaceId, pairingId)).rejects.toMatchObject({ code: "changed" });
+      await expect(t.pairing.confirm(workspaceId, pairingId, "ABCDEF")).rejects.toMatchObject({ code: "changed" });
+      expect(t.server.appSignature).toBeNull();
+    }
+  });
+
+  it("can't confirm a pairing whose nonce it no longer holds", async () => {
     const t = setup();
     await t.pairing.issue(workspaceId, chatId);
-    t.server.machineKey = rawOf();
+    const restarted = new AppDevicePairing({ control: t.control, keys: () => t.keys,
+      session: () => ({ accountId, sessionId: "session-1" }), device: () => device });
+    t.server.machineKey = rawOf(); t.server.machineNonce = randomBytes(32).toString("base64url");
+    expect((await restarted.read(workspaceId, pairingId)).comparisonCode).toBeNull();
+    expect(t.reveals).toEqual([]);
+    await expect(restarted.confirm(workspaceId, pairingId, "ABCDEF")).rejects.toMatchObject({ code: "changed" });
+  });
+
+  it("refuses to sign when the code the person saw is not the one the recorded values give", async () => {
+    const t = setup();
+    await t.pairing.issue(workspaceId, chatId);
+    t.server.machineKey = rawOf(); t.server.machineNonce = randomBytes(32).toString("base64url");
     const shown = await t.pairing.read(workspaceId, pairingId);
-    t.server.machineKey = rawOf();
-    await expect(t.pairing.confirm(workspaceId, pairingId, shown.comparisonCode!)).rejects.toMatchObject({ code: "changed" });
+    const other = shown.comparisonCode === "ABCDEF" ? "ABCDEG" : "ABCDEF";
+    await expect(t.pairing.confirm(workspaceId, pairingId, other)).rejects.toMatchObject({ code: "changed" });
     expect(t.calls).not.toContain(`POST /v1/cloud-v2/workspaces/${workspaceId}/device-pairings/${pairingId}/confirm`);
     expect(t.server.appSignature).toBeNull();
   });

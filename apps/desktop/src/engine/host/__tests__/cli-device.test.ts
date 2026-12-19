@@ -1,10 +1,11 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
-  DevicePairingRedeemRequestSchema, deviceApproverProofMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
+  DevicePairingRedeemRequestSchema, deviceApproverProofMessage, deviceMachineProofMessage, devicePairingCommitmentMessage, devicePairingComparisonCode,
+  normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
 import { runMachineCli, type MachineAccount } from "../../../cli-device";
 import { openMachineStore } from "../../../cli-machine-store";
@@ -17,23 +18,81 @@ const raw = (key: KeyObject) => key.export({ format: "der", type: "spki" }).suba
 const keyOf = (value: string) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(value, "base64url")]), format: "der", type: "spki" });
 const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
 
-type Options = { swapMachineKey?: boolean; appNeverConfirms?: boolean; redeemCode?: string; status?: number };
-/** A control plane for one account that checks every proof the way the real one does, and an app that confirms. */
+type Options = {
+  swapMachineKey?: boolean; appNeverConfirms?: boolean; redeemCode?: string; status?: number;
+  /** The server reveals a nonce the app never committed to. */
+  badReveal?: boolean;
+  /** A relay in the middle: its own approver key and pairing id for the device, its own machine key for the app, and it
+   * grinds within its budget at the one point it can, before the app's nonce is revealed. */
+  mitm?: { budget: number };
+  /** The person answers yes only when the two screens show the same code. */
+  personCompares?: boolean;
+};
+const nonce = () => randomBytes(32).toString("base64url");
+const commit = (key: string, value: string) => createHash("sha256").update(devicePairingCommitmentMessage(key, value)).digest("hex");
+
+/** A control plane for one account that checks every proof the way the real one does, and an app that reveals its
+ * nonce once the device's is in, shows its code and confirms. */
 function setup(options: Options = {}) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-"));
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [];
   const userId = randomUUID(), workspaceId = randomUUID(), chatId = "chat-1";
   const app = generateKeyPairSync("ed25519"), approverKey = raw(app.publicKey);
+  const relay = generateKeyPairSync("ed25519"), relayKey = raw(relay.publicKey);
   const machines = new Map<string, { key: string; session: string }>();
-  let pairing: { id: string; state: "pending" | "redeemed" | "confirmed" | "cancelled"; machineKey?: string; machineRef: string | null;
-    deviceConfirmed: boolean; appSignature: string | null; session?: string } | null = null;
-  const issue = () => { pairing = { id: randomUUID(), state: "pending", machineRef: null, deviceConfirmed: false, appSignature: null }; };
+  type Pairing = { id: string; state: "pending" | "redeemed" | "confirmed" | "cancelled"; machineKey?: string; machineRef: string | null;
+    deviceConfirmed: boolean; appSignature: string | null; session?: string;
+    /** What the app committed to and later reveals. */
+    appNonce: string;
+    /** What the device is told: the real pairing, or the relay's. */
+    told: { id: string; approverKey: string; nonce: string; commitment: string };
+    machineNonce: string | null; revealed: boolean };
+  let pairing: Pairing | null = null;
+  const issue = () => {
+    const appNonce = nonce(), id = randomUUID();
+    const toldNonce = options.mitm ? nonce() : appNonce, toldKey = options.mitm ? relayKey : approverKey;
+    pairing = { id, state: "pending", machineRef: null, deviceConfirmed: false, appSignature: null, appNonce, machineNonce: null, revealed: false,
+      told: { id: options.mitm ? randomUUID() : id, approverKey: toldKey, nonce: toldNonce, commitment: commit(toldKey, toldNonce) } };
+  };
   issue();
+  /** The codes the app showed. */
   const shown: string[] = [];
-  const view = () => ({ pairingId: pairing!.id, state: pairing!.state, workspace: { id: workspaceId, name: "Payments\u001b[31m" }, chatId, approverKey,
+  /** What the device printed. */
+  const printed = () => /Comparison code: (\S+)/.exec(lines.join("\n"))?.[1];
+  const view = () => ({ pairingId: pairing!.told.id, state: pairing!.state, workspace: { id: workspaceId, name: "Payments\u001b[31m\u202e" }, chatId,
+    approverKey: pairing!.told.approverKey, approverCommitment: pairing!.told.commitment, machineNonce: pairing!.machineNonce,
+    approverNonce: pairing!.revealed ? (options.badReveal ? nonce() : pairing!.told.nonce) : null,
     expiresAt: new Date(Date.now() + 600_000).toISOString(), deviceConfirmed: pairing!.deviceConfirmed,
     appSignature: pairing!.state === "confirmed" ? pairing!.appSignature : null, machineId: pairing!.state === "confirmed" ? pairing!.machineRef : null });
+  /** The app reads the pairing once the device's nonce is in: records the machine key and nonce it is shown, reveals its
+   * nonce, and shows its code over exactly those. */
+  const appReads = () => {
+    const p = pairing!;
+    let seenKey = options.swapMachineKey ? raw(generateKeyPairSync("ed25519").publicKey) : p.machineKey!, seenNonce = p.machineNonce!;
+    if (options.mitm) {
+      // The device's code is already fixed. The relay can only pick what the app sees before the app's nonce exists;
+      // it grinds its choice against guesses of that nonce.
+      const target = devicePairingComparisonCode({ sha256 }, { pairingId: p.told.id, approverKey: relayKey, machineKey: p.machineKey!,
+        approverNonce: p.told.nonce, machineNonce: p.machineNonce! });
+      seenKey = relayKey;
+      for (let attempt = 0; attempt < options.mitm.budget; attempt++) {
+        const candidate = nonce();
+        if (devicePairingComparisonCode({ sha256 }, { pairingId: p.id, approverKey, machineKey: seenKey, approverNonce: nonce(), machineNonce: candidate })
+          === target) { seenNonce = candidate; break; }
+        seenNonce = candidate;
+      }
+    }
+    p.revealed = true;
+    shown.push(devicePairingComparisonCode({ sha256 }, { pairingId: p.id, approverKey, machineKey: seenKey, approverNonce: p.appNonce, machineNonce: seenNonce }));
+    if (options.appNeverConfirms) return;
+    if (options.mitm) {
+      // What the device verifies comes from the relay's key, over what the device holds.
+      p.appSignature = sign(null, deviceApproverProofMessage({ action: "confirm", userId, pairingId: p.told.id, workspaceId, chatId,
+        machineKey: p.machineKey!, approverNonce: p.told.nonce, machineNonce: p.machineNonce! }), relay.privateKey).toString("base64url");
+    } else p.appSignature = sign(null, deviceApproverProofMessage({ action: "confirm", userId, pairingId: p.id, workspaceId, chatId,
+      machineKey: seenKey, approverNonce: p.appNonce, machineNonce: seenNonce }), app.privateKey).toString("base64url");
+  };
   const calls: string[] = [];
   const login: MachineAccount = {
     accountId: userId, sessionId: "session-1",
@@ -57,17 +116,20 @@ function setup(options: Options = {}) {
           if (machine.session !== login.sessionId) return { status: 409, data: null, code: "machine_session_changed" };
         }
         Object.assign(pairing!, { state: "redeemed", machineKey: parsed.machineKey, machineRef: parsed.machineId, session: login.sessionId });
-        // The person reads the code the app shows, computed from what the server gave the app.
-        const appSees = options.swapMachineKey ? raw(generateKeyPairSync("ed25519").publicKey) : parsed.machineKey;
-        shown.push(devicePairingComparisonCode({ sha256 }, pairing!.id, approverKey, appSees));
-        if (!options.appNeverConfirms) pairing!.appSignature = sign(null, deviceApproverProofMessage({ action: "confirm", userId,
-          pairingId: pairing!.id, workspaceId, chatId, machineKey: appSees }), app.privateKey).toString("base64url");
         return { status: 200, data: view() };
       }
-      const id = pairing!.id;
+      const id = pairing!.told.id;
+      if (method === "POST" && path === `/v1/cloud-v2/device-pairings/${id}/nonce`) {
+        if (pairing!.state !== "redeemed" || pairing!.machineNonce !== null) return { status: 409, data: null, code: "pairing_nonce_set" };
+        pairing!.machineNonce = input.nonce!;
+        appReads();
+        return { status: 200, data: view() };
+      }
       if (method === "POST" && path === `/v1/cloud-v2/device-pairings/${id}/confirm`) {
-        const ok = verify(null, deviceMachineProofMessage({ action: "confirm", userId, pairingId: id, sessionId: login.sessionId, approverKey }),
-          keyOf(pairing!.machineKey!), Buffer.from(input.signature!, "base64url"));
+        if (!pairing!.revealed) return { status: 409, data: null, code: "pairing_nonce_early" };
+        const ok = verify(null, deviceMachineProofMessage({ action: "confirm", userId, pairingId: id, sessionId: login.sessionId,
+          approverKey: pairing!.told.approverKey, approverNonce: pairing!.told.nonce, machineNonce: pairing!.machineNonce! }),
+        keyOf(pairing!.machineKey!), Buffer.from(input.signature!, "base64url"));
         if (!ok) return { status: 403, data: null, code: "machine_proof_invalid" };
         pairing!.deviceConfirmed = true;
         if (pairing!.appSignature) {
@@ -98,7 +160,11 @@ function setup(options: Options = {}) {
     }),
   };
   const answers: string[] = [];
-  const prompt = vi.fn(async (question: string) => { lines.push(question); return answers.shift() ?? ""; });
+  const prompt = vi.fn(async (question: string) => {
+    lines.push(question);
+    if (options.personCompares) return printed() !== undefined && printed() === shown.at(-1) ? "yes" : "no";
+    return answers.shift() ?? "";
+  });
   const deps = { home, out: (line: string) => lines.push(line), prompt, machineStore, platform: "linux" as const, computerName: () => "build-box",
     wait: async () => undefined, pollMs: 1, account: async (value: string, step: (account: MachineAccount) => Promise<number>) => {
       expect(value).toBe(preview);
@@ -109,7 +175,7 @@ function setup(options: Options = {}) {
     const store = openMachineStore(home, lease, machineStore);
     try { return await store.read(); } finally { store.release(); }
   };
-  return { home, lines, login, calls, run, answers, prompt, shown, record, issue, approverKey, machines, deps,
+  return { home, lines, login, calls, run, answers, prompt, shown, printed, record, issue, approverKey, machines, deps,
     pairing: () => pairing!, workspaceId };
 }
 
@@ -121,8 +187,12 @@ it("pairs only after the person compares codes, and pins the app's key after ver
   if (read.kind !== "ready") throw new Error(read.kind);
   // The code this computer printed is the one the app showed for the same keys.
   expect(t.lines.join("\n")).toContain(`Comparison code: ${t.shown[0]}`);
-  // Server-supplied names are shown, never interpreted by the terminal.
+  // Server-supplied names are shown, never interpreted by the terminal, and cannot reorder the line.
   expect(t.lines.join("\n")).not.toContain("\u001b");
+  expect(t.lines.join("\n")).not.toContain("\u202e");
+  expect(t.lines.join("\n")).toContain("Payments\\u001b[31m\\u202e");
+  // The device's nonce went out only after the redeem that gave it the commitment, and before it showed a code.
+  expect(t.calls.slice(0, 2)).toEqual(["POST /v1/cloud-v2/device-pairings/redeem", `POST /v1/cloud-v2/device-pairings/${t.pairing().id}/nonce`]);
   expect(read.record).toMatchObject({ machineId: t.pairing().machineRef, boundSessionId: "session-1",
     approvers: [{ publicKey: t.approverKey, pairingId: t.pairing().id, workspaceId: t.workspaceId }] });
   expect(read.signer.publicKey).toBe(t.pairing().machineKey);
@@ -139,6 +209,36 @@ it("pins nothing when the app confirmed a different machine key than this one", 
   const read = await t.record();
   if (read.kind !== "ready") throw new Error(read.kind);
   expect(read.record).toMatchObject({ machineId: null, boundSessionId: null, approvers: [] });
+});
+
+it("never shows matching codes to a relay that substitutes keys and a pairing id, however it grinds within its budget", async () => {
+  for (let trial = 0; trial < 8; trial++) {
+    const t = setup({ mitm: { budget: 4096 }, personCompares: true });
+    expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+    // Both screens showed a code; they differ, so the person refused, and nothing was pinned.
+    expect(t.printed()).toMatch(/^[0-9A-Z]{6}$/);
+    expect(t.shown).toHaveLength(1);
+    expect(t.printed()).not.toBe(t.shown[0]);
+    expect(t.pairing().state).toBe("cancelled");
+    const read = await t.record();
+    if (read.kind !== "ready") throw new Error(read.kind);
+    expect(read.record.approvers).toEqual([]);
+  }
+  // The same person, honestly relayed, sees the same code on both screens and pairs.
+  const honest = setup({ personCompares: true });
+  expect(await honest.run("connect", code, "--preview", preview)).toBe(0);
+  expect(honest.printed()).toBe(honest.shown[0]);
+});
+
+it("refuses a revealed nonce the app didn't commit to, before showing any code", async () => {
+  const t = setup({ badReveal: true });
+  t.answers.push("yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  expect(t.lines.join("\n")).toContain("doesn't match what it committed to");
+  expect(t.printed()).toBeUndefined();
+  expect(t.prompt).not.toHaveBeenCalled();
+  expect(t.pairing().state).toBe("cancelled");
+  expect(t.calls).not.toContain(`POST /v1/cloud-v2/device-pairings/${t.pairing().id}/confirm`);
 });
 
 it("cancels the pairing unless the person types yes, and refuses without a terminal", async () => {

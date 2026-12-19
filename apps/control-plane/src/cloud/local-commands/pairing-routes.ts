@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { clientAddress } from "../../client-address.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema, DevicePairingRedeemRequestSchema } from "./machine-contract.js";
+import { DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema, DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema } from "./machine-contract.js";
 import type { CloudDevicePairings } from "./pairings.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "./routes.js";
 
@@ -26,6 +26,9 @@ export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings): H
   app.post(`${issued}/:pairingId/confirm`, rateLimit("device-pairing-confirm", 30, 60_000), async c =>
     c.json(await pairings.confirmApp(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("pairingId")), localDeviceHeaders(c)!,
       await localBody(c, DevicePairingConfirmRequestSchema))));
+  app.post(`${issued}/:pairingId/nonce`, rateLimit("device-pairing-confirm", 30, 60_000), async c =>
+    c.json(await pairings.revealApproverNonce(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("pairingId")), localDeviceHeaders(c)!,
+      await localBody(c, DevicePairingNonceRequestSchema))));
   app.delete(`${issued}/:pairingId`, async c => {
     await localBody(c, empty, true);
     await pairings.cancelForApp(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("pairingId")));
@@ -40,6 +43,8 @@ export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings): H
     c.json(await pairings.readForDevice(c.get("user"), localUuid(c.req.param("pairingId")))));
   app.post(`${device}/:pairingId/confirm`, rateLimit("device-pairing-confirm", 30, 60_000), async c =>
     c.json(await pairings.confirmDevice(c.get("user"), localUuid(c.req.param("pairingId")), await localBody(c, DevicePairingConfirmRequestSchema))));
+  app.post(`${device}/:pairingId/nonce`, rateLimit("device-pairing-confirm", 30, 60_000), async c =>
+    c.json(await pairings.setMachineNonce(c.get("user"), localUuid(c.req.param("pairingId")), await localBody(c, DevicePairingNonceRequestSchema))));
   app.delete(`${device}/:pairingId`, async c => {
     await localBody(c, empty, true);
     await pairings.cancelForDevice(c.get("user"), localUuid(c.req.param("pairingId")));
