@@ -42,6 +42,9 @@ describe("classifyMcpToolFailure", () => {
     // OpenCode's own words for a server it has no connection to (B6).
     expect(classifyMcpToolFailure("lost its connection: socket hang up. It reconnects on the next call; try again shortly.")).toBe("failed");
     expect(classifyMcpToolFailure("needs authentication: invalid_grant. Sign in from /mcps.")).toBe("sign-in");
+    // A server that left with the account or organization (D91): neither sign-in nor removed.
+    expect(classifyMcpToolFailure("MCP error -32603: The MCP account or workspace changed. Reopen the session.")).toBe("account-changed");
+    expect(classifyMcpToolFailure("MCP error -32603: Linear stopped because your account or organization changed. Start a new chat to use it.")).toBe("account-changed");
     // The tool ran and answered: no notice.
     expect(classifyMcpToolFailure("Issue ZER-9 not found")).toBeNull();
     expect(classifyMcpToolFailure("MCP error -32602: Invalid arguments for tool create_issue")).toBeNull();
@@ -61,6 +64,14 @@ describe("noteMcpToolFailure", () => {
     expect(listPendingMcpChatNotices("chat-2")).toEqual([]);
     expect(noteMcpToolFailure("chat-2", failed("Sentry", "MCP error -32000: Connection closed"))).toBe(true);
     expect(listPendingMcpChatNotices("chat-2")).toEqual([expect.objectContaining({ reason: "failed" })]);
+  });
+
+  it("says a server left with the account or organization, not that it was removed (D91)", () => {
+    freshDb();
+    expect(noteMcpToolFailure("chat-1", failed("Linear", "MCP error -32603: Linear stopped because your account or organization changed. Start a new chat to use it."))).toBe(true);
+    expect(listPendingMcpChatNotices("chat-1")).toEqual([
+      expect.objectContaining({ serverKey: "Linear", reason: "account-changed", payload: { serverName: "Linear" } }),
+    ]);
   });
 
   it("names a removed This computer server with the id Undo restores", () => {

@@ -38,6 +38,8 @@ interface Dependencies {
   removeGateway: (key: string) => Promise<void>;
   /** The open gateway's per-backend statuses, by gateway key. */
   statuses?: (key: string) => readonly GatewayBackendStatus[] | undefined;
+  /** Servers that left the gateway with the account or organization (D91). */
+  withdraw?: (key: string, names: readonly string[]) => void;
 }
 
 /** How an organization or Myself server runs on this computer (U1): its
@@ -211,7 +213,7 @@ export class OrganizationMcpRuntime {
   /** Workspaces this Mac owns whose admission ended (another organization
    * selected, or the account changed) while their chats may still run: the
    * gateway keeps serving them This computer's sign-in servers only (D91). */
-  private readonly retired = new Map<string, { repoRoot: string; renamed: ReadonlyMap<string, string> }>();
+  private readonly retired = new Map<string, { repoRoot: string; renamed: ReadonlyMap<string, string>; withdrew: boolean }>();
   constructor(private readonly deps: Dependencies) {}
   async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers,
     delivery: OrganizationMcpDelivery = {}): Promise<McpServerRegistration[]> {
@@ -351,7 +353,7 @@ export class OrganizationMcpRuntime {
         const servers = await local(entry.repoRoot);
         if (this.retired.get(workspaceId) !== entry) continue;
         const backends = localBackends(servers, entry.renamed);
-        if (backends.length) await this.deps.gateway(gatewayKey(workspaceId), backends, force);
+        if (backends.length || entry.withdrew) await this.deps.gateway(gatewayKey(workspaceId), backends, force);
         else { this.retired.delete(workspaceId); await this.deps.removeGateway(gatewayKey(workspaceId)); }
       } catch { /* As above. */ }
     }
@@ -394,17 +396,20 @@ export class OrganizationMcpRuntime {
     return admission.deviceOwned ? this.retire(workspaceId, admission) : this.remove(workspaceId);
   }
   /** Ends an admission of a workspace this Mac owns. Its organization servers
-   * can no longer sign in and leave the gateway; This computer's stay, under
-   * the names its chats know, until a new admission replaces them or the
-   * workspace goes. With none, the gateway stops. */
+   * can no longer sign in and leave the gateway, which tells a chat that still
+   * calls one why; This computer's stay, under the names its chats know, until
+   * a new admission replaces them or the workspace goes. With neither, the
+   * gateway stops. */
   private async retire(workspaceId: string, admission: Admission): Promise<void> {
     admission.controller.abort();
     if (this.admissions.get(workspaceId) === admission) this.admissions.delete(workspaceId);
     const open = admission.gateway, key = gatewayKey(workspaceId);
     const backends = open ? localBackends(open.local, open.renamed) : [];
-    if (!open || !backends.length) { this.retired.delete(workspaceId); await this.deps.removeGateway(key); return; }
-    const entry = { repoRoot: open.repoRoot, renamed: open.renamed };
+    const left = open ? [...open.running.keys()] : [];
+    if (!open || (!backends.length && !left.length)) { this.retired.delete(workspaceId); await this.deps.removeGateway(key); return; }
+    const entry = { repoRoot: open.repoRoot, renamed: open.renamed, withdrew: left.length > 0 };
     this.retired.set(workspaceId, entry);
+    this.deps.withdraw?.(key, left);
     try { await this.deps.gateway(key, backends); }
     catch {
       if (this.retired.get(workspaceId) === entry) { this.retired.delete(workspaceId); await this.deps.removeGateway(key).catch(() => {}); }

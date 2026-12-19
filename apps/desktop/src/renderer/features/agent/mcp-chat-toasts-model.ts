@@ -12,7 +12,7 @@ import { getSetting, setSetting } from "../../platform/settings";
 /** Why a server's toast shows in a chat (B17). The engine records Local
  * chats' notices (`mcp.chatNotices.*`); a cloud chat's come from its
  * worker's coded notes in the transcript. */
-export type McpChatToastReason = "sign-in-expired" | "sign-in-needed" | "key-rejected" | "failed" | "removed";
+export type McpChatToastReason = "sign-in-expired" | "sign-in-needed" | "key-rejected" | "failed" | "removed" | "account-changed";
 
 export interface McpChatToast {
   /** `<server key>:<reason>`, unique in its chat. */
@@ -35,8 +35,10 @@ export interface McpChatToast {
 
 export type McpChatToastAction = "Sign in" | "Fix" | "Retry" | "Add back";
 
-/** One line, and the one action that fixes it (Cust-MCP-Chat #2, #5; Scope-2 #4). */
-export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverName">): { text: string; action: McpChatToastAction } {
+/** One line, and the one action that fixes it (Cust-MCP-Chat #2, #5; Scope-2 #4).
+ * A server that left with the account or organization has none: a new chat
+ * brings what the account has now (D91). */
+export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverName">): { text: string; action?: McpChatToastAction } {
   const name = toast.serverName;
   switch (toast.reason) {
     case "sign-in-expired":
@@ -51,10 +53,12 @@ export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverNam
       return { text: `${name} was removed in Customize, so the agent can’t use it here.`, action: "Add back" };
     case "failed":
       return { text: `${name} didn’t respond. The agent continued without it.`, action: "Retry" };
+    case "account-changed":
+      return { text: `${name} stopped when your account or organization changed. Start a new chat to use it.` };
   }
 }
 
-const REASONS = new Set<McpChatToastReason>(["sign-in-expired", "sign-in-needed", "key-rejected", "failed", "removed"]);
+const REASONS = new Set<McpChatToastReason>(["sign-in-expired", "sign-in-needed", "key-rejected", "failed", "removed", "account-changed"]);
 
 /** A Local chat's notices as `mcp.chatNotices.list` returns them. */
 export function localMcpChatToasts(result: unknown): McpChatToast[] {

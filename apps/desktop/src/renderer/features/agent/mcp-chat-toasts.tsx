@@ -191,6 +191,7 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
       return;
     }
     const run = async () => {
+      if (target.reason === "account-changed") return;
       if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
       // Its key is edited in Customize, where the server reads "API key rejected" (B8).
       if (target.reason === "key-rejected") { openCustomize(); return; }
@@ -220,6 +221,7 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
   }, [chatId, bridge, folder, openMcpConnection, openCustomize, signInLocally]);
 
   const canAct = useCallback((target: McpChatToast) => {
+    if (target.reason === "account-changed") return false;
     if (target.source === "cloud" && target.reason === "removed") return target.canAddBack === true;
     if (target.source === "cloud") return !!openMcpConnection && !!target.cloud;
     if (target.reason === "removed") return !!target.restoreId || !!removedZerosServer(target);
