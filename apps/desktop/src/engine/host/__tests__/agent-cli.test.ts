@@ -1,8 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { agentCli, hostDoctor } from "../agent-cli";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
+import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
 function harness() {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "agents-"));
@@ -75,4 +76,40 @@ it.runIf(process.platform === "win32")("recognizes Git for Windows in Program Fi
   onTestFinished(() => { vi.unstubAllEnvs(); });
   expect(await hostDoctor(["--json"], options)).toBe(0);
   expect(JSON.parse(lines[0]!)).toMatchObject({ git: true });
+});
+
+describe.skipIf(process.platform === "win32")("a trusted CLI location", () => {
+  /** A CLI in a folder this account owns, its folders and file made under `umask`. */
+  function installed(umask: number) {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), "trusted-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "lib", "bin");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "claude");
+    writeFileSync(file, "#!/bin/sh\n");
+    for (const path of [root, join(root, "lib"), dir]) chmodSync(path, 0o777 & ~umask);
+    chmodSync(file, 0o777 & ~umask);
+    return file;
+  }
+  /** The account's primary group as getent would list it, alone or with another member. */
+  const source = (members: string): PrivateGroupSource => ({
+    platform: "linux", uid: process.getuid!(), gid: process.getgid!(), user: "ada",
+    getent: database => database === "group" ? `ada:x:${process.getgid!()}:${members}\n` : `ada:x:${process.getuid!()}:${process.getgid!()}::/home/ada:/bin/sh\n`,
+  });
+
+  it("accepts folders made under umask 022", async () => {
+    expect(await trustedExecutable(installed(0o022), "claude", () => false)).toBe(true);
+  });
+
+  it("accepts group-writable folders under umask 002 when the group is this account's own", async () => {
+    const file = installed(0o002);
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, source("")))).toBe(true);
+    // Other-writable is never accepted.
+    chmodSync(file, 0o777);
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, source("")))).toBe(false);
+  });
+
+  it("refuses group-writable folders when the group has another member", async () => {
+    expect(await trustedExecutable(installed(0o002), "claude", stat => groupWriteIsPrivate(stat, source("ada,mallory")))).toBe(false);
+  });
 });

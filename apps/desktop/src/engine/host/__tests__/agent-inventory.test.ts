@@ -192,7 +192,8 @@ describe.runIf(posix)("where the host finds a provider CLI", () => {
 
   it("reports a CLI others could change as untrusted-location, never as missing", async () => {
     const { inventory, bin } = harness({ claude });
-    chmodSync(join(bin, "claude"), 0o775);
+    // Writable by others. Group write alone depends on whether the group is private (agent-cli.test.ts).
+    chmodSync(join(bin, "claude"), 0o757);
     expect(await row(inventory, "claude")).toMatchObject({ installed: null, runtime: null, unavailable: ["untrusted-location"] });
     const folder = harness({ claude });
     chmodSync(folder.bin, 0o777);

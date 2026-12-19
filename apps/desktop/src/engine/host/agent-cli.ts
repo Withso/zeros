@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
+import { groupWriteIsPrivate } from "./private-group";
 import { setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
@@ -40,10 +41,12 @@ export function windowsGitDirs(home: string, env: Readonly<Record<string, string
 /**
  * A regular executable reached through no folder anyone else could change:
  * every part of its real path is owned by this account or root and is not
- * writable by group or others (sticky folders such as /tmp excepted). On
- * Windows, a local file with the expected name.
+ * writable by others, nor by its group unless this account owns it and the
+ * group is this account's own private group, as `umask 002` leaves it
+ * (sticky folders such as /tmp excepted). On Windows, a local file with the
+ * expected name.
  */
-export async function trustedExecutable(filename: string, name: string) {
+export async function trustedExecutable(filename: string, name: string, privateGroup: (file: { gid: number }) => boolean = groupWriteIsPrivate) {
   try {
     if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) return false;
     if (await realpath(filename) !== filename) return false;
@@ -51,10 +54,14 @@ export async function trustedExecutable(filename: string, name: string) {
     if (!info.isFile()) return false;
     if (!windows) {
       if (!(info.mode & 0o111)) return false;
+      const self = process.getuid?.();
       for (let path = filename; ; path = dirname(path)) {
         const file = await stat(path);
-        if ((file.uid !== 0 && file.uid !== process.getuid?.()) || ((file.mode & 0o022) && !(file.isDirectory() && (file.mode & 0o1000))))
-          return false;
+        if (file.uid !== 0 && file.uid !== self) return false;
+        if (!(file.isDirectory() && (file.mode & 0o1000))) {
+          if (file.mode & 0o002) return false;
+          if ((file.mode & 0o020) && !(file.uid === self && privateGroup(file))) return false;
+        }
         if (path === dirname(path)) break;
       }
     }

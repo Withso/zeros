@@ -52,7 +52,7 @@ describe.runIf(posix)("the host owner's chosen CLI", () => {
 
     for (const args of [["use", "claude", "relative/claude"], ["use", "claude", join(dir, "missing")], ["use", "cursor", cli], ["use", "nobody", cli]])
       expect(await agentCli(args, io([])), args.join(" ")).toBe(2);
-    chmodSync(cli, 0o775);
+    chmodSync(cli, 0o757);
     expect(await agentCli(["use", "codex", cli], io([]))).toBe(2);
     expect(await agentCli(["use", "claude", "--clear"], io([]))).toBe(0);
     expect(await readHostAgentSettings(dir)).toEqual({ version: 1, executables: {} });

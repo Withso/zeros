@@ -472,6 +472,8 @@ export class HostAgentSessions {
     }
     this.endIdleBeyond(gateway, HOST_IDLE_SESSIONS - 1);
     this.verify(runtime);
+    // A script runs under the interpreter it was pinned with: that file must be unchanged too.
+    if (runtime.interpreter) this.verify(runtime.interpreter);
     const mode = ASK_MODE[turn.provider];
     const { sessionId } = await gateway.newSession(turn.provider, {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
