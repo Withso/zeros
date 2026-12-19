@@ -122,6 +122,7 @@ import { resolveCodexBinary } from "./adapters/codex/binary-resolver";
 import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-client";
 import { LocalLaunchPathRecovery, missingExecutableError } from "./local-launch-path";
 import { cachedLoginShellPath, getLoginShellPath } from "./adapters/shared/login-shell-path";
+import { hostSessionPath, type AgentHostPolicy } from "./host-policy";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { applyDirenvChanges, loadDirenv } from "../env/direnv";
 import {
@@ -1551,6 +1552,7 @@ export class AgentGateway {
   private readonly previewGatewayFactory: BoundaryPreviewGatewayFactory;
   private readonly sessionTools: AgentSessionToolRegistry;
   private readonly personAnswersPermissions: boolean;
+  private readonly hostPolicy: AgentHostPolicy | undefined;
 
   /** The raw MCP registry (may hold dupes; deduped into the view below). */
   private readonly mcpServers: McpServerRegistration[] = [];
@@ -4201,6 +4203,7 @@ export class AgentGateway {
       opts.previewGatewayFactory ?? localPreviewGatewayFactory;
     this.sessionTools = new AgentSessionToolRegistry(opts.sessionToolFactory);
     this.personAnswersPermissions = opts.personAnswersPermissions === true;
+    this.hostPolicy = opts.hostPolicy;
   }
 
   /** Replace the MCP server registry. The engine boot-loads this from the
@@ -4361,6 +4364,8 @@ export class AgentGateway {
     unavailable: UnavailableMcpServer[] = [],
     executionId?: string,
   ): Promise<McpServerRegistration[]> {
+    // A remote host's sessions start with no MCP servers: none of this computer's, an organization's or a checkout's.
+    if (this.hostPolicy) return [];
     const launch = async (servers: McpServerRegistration[]) => {
       if (!this.mcpLauncher) return servers;
       const launched = await this.mcpLauncher(servers, cwd, env ?? {}, workspaceId, signal);
@@ -5289,8 +5294,9 @@ export class AgentGateway {
       "newSession",
       undefined,
     );
-    const merged = mergeSpawnEnv(cwd, completeAgentSpawnEnv(opts.env));
-    const spawn = normalizeProviderSpawn(
+    // A host's one-shots read no settings layers or user provider configuration either.
+    const merged = mergeSpawnEnv(cwd, completeAgentSpawnEnv(opts.env), undefined, !this.hostPolicy);
+    const spawn = normalizeProviderSpawn(this.hostPolicy ? { env: merged } :
       applyUserProviderConfig(cwd, opts.agentId, { env: merged }),
     );
     const env = spawn.env ?? completeAgentSpawnEnv(opts.env);
@@ -5461,12 +5467,14 @@ export class AgentGateway {
       executionBoundary: PreparedBoundary;
       originalPath: string | undefined;
       assertCurrent: () => void;
+      /** A host session's PATH filter, applied to a refreshed PATH too. */
+      pathFilter?: (probed: string) => string;
     },
     start: (boundary: PreparedBoundary) => Promise<T>,
   ): Promise<T> {
     if (!this.isNativeCodeActor("agent-code")) return start(launch.executionBoundary);
     const recovery = new LocalLaunchPathRecovery(
-      launch.env, launch.cwd, stage, launch.assertCurrent, launch.originalPath,
+      launch.env, launch.cwd, stage, launch.assertCurrent, launch.originalPath, launch.pathFilter,
     );
     const observedBoundary = recovery.observeBoundary(launch.executionBoundary);
     return recovery.run(async () => {
@@ -5488,12 +5496,62 @@ export class AgentGateway {
     });
   }
 
+  /**
+   * One start's session environment and provider spawn. Local: the login
+   * shell, direnv, settings layers, user provider configuration and the push
+   * environment. A host policy keeps the login-shell PATH, filtered, and
+   * skips the rest (see AgentHostPolicy).
+   */
+  private async sessionSpawn(
+    agentId: string,
+    cwd: string,
+    opts: { env?: Record<string, string>; cliBinary?: string; workspaceId?: string },
+    managedWorkspace: ReturnType<typeof getWorkspaceById> | null,
+  ) {
+    const mainRepoRoot = managedWorkspace?.repoRoot;
+    const host = this.hostPolicy;
+    const merged = await withTargetBranchEnv(
+      withWorktreeEnv(
+        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env, managedWorkspace), mainRepoRoot, !host),
+        cwd,
+      ),
+      opts.workspaceId,
+    );
+    const spawn = normalizeProviderSpawn(host ? { env: merged, cliBinary: opts.cliBinary } :
+      applyUserProviderConfig(
+        cwd,
+        agentId,
+        { env: merged, cliBinary: opts.cliBinary },
+        mainRepoRoot,
+      ),
+    );
+    spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (!host && this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
+    return { merged, spawn };
+  }
+
+  /** Folders a host session's PATH may not reach into: its checkout, its repository and the host's private roots. */
+  private hostPathFilter(cwd: string, workspace?: { path?: string; repoRoot?: string } | null) {
+    const host = this.hostPolicy;
+    if (!host) return undefined;
+    const excluded = [cwd, ...(workspace?.path ? [workspace.path] : []), ...(workspace?.repoRoot ? [workspace.repoRoot] : [])];
+    return (probed: string) => hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+  }
+
   private async completeSessionSpawnEnv(
     cwd: string,
     overrides?: Record<string, string>,
+    workspace?: ReturnType<typeof getWorkspaceById> | null,
   ): Promise<Record<string, string>> {
     const env = completeAgentSpawnEnv(overrides);
     if (!this.isNativeCodeActor("agent-code")) return env;
+    const hostPath = this.hostPathFilter(cwd, workspace);
+    if (hostPath) {
+      // Even a caller's PATH is filtered; no .envrc is loaded.
+      env.PATH = hostPath(overrides?.PATH ?? sanitizeProbedPath(await getLoginShellPath()));
+      return env;
+    }
     if (overrides?.PATH === undefined)
       env.PATH = sanitizeProbedPath(await getLoginShellPath());
     // Load the workspace .envrc as a terminal there would; caller values were chosen explicitly and win.
@@ -5560,24 +5618,7 @@ export class AgentGateway {
       : null;
     const mainRepoRoot = managedWorkspace?.repoRoot;
     const canonicalWorkspaceRoot = managedWorkspace?.path;
-    const merged = await withTargetBranchEnv(
-      withWorktreeEnv(
-        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env), mainRepoRoot),
-        cwd,
-      ),
-      opts.workspaceId,
-    );
-    const spawn = normalizeProviderSpawn(
-      applyUserProviderConfig(
-        cwd,
-        agentId,
-        { env: merged, cliBinary: opts.cliBinary },
-        mainRepoRoot,
-      ),
-    );
-    spawn.env = stripBrowserServiceCredentials(spawn.env);
-    if (this.isNativeCodeActor("agent-code") && spawn.env)
-      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
+    const { merged, spawn } = await this.sessionSpawn(agentId, cwd, opts, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -5732,7 +5773,7 @@ export class AgentGateway {
     try {
       const startup = this.startProviderWithPathRecovery(agentId, "newSession", {
         cwd, env: providerEnv, cliBinary: spawn.cliBinary,
-        executionBoundary: preparedBoundary, originalPath,
+        executionBoundary: preparedBoundary, originalPath, pathFilter: this.hostPathFilter(cwd, managedWorkspace),
         assertCurrent: () => {
           opts.admissionSignal?.throwIfAborted();
           this.adapterStartupFlights.get(executionId)?.controller.signal.throwIfAborted();
@@ -5902,24 +5943,7 @@ export class AgentGateway {
       : null;
     const mainRepoRoot = managedWorkspace?.repoRoot;
     const canonicalWorkspaceRoot = managedWorkspace?.path;
-    const merged = await withTargetBranchEnv(
-      withWorktreeEnv(
-        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env), mainRepoRoot),
-        cwd,
-      ),
-      opts.workspaceId,
-    );
-    const spawn = normalizeProviderSpawn(
-      applyUserProviderConfig(
-        cwd,
-        agentId,
-        { env: merged, cliBinary: opts.cliBinary },
-        mainRepoRoot,
-      ),
-    );
-    spawn.env = stripBrowserServiceCredentials(spawn.env);
-    if (this.isNativeCodeActor("agent-code") && spawn.env)
-      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
+    const { merged, spawn } = await this.sessionSpawn(agentId, cwd, opts, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -6074,7 +6098,7 @@ export class AgentGateway {
       };
       const startup = this.startProviderWithPathRecovery(agentId, "loadSession", {
         cwd, env: providerEnv, cliBinary: spawn.cliBinary,
-        executionBoundary: preparedBoundary, originalPath,
+        executionBoundary: preparedBoundary, originalPath, pathFilter: this.hostPathFilter(cwd, managedWorkspace),
         assertCurrent: () => {
           opts.admissionSignal?.throwIfAborted();
           this.adapterStartupFlights.get(executionId)?.controller.signal.throwIfAborted();
@@ -6252,24 +6276,7 @@ export class AgentGateway {
       : null;
     const mainRepoRoot = managedWorkspace?.repoRoot;
     const canonicalWorkspaceRoot = managedWorkspace?.path;
-    const merged = await withTargetBranchEnv(
-      withWorktreeEnv(
-        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env), mainRepoRoot),
-        cwd,
-      ),
-      opts.workspaceId,
-    );
-    const spawn = normalizeProviderSpawn(
-      applyUserProviderConfig(
-        cwd,
-        agentId,
-        { env: merged, cliBinary: opts.cliBinary },
-        mainRepoRoot,
-      ),
-    );
-    spawn.env = stripBrowserServiceCredentials(spawn.env);
-    if (this.isNativeCodeActor("agent-code") && spawn.env)
-      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
+    const { spawn } = await this.sessionSpawn(agentId, cwd, opts, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -6368,7 +6375,7 @@ export class AgentGateway {
             signal: opts.admissionSignal,
             operation: this.startProviderWithPathRecovery(agentId, "forkSession", {
               cwd, env: providerEnv, cliBinary: spawn.cliBinary,
-              executionBoundary: preparedBoundary, originalPath,
+              executionBoundary: preparedBoundary, originalPath, pathFilter: this.hostPathFilter(cwd, managedWorkspace),
               assertCurrent: () => {
                 opts.admissionSignal?.throwIfAborted();
                 if (retired) throw new Error("Agent startup was cancelled.");
