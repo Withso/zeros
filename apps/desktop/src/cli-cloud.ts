@@ -306,7 +306,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       gitState = state;
       if (git === "missing") out("Git is not installed here. Files keep syncing without the Git checkout.");
       else if (git === "failed") out("Could not update the Git checkout. Files keep syncing, and Git is retried " +
-        (result.gitRetryAt ? `at ${new Date(result.gitRetryAt).toTimeString().slice(0, 5)}, or sooner if the cloud HEAD changes.` : "on the next pull."));
+        (result.gitRetryAt ? `at ${new Date(result.gitRetryAt).toTimeString().slice(0, 5)}.` : "on the next pull."));
       else out("Git checkout recovered.");
     };
     const pull = async () => {

@@ -48,7 +48,7 @@ export interface SyncResult {
   stopped?: SyncSnapshotReply["stopped"];
   /** The real clone: in step with the cloud HEAD, Git missing on this Mac, or a failed update (retried next cycle). */
   git?: "ok" | "missing" | "failed";
-  /** After a failed update: when it is next attempted (engine clock), unless the cloud HEAD changes first. */
+  /** After a failed update: when it is next attempted (engine clock), or once sooner in that wait for a new cloud HEAD. */
   gitRetryAt?: number;
   storage?: WorkspaceSyncStorage;
   /** For the [workspace-sync] log: counts only, never paths. */
@@ -73,8 +73,9 @@ export class SyncEngine {
   private committing: Promise<void> = Promise.resolve();
   private counts = { files: 0, bytes: 0, deletes: 0 };
   private readonly budget = new ByteBudget(SYNC_LIMITS.macInFlightBytes);
-  /** The last failed Git update: how many in a row, the cloud HEAD it targeted, and when the next attempt is due. */
-  private gitRetry: { failures: number; head: string; at: number } | undefined;
+  /** The last failed Git update: how many in a row, the cloud HEAD it targeted, when the next attempt is due, and
+   * whether this window's one early attempt for a new HEAD was already spent. */
+  private gitRetry: { failures: number; head: string; at: number; early: boolean } | undefined;
   private constructor(readonly root: string, private readonly identity: SyncIdentity, private state: SyncState, private readonly deps: SyncEngineDeps) {}
 
   static async open(folder: string, identity: SyncIdentity, deps: Partial<SyncEngineDeps> = {}): Promise<SyncEngine> {
@@ -302,8 +303,9 @@ export class SyncEngine {
         this.gitRetry = undefined;
         return "ok";
       }
-      // A new cloud HEAD is tried at once, then waits like any other.
-      if (this.gitRetry && this.gitRetry.head === target && this.deps.now() < this.gitRetry.at) return "failed";
+      // One new cloud HEAD per window is tried at once; later ones wait for the window, so a workspace that commits
+      // often cannot start a download on every pull.
+      if (this.gitRetry && this.deps.now() < this.gitRetry.at && (this.gitRetry.head === target || this.gitRetry.early)) return "failed";
       this.requireCurrent();
       const next = await this.deps.git.apply({ bootstrap: source.bootstrap.bind(source), bundleRead: source.bundleRead.bind(source) }, current);
       if (next === "too_many_bytes") return next;
@@ -315,7 +317,8 @@ export class SyncEngine {
       if (this.deps.retryGitFailure?.(error)) throw error;
       // The files stay in sync; nothing was recorded, so the clone is finished at a later attempt.
       const failures = (this.gitRetry?.failures ?? 0) + 1;
-      this.gitRetry = { failures, head: target, at: this.deps.now() + GIT_RETRY_MS[Math.min(failures, GIT_RETRY_MS.length) - 1]! };
+      const early = !!this.gitRetry && this.deps.now() < this.gitRetry.at;
+      this.gitRetry = { failures, head: target, early, at: this.deps.now() + GIT_RETRY_MS[Math.min(failures, GIT_RETRY_MS.length) - 1]! };
       return "failed";
     }
   }

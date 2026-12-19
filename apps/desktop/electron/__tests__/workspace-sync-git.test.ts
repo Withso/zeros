@@ -142,6 +142,25 @@ describe("the sync folder as a real Git clone", () => {
     await commit("three\n");
     expect(await pull(10_000_000)).toEqual(["failed", 10_060_000, 7]);
   });
+
+  it("tries at most one new HEAD early in each back-off window, so a workspace that commits often cannot force a download each pull", async () => {
+    const c = await cloud();
+    let clock = 0, bootstraps = 0, scheduled = 0, due = 0;
+    const bootstrap = c.source.bootstrap!.bind(c.source);
+    const source: SyncSource = { ...c.source, bootstrap: async have => { bootstraps++; if (clock >= due) scheduled++; return bootstrap(have); } };
+    const engine = await SyncEngine.open(c.mirror, identity, { sleep: async () => {}, commitEvery: 1, now: () => clock });
+    c.failReads(true);
+    // A persistent failure and a new commit every 30 seconds, for two hours of engine clock.
+    for (let at = 0; at <= 2 * 3_600_000; at += 30_000) {
+      await writeFile(join(c.repo, "a.txt"), `${at}\n`); await c.git("commit", "-qam", String(at));
+      clock = at;
+      const result = await engine.pull(source);
+      expect(result).toMatchObject({ state: "in_sync", git: "failed" });
+      due = result.gitRetryAt!;
+    }
+    expect(scheduled).toBeGreaterThan(0);
+    expect(bootstraps).toBeLessThanOrEqual(2 * scheduled);
+  }, 120_000);
 });
 
 describe("the bundle download", () => {

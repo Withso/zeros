@@ -983,7 +983,7 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
     'Not mirrored: "\\u202egnp.txt", not a file, folder or link.',
     'Not mirrored: "tag\\udb40\\udc41", not a file, folder or link.',
     'Not mirrored: "case.txt", differs from another path only in case.',
-    expect.stringMatching(/^Could not update the Git checkout\. Files keep syncing, and Git is retried at \d\d:\d\d, or sooner if the cloud HEAD changes\.$/),
+    expect.stringMatching(/^Could not update the Git checkout\. Files keep syncing, and Git is retried at \d\d:\d\d\.$/),
     'Not mirrored: "big.bin", not a file, folder or link.',
   ]);
   expect(lines.filter(line => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))).toEqual([]);
