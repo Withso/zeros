@@ -15,40 +15,74 @@ struct AccessScreen<Actions: View>: View {
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            VStack(spacing: 8) {
-                switch mark {
-                case .app: AppMarkTile().padding(.bottom, 12)
-                case .badge(let image): AccessBadge(image: image).padding(.bottom, 12)
-                }
-                Text(title)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(ZerosColor.ink)
-                    .accessibilityAddTraits(.isHeader)
-                if let line {
-                    Text(line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                }
-                if let detail {
-                    Text(verbatim: detail)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(ZerosColor.quiet)
-                        .padding(.top, 6)
+        // The words sit in the middle and the actions at the bottom of one screen. Once the text is too large for
+        // one screen it scrolls instead: held to the screen, the largest sizes cut the title short (run 50426178028).
+        GeometryReader { proxy in
+            ScrollView {
+                AccessColumn(height: proxy.size.height) {
+                    VStack(spacing: 8) {
+                        switch mark {
+                        case .app: AppMarkTile().padding(.bottom, 12)
+                        case .badge(let image): AccessBadge(image: image).padding(.bottom, 12)
+                        }
+                        Text(title)
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(ZerosColor.ink)
+                            .accessibilityAddTraits(.isHeader)
+                        if let line {
+                            Text(line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                        }
+                        if let detail {
+                            Text(verbatim: detail)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(ZerosColor.quiet)
+                                .padding(.top, 6)
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
+                    VStack(spacing: 8) {
+                        if let toast { AccessToast(text: toast).padding(.bottom, 2) }
+                        actions()
+                        if footer { AccessFooter().padding(.top, 2) }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
                 }
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 40)
-            Spacer(minLength: 24)
-            VStack(spacing: 8) {
-                if let toast { AccessToast(text: toast).padding(.bottom, 2) }
-                actions()
-                if footer { AccessFooter().padding(.top, 2) }
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 12)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ZerosColor.canvas)
+    }
+}
+
+/// The access screen's two parts, the words and then the actions, each at its full height. In the given height the
+/// actions sit at the bottom and the words in the middle of the space above them. When the parts need more than that
+/// height the column takes what they need, with the least space around the words, and its scroll view shows the rest.
+private struct AccessColumn: Layout {
+    let height: CGFloat
+    /// The least space above the words, and between them and the actions.
+    private let gap: CGFloat = 24
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let parts = partHeights(subviews, width: width).reduce(0, +)
+        return CGSize(width: width, height: max(height, parts + gap * 2))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let heights = partHeights(subviews, width: bounds.width)
+        let space = max(gap, (bounds.height - heights.reduce(0, +)) / 2)
+        var top = bounds.minY + space
+        for (subview, part) in zip(subviews, heights) {
+            subview.place(at: CGPoint(x: bounds.midX, y: top), anchor: .top,
+                          proposal: ProposedViewSize(width: bounds.width, height: part))
+            top += part + space
+        }
+    }
+
+    private func partHeights(_ subviews: Subviews, width: CGFloat) -> [CGFloat] {
+        subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
     }
 }
 

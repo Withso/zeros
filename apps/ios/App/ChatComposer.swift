@@ -334,6 +334,25 @@ private struct ChatComposer: View {
     }
 }
 
+/// A queue card's top row, as on the Send board: the header, then the card's action, on one line, with the title and
+/// subtitle side by side. At accessibility text sizes one line has no room for them (run 50426178028 recorded the
+/// subtitle squeezed to a letter a line, spilling over the screen), so the title and subtitle stack and the action
+/// moves under the header. The waiting session's card is drawn the same way.
+enum QueueCardRow {
+    static func stacks(_ size: DynamicTypeSize) -> Bool { size.isAccessibilitySize }
+
+    /// The header and the action.
+    static func layout(_ stacked: Bool) -> AnyLayout {
+        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+    }
+
+    /// The title and subtitle.
+    static func words(_ stacked: Bool) -> AnyLayout {
+        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+    }
+}
+
 /// One compact card above the composer, like the Mac's queued messages card. Tap to open; each row can be edited or
 /// deleted while the server can't hold it.
 private struct QueueCard: View {
@@ -346,15 +365,19 @@ private struct QueueCard: View {
     let canChooseAgent: Bool
     let edit: (String, [PromptAttachment]) -> Void
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var stacked: Bool { QueueCardRow.stacks(typeSize) }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            let top = QueueCardRow.layout(stacked)
+            top {
                 Button { withAnimation(.snappy) { expanded.toggle() } } label: { header }
                     .buttonStyle(.plain)
                     .accessibilityHint(expanded ? "Hides queued messages" : "Shows queued messages")
                     .accessibilityIdentifier("queue-card")
-                action.padding(.trailing, 14)
+                action.padding(stacked ? .leading : .trailing, 14).padding(.bottom, stacked ? 10 : 0)
             }
             // Drag the header down to close the opened card, as on the Send board. Only the header: a drag in the
             // list below scrolls it.
@@ -380,11 +403,13 @@ private struct QueueCard: View {
     }
 
     /// One line, as on the Send board, so the chat keeps its room. Neither part is held to one line: at larger text
-    /// each wraps in its place, since a line limit fails the Dynamic Type and clipped-text audits.
+    /// each wraps in its place, since a line limit fails the Dynamic Type and clipped-text audits. At accessibility
+    /// sizes they stack instead.
     private var header: some View {
         HStack(spacing: 8) {
             lead.foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            let words = QueueCardRow.words(stacked)
+            words {
                 Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                 subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
@@ -392,7 +417,8 @@ private struct QueueCard: View {
             Spacer(minLength: 8)
             Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)
         }
-        .padding(.leading, 14).frame(minHeight: 48).contentShape(.rect)
+        .padding(.leading, 14).padding(.trailing, stacked ? 14 : 0).padding(.vertical, stacked ? 10 : 0)
+        .frame(minHeight: 48).contentShape(.rect)
     }
 
     @ViewBuilder private var lead: some View {

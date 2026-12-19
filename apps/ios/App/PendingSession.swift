@@ -225,13 +225,16 @@ private struct PendingCard: View {
     let scope: OrganizationStores
     let pending: PendingWorkspace
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
     private var canRetry: Bool { pending.failure != nil && !pending.running && !pending.made && !pending.messages.isEmpty }
+    private var stacked: Bool { QueueCardRow.stacks(typeSize) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            let top = QueueCardRow.layout(stacked)
+            top {
                 Button { withAnimation(.snappy) { expanded.toggle() } } label: { header }
                     .buttonStyle(.plain)
                     .accessibilityHint(expanded ? "Hides queued messages" : "Shows queued messages")
@@ -239,7 +242,8 @@ private struct PendingCard: View {
                 if canRetry {
                     // A quiet glass button, as the Send board and control map draw the card's action.
                     Button("Retry") { draft.retry(in: scope) }
-                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).padding(.trailing, 14)
+                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44)
+                        .padding(stacked ? .leading : .trailing, 14).padding(.bottom, stacked ? 10 : 0)
                         .accessibilityIdentifier("retry-create")
                 }
             }
@@ -267,7 +271,7 @@ private struct PendingCard: View {
     }
 
     /// One line, as on the board. Neither part is held to one line: at larger text each wraps in its place, since a
-    /// line limit fails the Dynamic Type and clipped-text audits.
+    /// line limit fails the Dynamic Type and clipped-text audits. At accessibility sizes they stack instead.
     private var header: some View {
         HStack(spacing: 8) {
             Group {
@@ -279,7 +283,8 @@ private struct PendingCard: View {
             }
             .foregroundStyle(ZerosColor.secondary)
             .accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            let words = QueueCardRow.words(stacked)
+            words {
                 Text(pending.failure == nil ? "Creating workspace" : "Not sent")
                     .font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
@@ -288,7 +293,7 @@ private struct PendingCard: View {
             Spacer(minLength: 8)
             Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)
         }
-        .padding(.leading, 14).padding(.trailing, canRetry ? 0 : 14)
+        .padding(.leading, 14).padding(.trailing, canRetry && !stacked ? 0 : 14).padding(.vertical, stacked ? 10 : 0)
         .frame(minHeight: 48).contentShape(.rect)
     }
 

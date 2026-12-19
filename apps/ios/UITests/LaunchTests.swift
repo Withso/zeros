@@ -1009,7 +1009,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(empty.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Example organization"].exists)
         empty.tap()
-        let organization = app.descendants(matching: .any)["Organization"]
+        // The button itself: its toolbar item carries the same identifier (run 50426178028).
+        let organization = app.buttons["Organization"]
         XCTAssertTrue(eventually(timeout: 10) { organization.exists && organization.value as? String == "Empty organization" })
         XCTAssertFalse(app.staticTexts["No access to Example organization"].exists)
     }
