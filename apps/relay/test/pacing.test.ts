@@ -14,10 +14,15 @@ import {
   readHandshake,
   type StreamId,
 } from "../../../packages/protocol/src/relay/records";
-import { RelayPump, RelayWire } from "../../desktop/src/engine/transport/relay-wire";
+import { RELAY_SOCKET_RATES, RelayPump, RelayWire } from "../../desktop/src/engine/transport/relay-wire";
+import { rateLimits } from "../src/meter";
 
 type Setup = Awaited<ReturnType<typeof setup>>;
 type Notice = { kind?: string; code?: string };
+
+it("paces to the room's own rates", () => {
+  expect(RELAY_SOCKET_RATES).toEqual(rateLimits);
+});
 
 const wires: RelayWire[] = [];
 afterEach(() => {

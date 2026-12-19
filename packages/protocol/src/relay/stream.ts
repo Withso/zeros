@@ -126,6 +126,19 @@ export class RelayStream {
     return !closing && this.canSend("bulk") ? "bulk" : null;
   }
 
+  /** The lane and exact wire size of the record next(closing) would return. Seals and spends nothing. */
+  upcoming(closing = false): { lane: Lane; size: number } | null {
+    const priority = this.priority(closing);
+    if (!priority) return null;
+    if (priority === "control" && closing) return { lane: "control", size: wireSize("control", 0) };
+    if (priority !== "credit") {
+      const { frame, index } = this.channels[priority].outgoing!;
+      return { lane: priority, size: wireSize(priority, Math.min(BODY[priority], frame.length - index * BODY[priority])) };
+    }
+    const lane = this.channels.control.pending >= THRESHOLD.control ? "control" : "bulk";
+    return { lane, size: wireSize(lane, 0) };
+  }
+
   private canSend(lane: Lane) {
     const c = this.channels[lane];
     if (!c.outgoing) return false;
@@ -313,7 +326,8 @@ export class RelayWriter {
       if (last === stream) this.last.delete(priority);
   }
 
-  next(bufferedAmount: number): Uint8Array | null {
+  /** `allow` may hold back a record by its lane and wire size, for example to pace the socket; nothing is sealed for it. */
+  next(bufferedAmount: number, allow?: (lane: Lane, size: number) => boolean): Uint8Array | null {
     check(Number.isSafeInteger(bufferedAmount) && bufferedAmount >= 0);
     if (bufferedAmount >= wireSize("bulk", BODY.bulk)) return null;
     const streams = [...this.streams];
@@ -324,6 +338,8 @@ export class RelayWriter {
         const stream = streams[(start + i) % streams.length];
         const closing = this.closing.has(stream);
         if (stream.priority(closing) !== priority) continue;
+        const record = allow && stream.upcoming(closing);
+        if (record && !allow(record.lane, record.size)) continue;
         this.last.set(priority, stream);
         if (closing && priority === "control") this.remove(stream);
         return stream.next(closing);
