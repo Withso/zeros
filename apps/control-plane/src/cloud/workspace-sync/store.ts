@@ -5,6 +5,7 @@ import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
 import { CloudLocalDevices, notFound } from "../local-commands/devices.js";
+import { syncCheckInDue, syncLinkLive } from "../local-commands/connection-window.js";
 import type { LocalDeviceBinding } from "../local-commands/contract.js";
 import { RUNTIME_HANDOFF_SESSION } from "../runtime-handoff-store.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "../source-authority.js";
@@ -28,9 +29,21 @@ type Route = { access_epoch: string; login_revision: string; stop_generation: st
   state: string; archived: boolean; source_pending: boolean; capable: boolean | null; context_capable: boolean; terminal_capable: boolean | null; blocked: boolean;
   /** Read only with CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED, for a terminal or read grant: the boot advertised direct-grant-life-v1. */
   life_capable?: boolean | null;
-  connected: boolean; connected_at: string | null; device_current: boolean; session_current: boolean; execution_mode: string;
+  connected: boolean; connected_at: string | null; check_in_due: boolean; device_current: boolean; session_current: boolean; execution_mode: string;
   /** Set for a workspace of several repositories. */
   folder: string | null };
+
+function refusal(row: Route, kind: DirectGrantKind): HttpError | undefined {
+  if (kind !== "sync" && (row.folder || row.execution_mode === "active")) return kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
+  // Sync covers one checkout; a workspace of several repositories would sync only its first.
+  if (row.folder) return new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
+  if (row.state !== "running" || row.archived || row.source_pending || row.blocked || !row.worker_boot_id || !row.worker_token_hash || !row.boat_sandbox_id)
+    return notRunning();
+  if (kind !== "sync" ? !row.terminal_capable : !row.capable || row.execution_mode === "active" && !row.context_capable)
+    return new HttpError(409, "worker_update_required", kind === "sync" ? "Update the workspace runtime before syncing" : "Update the workspace runtime first");
+  if (!row.worker_route_url || !row.worker_port_token) return notRunning();
+  return undefined;
+}
 
 export class CloudWorkspaceSync {
   execution?: CloudExecutionContexts;
@@ -48,8 +61,11 @@ export class CloudWorkspaceSync {
     private readonly signer: CloudV2WorkerSigner,
     private readonly continueSource: (workspace: CloudV2Workspace, proof: CloudSourceProof) => Promise<CloudSourceContinuation>) {}
 
-  private read(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, transaction?: Tx, kind: DirectGrantKind = "sync"): Promise<Route> {
-    const read = async (tx: Tx) => {
+  /** `checkIn`: a sync grant's first read records the attempt on a live sync link, and commits it even when the
+   * workspace is not running, so a device waiting for a stopped workspace keeps its link. */
+  private async read(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, transaction?: Tx, kind: DirectGrantKind = "sync",
+    checkIn = false): Promise<Route> {
+    const read = async (tx: Tx): Promise<{ row: Route; refusal: HttpError | undefined }> => {
       await this.devices.verify(tx, user, binding, false, kind === "sync" ? workspaceId : undefined);
       // Recheck session and device in the route's statement snapshot too: the
       // earlier device read can have waited while either was revoked.
@@ -61,8 +77,7 @@ export class CloudWorkspaceSync {
         ${kind !== "sync" && this.grantLife ? "w.worker_boot_id=ANY(w.grant_life_boot_ids) AS life_capable," : ""}
         EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs h WHERE h.workspace_id=w.id
           AND h.token_hash=w.worker_token_hash AND h.sandbox_id=w.boat_sandbox_id AND h.state IN ('committed','activating','rolling_back')) AS blocked,
-        coalesce(c.disconnected_at IS NULL AND c.registration_id=d.registration_id
-          AND (c.is_latest_sender OR greatest(c.connected_at,c.last_used_at)>clock_timestamp()-interval '12 hours'),false) AS connected,
+        coalesce(${syncLinkLive("c", "d.registration_id")},false) AS connected,${checkIn ? `coalesce(${syncCheckInDue("c")},false)` : "false"} AS check_in_due,
         c.connected_at::text,d.revoked_at IS NULL AND d.provider_session_id=$6 AND d.registration_id=$4 AND d.instance_id=$5 AS device_current,
         EXISTS (SELECT 1 FROM auth_sessions s JOIN user_identities i ON i.user_id=s.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub
           JOIN users u ON u.id=s.user_id WHERE s.user_id=$2 AND s.provider='workos' AND s.provider_session_id=$6
@@ -80,17 +95,12 @@ export class CloudWorkspaceSync {
       // A connected-Mac row is written by this same session and device registration (devices.ts connectRow), so for a
       // terminal it adds no factor beyond the checks above. Sync writes to this Mac and keeps requiring the link.
       if (!row.connected && kind === "sync") throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
-      if (kind !== "sync" && (row.folder || row.execution_mode === "active")) throw kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
-      // Sync covers one checkout; a workspace of several repositories would sync only its first.
-      if (row.folder) throw new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
-      if (row.state !== "running" || row.archived || row.source_pending || row.blocked || !row.worker_boot_id || !row.worker_token_hash || !row.boat_sandbox_id)
-        throw notRunning();
-      if (kind !== "sync" ? !row.terminal_capable : !row.capable || row.execution_mode === "active" && !row.context_capable)
-        throw new HttpError(409, "worker_update_required", kind === "sync" ? "Update the workspace runtime before syncing" : "Update the workspace runtime first");
-      if (!row.worker_route_url || !row.worker_port_token) throw notRunning();
-      return row;
+      if (checkIn && kind === "sync" && row.check_in_due) await this.devices.checkInSync(tx, user, binding, workspaceId);
+      return { row, refusal: refusal(row, kind) };
     };
-    return transaction ? read(transaction) : withSystemTx(this.pool, read);
+    const { row, refusal: refused } = transaction ? await read(transaction) : await withSystemTx(this.pool, read);
+    if (refused) throw refused;
+    return row;
   }
 
   /** A sync grant; or a terminal (direct-terminals-v1) or read (direct-reads-v1) grant, creator-only workspaces only:
@@ -99,7 +109,7 @@ export class CloudWorkspaceSync {
   async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: DirectGrantKind = "sync", life = false): Promise<SyncGrantReply> {
     workspaceId = workspaceId.toLowerCase();
     if (kind !== "sync") return this.directGrant(workspaceId, user, binding, kind, life);
-    const before = await this.read(workspaceId, user, binding);
+    const before = await this.read(workspaceId, user, binding, undefined, "sync", true);
     if (before.execution_mode === "active") return this.activeGrant(workspaceId, user, binding, before);
     const { workspace, proof } = await this.store.promptContext(workspaceId, user.id);
     if (workspace.state !== "running" || workspace.archivedAt || workspace.sourcePending ||
