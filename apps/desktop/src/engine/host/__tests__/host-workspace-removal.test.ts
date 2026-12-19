@@ -326,7 +326,7 @@ describe("removing a retired workspace's checkout", () => {
       [process.execPath, "--import", "tsx", path.join(__dirname, "fixtures", "host-crash-child.ts"), w.root, "settled"], line => line.startsWith("{"));
     const { run, err } = cli(w.root);
     expect(await run("retire", w.binding.workspaceId, "--generation", "1")).toBe(1);
-    expect(err.at(-1)).toBe("Another host process holds this profile without an admin channel, such as a Relay host on Windows. Stop it, then rerun this command.");
+    expect(err.at(-1)).toBe("Another host process holds this profile without an admin channel, such as an older Relay host. Stop it, then rerun this command.");
     host.child.kill("SIGKILL");
     await host.exited;
     expect((await cli(w.root).listed())[0]).toMatchObject({ retired: false });

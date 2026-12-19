@@ -25,6 +25,18 @@ export class HostProfileError extends Error {
   readonly code = "HOST_PROFILE_REFUSED";
 }
 
+/** The profile was named by a path other than its real one, such as a Windows 8.3 short name or a link. */
+export class HostProfileRealPathError extends HostProfileError {}
+
+/**
+ * The link checks compare the given root with what the filesystem resolves,
+ * so only the real path is accepted. The refusal names it when it resolves.
+ */
+export function assertHostRealPath(root: string): void {
+  const real = canonicalHostPath(root);
+  if (real !== root) throw new HostProfileRealPathError(`The host profile path ${root} must be given by its real path: use ${real}.`);
+}
+
 export function hostProfileLayout(root: string): HostProfileLayout {
   if (!root || !path.isAbsolute(root)) throw new HostProfileError("The host profile must be an absolute path.");
   const base = path.resolve(root);
@@ -241,7 +253,7 @@ export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: Own
     if ((stat.mode & 0o002) || ((stat.mode & 0o020) && !groupWriteIsPrivate(stat)))
       refuse(target, `is writable by other users. Run chmod ${stat.isDirectory() ? 700 : 600} ${target}, then try again`);
   };
-  if (canonicalHostPath(layout.root) !== layout.root) refuse(layout.root, "must be given by its real path");
+  assertHostRealPath(layout.root);
   const root = inspect(layout.root);
   if (root) {
     if (!root.isDirectory()) refuse(layout.root, "is not a folder");
