@@ -310,6 +310,8 @@ export class CloudGithubHttp {
       if (mutation) return null;
       throw unavailable();
     }
+    // Recursive Git trees contain metadata for the entire checkout, including large monorepos.
+    const limit = /^\/repos\/[\w.-]+\/[\w.-]+\/git\/trees\/[a-f0-9]{40}\?recursive=1$/.test(path) ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
     let text = "",
       bytes = 0;
     const decoder = new TextDecoder();
@@ -318,7 +320,7 @@ export class CloudGithubHttp {
         const chunk = await reader.read();
         if (chunk.done) break;
         bytes += chunk.value.byteLength;
-        if (bytes > 2 * 1024 * 1024) {
+        if (bytes > limit) {
           await reader.cancel();
           throw new HttpError(
             413,
