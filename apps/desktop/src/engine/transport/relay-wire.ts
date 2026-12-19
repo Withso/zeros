@@ -2,7 +2,7 @@
 // Only complete length-prefixed frames cross the application boundary.
 import { EventEmitter } from "node:events";
 import type { RelaySession } from "@zeros/protocol/relay/noise";
-import type { StreamId } from "@zeros/protocol/relay/records";
+import { BODY, wireSize, type StreamId } from "@zeros/protocol/relay/records";
 import { ReassemblyBudget, RelayStream, RelayWriter, type Lane } from "@zeros/protocol/relay/stream";
 import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { RemoteFrameDecoder } from "./remote-frames";
@@ -28,11 +28,72 @@ export function requestLane(frame: unknown): Lane {
 
 const key = (id: StreamId) => id.streamId.toString() + ":" + id.generation;
 
+const wireSizeLimit = (lane: Lane) => wireSize(lane, BODY[lane]);
+
+/** The room's limits for one host socket (apps/relay meter.rateLimits): messages and bytes per second, and burst sizes. */
+export const RELAY_SOCKET_RATES = {
+  bulk: { messages: 50, burst: 200, bytes: 2 ** 21, capacity: 2 ** 23 },
+  control: { messages: 20, burst: 40, bytes: 65536, capacity: 65536 },
+} as const;
+/** The room charges records from both ends of a stream to the host socket's buckets, so each end keeps under half. */
+export const RELAY_SHARED_RATE_SHARE = 0.45;
+
+/**
+ * Token buckets mirroring the room's, at a share of its rates. The room closes
+ * a stream with "quota" on any miss, so a sender waits for a refill instead.
+ */
+export class RelayPace {
+  private readonly lanes: Record<Lane, { at: number; messages: number; bytes: number; limit: { messages: number; burst: number; bytes: number; capacity: number } }>;
+
+  // Empty at first: the room starts a host socket's buckets empty when it replaces a live one, and carries a
+  // previous socket's spending over otherwise.
+  constructor(share = RELAY_SHARED_RATE_SHARE, private readonly now = () => performance.now()) {
+    const lane = (rates: (typeof RELAY_SOCKET_RATES)[Lane]) => {
+      const limit = {
+        messages: rates.messages * share, burst: Math.max(1, Math.floor(rates.burst * share)),
+        bytes: rates.bytes * share,
+        // Never below one largest record, or it could not be sent at all. Only an equally large record from the
+        // other end at the same moment could then reach the room's limit.
+        capacity: Math.max(rates.capacity * share, wireSizeLimit(rates === RELAY_SOCKET_RATES.bulk ? "bulk" : "control")),
+      };
+      return { at: this.now(), messages: 0, bytes: 0, limit };
+    };
+    this.lanes = { bulk: lane(RELAY_SOCKET_RATES.bulk), control: lane(RELAY_SOCKET_RATES.control) };
+  }
+
+  private refill(lane: Lane) {
+    const bucket = this.lanes[lane], now = this.now();
+    const seconds = Math.max(0, now - bucket.at) / 1000;
+    bucket.at = Math.max(now, bucket.at);
+    bucket.messages = Math.min(bucket.limit.burst, bucket.messages + seconds * bucket.limit.messages);
+    bucket.bytes = Math.min(bucket.limit.capacity, bucket.bytes + seconds * bucket.limit.bytes);
+    return bucket;
+  }
+
+  /** Milliseconds until a record of `size` may leave on `lane`; 0 when it may now. */
+  wait(lane: Lane, size: number): number {
+    const bucket = this.refill(lane);
+    const messages = bucket.messages >= 1 ? 0 : (1 - bucket.messages) / bucket.limit.messages;
+    const bytes = bucket.bytes >= size ? 0 : (size - bucket.bytes) / bucket.limit.bytes;
+    return Math.ceil(Math.max(messages, bytes) * 1000);
+  }
+
+  spend(lane: Lane, size: number) {
+    const bucket = this.refill(lane);
+    bucket.messages -= 1;
+    bucket.bytes -= size;
+  }
+}
+
 export class RelayPump {
   readonly memory = new ReassemblyBudget();
   private readonly writer = new RelayWriter();
   private readonly wires = new Map<string, RelayWire>();
   private scheduled = false;
+  private refill?: { at: number; timer: NodeJS.Timeout };
+
+  /** `null` sends without pacing, for a carrier no room meters. */
+  constructor(private readonly pace: RelayPace | null = new RelayPace()) {}
 
   add(wire: RelayWire) {
     const id = key(wire.id);
@@ -49,6 +110,15 @@ export class RelayPump {
     this.wires.delete(key(wire.id));
     this.writer.remove(wire.stream);
     this.wake(); // A partial frame may have released reassembly memory.
+  }
+
+  private wakeAfter(ms: number) {
+    const at = performance.now() + ms;
+    if (this.refill && this.refill.at <= at) return;
+    if (this.refill) clearTimeout(this.refill.timer);
+    const timer = setTimeout(() => { this.refill = undefined; this.wake(); }, ms);
+    timer.unref?.();
+    this.refill = { at, timer };
   }
 
   wake() {
@@ -73,14 +143,24 @@ export class RelayPump {
     // One record at a time. Yield before picking the next so a control
     // message never queues behind an entire encrypted snapshot.
     let packet;
+    let wait = Infinity;
+    const pace = this.pace;
     try {
-      packet = this.writer.next(buffered);
+      packet = this.writer.next(buffered, pace ? (lane, size) => {
+        const ms = pace.wait(lane, size);
+        if (ms > 0) wait = Math.min(wait, ms);
+        return ms === 0;
+      } : undefined);
     } catch {
       for (const w of this.wires.values()) if (!w.channel.active) w.destroy();
       return;
     }
-    if (!packet) return;
+    if (!packet) {
+      if (wait !== Infinity) this.wakeAfter(wait);
+      return;
+    }
     const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    pace?.spend(view.getUint8(2) ? "control" : "bulk", packet.byteLength);
     const wire = this.wires.get(key({ streamId: view.getBigUint64(4), generation: view.getUint32(12) }))!;
     try {
       wire.sink.send(packet);
