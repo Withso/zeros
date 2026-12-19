@@ -62,7 +62,7 @@ export default defineConfig([
       // control plane's zod 3, the engine's zod 4) instead of the root zod.
       "jose",
       "zod",
-      /^@zeros\/(?:design-core|design-web|protocol)/,
+      /^@zeros\/(?:design-core|design-web|design-runtime|protocol)/,
     ],
     define: {
       __VERSION__: JSON.stringify(VERSION),

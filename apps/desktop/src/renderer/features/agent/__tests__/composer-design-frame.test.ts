@@ -1,18 +1,23 @@
+import { cloudQueuedPrompt } from "../cloud-queued-prompt";
+import { CloudV2PromptSchema } from "@zeros/protocol/cloud-v2-prompts";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerDesignFrame } from "../composer-design-frame";
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../../design-workspace/state/design-runtime-store";
-import { presentDesignCanvas, visibleCanvasFrames, visibleDesignCanvas } from "../../design-workspace/state/visible-design-canvas";
+import { presentCloudSelection, presentDesignCanvas, visibleCanvasFrames, visibleDesignCanvas } from "../../design-workspace/state/visible-design-canvas";
 import type { DesignWorkspaceSnapshotWire } from "../../../platform/git";
 import { resetDesignWorkspaceUiForTests, useDesignWorkspaceUiStore } from "../../design-workspace/state/design-workspace-ui";
 
 const mocks = vi.hoisted(() => ({
+  upload: vi.fn(),
   project: { repoSlug: "project" },
   useWorkspaces: vi.fn(),
   peekWorkspaces: vi.fn(),
 }));
+vi.mock("../../../platform/bridge/direct-design", () => ({ cloudDesignTarget: () => ({ key: "boot", repositories: ["org/app"] }) }));
+vi.mock("../file-attachment-transfer", () => ({ ensureFileAttachment: mocks.upload }));
 vi.mock("../../../state/use-projects", () => ({
   useProjectForFolder: (cwd: string | null) => (cwd ? mocks.project : null),
   useWorkspacesFor: mocks.useWorkspaces,
@@ -213,4 +218,44 @@ describe("composer selection at send", () => {
     expect(send).toContain("prepareDesignFrameAttachments(capabilitiesBridge, submittedDesignFrame)");
     expect(send).toContain("extras?.followUpBehavior ?? getFollowUpBehavior()");
   });
+});
+
+it("freezes only registered references from the exact visible cloud owner and supports dismissal", async () => {
+  const cwd = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+  const current = { cwd, owner: "boot", repository: "org/app", directory: "Design", revision: "a".repeat(64),
+    items: [{ workspaceId: cwd, directoryId: "design_one", pageId: "page", frame: "home/card.html", frameId: "card",
+      label: "Card", nodeId: "price" }] };
+  const release = presentCloudSelection(current);
+  const next = presentCloudSelection({ ...current });
+  release();
+  try {
+    const context = readContext({ cwd, active: true });
+    expect(context.pill?.label).toBe("Card");
+    expect(context.capture()).toBeNull();
+    expect(readContext({ cwd: cwd + "/other", active: true }).captureCloud()).toBeUndefined();
+    expect(readContext({ cwd, active: false }).captureCloud()).toBeUndefined();
+    const prepare = context.captureCloud()!;
+    context.dismiss();
+    expect(context.captureCloud()).toBeUndefined();
+    next();
+    const [reference] = await prepare();
+    const text = await reference!.sourceFile!.text();
+    expect(text).toContain("Design/home/card.html");
+    expect(text).toContain("price");
+    expect(text).toContain("org/app");
+    const path = ".context/attachments/" + reference!.id + "/" + reference!.name;
+    mocks.upload.mockResolvedValue({ relativePath: path, bytes: reference!.size });
+    const queued = cloudQueuedPrompt({ cwd, chatId: "chat", text: "Edit it", displayText: "Edit it",
+      snapshot: { json: { type: "doc" }, attachments: [], segments: [{ type: "text", text: "Edit it" }], displayText: "Edit it", isEmpty: false },
+      prepareAdditional: prepare });
+    const payload = await queued.cloudQueue!.prepareDurable!();
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    expect(payload.segments?.at(-1)).toMatchObject({ type: "attachment", name: "design-selection.md", diskPath: path });
+    const prompt = CloudV2PromptSchema.parse({ chatId: "chat", userMessageId: "turn", agentId: "codex", startedAt: 1,
+      prompt: [{ type: "text", text: payload.text }, ...payload.attachments!],
+      bubble: { attachments: payload.bubbleAttachments, segments: payload.segments } });
+    expect(JSON.stringify(prompt)).not.toContain("home/card.html");
+    expect(JSON.stringify(prompt)).toContain(path);
+    expect(readContext({ cwd, active: true }).pill).toBeNull();
+  } finally { next(); }
 });

@@ -2533,7 +2533,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     });
   },
 }));
-bindActiveWorkspaceFolder(() => selectActiveFolder(useWorkspaceStore.getState()));
+bindActiveWorkspaceFolder(() => selectActiveFolder(useWorkspaceStore.getState()), listener =>
+  useWorkspaceStore.subscribe((state, previous) => {
+    if (selectActiveFolder(state) !== selectActiveFolder(previous)) listener();
+  }));
 
 export function getTranscriptBenchmarkNavigationState(
   state: WorkspaceState = useWorkspaceStore.getState(),

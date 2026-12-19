@@ -762,8 +762,13 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     await page.waitForFunction(() => !!window.workbenchStatusFixture);
     await page.evaluate((type) => {
       const fixture = window.workbenchStatusFixture;
+      // A Cloud Design tab mounts its editor only for its current owner once its VM serves the
+      // engine, so the shared Design editor's own reads run on a Local worktree. A failure
+      // belongs to the selected folder: select it before the feature mounts.
+      const placement = type === "design" ? { workspace: "local" } : {};
+      if (type === "design") fixture.render(type, placement);
       fixture.fail("Content read timed out");
-      fixture.render(type, { target: `real-${type}`, surface: "feature" });
+      fixture.render(type, { target: `real-${type}`, surface: "feature", ...placement });
     }, type);
     await page.clock.runFor(1_600);
     await expect(banner()).toHaveCount(1);

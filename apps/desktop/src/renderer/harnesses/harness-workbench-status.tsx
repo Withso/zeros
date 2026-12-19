@@ -34,7 +34,7 @@ import {
   type WorkbenchTab,
   type WorkbenchTabType,
 } from "../shell/workbench/tab-model";
-import type { PrCommitSummary } from "../platform/git";
+import type { PrCommitSummary, Workspace } from "../platform/git";
 import { invalidateWorkspacePrRefs } from "../shell/pr/pr-ref-version";
 import { workbenchStatusKey } from "../shell/workbench/tab-status-model";
 import { FileViewer } from "../shell/workbench/tabs/file-viewer";
@@ -411,9 +411,18 @@ function ContractBody({
     </>
   );
 }
+/** A Local worktree row for the Local placements; its ID is its folder, as the cloud rows' are. */
+function localFeatureWorkspace(folder: string): Workspace {
+  return {
+    id: folder, placement: "local", organizationId: folder === "/local/organization" ? targets.a.organizationId : null,
+    repoSlug: "fixture", repoRoot: folder, branch: "feature", baseBranch: "main", path: folder, status: "in-progress",
+    createdAt: 1, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null,
+    lastActiveAt: null,
+  };
+}
 function FeatureBody({ folder, tab }: { folder: string; tab: WorkbenchTab }) {
   const id = folder;
-  const workspace = getCloudWorkspaceRows().find((row) => row.path === folder)!;
+  const workspace = getCloudWorkspaceRows().find((row) => row.path === folder) ?? localFeatureWorkspace(folder);
   if (tab.type === "browser")
     return (
       <ActionsCtx.Provider

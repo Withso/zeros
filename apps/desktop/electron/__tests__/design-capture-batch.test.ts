@@ -10,6 +10,9 @@ const mocks = await vi.hoisted(async () => {
     handler: undefined as ((request: Request) => Response) | undefined,
     // The display renders capture surfaces at twice their CSS size.
     captureScale: 2,
+    blankCaptures: 0,
+    blankCells: [] as number[],
+    repaints: 0,
     failLoad: (_url: string) => false,
     onCapture: () => {},
   };
@@ -20,10 +23,11 @@ const mocks = await vi.hoisted(async () => {
       setWindowOpenHandler: vi.fn(),
       executeJavaScript: vi.fn(async (script: string) => (script === "devicePixelRatio" ? 2 : 1)),
       debugger: { attach: vi.fn(), sendCommand: vi.fn(async () => ({})) },
+      invalidate: () => { state.repaints++; },
       capturePage: vi.fn(async () => {
         state.onCapture();
         const width = this.width * state.captureScale, height = this.height * state.captureScale;
-        return image(width, height);
+        return image(width, height, state.blankCaptures-- > 0);
       }),
     });
     constructor() { windows.push(this.record); }
@@ -36,23 +40,25 @@ const mocks = await vi.hoisted(async () => {
     destroy = () => { if (this.record.destroyed) return; this.record.destroyed = true; this.webContents.emit("destroyed"); };
   }
   // A PNG-like image whose crops and resizes keep exact dimensions.
-  function image(width: number, height: number): {
+  function image(width: number, height: number, blank = false): {
     getSize(): { width: number; height: number };
-    crop(rect: { width: number; height: number }): ReturnType<typeof image>;
+    crop(rect: { x: number; width: number; height: number }): ReturnType<typeof image>;
     resize(size: { width: number; height: number }): ReturnType<typeof image>;
     toPNG(): Buffer;
+    toBitmap(): Buffer;
   } {
     return {
       getSize: () => ({ width, height }),
-      crop: (rect) => image(rect.width, rect.height),
-      resize: (size) => image(size.width, size.height),
+      crop: (rect) => image(rect.width, rect.height, blank || rect.x === state.blankCells[0] && state.blankCells.shift() !== undefined),
+      resize: (size) => image(size.width, size.height, blank),
+      toBitmap: () => Buffer.from([0, 0, 0, 0, blank ? 0 : 200, 0, 0, 0]),
       toPNG: () => {
         const bytes = Buffer.alloc(24);
         Buffer.from("89504e470d0a1a0a", "hex").copy(bytes);
         bytes.write("IHDR", 12);
         bytes.writeUInt32BE(width, 16);
         bytes.writeUInt32BE(height, 20);
-        return bytes;
+        return Buffer.concat([bytes, Buffer.from([blank ? 0 : 1])]);
       },
     };
   }
@@ -80,6 +86,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   mocks.state.windows.length = 0;
   mocks.state.captureScale = 2;
+  mocks.state.blankCaptures = 0;
+  mocks.state.blankCells = [];
+  mocks.state.repaints = 0;
   mocks.state.failLoad = () => false;
   mocks.state.onCapture = () => {};
 });
@@ -139,4 +148,27 @@ it("destroys working capture windows on cancellation and never returns late pixe
   mocks.state.onCapture = () => controller.abort(new Error("batch cancelled"));
   await expect(host(request(64), controller.signal)).rejects.toThrow("batch cancelled");
   expect(mocks.state.windows.every(window => window.destroyed)).toBe(true);
+});
+
+it.each([0, 1, 2])("rechecks a uniform compositor surface once before splitting it (%i blank captures)", async blanks => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  const capture = vi.fn();
+  mocks.state.blankCaptures = blanks;
+  mocks.state.onCapture = capture;
+  const reply = await host(request(14), new AbortController().signal);
+  expect(capture).toHaveBeenCalledTimes(blanks ? 2 : 1);
+  expect(mocks.state.repaints).toBe(blanks ? 1 : 0);
+  expect(reply.items).toHaveLength(14);
+  for (const item of reply.items) expect("bytes" in item && item.bytes.at(-1)).toBe(blanks === 2 ? 0 : 1);
+  host.retire();
+});
+
+it("repaints only suspect cells when a sheet has both good and blank pictures", async () => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  // The second cell is blank on the first capture. The first is blank on the second.
+  mocks.state.blankCells = [128, 0];
+  const reply = await host(request(3), new AbortController().signal);
+  expect(mocks.state.repaints).toBe(1);
+  expect(reply.items.map(item => "bytes" in item && item.bytes.at(-1))).toEqual([1, 1, 1]);
+  host.retire();
 });

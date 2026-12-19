@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DESIGN_CATALOG_READ_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY } from "@zeros/protocol/design-catalog";
+import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folder";
+import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
+import { isCloudDesignEngineRequest } from "../cloud-runtime-wire";
+import {
+  cloudDesignEngineCapabilities, cloudDesignEngineState, connectCloudDesignEngine,
+  requestCloudDesignEngine, resetCloudDesignEngineForTests,
+} from "../direct-design-engine";
+import { WorkspaceRuntimeClient } from "../workspace-runtime-client";
+
+const state = vi.hoisted(() => ({ invoke: vi.fn(), generation: 1, status: "ready", write: true, preview: 1 as number | undefined }));
+vi.mock("../../runtime", () => ({ nativeInvoke: state.invoke }));
+vi.mock("../../../state/cloud-workspace-catalog", () => ({
+  cloudWorkspaceDocument: () => ({ ownerUserId: "creator", capabilities: { canWrite: state.write, designPreview: state.preview },
+    repository: { owner: "org", name: "web" }, status: state.status, generation: { number: state.generation } }),
+  canReadCloudWorkspace: () => true,
+  cloudWorkspaceOwnerGeneration: () => 1,
+  cloudCatalogGeneration: () => 1,
+  cloudWorkspaceStopVersion: () => 0,
+  isCloudWorkspaceLifecyclePending: () => false,
+  subscribeCloudWorkspaces: () => () => {},
+}));
+
+const organizationId = "11111111-1111-4111-8111-111111111111";
+const workspaceId = "22222222-2222-4222-8222-222222222222";
+const instanceId = "33333333-3333-4333-8333-333333333333";
+const key = `cloud://${organizationId}/${workspaceId}`;
+const engine = [DESIGN_CATALOG_READ_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY];
+const snapshot = { op: "design.snapshot", params: { workspaceId: key } };
+const request = (op = snapshot.op, params: Record<string, unknown> = snapshot.params) => ({ type: "WORKSPACE_REQUEST", op, params });
+const replied = (args: { frame: { id: string } }, result: unknown = { snapshot: { directoryId: "design_a" } }) =>
+  ({ type: "DESIGN_ENGINE_RESPONSE", requestId: args.frame.id, result });
+
+beforeEach(() => {
+  Object.assign(state, { generation: 1, status: "ready", write: true, preview: 1 });
+  resetCloudDesignEngineForTests();
+  state.invoke.mockReset().mockImplementation(async (op: string, args: { frame: { id: string } }) => {
+    if (op === "cloud_design_dial") return { open: true, instanceId, engine };
+    if (op === "cloud_design_engine_request") return replied(args);
+    return true;
+  });
+  bindActiveWorkspaceFolder(() => key);
+});
+afterEach(() => {
+  bindActiveWorkspaceFolder(() => null);
+  publishCloudRepositoryLayouts(new Map());
+  vi.unstubAllGlobals();
+});
+
+it("claims only a cloud checkout's design requests", () => {
+  expect(isCloudDesignEngineRequest(request())).toBe(true);
+  expect(isCloudDesignEngineRequest(request("design.snapshot", { workspaceId: "/repo" }))).toBe(false);
+  expect(isCloudDesignEngineRequest(request("git.status"))).toBe(false);
+  expect(isCloudDesignEngineRequest({ ...request(), type: "AGENT_PROMPT" })).toBe(false);
+});
+
+it("answers as the Local engine does, on the VM's Design socket with the checkout's own key", async () => {
+  await expect(requestCloudDesignEngine(request(), 20_000)).resolves.toMatchObject({
+    type: "WORKSPACE_RESPONSE", op: "design.snapshot", result: { snapshot: { directoryId: "design_a" } } });
+  const [dial, sent] = state.invoke.mock.calls;
+  expect(dial).toEqual(["cloud_design_dial", { workspaceId, revision: "1/1/1/0" }]);
+  expect(sent?.[0]).toBe("cloud_design_engine_request");
+  expect(sent?.[1]).toMatchObject({ instanceId, timeoutMs: 20_000,
+    frame: { type: "DESIGN_ENGINE_REQUEST", op: "design.snapshot", params: { workspaceId: key } } });
+  expect(cloudDesignEngineCapabilities(key)).toEqual(new Set(engine));
+});
+
+it("keeps the engine's error code, message and remediation", async () => {
+  state.invoke.mockImplementation(async (op: string, args: { frame: { id: string } }) => op === "cloud_design_dial"
+    ? { open: true, instanceId, engine }
+    : { type: "DESIGN_ENGINE_ERROR", requestId: args.frame.id, code: "DESIGN_CONFLICT", message: "Resolve the conflict.", remediation: "Open Changes." });
+  await expect(requestCloudDesignEngine(request("design.frame.create", { workspaceId: key }))).resolves.toEqual({
+    type: "WORKSPACE_ERROR", requestId: expect.any(String), op: "design.frame.create",
+    code: "DESIGN_CONFLICT", message: "Resolve the conflict.", remediation: "Open Changes." });
+});
+
+it("sends a repository's own key for a workspace of several, and nothing for one that is not its repository", async () => {
+  publishCloudRepositoryLayouts(new Map([[key, { repositories: [{ folder: "web", repository: "org/web" }, { folder: "api", repository: "org/api" }] }]]));
+  await requestCloudDesignEngine(request("design.snapshot", { workspaceId: `${key}/api` }));
+  expect(state.invoke.mock.calls.at(-1)?.[1].frame.params.workspaceId).toBe(`${key}/api`);
+  state.invoke.mockClear();
+  for (const target of [key, `${key}/docs`])
+    await expect(requestCloudDesignEngine(request("design.snapshot", { workspaceId: target }))).rejects.toThrow(/unavailable/);
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it("never dials for a stopped, read-only, non-creator or background workspace, and never falls back", async () => {
+  for (const change of [{ status: "stopped" }, { write: false }, { preview: undefined }]) {
+    Object.assign(state, { status: "ready", write: true, preview: 1 }, change);
+    await expect(requestCloudDesignEngine(request())).rejects.toThrow(/unavailable/);
+  }
+  Object.assign(state, { status: "ready", write: true, preview: 1 });
+  bindActiveWorkspaceFolder(() => "/repo");
+  await expect(requestCloudDesignEngine(request())).rejects.toThrow(/unavailable/);
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it("says an oversized change is too large without sending it", async () => {
+  await expect(requestCloudDesignEngine(request("design.node.html", { workspaceId: key, html: "x".repeat(9 * 1024 * 1024) })))
+    .rejects.toThrow(/too large/);
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it("refuses a VM whose Design socket does not serve the engine", async () => {
+  state.invoke.mockImplementation(async (op: string) => op === "cloud_design_dial" ? { open: true, instanceId } : true);
+  await expect(requestCloudDesignEngine(request())).rejects.toThrow(/unavailable/);
+  expect(state.invoke.mock.calls.map(call => call[0])).toEqual(["cloud_design_dial"]);
+  expect(cloudDesignEngineState(key)).toBe("unavailable");
+});
+
+it("resends once only a request that never left, and never one the socket may have carried", async () => {
+  let answers = [{ unavailable: "instance" }];
+  state.invoke.mockImplementation(async (op: string, args: { frame: { id: string } }) => op === "cloud_design_dial"
+    ? { open: true, instanceId, engine } : answers.shift() ?? replied(args));
+  await expect(requestCloudDesignEngine(request("design.frame.create", { workspaceId: key }))).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  expect(state.invoke.mock.calls.filter(call => call[0] === "cloud_design_engine_request")).toHaveLength(2);
+  state.invoke.mockClear();
+  answers = [{ unavailable: "closed" }];
+  await expect(requestCloudDesignEngine(request("design.frame.create", { workspaceId: key }))).rejects.toThrow(/unavailable/);
+  expect(state.invoke.mock.calls.filter(call => call[0] === "cloud_design_engine_request")).toHaveLength(1);
+});
+
+it("discards a reply whose owner changed while it ran", async () => {
+  let release!: (value: unknown) => void;
+  state.invoke.mockImplementation(async (op: string) => op === "cloud_design_dial"
+    ? { open: true, instanceId, engine } : new Promise(resolve => { release = resolve; }));
+  const reading = requestCloudDesignEngine(request());
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  const sent = state.invoke.mock.calls.at(-1)?.[1] as { frame: { id: string } };
+  state.generation = 2;
+  release(replied(sent));
+  await expect(reading).rejects.toThrow(/changed/);
+});
+
+it("cancels on the socket when its caller aborts", async () => {
+  const controller = new AbortController();
+  state.invoke.mockImplementation(async (op: string) => {
+    if (op === "cloud_design_dial") return { open: true, instanceId, engine };
+    if (op === "cloud_design_engine_request") { controller.abort(); return { unavailable: "closed" }; }
+    return true;
+  });
+  await expect(requestCloudDesignEngine(request(), { timeoutMs: 5_000, signal: controller.signal })).rejects.toThrow();
+  expect(state.invoke).toHaveBeenCalledWith("cloud_design_cancel", { workspaceId, id: expect.any(String) });
+});
+
+it("learns the engine once per owner, and waits for Retry after a failed dial", async () => {
+  state.invoke.mockResolvedValueOnce({ open: false });
+  expect(cloudDesignEngineState(key)).toBe("connecting");
+  await connectCloudDesignEngine(key);
+  expect(cloudDesignEngineState(key)).toBe("failed");
+  await connectCloudDesignEngine(key);
+  expect(state.invoke).toHaveBeenCalledTimes(1);
+  await connectCloudDesignEngine(key, true);
+  expect(cloudDesignEngineState(key)).toBe("ready");
+  await connectCloudDesignEngine(key);
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  // A new owner generation is a new socket: what the old one served is not assumed.
+  state.generation = 2;
+  expect(cloudDesignEngineState(key)).toBe("connecting");
+  expect(cloudDesignEngineCapabilities(key)).toBeUndefined();
+});
+
+it("routes the facade's cloud Design requests and capabilities to the VM's Design socket, never a relay peer or Local", async () => {
+  vi.stubGlobal("window", globalThis);
+  const open = vi.fn();
+  const client = new WorkspaceRuntimeClient({ open, workspaces: () => [],
+    designEngine: { request: requestCloudDesignEngine, capabilities: cloudDesignEngineCapabilities } });
+  const localSend = vi.fn();
+  Object.assign(client, { ws: { readyState: 1, send: localSend, close: () => {} }, handshakeReady: true, _status: "connected" });
+  expect(client.supportsEngineCapability(DESIGN_CATALOG_READ_CAPABILITY, key)).toBe(false);
+  await expect(client.requestConnected(request() as never, 10_000)).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  await expect(client.request(request("design.status") as never, 10_000)).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  expect(client.supportsEngineCapability(DESIGN_CATALOG_READ_CAPABILITY, key)).toBe(true);
+  expect(client.supportsEngineCapability("design.recordings.v1", key)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(localSend).not.toHaveBeenCalled();
+  client.dispose();
+  // Without the route, a cloud Design request fails rather than taking the relay or Local.
+  const bare = new WorkspaceRuntimeClient({ open, workspaces: () => [] });
+  Object.assign(bare, { ws: { readyState: 1, send: localSend, close: () => {} }, handshakeReady: true, _status: "connected" });
+  await expect(bare.request(request() as never, 10_000)).rejects.toThrow(/direct workspace connection/);
+  expect(bare.supportsEngineCapability(DESIGN_CATALOG_READ_CAPABILITY, key)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(localSend).not.toHaveBeenCalled();
+  bare.dispose();
+});

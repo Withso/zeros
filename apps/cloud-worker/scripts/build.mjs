@@ -6,10 +6,11 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { WORKER_ENTRY_POINTS } from "./entries.mjs";
+import { designEnginePlugin, designEngineViolations } from "./design-engine.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const repository = resolve(root, "../..");
-const external = ["node-pty", "@openai/codex", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"];
+const external = ["playwright-core", "node-pty", "@openai/codex", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"];
 const sourcePackage = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const request = createRequire(join(root, "package.json"));
 const args = process.argv.slice(2);
@@ -108,11 +109,14 @@ async function workerCapabilities() {
 }
 
 try {
-  await build({ absWorkingDir: root, entryPoints: { ...WORKER_ENTRY_POINTS },
+  const bundled = await build({ absWorkingDir: root, entryPoints: { ...WORKER_ENTRY_POINTS },
     outdir: staging, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", target: "node24", format: "esm", external,
     banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' },
-    legalComments: "linked", sourcemap: false, logLevel: "warning",
+    legalComments: "linked", sourcemap: false, logLevel: "warning", plugins: [designEnginePlugin], metafile: true,
   });
+  // The worker never ships the Local engine runtime: only its Design engine, with this VM's host services.
+  const crossed = designEngineViolations(Object.keys(bundled.metafile.inputs).map(input => resolve(root, input)));
+  if (crossed.length) throw new Error(`The worker bundle reaches the desktop engine outside Design: ${crossed.slice(0, 5).join(", ")}`);
   for (const name of external) {
     const path = await manifestFor(name, request), manifest = JSON.parse(await readFile(path, "utf8"));
     pins[name] = manifest.version;

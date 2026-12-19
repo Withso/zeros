@@ -825,7 +825,7 @@ export const designFramePreparation = new DesignFramePreparation({
   },
   canPrepare: (workspaceId) => {
     const read = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
-    return !isCloudWorkspace(workspaceId) && !hasPendingDesignEdits(workspaceId) && !read.loading && !read.refreshing;
+    return !hasPendingDesignEdits(workspaceId) && !read.loading && !read.refreshing;
   },
   prepare: designPrepareFrames,
 });
@@ -1506,7 +1506,7 @@ const WRITTEN_LINT_BATCH = 16;
 function lintWrittenDesignFrames(workspaceId: string): void {
   const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   if (!snapshot?.preparation?.lintPending?.length) return;
-  if (isCloudWorkspace(workspaceId) || !getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, workspaceId)) {
+  if (!getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, workspaceId)) {
     const { lintPending: _pending, ...preparation } = snapshot.preparation;
     designWorkspaceSnapshotCache.setData(workspaceId, { ...snapshot, preparation });
     return;
@@ -3207,8 +3207,7 @@ const refreshVersionByWorkspace = new Map<string, number>();
  * (DB_CHANGED "designFrames"). Its canvas no longer re-reads everything on
  * every Git refresh; a reconnect still revalidates once. */
 export function designFramesChangesSupported(workspaceId: string): boolean {
-  return !isCloudWorkspace(workspaceId) &&
-    getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_CHANGES_CAPABILITY, workspaceId) === true;
+  return getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_CHANGES_CAPABILITY, workspaceId) === true;
 }
 
 /** Apply an engine's named frame changes: only those frames prepare again,

@@ -1,0 +1,1 @@
+export { isDevRuntime } from "../../runtime";

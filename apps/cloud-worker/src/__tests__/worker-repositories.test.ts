@@ -303,3 +303,50 @@ it("asks for a planned submodule's own token by name, and brings a new checkout'
   expect(await fetching.mock.results[1]!.value).toEqual([{ path: "vendor/lib", fetched: false, kept: true }]);
   expect(resumed.log.mock.calls.filter(([line]) => String(line).startsWith("[submodules]"))).toEqual([]);
 });
+
+it("reads and conditionally replaces only a registered frame in the exact repository without relaying its content", async () => {
+  const { root, workspace, relay } = await fixture();
+  const design = (request: Parameters<NonNullable<typeof relay.design>>[0], live: () => boolean) =>
+    relay.design!(request, live, new AbortController().signal);
+  const path = join(root, "web", "Design");
+  await mkdir(join(path, "meta"), { recursive: true });
+  await mkdir(join(path, "page"));
+  await writeFile(join(path, "meta/design.toml"), 'format = "zeros-design"\nversion = 3\nid = "design_test"\ncanvas = "canvas.json"\n');
+  await writeFile(join(path, "meta/canvas.json"), JSON.stringify({ version: 2,
+    pages: [{ id: "page", folder: "page", title: "Page", frames: ["home"] }],
+    frames: { home: { kind: "html", source: "page/home.html", title: "Home", x: 0, y: 0, width: 375, height: 812 } } }));
+  await writeFile(join(path, "page/home.html"), "original");
+  const params = { workspaceId: workspace.id, repository: "withso/web", directory: "Design", directoryId: "design_test", frameId: "home" };
+  const read = { type: "WORKSPACE_REQUEST", op: "design.source.read", id: CLIENT_A, params } as const;
+  const live = () => true;
+  const original = await design(read, live);
+  if (!("source" in original)) throw new Error("Wrong response.");
+  expect(original.source).toBe("original");
+  for (const invalid of [{ workspaceId: CLIENT_A }, { repository: "other/web" }, { repository: "withso/api" },
+    { directoryId: "other" }, { frameId: "__proto__" }]) {
+    await expect(design({ ...read, params: { ...params, ...invalid } }, live)).rejects.toThrow();
+  }
+  const write = { ...read, op: "design.source.write", params: { ...params, expectedRevision: original.revision, source: "private-content" } } as const;
+  await expect(design(write, () => false)).rejects.toThrow();
+  const results = await Promise.allSettled([design(write, live), design({ ...write, params: { ...write.params, source: "stale" } }, live)]);
+  expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+  expect(await readFile(join(path, "page/home.html"), "utf8")).toBe("private-content");
+  expect(JSON.stringify(relay.frames)).not.toContain("private-content");
+  await writeFile(join(path, "page/home.html"), '<main><p data-oid="heading">Original</p></main>');
+  const catalog = await design({ ...read, op: "design.preview.catalog", params: {
+    workspaceId: params.workspaceId, repository: params.repository, canvas: true, layers: true,
+  } }, live);
+  if (!("directories" in catalog && catalog.layers)) throw new Error("Missing layer capability.");
+  const target = { ...params, revision: catalog.directories[0]!.revision };
+  const doc = await design({ ...read, op: "design.layers.read", params: target }, live);
+  if (!("layers" in doc && Array.isArray(doc.layers) && "revision" in doc)) throw new Error("Missing layers.");
+  const edit = { ...read, op: "design.layers.apply", params: { ...target,
+    expectedRevision: doc.revision, nodeId: "heading", patch: { text: "Direct edit" } } } as const;
+  await design(edit, live);
+  await expect(design(edit, live)).rejects.toThrow();
+  expect(await readFile(join(path, "page/home.html"), "utf8")).toContain(">Direct edit</p>");
+  expect(JSON.stringify(relay.frames)).not.toContain("Direct edit");
+  await rename(join(path, "page/home.html"), join(root, "web", "private.html"));
+  await symlink("../../private.html", join(path, "page/home.html"));
+  await expect(design(read, live)).rejects.toThrow();
+});

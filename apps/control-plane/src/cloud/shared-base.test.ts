@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
-import { asZeros, GIT_LFS_INSTALL_COMMAND, type CloudV2Build } from "./computer.js";
+import { asZeros, DESIGN_BROWSER_INSTALL_COMMAND, GIT_LFS_INSTALL_COMMAND, type CloudV2Build } from "./computer.js";
 import { installRuntimeCommand } from "./runtime.js";
 import { CloudV2SharedBaseResolver, foldSharedRepoints, installBase, sharedBaseRetryDelay, sharedBaseState, type CloudV2SharedBases, type SharedBaseState } from "./shared-base.js";
 
@@ -11,6 +11,18 @@ const publicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "pem
 const hooks = () => ({ log: vi.fn(async (_text: string) => {}), assertHeld: vi.fn(), runtimeInstalled: vi.fn(async (_sha: string) => {}) });
 
 describe("installBase", () => {
+  it("provisions the sandboxed browser only on enabled builds and keeps other workspace features available on failure", async () => {
+    const boat = new FakeBoat();
+    const { sandboxId } = await boat.create({ key: "k", name: "zeros-alpha-build-00000000", env: {} });
+    boat.script = (_machine, command) => command === DESIGN_BROWSER_INSTALL_COMMAND ? { exitCode: 1, stdout: "private", timedOut: false } : undefined;
+    const steps = hooks();
+    expect(await installBase(boat, sandboxId, { runtime: { sha256, url }, designPreview: true, installScript: "true" }, steps)).toBe(true);
+    expect(boat.commands.at(-2)?.command).toBe(DESIGN_BROWSER_INSTALL_COMMAND);
+    expect(DESIGN_BROWSER_INSTALL_COMMAND).toContain("chromiumSandbox: true");
+    expect(steps.log).toHaveBeenCalledWith(expect.stringContaining("Design preview unavailable"));
+    expect(JSON.stringify(steps.log.mock.calls)).not.toContain("private");
+  });
+
   it("installs the runtime and Git LFS, bounded at 300 s each, and no script when there is none", async () => {
     const boat = new FakeBoat(), exec = vi.spyOn(boat, "exec"), execLong = vi.spyOn(boat, "execLong");
     const { sandboxId } = await boat.create({ key: "k", name: "zeros-alpha-build-00000000", env: {} });

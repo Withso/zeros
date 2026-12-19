@@ -12,7 +12,9 @@ const styleEditorSource = readFileSync(
   ),
   "utf8",
 );
-const [directoryPillSource, zoomMenuSource] = ["design-directory-pill.tsx", "design-zoom-menu.tsx"].map((file) =>
+const [directoryPillSource, zoomMenuSource, tabsSource, sceneInspectorSource] = [
+  "design-directory-pill.tsx", "design-zoom-menu.tsx", "design-inspector-tabs.tsx", "design-scene-inspector.tsx",
+].map((file) =>
   readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace", file), "utf8"));
 const floatingPanelSource = readFileSync(
   resolve(
@@ -77,9 +79,12 @@ describe("design workspace inspector toolbar", () => {
     )?.[0];
 
     expect(inspector).toBeDefined();
-    expect(inspector).toContain('data-design-style-panel-header=""');
-    expect(inspector).toContain('<TabsList aria-label="Properties"');
-    expect(inspector).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
+    expect(inspector).toContain("<DesignInspectorTabs");
+    expect(inspector).toContain('styleTab={inspectorTabs.includes("style")}');
+    expect(sceneInspectorSource).toContain("<DesignInspectorTabs");
+    expect(tabsSource).toContain('data-design-style-panel-header=""');
+    expect(tabsSource).toContain('<TabsList aria-label="Properties"');
+    expect(tabsSource).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
     expect(inspector).not.toContain("DesignZoomMenu");
     expect(directoryPillSource).toContain("<DesignZoomMenu");
@@ -90,7 +95,7 @@ describe("design workspace inspector toolbar", () => {
     }
     expect(zoomMenu).toContain("zoomActionsRef.current?.zoomTo(value / 100)");
     expect(zoomMenuSource).toContain("const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;");
-    expect(inspector!.indexOf("data-design-style-panel-header")).toBeLessThan(
+    expect(inspector!.indexOf("<DesignInspectorTabs")).toBeLessThan(
       inspector!.indexOf("<ScrollArea"),
     );
     expect(inspector).not.toContain('aria-label="Inspector modes"');
@@ -112,14 +117,14 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain("data-design-style-panel-footer");
     expect(inspector).toContain("<DesignComputedCssEditor");
     expect(inspector).toContain("value={shownTab ?? \"layers\"}");
-    expect(inspector).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
+    expect(tabsSource).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
     expect(inspector).toContain('<InertTabsContent value="css"');
     expect(inspector).not.toContain("cssMode");
     expect(source).toContain('data-design-inspector-header=""');
     // S4: the selection header comes first, above the tabs; Layers has none.
     expect(inspector).toContain("{layersShown ? null : inspectorSelectionHeader}");
-    expect(inspector!.indexOf("inspectorSelectionHeader}")).toBeLessThan(inspector!.indexOf("<TabsList"));
+    expect(inspector!.indexOf("inspectorSelectionHeader}")).toBeLessThan(inspector!.indexOf("<DesignInspectorTabs"));
     const cssTrigger = inspector!.indexOf('<TabsTrigger value="css"');
     const scroller = inspector!.indexOf("<ScrollArea");
     expect(cssTrigger).toBeGreaterThan(-1);
@@ -160,7 +165,8 @@ describe("design workspace inspector toolbar", () => {
     expect(floatingPanelSource).toContain('ariaLabel="Resize properties panel"');
     expect(floatingPanelSource).toContain("DESIGN_WORKSPACE_STYLE_WIDTH_DEFAULT");
     expect(floatingPanelSource).not.toContain('edge="top"');
-    expect(source).toContain('<TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>');
+    expect(source).toContain("layers={!!onLayersShownChange}");
+    expect(tabsSource).toContain('<TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>');
     // The tree is the Layers tab's panel.
     expect(floatingPanelSource).toContain('role="tabpanel"');
     expect(floatingPanelSource).toContain("aria-labelledby={layersTab.tab}");

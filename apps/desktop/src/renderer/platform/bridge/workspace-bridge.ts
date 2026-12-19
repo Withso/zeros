@@ -2172,8 +2172,14 @@ export async function bridgeWorkspaceReassignLocalOrganization(
 /** Frame records may say a frame shows nothing, report text beside an
  * instance host's children, or carry which controls each main layer reads,
  * only to a renderer that asks. */
+/** workspace.setMode's component negotiation: a cloud workspace's goes over the relay, which negotiates none. */
 export function showsNothingParam(bridge: RuntimeClient, workspaceId: unknown) {
-  if (typeof workspaceId !== "string" || isCloudWorkspace(workspaceId)) return {};
+  return isCloudWorkspace(workspaceId) ? {} : designNegotiationParams(bridge, workspaceId);
+}
+
+/** A design.* request's component negotiation, from its engine: Local's, or a cloud VM's Design socket. */
+export function designNegotiationParams(bridge: RuntimeClient, workspaceId: unknown) {
+  if (typeof workspaceId !== "string") return {};
   return {
     ...(bridge.supportsEngineCapability?.(DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, workspaceId) ? { [DESIGN_OPTIONS_SHOW_NOTHING_PARAM]: true } : {}),
     ...(bridge.supportsEngineCapability?.(DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, workspaceId) ? { [DESIGN_INSTANCE_SLOT_TEXT_PARAM]: true } : {}),

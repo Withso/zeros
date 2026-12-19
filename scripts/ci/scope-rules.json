@@ -263,7 +263,7 @@
     },
     {
       "id": "design-packages",
-      "include": ["packages/design-core/**", "packages/design-web/**"],
+      "include": ["packages/design-core/**", "packages/design-web/**", "packages/design-runtime/**"],
       "lanes": [
         "design-containment",
         "desktop-renderer",

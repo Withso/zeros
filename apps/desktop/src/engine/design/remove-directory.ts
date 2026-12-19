@@ -1,17 +1,10 @@
 import path from "node:path";
-import { listWorkspaces } from "../git/state";
-import { refExists } from "../git/default-branch";
-import { runGit } from "../git/git-exec";
-import { withWorkspaceGitMutation } from "../git/mutation-lock";
-import {
-  assertGitCheckpointReady,
-  commitDesignMetadataRemoval,
-} from "../git/ops";
-import {
-  opSettingsPreviewWrite,
-  opSettingsResolve,
-  opSettingsWrite,
-} from "../settings/ops";
+import { refExists } from "./host/git-default-branch";
+import { runGit } from "./host/git-exec";
+import { withWorkspaceGitMutation } from "./host/git-mutation-lock";
+import { assertGitCheckpointReady, commitDesignMetadataRemoval } from "./host/git-ops";
+import { listWorkspaces } from "./host/git-state";
+import { opSettingsPreviewWrite, opSettingsResolve, opSettingsWrite } from "./host/settings-ops";
 import {
   prepareDesignMetadataRemoval,
   DESIGN_DIRECTORY_REGISTRY_FILES,

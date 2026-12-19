@@ -1,5 +1,7 @@
+import { designCaptureFrameSource } from "@zeros/design-runtime/frame-capture";
 import { DESIGN_RUNTIME_DOCUMENT_BODY_ID } from "@zeros/protocol/design-runtime";
-import { escapeAttribute, escapeText, insertDesignHeadMarkup } from "./source";
+import { escapeAttribute, escapeText } from "./source";
+import { carryDesignStyles } from "@zeros/design-runtime/layer-relocation";
 import { FRAME_SEED, TEXT_FRAME_SEED } from "./document-seeds";
 import { readDesignStyleSourceCatalog } from "./style-sources";
 import { captureDesignDependencies } from "./dependency-read-set";
@@ -50,8 +52,6 @@ import {
   mutateDesignNodeStyles,
   validateDesignCssValue,
   rebaseDesignHtmlReferences,
-  designNodeHtmlInsertion,
-  healDesignHtmlIdentities,
 } from "@zeros/design-web";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { designNodeIdSchema } from "@zeros/design-core";
@@ -133,14 +133,6 @@ export interface DesignFrameCreateInput {
 /** Captured markup is checked like any authored fragment; past this it is
  * refused rather than cut. */
 export const DESIGN_CAPTURE_HTML_MAX = 400_000;
-
-/** A new frame whose root holds captured markup. The fragment passes the same
- * checks as any HTML write (no scripts, handlers or outside references), and
- * only the new elements take layer ids. */
-function designCaptureFrameSource(seed: string, rootId: string, html: string, file: string): string {
-  const inserted = designNodeHtmlInsertion(seed, rootId, html, "replace-inner", file);
-  return healDesignHtmlIdentities(inserted.source, { within: inserted }).source;
-}
 
 const TEXT_SEED_TYPOGRAPHY = new Set(["font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height"]);
 
@@ -1355,36 +1347,8 @@ export async function transferDesignNode(
           input.beforeId,
         );
       source = withPositionedParent(source, destination.file, input.parentId, input.parentStyles);
-      // Keep local stylesheet dependencies when a detached frame is put back.
-      // They remain relative to the same Design directory.
-      const dependencies = linkedComponentCopy ? [] : elementRecords(sourceDocument)
-        .filter(
-          ({ element }) =>
-            element.tagName === "style" ||
-            (element.tagName === "link" &&
-              element.attrs.some(
-                (attribute) =>
-                  attribute.name === "rel" && attribute.value === "stylesheet",
-              )),
-        )
-        .flatMap(({ element }) => {
-          const location = element.sourceCodeLocation;
-          if (
-            !location ||
-            (location.startOffset >= span.startOffset &&
-              location.endOffset <= span.endOffset)
-          )
-            return [];
-          const content = rebaseDesignHtmlReferences(
-            fromSource.slice(location.startOffset, location.endOffset),
-            sourceFile,
-            destination!.file,
-            { strict: true },
-          );
-          return source.includes(content) ? [] : [content];
-        });
-      if (dependencies.length)
-        source = insertDesignHeadMarkup(source, dependencies.join("\n"));
+      if (!linkedComponentCopy)
+        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file);
       after = { ...destination, source };
     } else {
       const base = "frame";

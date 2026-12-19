@@ -1133,3 +1133,16 @@ describe("cloud composer readiness queue", () => {
     }
   });
 });
+
+it("captures Cloud Design context before handoff and supplies it to the Cloud queue", async () => {
+  const h = harness(true, "ready");
+  const prepare = vi.fn(async () => []);
+  const capture = vi.fn(() => prepare);
+  h.composer.designFrameContext.captureCloud = capture;
+  h.composer.cloudQueuedPrompt = vi.fn(cloudQueuedPrompt);
+  let atHandoff = false;
+  h.composer.sideChatHandoffFor = async () => { atHandoff = capture.mock.calls.length === 1; return ""; };
+  await h.send();
+  expect(atHandoff).toBe(true);
+  expect(h.composer.cloudQueuedPrompt.mock.calls[0]?.[0].prepareAdditional).toBe(prepare);
+});

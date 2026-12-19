@@ -1,3 +1,6 @@
+import { cloudDesignTarget } from "../../platform/bridge/direct-design";
+import { textFileAttachment } from "./composer-editor/attachment-io";
+import { visibleCloudSelection } from "../design-workspace/state/visible-design-canvas";
 import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
 import { DesignFramePill, framePillText } from "./design-frame-pill";
 import { useCallback, useMemo, useReducer, useSyncExternalStore } from "react";
@@ -44,15 +47,28 @@ function currentSelection(cwd: string, repoSlug: string) {
   return { key, selection: targets.length === 1 ? targets[0] : targets, items, ...framePillText(items) };
 }
 
+function cloudSelection(cwd: string) {
+  const selected = visibleCloudSelection.getState().selection;
+  if (!selected || selected.cwd !== cwd || !selected.items.length) return null;
+  const target = cloudDesignTarget(cwd);
+  if (target?.key !== selected.owner || !target.repositories.includes(selected.repository)) return null;
+  const { owner, repository, directory, revision, items } = selected;
+  const key = JSON.stringify([owner, repository, directory, revision, items.map(item => [item.pageId, item.frameId, item.nodeId])]);
+  return { key, selection: null, items, ...framePillText(items), cloud: selected };
+}
+
 export function useComposerDesignFrame({ cwd, active, messageOwner }: { cwd?: string; active: boolean; messageOwner?: string }) {
   const localCwd = active && cwd && !isCloudWorkspace(cwd) ? cwd : undefined;
+  const cloudCwd = active && cwd && isCloudWorkspace(cwd) ? cwd : undefined;
   const project = useProjectForFolder(localCwd);
   const slug = localCwd ? project?.repoSlug : undefined;
   useWorkspacesFor(slug ?? null);
   const dismissal = useMemo<{ cwd?: string; messageOwner?: string; key?: string }>(() => ({ cwd, messageOwner }), [cwd, messageOwner]);
   const [, redraw] = useReducer(count => count + 1, 0);
-  const current = useCallback(() => localCwd && slug ? currentSelection(localCwd, slug) : null, [localCwd, slug]);
+  const current = useCallback(() => cloudCwd ? cloudSelection(cloudCwd) :
+    localCwd && slug ? currentSelection(localCwd, slug) : null, [cloudCwd, localCwd, slug]);
   const subscribe = useCallback((notify: () => void) => {
+    if (cloudCwd) return visibleCloudSelection.subscribe(notify);
     if (!slug) return () => {};
     const canvas = visibleDesignCanvas.subscribe(notify);
     const selection = useDesignWorkspaceUiStore.subscribe((next, previous) => {
@@ -70,7 +86,7 @@ export function useComposerDesignFrame({ cwd, active, messageOwner }: { cwd?: st
         next.byWorkspace[id]?.frames[target.frame]?.snapshot?.tree !== previous.byWorkspace[id]?.frames[target.frame]?.snapshot?.tree)) notify();
     });
     return () => { canvas(); selection(); runtime(); };
-  }, [slug]);
+  }, [slug, cloudCwd]);
   const read = useCallback(() => {
     const value = current();
     return value && value.key !== dismissal.key ? value : null;
@@ -82,13 +98,32 @@ export function useComposerDesignFrame({ cwd, active, messageOwner }: { cwd?: st
   const version = useSyncExternalStore(subscribe, signature, signature);
   const pill = useMemo(() => version === null ? null : read(), [read, version]);
   const capture = useCallback(() => read()?.selection ?? null, [read]);
+  const captureCloud = useCallback(() => {
+    const value = read();
+    if (!value || !("cloud" in value)) return;
+    const { repository, directory, revision, items } = value.cloud;
+    // Freeze the visible selection on Send. Queued delivery must never read
+    // another tab or include page HTML, a server URL or an access grant.
+    const text = [
+      "Selected Design source in the VM checkout. Read this directory's rules.md and current files before editing.",
+      "Preserve stable frame IDs. Edit Design source unless the user asks for application code.",
+      JSON.stringify({ repository, directory, canvasRevision: revision,
+        targets: items.map(({ directoryId, pageId, frame, frameId, nodeId }) =>
+          ({ directoryId, pageId, source: directory + "/" + frame, frameId, nodeId })) }),
+    ].join("\n");
+    let attachment: ReturnType<typeof textFileAttachment> | undefined;
+    return Object.assign(async () => {
+      attachment ??= textFileAttachment("design-selection.md", text, "att-design-context-" + crypto.randomUUID());
+      return [attachment];
+    }, { automaticDesign: true });
+  }, [read]);
   const dismiss = () => { dismissal.key = pill?.key; redraw(); };
   const sent = useCallback(() => {
     if (!dismissal.key) return;
     delete dismissal.key;
     redraw();
   }, [dismissal]);
-  return { pill, capture, dismiss, sent };
+  return { pill, capture, captureCloud, dismiss, sent };
 }
 
 export function ComposerDesignFramePill({ context, cwd }: { context: ReturnType<typeof useComposerDesignFrame>; cwd?: string | null }) {
