@@ -11,13 +11,29 @@ export interface PrivateFileDeps {
   platform?: NodeJS.Platform;
   windowsStorage?: typeof assertWindowsStorage;
   uid?: number;
+  /** Waits before reading a file again that was still being published. */
+  pause?: () => void;
 }
 
 /** The file is not a private regular file of this user, or could not be read. */
 export class PrivateFileError extends Error {}
 
-/** The file's text, or `null` when it does not exist. Everything is checked through the one descriptor. */
+/** The file has a second name only while `writePrivateFile` publishes it exclusively: link, then unlink the temporary name. */
+class Publishing extends Error {}
+
+/** The file's text, or `null` when it does not exist. One still being published is read again once. */
 export function readPrivateFile(root: string, name: string, maxBytes: number, deps: PrivateFileDeps = {}): string | null {
+  try { return readOnce(root, name, maxBytes, deps); } catch (error) {
+    if (!(error instanceof Publishing)) throw error;
+  }
+  (deps.pause ?? (() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)))();
+  try { return readOnce(root, name, maxBytes, deps); } catch (error) {
+    throw error instanceof Publishing ? new PrivateFileError() : error;
+  }
+}
+
+/** Everything is checked through the one descriptor: a link is refused by O_NOFOLLOW, anything else by fstat. */
+function readOnce(root: string, name: string, maxBytes: number, deps: PrivateFileDeps): string | null {
   const file = path.join(root, name);
   let fd: number;
   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
@@ -28,12 +44,13 @@ export function readPrivateFile(root: string, name: string, maxBytes: number, de
     const platform = deps.platform ?? process.platform;
     const stat = fstatSync(fd);
     const uid = deps.uid ?? process.getuid?.();
+    if (stat.isFile() && stat.nlink === 2) throw new Publishing();
     if (!stat.isFile() || stat.size > maxBytes || stat.nlink !== 1 ||
         (platform !== "win32" && ((stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid)))) throw new PrivateFileError();
     if (platform === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [file]);
     return readFileSync(fd, "utf8");
-  } catch {
-    throw new PrivateFileError();
+  } catch (error) {
+    throw error instanceof Publishing ? error : new PrivateFileError();
   } finally {
     closeSync(fd);
   }
