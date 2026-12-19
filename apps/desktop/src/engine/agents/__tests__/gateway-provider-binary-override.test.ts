@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,7 +14,8 @@ type Internals = {
 };
 
 beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), "zeros-gateway-binary-"));
+  // The gateway resolves the Settings executable through links, and macOS /tmp is a link to /private/tmp.
+  dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-gateway-binary-")));
   clearVersionCache();
   gateway = new AgentGateway({
     projectRoot: dir,

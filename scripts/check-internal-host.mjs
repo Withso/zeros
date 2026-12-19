@@ -9,7 +9,8 @@ import { createRequire } from "node:module";
 
 const pty = createRequire(import.meta.url)("node-pty");
 const pkg = resolve(process.argv[2]);
-const temp = mkdtempSync(join(realpathSync(tmpdir()), "ih-"));
+// Windows TEMP can be an 8.3 alias, which host init refuses; the native realpath expands it.
+const temp = mkdtempSync(join(realpathSync.native(tmpdir()), "ih-"));
 const home = join(temp, "home");
 mkdirSync(home);
 const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: temp, TEMP: temp, TMP: temp,
