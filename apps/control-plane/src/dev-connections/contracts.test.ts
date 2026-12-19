@@ -9,6 +9,7 @@ import { DevConnectionClient } from "./client.js";
 import { createDevConnectionsRoutes } from "./routes.js";
 import { GithubMaterialSchema, GrantSchema, parseMaterial } from "./types.js";
 import { boundedJson } from "./http.js";
+import { KeySetUnavailable } from "../auth-key-set.js";
 
 const keys = {
   currentKeyVersion: 1,
@@ -284,6 +285,12 @@ describe("independent WorkOS member verification", () => {
         .sign(privateKey);
     return { verifier, sign, membership, sessions };
   }
+  it("is unavailable, not denied, while signing keys can't be fetched", async () => {
+    const { sign } = await fixture();
+    const verifier = workosMemberVerifier(config, async () => { throw new KeySetUnavailable("ERR_JWKS_TIMEOUT", 30); },
+      {} as unknown as WorkOS);
+    await expect(verifier(await sign(), "org_dev")).rejects.toMatchObject({ status: 503, code: "authentication_temporarily_unavailable" });
+  });
   it("requires a signed current session and current organization membership", async () => {
     const f = await fixture(),
       token = await f.sign();
