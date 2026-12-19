@@ -132,6 +132,15 @@ export function avatarDefaults(type: AvatarType, color: AvatarColor): BotAvatarC
   return isMechType(type) ? mechDefaults(type, color, defaultShading("mech")) : plushDefaults(type, color, defaultShading("plush"));
 }
 
+/** A gallery tile's look: a plush wears an optional extra and glasses on its
+ * default eyes and texture; a cog is its defaults in its colour. */
+export function galleryAvatar(type: AvatarType, color: AvatarColor, rng: Rng = Math.random): BotAvatarConfig {
+  if (isMechType(type)) return mechDefaults(type, color, defaultShading("mech"));
+  const hat: AvatarHat = rng() < 0.5 ? pick(HATS.slice(1), rng) : "none";
+  const glasses: AvatarGlasses = rng() < 0.35 ? pick(GLASSES.slice(1), rng) : "none";
+  return { ...plushDefaults(type, color, defaultShading("plush")), hat, accessory: defaultAccessory(hat), glasses, frame: defaultFrame(glasses) };
+}
+
 /** A schema-valid avatar from anything: unknown or foreign fields are dropped
  * and missing or invalid ones take their defaults. */
 export function normalizeAvatar(input: unknown): BotAvatarConfig {

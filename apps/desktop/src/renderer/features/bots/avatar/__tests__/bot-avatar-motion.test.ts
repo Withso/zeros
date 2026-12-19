@@ -1,20 +1,21 @@
 // @vitest-environment jsdom
-// The scheduler with a fake 2D canvas: portraits are still unless waking or
-// working, reduced motion and hidden documents stop the loop, and still
-// portraits do no per-frame work.
+// The scheduler with a fake 2D canvas: portraits are still unless waking,
+// working, idle or in the gallery; reduced motion and hidden documents stop
+// the loop, and still portraits do no per-frame work.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const paint = vi.hoisted(() => ({ calls: [] as { size: number; scan: number | null; t: number }[] }));
+const paint = vi.hoisted(() => ({ calls: [] as { size: number; scan: number | null; eye: string; t: number }[], cost: 0, clock: 0 }));
 
 vi.mock("../avatar-paint", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../avatar-paint")>();
   return {
     ...actual,
     canvas2dSupported: () => true,
-    paintAvatar: (_ctx: unknown, size: number, _look: unknown, opts: { pose: { scan: number | null }; t: number }) => {
-      paint.calls.push({ size, scan: opts.pose.scan, t: opts.t });
+    paintAvatar: (_ctx: unknown, size: number, _look: unknown, opts: { pose: { scan: number | null; eye: string }; t: number }) => {
+      paint.calls.push({ size, scan: opts.pose.scan, eye: opts.pose.eye, t: opts.t });
+      paint.clock += paint.cost;
     },
   };
 });
@@ -53,6 +54,8 @@ beforeEach(() => {
   frames = [];
   reduced = false;
   paint.calls = [];
+  paint.cost = 0;
+  paint.clock = 0;
   size += 1;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     frames.push(callback);
@@ -157,6 +160,99 @@ describe("BotAvatar motion", () => {
     runFrame();
     expect(avatarRuntimeSnapshot().moving).toBe(0);
     expect(frames).toHaveLength(0);
+  });
+
+  describe("in the gallery", () => {
+    const STATES = ["idle", "working", "sleeping", "failed"] as const;
+    // Each tile has its own size, so a paint names its tile.
+    const gallery = (count: number) => createElement("div", null, Array.from({ length: count }, (_, i) =>
+      createElement(BotAvatar, { key: i, avatar: i % 2 ? scout : gearbox, size: size * 100 + i, motion: STATES[i % 4], ambient: true })));
+    const poses = () => [...host.querySelectorAll("canvas")].map((canvas) => canvas.dataset.pose);
+    const tileOf = (call: { size: number }) => call.size - size * 100;
+    const clock = () => vi.spyOn(performance, "now").mockImplementation(() => paint.clock);
+
+    it("moves every tile in its own state", async () => {
+      await render(gallery(4));
+      expect(avatarRuntimeSnapshot()).toMatchObject({ ambient: 4, moving: 0 });
+      expect(poses()).toEqual([...STATES]);
+      runFrame(1000);
+      expect(paint.calls.map(tileOf)).toEqual([0, 1, 2, 3]);
+      expect(paint.calls[2]!.eye).toBe("closed");
+      expect(paint.calls[1]!.scan).not.toBeNull();
+      // Tiles start at their own moments, so equal states never move in step.
+      expect(new Set(paint.calls.map((call) => call.t)).size).toBe(4);
+      expect(frames).toHaveLength(1);
+    });
+
+    it("bounds the work: a budget per frame, a frame rate per tile, oldest first", async () => {
+      clock();
+      paint.cost = 1;
+      await render(gallery(12));
+      runFrame(1000);
+      const first = paint.calls.map(tileOf);
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.length).toBeLessThanOrEqual(4);
+      runFrame(1016);
+      runFrame(1032);
+      // Every tile is painted once before any tile is painted twice.
+      expect(paint.calls.map(tileOf).sort((a, b) => a - b)).toEqual(Array.from({ length: 12 }, (_, i) => i));
+      // No tile repaints within its frame interval, then the oldest go first.
+      runFrame(1036);
+      expect(paint.calls).toHaveLength(12);
+      runFrame(1048);
+      const again = paint.calls.slice(12).map(tileOf);
+      expect(again.length).toBeGreaterThan(0);
+      expect(again.every((tile) => first.includes(tile))).toBe(true);
+    });
+
+    it("caps paints per frame however cheap they are, and paints sleeping tiles less often", async () => {
+      await render(gallery(12));
+      runFrame(1000);
+      expect(paint.calls).toHaveLength(8);
+      runFrame(1016);
+      expect(paint.calls).toHaveLength(12);
+      // Idle and working are due again by 1060; sleeping (tiles 2, 6, 10) waits 100ms.
+      runFrame(1060);
+      runFrame(1076);
+      expect(paint.calls.slice(12).map(tileOf).filter((tile) => tile % 4 === 2)).toEqual([]);
+    });
+
+    it("changes one tile's state at a time, smoothly and at random", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      await render(gallery(6));
+      const start = poses();
+      runFrame(1000);
+      runFrame(2000);
+      expect(poses()).toEqual(start);
+      runFrame(2600);
+      const changed = poses().filter((pose, i) => pose !== start[i]);
+      expect(changed).toHaveLength(1);
+      runFrame(5000);
+      expect(poses().filter((pose, i) => pose !== start[i]).length).toBeLessThanOrEqual(2);
+    });
+
+    it("draws each tile still in its own state with reduced motion", async () => {
+      reduced = true;
+      await render(gallery(4));
+      runFrame();
+      runFrame(5000);
+      expect(avatarRuntimeSnapshot()).toMatchObject({ ambient: 0, moving: 0 });
+      expect(paint.calls.map((call) => call.eye)).toContain("closed");
+      expect(paint.calls).toHaveLength(4);
+      expect(frames).toHaveLength(0);
+    });
+
+    it("does nothing while the document is hidden", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      await render(gallery(4));
+      const start = poses();
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      runFrame(1000);
+      runFrame(9000);
+      expect(paint.calls).toHaveLength(0);
+      expect(poses()).toEqual(start);
+      expect(frames).toHaveLength(0);
+    });
   });
 
   it("is decorative without a label and an image with one", async () => {

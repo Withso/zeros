@@ -57,7 +57,8 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
   const [name, setName] = useState(() => randomBotName());
   const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [customizing, setCustomizing] = useState(false);
-  const [seed, setSeed] = useState(0);
+  // Each open starts from its own shuffle; Shuffle moves to the next one.
+  const [seed, setSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
   const [nameError, setNameError] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
