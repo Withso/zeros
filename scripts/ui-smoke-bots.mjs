@@ -144,18 +144,29 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       const start = await sample();
       expect(start.tiles.every(([, pose]) => pose !== undefined)).toBe(true);
       const changed = new Set();
+      let samples = 0, covered = 0;
       for (let at = 0; at < ms; at += 250) {
         const now = await sample();
+        samples++;
+        if (special.every((state) => now.tiles.some(([, pose]) => pose === state))) covered++;
         expect(now.follow).toBe(now.selected);
         expect(now.previewPose).toBe(now.selectedPose);
         expect(now.tiles.filter(([type, pose]) => pose === "sleeping" && cogs.has(type))).toEqual([]);
         expect(now.tiles.filter(([, pose]) => pose === "sleeping").length).toBeLessThanOrEqual(1);
+        expect(now.tiles.filter(([, pose]) => pose === "failed").length).toBeLessThanOrEqual(1);
         now.tiles.forEach(([type, pose], i) => { if (pose !== start.tiles[i][1]) changed.add(type); });
         await page.waitForTimeout(250);
       }
+      // Needs you, thinking and done stay in view.
+      expect(covered / samples).toBeGreaterThan(0.9);
       return changed.size;
     };
-    expect((await sample()).tiles.every(([, pose]) => pose === "idle" || pose === "working")).toBe(true);
+    // The gallery opens with each special state among its first tiles and one sleeping plush.
+    const special = ["needs", "thinking", "done"];
+    const opening = (await sample()).tiles.map(([, pose]) => pose);
+    for (const state of special) expect(opening.slice(0, 18)).toContain(state);
+    expect(opening.filter((pose) => pose === "sleeping").length).toBeLessThanOrEqual(1);
+    expect(opening.filter((pose) => pose === "failed")).toEqual([]);
     expect(await watch(4000)).toBeGreaterThan(5);
     await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
     expect(await watch(2000)).toBeGreaterThan(0);
@@ -184,7 +195,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     expect(created?.body).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
     expect(Object.keys(created?.body ?? {}).filter(key => key.startsWith("project"))).toEqual([]);
     expect(created?.body.avatar).toMatchObject({ type: home, color });
-    check("New Bot gallery rotates lively states, the preview follows its tile, and edits stay with their shape", true);
+    check("New Bot gallery shows every state, the preview follows its tile, and edits stay with their shape", true);
     check("New Bot is created without a project, a project read or a picker",
       !reads.some(read => read.includes("/cloud-projects")));
   } finally {

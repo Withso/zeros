@@ -24,7 +24,7 @@ export type AvatarMotion = "still" | "idle" | "waking" | "working" | "sleeping" 
 const POSE: Record<AvatarMotion, AvatarPose> = { still: "idle", idle: "idle", waking: "idle", working: "working", sleeping: "sleeping", failed: "failed" };
 const BLEND_FRAMES = 18;
 /** A gallery portrait repaints at most this often; slow states need fewer frames. */
-const GALLERY_FRAME_MS: Record<AvatarPose, number> = { idle: 50, working: 40, sleeping: 100, failed: 80 };
+const GALLERY_FRAME_MS: Record<AvatarPose, number> = { idle: 50, working: 40, needs: 40, thinking: 50, sleeping: 100, done: 40, failed: 80 };
 /** All gallery portraits together get at most 8 paints and 3ms of script per
  * animation frame, oldest first: canvas raster costs more than the script. */
 const GALLERY_PAINTS = 8, GALLERY_BUDGET_MS = 3;
@@ -35,10 +35,20 @@ const ROUND_MS = 6000, STEP_MIN_MS = 120, STEP_MAX_MS = 1500;
 const HOLD_MS = 1000;
 /** Gallery changes ease over this long, measured in time so a follower matches. */
 const GALLERY_BLEND_MS = 350;
-/** Resting poses are rare and brief: one sleeping plush and one failed portrait at most, never a sleeping cog. */
+/** Resting poses are brief: one sleeping plush and one failed portrait at most, never a sleeping cog. */
 const REST_MS: Partial<Record<AvatarPose, number>> = { sleeping: 1800, failed: 2200 };
+/** A plush falls asleep again this long after the last one woke. */
+const SLEEP_AGAIN_MS = 3500;
 const LIVELY = { idle: 0.55, working: 0.45 } as const;
-const REST_CHANCE = { sleeping: 0.045, plushFailed: 0.035, cogFailed: 0.012 } as const;
+const FAILED_CHANCE = { plush: 0.025, cog: 0.008 } as const;
+/** Needs you, thinking and done each keep about this share of the shown portraits, at least one each once
+ * a gallery shows six. Below their share they come first; above it they still turn up now and then. */
+const SHARE = { needs: 0.08, thinking: 0.12, done: 0.1 } as const;
+const SPARE_CHANCE = 0.04;
+const SPECIAL = ["needs", "thinking", "done"] as const;
+type Special = (typeof SPECIAL)[number];
+/** The first portraits a gallery opens with: every special state early, then a sleeping plush and a few more. */
+const OPENING_EARLY = 9, OPENING_LATE = 9;
 const STILL_BUDGET_MS = 8;
 const PORTRAIT_LIMIT = 160;
 
@@ -80,6 +90,12 @@ class MotionSource {
   cursor = 0;
   nextAt = 0;
   rests: Partial<Record<AvatarPose, Rest>> = {};
+  /** When the last sleeping plush woke. */
+  wokeAt = -Infinity;
+  /** Opening poses by mount order, and a sleep still waiting for a plush. */
+  opening: AvatarPose[] | null = null;
+  opened = 0;
+  sleepWaiting = false;
 }
 export type AvatarMotionSource = MotionSource;
 export function createAvatarMotionSource(): AvatarMotionSource {
@@ -163,8 +179,11 @@ function reclassifyAll(): void {
   for (const slot of slots) classify(slot);
 }
 
+/** Only the New Bot gallery and its preview draw state marks; status avatars keep their plain poses. */
+const marked = (slot: Slot) => slot.gallery || slot.follow;
+
 function stillKey(slot: Slot, px: number): string {
-  return `${slot.look!.key}|${slot.size}|${px}|${slot.pose}`;
+  return `${slot.look!.key}|${slot.size}|${px}|${slot.pose}|${marked(slot) ? "marks" : ""}`;
 }
 
 function classify(slot: Slot): void {
@@ -213,7 +232,7 @@ function paintStill(slot: Slot): void {
     portrait = makeCanvas(px, px);
     const ctx = portrait.getContext("2d") as Ctx | null;
     if (!ctx) return;
-    paintAvatar(ctx, slot.size, look, { dpr: px / slot.size, pose: poseAt(slot.pose, STILL_TIME, look.type), sync: true, t: STILL_TIME });
+    paintAvatar(ctx, slot.size, look, { dpr: px / slot.size, pose: poseAt(slot.pose, STILL_TIME, look.type), sync: true, t: STILL_TIME, effects: marked(slot) });
     portraits.set(key, portrait);
     if (portraits.size > PORTRAIT_LIMIT) portraits.delete(portraits.keys().next().value!);
   } else {
@@ -247,7 +266,7 @@ function paintMoving(slot: Slot, now: number): void {
   }
   if (slot.follow && slot.canvas.dataset.pose !== lead.pose) slot.canvas.dataset.pose = lead.pose;
   // A gallery portrait keeps one body render: dozens of turning bodies would outgrow the body cache.
-  paintAvatar(ctx, slot.size, look, { dpr: px / slot.size, pose, sync: false, t, steadyBody: slot.gallery });
+  paintAvatar(ctx, slot.size, look, { dpr: px / slot.size, pose, sync: false, t, steadyBody: slot.gallery, effects: marked(slot) });
 }
 
 function setPose(slot: Slot, pose: AvatarPose, now = clock): void {
@@ -267,20 +286,69 @@ function setPose(slot: Slot, pose: AvatarPose, now = clock): void {
   }
 }
 
-/** A gallery portrait starts lively: resting poses only come from the rotation. */
-const startPose = (motion: AvatarMotion): AvatarPose => (motion === "working" ? "working" : "idle");
+const livelyPose = (): AvatarPose => (Math.random() < LIVELY.idle ? "idle" : "working");
 
-function pickPose(slot: Slot, source: MotionSource, now: number): AvatarPose {
-  const cog = slot.look?.kind === "mech";
-  const weights: [AvatarPose, number][] = [
-    ["idle", LIVELY.idle],
-    ["working", LIVELY.working],
-    ["failed", source.rests.failed ? 0 : cog ? REST_CHANCE.cogFailed : REST_CHANCE.plushFailed],
-    ["sleeping", cog || source.rests.sleeping ? 0 : REST_CHANCE.sleeping],
-  ];
-  const open = weights.filter(([pose, weight]) => pose !== slot.pose && weight > 0);
-  let roll = Math.random() * open.reduce((sum, [, weight]) => sum + weight, 0);
-  const pose = (open.find(([, weight]) => (roll -= weight) < 0) ?? open[0]!)[0];
+function openingPlan(): AvatarPose[] {
+  const plan: AvatarPose[] = Array.from({ length: OPENING_EARLY + OPENING_LATE }, livelyPose);
+  const early = shuffle(Array.from({ length: OPENING_EARLY }, (_, i) => i));
+  const late = shuffle(Array.from({ length: OPENING_LATE }, (_, i) => OPENING_EARLY + i));
+  (["needs", "thinking", "done", "sleeping"] as const).forEach((pose, i) => (plan[early[i]!] = pose));
+  (["thinking", "done"] as const).forEach((pose, i) => (plan[late[i]!] = pose));
+  return plan;
+}
+
+/** A new gallery portrait's pose: the opening mix, then lively. A planned sleep that lands on a cog waits for the next plush. */
+function startPose(slot: Slot, source: MotionSource, cog: boolean): AvatarPose {
+  source.opening ??= openingPlan();
+  let pose = source.opening[source.opened++] ?? livelyPose();
+  if (pose === "sleeping" && (cog || source.rests.sleeping)) {
+    source.sleepWaiting = !source.rests.sleeping;
+    pose = livelyPose();
+  } else if (source.sleepWaiting && !cog && pose !== "sleeping" && !SPECIAL.includes(pose as Special)) {
+    source.sleepWaiting = false;
+    pose = "sleeping";
+  }
+  // The opening sleep counts from the first frame.
+  if (pose === "sleeping") source.rests.sleeping = { slot, since: -1 };
+  return pose;
+}
+
+function targets(count: number): Record<Special, number> {
+  const least = count >= 6 ? 1 : 0;
+  return { needs: Math.max(least, Math.round(count * SHARE.needs)), thinking: Math.max(least, Math.round(count * SHARE.thinking)), done: Math.max(least, Math.round(count * SHARE.done)) };
+}
+
+function countPoses(shown: Slot[]): Map<AvatarPose, number> {
+  const counts = new Map<AvatarPose, number>();
+  for (const slot of shown) counts.set(slot.pose, (counts.get(slot.pose) ?? 0) + 1);
+  return counts;
+}
+
+/** The only shown portrait in a special state keeps it a little longer, so the state never leaves the screen. */
+function soleSpecial(slot: Slot, counts: Map<AvatarPose, number>): boolean {
+  return SPECIAL.includes(slot.pose as Special) && counts.get(slot.pose) === 1;
+}
+
+function pickPose(slot: Slot, source: MotionSource, shown: Slot[], now: number): AvatarPose {
+  const cog = slot.look?.kind === "mech", counts = countPoses(shown), goal = targets(shown.length);
+  let pose: AvatarPose | undefined;
+  if (!cog && !source.rests.sleeping && now - source.wokeAt >= SLEEP_AGAIN_MS) pose = "sleeping";
+  if (!pose) {
+    const short = shuffle(SPECIAL.filter((state) => state !== slot.pose && (counts.get(state) ?? 0) < goal[state]));
+    short.sort((a, b) => (counts.get(a) ?? 0) - goal[a] - ((counts.get(b) ?? 0) - goal[b]));
+    pose = short[0];
+  }
+  if (!pose) {
+    const weights: [AvatarPose, number][] = [
+      ["idle", LIVELY.idle],
+      ["working", LIVELY.working],
+      ...SPECIAL.map((state): [AvatarPose, number] => [state, SPARE_CHANCE]),
+      ["failed", source.rests.failed ? 0 : cog ? FAILED_CHANCE.cog : FAILED_CHANCE.plush],
+    ];
+    const open = weights.filter(([state, weight]) => state !== slot.pose && weight > 0);
+    let roll = Math.random() * open.reduce((sum, [, weight]) => sum + weight, 0);
+    pose = (open.find(([, weight]) => (roll -= weight) < 0) ?? open[0]!)[0];
+  }
   if (REST_MS[pose]) source.rests[pose] = { slot, since: now };
   return pose;
 }
@@ -295,17 +363,17 @@ function rotate(source: MotionSource, shown: Slot[], now: number): void {
   if (now < source.nextAt) return;
   // Steps keep their own cadence rather than drifting by a frame each time.
   source.nextAt = Math.max(source.nextAt + step, now);
-  const visible = new Set(shown);
+  const visible = new Set(shown), counts = countPoses(shown);
   let slot: Slot | undefined;
   for (let tries = 0; !slot && tries <= shown.length; tries++) {
     if (source.cursor >= source.order.length) nextRound(source, shown, visible);
     const order = source.order, i = source.cursor;
-    // A portrait that changed a moment ago (one that just woke) swaps turns with the next one.
-    if (order[i + 1] && now - order[i]!.blendAt < HOLD_MS) [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
+    // A portrait that changed a moment ago (one that just woke), or the last shown in a special state, swaps turns with the next one.
+    if (order[i + 1] && (now - order[i]!.blendAt < HOLD_MS || soleSpecial(order[i]!, counts))) [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
     const next = order[source.cursor++]!;
     if (visible.has(next)) slot = next;
   }
-  if (slot) setPose(slot, pickPose(slot, source, now), now);
+  if (slot) setPose(slot, pickPose(slot, source, shown, now), now);
 }
 
 function nextRound(source: MotionSource, shown: Slot[], visible: Set<Slot>): void {
@@ -330,11 +398,14 @@ function wake(source: MotionSource, now: number): boolean {
   for (const pose of ["sleeping", "failed"] as const) {
     const rest = source.rests[pose];
     if (!rest) continue;
+    if (rest.since < 0) rest.since = now;
     if (!gallery.has(rest.slot) || rest.slot.pose !== pose) {
       delete source.rests[pose];
+      if (pose === "sleeping") source.wokeAt = now;
     } else if (now - rest.since >= REST_MS[pose]!) {
       delete source.rests[pose];
-      setPose(rest.slot, Math.random() < LIVELY.idle ? "idle" : "working", now);
+      if (pose === "sleeping") source.wokeAt = now;
+      setPose(rest.slot, livelyPose(), now);
       return true;
     }
   }
@@ -464,7 +535,7 @@ export function mountAvatarSlot(canvas: HTMLCanvasElement): AvatarSlotHandle | n
       else if (!isGallery) slot.phase = phaseOf(look.key);
       if (slot.motion !== motion || slot.gallery !== isGallery || !slot.look) {
         slot.gallery = isGallery;
-        setPose(slot, isGallery ? startPose(motion) : POSE[motion]);
+        setPose(slot, isGallery ? startPose(slot, source ?? looseSource, look.kind === "mech") : POSE[motion]);
       }
       slot.look = look;
       slot.size = size;
