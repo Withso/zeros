@@ -46,7 +46,7 @@ const endedBy = (message: string) => new MirrorError(message, SERVICE_EXIT.ended
  * workspace of several repositories waits for the person. Sync grants never answer the direct_* read or terminal codes. */
 const refusedBy = (message: string, status: number, code?: string) => new MirrorError(message,
   status === 403 || status === 404 ? SERVICE_EXIT.ended : code === "sync_unsupported" ? SERVICE_EXIT.needsAttention
-    : status >= 500 || code === "worker_update_required" ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
+    : status >= 500 || status === 429 || code === "worker_update_required" ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
 class RetryablePull extends Error {
   constructor(readonly after?: number, readonly asleep = false) { super(); }
 }

@@ -1189,5 +1189,7 @@ it("names the device limit when a mirror enrollment is refused for it", async ()
     ? Response.json({ error: { code: "local_commands_limited" } }, { status: 429 }) : send(url, init));
   expect(await runCloudCli(args, { ...deps, dial })).toBe(1);
   expect(lines.at(-1)).toBe("This account already has 20 connected devices and mirrors. Disconnect ones you no longer use, in the Zeros app or with zeros disconnect --cloud, then try again.");
+  // Only the person can free a slot, so a service stops until then.
+  expect(await runCloudCli([...args.slice(0, -1), "--service"], { ...deps, dial })).toBe(8);
   expect(dial).not.toHaveBeenCalled();
 });
