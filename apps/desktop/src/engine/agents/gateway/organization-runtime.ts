@@ -86,6 +86,9 @@ export interface OrganizationMcpDelivery {
    * generated name, by that name: "Linear · Acme" as the control plane labels
    * the organization's copy (D21), "Linear · This computer" (D49). */
   labels?: ReadonlyMap<string, string>;
+  /** Each delivered Zeros server's id, by the name it runs under, for the
+   * chat's notices (B9). */
+  ids?: ReadonlyMap<string, string>;
   /** Organization and Myself servers this person's Used in leaves out of the
    * repository, by name, for the chat's Tools list (U6). */
   offHere?: readonly string[];
@@ -291,6 +294,7 @@ export class OrganizationMcpRuntime {
       }
     }
     delivery.labels = labels;
+    delivery.ids = new Map(resolved.servers.map(server => [server.name, server.id]));
     const delivered = new Set(resolved.servers.map(server => server.name.toLowerCase()));
     const offHere = [...new Set((resolved.omitted ?? []).filter(server => server.reason === "excluded" && !delivered.has(server.name.toLowerCase()))
       .map(server => server.name))];

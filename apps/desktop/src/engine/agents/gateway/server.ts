@@ -108,6 +108,11 @@ function isBackendMcpRequest(backend: GatewayBackend, endpoint: string, input: s
   } catch { return false; }
 }
 
+/** A header server's status once its key stopped working mid-chat. */
+const API_KEY_REJECTED = "API key was rejected. Edit the server to update its credentials.";
+/** What the agent hears when a header server refuses its key: not a sign-in. */
+const apiKeyRejectedMessage = (name: string) => `${name}'s API key was rejected. Update it in Zeros, then try again.`;
+
 function isUnauthorizedTransport(error: unknown): boolean {
   return error instanceof UnauthorizedError ||
     ((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401) ||
@@ -1034,10 +1039,12 @@ export class McpGateway {
           const oauth = this.backendList.find((backend) => backend.name === r.server)?.auth === "oauth";
           this.statuses = this.statuses.map((status) => status.name === r.server
             ? { ...status, state: oauth ? "needs-auth" : "error", toolCount: 0, ...(oauth ? { reason: "expired" as const } : {}),
-              detail: oauth ? "Authorization expired or was revoked. Sign in to reconnect." : "API key was rejected. Edit the server to update its credentials." } : status);
+              detail: oauth ? "Authorization expired or was revoked. Sign in to reconnect." : API_KEY_REJECTED } : status);
           const catalog = this.backendCatalogs.get(r.server);
           if (catalog) { catalog.available = false; this.publishCatalog(); }
           if (oauth) throw new Error(`${r.server} needs sign-in. Sign in to it in Zeros, then try again.`);
+          // Not a sign-in: the chat's notice reads this (mcp-chat-notices.ts, B8).
+          throw new Error(apiKeyRejectedMessage(r.server));
         }
         throw error;
       }
@@ -1053,6 +1060,7 @@ export class McpGateway {
     if (!backend) return `unknown tool: ${name}`;
     const status = this.statuses.find((row) => row.name === backend.name);
     if (status?.state === "needs-auth") return `${backend.name} needs sign-in. Sign in to it in Zeros, then try again.`;
+    if (status?.state === "error" && status.detail === API_KEY_REJECTED) return apiKeyRejectedMessage(backend.name);
     if (status?.state === "error" || !status) return `${backend.name} is unavailable right now. Try again later.`;
     return `${backend.name} doesn't offer ${name.slice(sanitizeServerName(backend.name).length + NS_DELIM.length)} in this chat.`;
   }
