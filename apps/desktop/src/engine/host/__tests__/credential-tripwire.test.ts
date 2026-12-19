@@ -274,8 +274,9 @@ describe("the host's credential sources", () => {
     });
     const byName = Object.fromEntries(sources.map(source => [source.name, source]));
     expect(byName["OpenCode credential database"]!.watch[0]).toBe(path.join(home, ".local", "share", "opencode", "custom.db"));
-    expect(byName["Codex auth.json"]!.watch).toEqual(["/x/codex/auth.json"]);
-    expect(byName["Claude credentials file"]!.watch).toEqual(["/x/claude/.credentials.json"]);
+    // The host joins them with its own separator, as it opens them.
+    expect(byName["Codex auth.json"]!.watch).toEqual([path.join("/x/codex", "auth.json")]);
+    expect(byName["Claude credentials file"]!.watch).toEqual([path.join("/x/claude", ".credentials.json")]);
     expect(await byName["OpenCode credential database"]!.read(scratch)).toBeNull();
     expect(await readdir(scratch)).toEqual([]);
     expect(providerCredentialSources({ OPENCODE_DB: ":memory:" }, home).map(source => source.name)).not.toContain("OpenCode credential database");

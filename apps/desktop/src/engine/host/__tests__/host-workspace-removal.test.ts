@@ -18,7 +18,10 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, markFixtureProfile, remoteRequest, REPO_ROOT, spawnHostProcess } from "./host-process-fixtures";
-import { itDirectHost, profileRoot, windowsTimeout } from "./profile-fixtures";
+import { itDirectHost, onWindows, profileRoot, windowsTimeout } from "./profile-fixtures";
+
+// Each test makes and opens private Windows profiles through PowerShell, which takes tens of seconds there.
+if (onWindows) vi.setConfig({ testTimeout: 240_000 });
 
 const trashRemoval = vi.hoisted(() => ({ fails: false }));
 vi.mock("node:fs/promises", async importOriginal => {

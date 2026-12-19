@@ -71,7 +71,8 @@ function systemdCreds(keys: Array<"tpm2" | "host">) {
 const profileId = randomUUID();
 const key = () => randomBytes(32);
 
-describe("the stored unlock key on macOS", () => {
+// These run macOS's storage on real files, whose 0600 mode NTFS doesn't keep; a Windows host stores with DPAPI, tested below.
+describe.skipIf(process.platform === "win32")("the stored unlock key on macOS", () => {
   it("seals it with a login Keychain key of its own, opens it without a prompt and removes both", async () => {
     const p = profile(), kc = keychain(), unlock = key();
     const deps: HostUnlockStoreDeps = { platform: "darwin", security: kc.run };
@@ -133,7 +134,8 @@ describe("the stored unlock key on Windows", () => {
   });
 });
 
-describe("the stored unlock key on Linux", () => {
+// As on macOS: the Linux fallbacks check POSIX modes a Windows host never uses.
+describe.skipIf(process.platform === "win32")("the stored unlock key on Linux", () => {
   const exists = (present: string[]) => (file: string) => present.includes(file);
 
   it("prefers the TPM2, then the machine's host key, each found by sealing a throwaway value", async () => {
