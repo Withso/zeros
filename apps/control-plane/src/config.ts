@@ -718,7 +718,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceTopicHeartbeat: deviceTopicHeartbeat === "on",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
-    directDesign: directDesign === "true",
+    directDesign: preview !== undefined || directDesign === "true",
     directReads: directReads === "true",
     directGrantLife: directGrantLife === "true",
     environmentReloadQuiet: environmentReloadQuiet === "true",
