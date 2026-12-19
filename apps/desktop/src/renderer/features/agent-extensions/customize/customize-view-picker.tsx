@@ -63,11 +63,13 @@ export function repositoryGroups<P extends Pick<Project, "id" | "originUrl">>(gi
   return { groups, localOnly: localRepos.filter((project) => !joined.has(project.id)) };
 }
 
-export function CustomizeViewPicker({ view, label, organizationName, localRepos, githubRepos, githubError, githubDisconnected = false, attention, onChange, onWarmRepositories, onOpenGithubSettings }: {
+export function CustomizeViewPicker({ view, label, organizationName, myself = true, localRepos, githubRepos, githubError, githubDisconnected = false, attention, onChange, onWarmRepositories, onOpenGithubSettings }: {
   view: CustomizeViewId;
   label: string;
   /** The organization view's name, or null when no organization has a cloud. */
   organizationName: string | null;
+  /** Offer Myself: false while the signed-in account's organization has no cloud (D90). */
+  myself?: boolean;
   localRepos: readonly Project[];
   /** Organization repositories, undefined until read. */
   githubRepos: readonly { value: string; label: string }[] | undefined;
@@ -92,7 +94,8 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
   // Each view says who gets its servers (Cust-MCP-Scope).
   const top: { id: CustomizeViewId; label: string; where?: string; hint: string }[] = [
     { id: "local", label: "This computer", hint: "Sessions on this computer only" },
-    { id: "user", label: "Myself", ...(organizationName ? { where: `in ${organizationName}` } : {}), hint: "Your own sessions, here and in the cloud" },
+    // D90: Myself and the organization appear once the organization has cloud.
+    ...(myself ? [{ id: "user" as const, label: "Myself", ...(organizationName ? { where: `in ${organizationName}` } : {}), hint: "Your own sessions, here and in the cloud" }] : []),
     ...(organizationName ? [{ id: "org" as const, label: organizationName, hint: `Everyone in ${organizationName}` }] : []),
   ];
   const { groups, localOnly } = repositoryGroups(githubRepos ?? [], localRepos);
