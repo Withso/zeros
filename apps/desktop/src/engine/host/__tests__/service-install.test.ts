@@ -8,10 +8,10 @@ const spec: ServiceSpec = {
   workingDirectory: "/srv/host", logDirectory: "/srv/host/logs",
 };
 
-type Answer = { status: number; stdout?: string };
+type Answer = { status: number; stdout?: string; stderr?: string };
 
 function fake(platform: NodeJS.Platform, answers: Record<string, Answer | Answer[]> = {}, env: NodeJS.ProcessEnv = {}) {
-  const calls: string[] = [], files = new Map<string, string | Buffer>(), removed: string[] = [], slept: number[] = [];
+  const calls: string[] = [], files = new Map<string, string | Buffer>(), removed: string[] = [], slept: number[] = [], traced: string[] = [];
   const deps: ServiceInstallDeps = {
     platform, home: "/home/u", uid: 501, user: "u", env,
     run(file, args) {
@@ -20,13 +20,14 @@ function fake(platform: NodeJS.Platform, answers: Record<string, Answer | Answer
       const entry = Object.entries(answers).find(([prefix]) => call.startsWith(prefix))?.[1];
       // A list answers successive calls in turn, then repeats its last answer.
       const answer = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]!) : entry ?? { status: 0 };
-      return { status: answer.status, stdout: answer.stdout ?? "" };
+      return { status: answer.status, stdout: answer.stdout ?? "", stderr: answer.stderr ?? "" };
     },
     sleep: ms => { slept.push(ms); },
+    trace: line => { traced.push(line); },
     writeFile: (file, data) => { files.set(file, data); },
     removeFile: file => { removed.push(file); },
   };
-  return { deps, calls, files, removed, slept };
+  return { deps, calls, files, removed, slept, traced };
 }
 
 describe("installing a per-user service", () => {
@@ -37,8 +38,41 @@ describe("installing a per-user service", () => {
     expect(f.calls).toEqual([`launchctl bootout gui/501/${label}`, `launchctl bootstrap gui/501 /home/u/Library/LaunchAgents/${label}.plist`]);
     const running = fake("darwin", { "launchctl print": { status: 0, stdout: "gui/501/x = {\n\tstate = running\n" } });
     expect(serviceState(label, running.deps)).toEqual({ installed: true, running: true });
-    startService(label, f.deps);
-    expect(f.calls.at(-1)).toBe(`launchctl kickstart -k gui/501/${label}`);
+    const stopped = fake("darwin", { "launchctl print": { status: 0, stdout: "gui/501/x = {\n\tstate = not running\n" } });
+    startService(label, stopped.deps);
+    expect(stopped.calls).toEqual([`launchctl print gui/501/${label}`, `launchctl kickstart gui/501/${label}`]);
+    // Already running, as just started by its manager: nothing to do, and never a kill.
+    startService(label, running.deps);
+    expect(running.calls).toEqual([`launchctl print gui/501/${label}`, `launchctl print gui/501/${label}`]);
+  });
+
+  it("retries a LaunchAgent start launchd refuses while the job stays loaded, starting it once and never killing it", () => {
+    const loaded = { status: 0, stdout: "gui/501/x = {\n\tstate = not running\n" };
+    const busy = fake("darwin", {
+      "launchctl print": loaded,
+      "launchctl kickstart": [{ status: 37, stderr: "Operation already in progress" }, { status: 37 }, { status: 37 }, { status: 0 }],
+    });
+    startService(label, busy.deps);
+    const kicks = busy.calls.filter(call => call.startsWith("launchctl kickstart"));
+    expect(kicks).toEqual(Array(4).fill(`launchctl kickstart gui/501/${label}`));
+    expect(busy.calls.some(call => / -k |bootout|bootstrap/.test(call))).toBe(false);
+    expect(busy.slept).toEqual([2000, 2000, 2000]);
+    // Every launchctl call is reported, with the refusal's own words.
+    expect(busy.traced[1]).toBe(`launchctl kickstart gui/501/${label}: exit 37: Operation already in progress`);
+    expect(busy.traced).toHaveLength(busy.calls.length);
+
+    // A job launchd no longer has is loaded again, which starts it.
+    const gone = fake("darwin", { "launchctl print": [{ status: 113 }, { status: 0, stdout: "\tstate = running\n" }] });
+    startService(label, gone.deps);
+    expect(gone.calls).toEqual([`launchctl print gui/501/${label}`, `launchctl bootstrap gui/501 /home/u/Library/LaunchAgents/${label}.plist`,
+      `launchctl print gui/501/${label}`]);
+
+    // One it keeps refusing is unloaded and loaded again; one that never starts fails within the start budget.
+    const stuck = fake("darwin", { "launchctl print": loaded, "launchctl kickstart": { status: 5 } });
+    expect(() => startService(label, stuck.deps)).toThrow(/could not be started/);
+    expect(stuck.calls.filter(call => call.startsWith("launchctl kickstart")).length).toBeLessThanOrEqual(30);
+    expect(stuck.calls).toContain(`launchctl bootout gui/501/${label}`);
+    expect(stuck.calls.some(call => call.includes(" -k "))).toBe(false);
   });
 
   it("enables a systemd user unit, and explains a missing user session instead of failing obscurely", () => {
