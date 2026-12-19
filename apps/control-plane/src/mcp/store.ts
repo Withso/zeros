@@ -8,7 +8,7 @@ import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions, type 
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { isMcpLogo } from "./logo.js";
-import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
+import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, withMcpAccountNames, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpExcludedIn, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, noMcpChoices, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpCreateUsedInSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   assertMcpCommandRunsInCloud, materializeMcp, memberToolPermissionsFrom, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
@@ -92,6 +92,9 @@ export interface McpRuntimeDelivery {
  * A definition change or delete still ends the turn through its own fence. */
 export interface McpResolutionOptions extends McpRuntimeDelivery {
   startedWith?: ReadonlySet<string>;
+  /** Each delivered server's `account` (mcp-tool-account-v1), for a Local
+   * chat's Ask card. Never for sealed cloud material: a lease adds its own. */
+  accountNames?: boolean;
 }
 /** What resolve selected for one repository. `accounts` maps a server to the
  * caller's account for this repository: its own choice, else the Default at
@@ -1147,6 +1150,7 @@ export class McpStore {
           if (configured && owner) result.labels.set(server.id, `${configured} · ${owner}`.slice(0, 256));
         }
       }
+      if (delivery.accountNames) result.servers = await withMcpAccountNames(tx, userId, result.servers, Object.fromEntries(result.accounts)) ?? result.servers;
       return result;
     };
     return transaction ? read(transaction) : withSystemTx(this.pool, read);

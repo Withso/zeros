@@ -65,9 +65,12 @@ export const MCP_MEMBER_CHOICES_FEATURE = "member-choices-v1";
  * rules the person may change (their own, and the organization's while they
  * are an admin), so an Ask card offers Always allow only for those. */
 export const MCP_EDITABLE_FEATURE = "mcp-editable-v1";
+/** Each resolved server names, as `account`, the person's account it signs
+ * in with, so a Local chat's Ask card says "· as ada@acme.example" (B10). */
+export const MCP_TOOL_ACCOUNT_FEATURE = "mcp-tool-account-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
   return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE, MCP_LABELS_FEATURE,
-    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE, MCP_OWNERS_FEATURE, MCP_EDITABLE_FEATURE];
+    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE, MCP_OWNERS_FEATURE, MCP_EDITABLE_FEATURE, MCP_TOOL_ACCOUNT_FEATURE];
 }
 const labels = z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128);
 const omitted = z.array(z.object({ id: z.uuid(), name: z.string().min(1).max(256), reason: z.string().min(1).max(64) })).max(128);

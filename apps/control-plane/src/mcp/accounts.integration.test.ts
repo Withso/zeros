@@ -13,7 +13,7 @@ import { withUserTx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { McpStore } from "./store.js";
 import { McpOAuth } from "./oauth.js";
-import { createMcpRoutes } from "./routes.js";
+import { createMcpRoutes, MCP_RESOLVE_FEATURES_HEADER } from "./routes.js";
 import { openMcpMaterial, sealMcpMaterial } from "./envelope.js";
 import { mcpAccountIdentity, mcpAccountName } from "./accounts.js";
 
@@ -406,6 +406,24 @@ d("organization MCP accounts", () => {
     await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...service, url: "https://other.example.test/mcp" } });
     expect(await own(second)).toBeUndefined();
     expect((await accounts(admin, id)).accounts.map(account => account.status)).toEqual(["needs-auth", "needs-auth"]);
+  });
+
+  it("names each server's account in a Local resolve, only for a desktop that asks (B10)", async () => {
+    const { id, second } = await twoSignedIn();
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", { id: admin } as never); await next(); });
+    app.route("/", createMcpRoutes(store, oauth));
+    const resolved = async (repository: string, features: string) => (await (await app.request(`/v1/organizations/${org}/extensions/mcp/resolve`, {
+      method: "POST", headers: { "content-type": "application/json", [MCP_RESOLVE_FEATURES_HEADER]: features },
+      body: JSON.stringify({ repository, runtime: { kind: "local", id: randomUUID(), admitted: true } }),
+    })).json()).servers.find((server: { id: string }) => server.id === id);
+    expect((await resolved("org/a", "tool-permissions-v1,mcp-tool-account-v1")).account).toBe("ada@acme.example");
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    expect((await resolved("org/a", "tool-permissions-v1,mcp-tool-account-v1")).account).toBe("ada@example.test");
+    expect((await resolved("org/b", "tool-permissions-v1,mcp-tool-account-v1")).account).toBe("ada@acme.example");
+    expect(await resolved("org/a", "tool-permissions-v1")).not.toHaveProperty("account");
+    // Never in what a cloud turn seals.
+    expect((await store.resolution(org, admin, "org/a")).servers.find(server => server.id === id)).not.toHaveProperty("account");
   });
 
   it("serves the account routes", async () => {
