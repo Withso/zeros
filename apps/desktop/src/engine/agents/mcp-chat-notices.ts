@@ -17,21 +17,34 @@ export interface McpChatNoticePayload {
   restoreId?: string;
   /** Its repository's folder, for a repository-only server. */
   repoRoot?: string;
+  /** The Zeros server a chat runs under a generated name (D21, D49), for its
+   * toast's Sign in and Add back. */
+  serverId?: string;
 }
 
-type FailureKind = "sign-in" | "missing-tool" | "failed";
+/** How the chat names a server it reached by gateway key (B9): the label its
+ * Tools list shows, the This computer name a renamed server is saved under,
+ * and a Zeros server's id. */
+export interface McpNoticeName { label?: string; localName?: string; serverId?: string }
+export type McpNoticeNames = (serverKey: string) => McpNoticeName | undefined;
+
+type FailureKind = "sign-in" | "key-rejected" | "missing-tool" | "failed";
 
 /** Copy the gateway (gateway/server.ts) and MCP clients use when a server's
  * sign-in is gone. */
-const SIGN_IN = /needs sign-in|\b401\b|unauthori[sz]ed|authorization (?:expired|was revoked)|mcp_auth_required|invalid_token/i;
+const SIGN_IN = /needs sign-in|needs authentication|\b401\b|unauthori[sz]ed|authorization (?:expired|was revoked)|mcp_auth_required|invalid_token/i;
+/** A header server refused its API key (gateway/server.ts): editing the key
+ * fixes it, not a sign-in (B8). */
+const KEY_REJECTED = /API key was rejected/i;
 /** The gateway no longer serves the tool, or the provider no longer has it. */
 const MISSING_TOOL = /unknown tool|no such tool/i;
 /** The server, not the tool's own answer, failed: a closed or refused
  * connection, a timeout or a 5xx. A tool that ran and returned an error (an
  * issue not found, bad arguments) is the agent's business, not a notice. */
-const SERVER_FAILED = /MCP error -3200[01]\b|connection closed|not connected|ECONNREFUSED|ECONNRESET|fetch failed|timed? ?out|HTTP 5\d\d|could not start|server (?:is )?unavailable|is unavailable right now|could not reach this MCP server/i;
+const SERVER_FAILED = /MCP error -3200[01]\b|connection closed|not connected|lost its connection|ECONNREFUSED|ECONNRESET|fetch failed|timed? ?out|HTTP 5\d\d|could not start|server (?:is )?unavailable|is unavailable right now|could not reach this MCP server/i;
 
 export function classifyMcpToolFailure(text: string): FailureKind | null {
+  if (KEY_REJECTED.test(text)) return "key-rejected";
   if (SIGN_IN.test(text)) return "sign-in";
   if (MISSING_TOOL.test(text)) return "missing-tool";
   if (SERVER_FAILED.test(text)) return "failed";
@@ -62,35 +75,39 @@ function hasLiveLocalServer(serverKey: string): boolean {
 }
 
 /** Record the notice a failed MCP call earns in `chatId`. True only for the
- * first new notice of a server in that chat. */
-export function noteMcpToolFailure(chatId: string, tool: McpToolLike & { status?: string }): boolean {
+ * first new notice of a server in that chat. `names`: how the chat names its
+ * servers (B9). */
+export function noteMcpToolFailure(chatId: string, tool: McpToolLike & { status?: string }, names?: McpNoticeNames): boolean {
   if (tool.status !== "failed" && tool.status !== "completed") return false;
   const identity = tool.status === "failed" ? mcpToolIdentity(tool) : null;
-  if (identity) return noteMcpCallFailure(chatId, identity.server, mcpToolErrorText(tool));
+  if (identity) return noteMcpCallFailure(chatId, identity.server, mcpToolErrorText(tool), names);
   // A script tool (OpenCode's execute) may report MCP calls that failed
   // inside it, even when the script itself completed.
   let noted = false;
-  for (const failure of mcpScriptCallFailures(tool)) noted = noteMcpCallFailure(chatId, failure.server, failure.error) || noted;
+  for (const failure of mcpScriptCallFailures(tool)) noted = noteMcpCallFailure(chatId, failure.server, failure.error, names) || noted;
   return noted;
 }
 
-function noteMcpCallFailure(chatId: string, server: string, errorText: string): boolean {
+function noteMcpCallFailure(chatId: string, server: string, errorText: string, names?: McpNoticeNames): boolean {
   const kind = classifyMcpToolFailure(errorText.slice(0, 8192));
   if (!kind) return false;
   const serverKey = sanitizeServerName(server);
-  const serverName = server.slice(0, 128);
+  const name = names?.(serverKey);
+  // A This computer server renamed beside a Zeros one is saved under its own name.
+  const localKey = name?.localName ? sanitizeServerName(name.localName) : serverKey;
   let reason: McpChatNoticeReason;
-  let payload: McpChatNoticePayload = { serverName };
+  let payload: McpChatNoticePayload = { serverName: (name?.label ?? server).slice(0, 128), ...(name?.serverId ? { serverId: name.serverId } : {}) };
   if (kind === "sign-in") reason = "sign-in-needed";
+  else if (kind === "key-rejected") reason = "key-rejected";
   else {
-    const removed = removedLocalMcpServer(serverKey);
+    const removed = removedLocalMcpServer(localKey);
     if (removed) {
       reason = "removed";
       payload = { serverName: removed.name, restoreId: removed.id, ...(removed.repoRoot ? { repoRoot: removed.repoRoot } : {}) };
     } else if (kind === "missing-tool") {
       // The gateway names a server it still fronts; only one it no longer has,
       // and that isn't a This computer server, was removed (a Zeros server).
-      if (!/unknown tool: /i.test(errorText) || hasLiveLocalServer(serverKey)) return false;
+      if (!/unknown tool: /i.test(errorText) || hasLiveLocalServer(localKey)) return false;
       reason = "removed";
     } else reason = "failed";
   }
@@ -105,7 +122,7 @@ function noteMcpCallFailure(chatId: string, server: string, errorText: string): 
 const chatId = z.string().min(1).max(256);
 const noticeKey = z.object({
   serverKey: z.string().min(1).max(512),
-  reason: z.enum(["sign-in-expired", "sign-in-needed", "failed", "removed"]),
+  reason: z.enum(["sign-in-expired", "sign-in-needed", "key-rejected", "failed", "removed"]),
 }).strict();
 export const mcpChatNoticesListSchema = z.object({ chatId }).strict();
 export const mcpChatNoticesAckSchema = z.object({ chatId, keys: z.array(noticeKey).min(1).max(64) }).strict();

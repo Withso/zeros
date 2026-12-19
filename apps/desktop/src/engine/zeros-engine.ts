@@ -7871,7 +7871,8 @@ export class ZerosEngine {
       if (changed.length === 0) return;
       // Recorded before the renderer can ask: it lists the chat's notices
       // when it sees this failed row (or a script's failed MCP call).
-      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m);
+      const names = changed.some((m) => m.kind === "tool" && (m.status === "failed" || m.status === "completed")) ? this.agents?.mcpNoticeNames(sessionId) : undefined;
+      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m, names);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,

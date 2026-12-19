@@ -68,19 +68,45 @@ export function mcpToolErrorText(tool: McpToolLike): string {
 
 /** OpenCode runs MCP tools from a script (its `execute` tool), and reports each
  * call that failed as `MCP tool "<tool>" on server "<server>" failed: <error>`
- * in that tool's output, whatever the script's own status. */
-const SCRIPT_CALL_FAILED = /MCP tool "([^"\n]{1,256})" on server "([^"\n]{1,256})" failed: ([^\n]*)/g;
+ * (or `on client`) in that tool's output, whatever the script's own status. */
+const SCRIPT_CALL_FAILED = /MCP tool "([^"\n]{1,256})" on (?:server|client) "([^"\n]{1,256})" failed: ([^\n]*)/g;
+/** OpenCode 2.4.4's words for a server it has no connection to: lost, not
+ * connected (also while it still connects), or signed out. A server it has
+ * turned off, or doesn't have, is its own setup, not a failed call. */
+const SCRIPT_SERVER_DOWN = /MCP server "([^"\n]{1,256})" (lost its connection: [^\n]*|is not connected(?:: [^\n]*|\.)|needs authentication: [^\n]*)/g;
+
+/** The calls to `server` an OpenCode script reports as failed in its
+ * metadata (`<server>.<tool>`), by the server and tool each reached. They
+ * carry no error of their own. */
+function failedScriptCalls(tool: McpToolLike, server: string): { server: string; tool: string }[] {
+  const calls = record(record(tool.rawOutput).metadata).toolCalls;
+  if (!Array.isArray(calls)) return [];
+  return calls.slice(0, 64).flatMap((call) => {
+    const { tool: name, status } = record(call);
+    if (status !== "error" || typeof name !== "string" || !name.startsWith(`${server}.`)) return [];
+    const identity = split(server, name.slice(server.length + 1));
+    return identity ? [identity] : [];
+  });
+}
 
 /** The MCP calls a script tool reports as failed, by server and tool, with
- * each one's error. */
+ * each one's error. A server OpenCode has no connection to names no tool: one
+ * behind Zeros' gateway is named by the script's calls to it that failed. */
 export function mcpScriptCallFailures(tool: McpToolLike): { server: string; tool: string; error: string }[] {
   if (tool.toolKind === "mcp") return [];
   const text = mcpToolErrorText(tool).slice(0, 16384);
-  if (!text.includes("MCP tool \"")) return [];
+  if (!text.includes("MCP tool \"") && !text.includes("MCP server \"")) return [];
   const failures: { server: string; tool: string; error: string }[] = [];
-  for (const match of text.matchAll(SCRIPT_CALL_FAILED)) {
-    const identity = split(match[2]!, match[1]!);
-    if (identity && failures.length < 16) failures.push({ ...identity, error: match[3]!.trim() });
+  const add = (identity: { server: string; tool: string } | null, error: string) => {
+    if (identity && failures.length < 16) failures.push({ ...identity, error });
+  };
+  for (const match of text.matchAll(SCRIPT_CALL_FAILED)) add(split(match[2]!, match[1]!), match[3]!.trim());
+  for (const match of text.matchAll(SCRIPT_SERVER_DOWN)) {
+    const server = match[1]!, error = match[2]!.trim();
+    if (server !== MCP_LOCAL_GATEWAY) { add({ server, tool: "" }, error); continue; }
+    const behind = new Set<string>();
+    for (const call of failedScriptCalls(tool, server))
+      if (!behind.has(call.server) && !failures.some((failure) => failure.server === call.server)) { behind.add(call.server); add(call, error); }
   }
   return failures;
 }

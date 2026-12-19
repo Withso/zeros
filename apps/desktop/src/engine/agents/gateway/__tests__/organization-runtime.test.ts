@@ -197,7 +197,8 @@ describe("organisation MCP admission on Local", () => {
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway", "notes"]);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear-this-computer", "Linear"]);
     expect(delivery).toEqual({ bothRun: true, renamed: new Map([["linear", "linear-this-computer"], ["notes", "notes-this-computer-2"]]),
-      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]) });
+      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]),
+      ids: new Map([["Linear", one], ["notes", two]]) });
     await fixture.runtime.reset();
   });
   it("labels the organization's copy as the control plane names it, by the name it runs under (D21)", async () => {
@@ -208,6 +209,8 @@ describe("organisation MCP admission on Local", () => {
     const delivery: OrganizationMcpDelivery = {};
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }), delivery);
     expect(delivery.labels).toEqual(new Map([["Linear-acme", "Linear · Acme"]]));
+    // Each server's id by the name it runs under, for the chat's notices (B9).
+    expect(delivery.ids).toEqual(new Map([["Linear", one], ["Linear-acme", two]]));
     await fixture.runtime.reset();
   });
   it("names the servers Used in leaves out of the repository, not those turned off or delivered (U6)", async () => {
@@ -226,7 +229,7 @@ describe("organisation MCP admission on Local", () => {
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [],
       gatewayBackends: [{ name: "linear", url: "https://linear.test/mine", auth: "oauth", source: "user" }], unavailable: [], disabled: [] }), delivery);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear"]);
-    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map() });
+    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map(), ids: new Map([["linear", one]]) });
     await fixture.runtime.reset();
   });
   it("reports how each organization and Myself server runs on this computer, by its id, and only while its gateway runs it (U1)", async () => {

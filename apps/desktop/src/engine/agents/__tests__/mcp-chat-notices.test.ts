@@ -37,6 +37,11 @@ describe("classifyMcpToolFailure", () => {
     expect(classifyMcpToolFailure("MCP error -32000: Connection closed")).toBe("failed");
     expect(classifyMcpToolFailure("Request timed out")).toBe("failed");
     expect(classifyMcpToolFailure("MCP error -32603: Sentry is unavailable right now. Try again later.")).toBe("failed");
+    // A header server's key, not a sign-in (B8), even beside a 401.
+    expect(classifyMcpToolFailure("MCP error -32603: Sentry's API key was rejected. Update it in Zeros, then try again.")).toBe("key-rejected");
+    // OpenCode's own words for a server it has no connection to (B6).
+    expect(classifyMcpToolFailure("lost its connection: socket hang up. It reconnects on the next call; try again shortly.")).toBe("failed");
+    expect(classifyMcpToolFailure("needs authentication: invalid_grant. Sign in from /mcps.")).toBe("sign-in");
     // The tool ran and answered: no notice.
     expect(classifyMcpToolFailure("Issue ZER-9 not found")).toBeNull();
     expect(classifyMcpToolFailure("MCP error -32602: Invalid arguments for tool create_issue")).toBeNull();
@@ -65,6 +70,35 @@ describe("noteMcpToolFailure", () => {
     expect(noteMcpToolFailure("chat-1", failed("Linear", "MCP error -32603: unknown tool: Linear__create_issue"))).toBe(true);
     expect(listPendingMcpChatNotices("chat-1")).toEqual([
       expect.objectContaining({ serverKey: "Linear", reason: "removed", payload: { serverName: "Linear", restoreId: linear.id } }),
+    ]);
+  });
+
+  it("tells a header server's rejected API key from a sign-in (B8)", () => {
+    freshDb();
+    expect(noteMcpToolFailure("chat-1", failed("Sentry", "MCP error -32603: Sentry's API key was rejected. Update it in Zeros, then try again."))).toBe(true);
+    expect(listPendingMcpChatNotices("chat-1")).toEqual([
+      expect.objectContaining({ serverKey: "Sentry", reason: "key-rejected", payload: { serverName: "Sentry" } }),
+    ]);
+  });
+
+  it("names a server as the chat's Tools list does, and finds a renamed This computer server to add back (B9)", () => {
+    freshDb();
+    const linear = insertMcpServer({ name: "Linear", transport: "http", url: "https://mcp.example.test/mcp", source: "added" });
+    softDeleteMcpServer(linear.id);
+    // Both run (D49): This computer's Linear runs as Linear-this-computer, the
+    // organization's as Linear-acme.
+    const names = (serverKey: string) => serverKey === "Linear-this-computer" ? { label: "Linear · This computer", localName: "Linear" }
+      : serverKey === "Linear-acme" ? { label: "Linear · Acme", serverId: "srv_linear" } : undefined;
+    expect(noteMcpToolFailure("chat-1", failed("Linear-acme", "MCP error -32000: Connection closed"), names)).toBe(true);
+    expect(noteMcpToolFailure("chat-1", failed("Linear-this-computer", "MCP error -32603: unknown tool: Linear-this-computer__create_issue"), names)).toBe(true);
+    expect(listPendingMcpChatNotices("chat-1")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ serverKey: "Linear-acme", reason: "failed", payload: { serverName: "Linear · Acme", serverId: "srv_linear" } }),
+      expect.objectContaining({ serverKey: "Linear-this-computer", reason: "removed", payload: { serverName: "Linear", restoreId: linear.id } }),
+    ]));
+    // A removed Zeros server under its generated name carries its id for Add back.
+    expect(noteMcpToolFailure("chat-2", failed("Linear-acme", "MCP error -32603: unknown tool: Linear-acme__create_issue"), names)).toBe(true);
+    expect(listPendingMcpChatNotices("chat-2")).toEqual([
+      expect.objectContaining({ serverKey: "Linear-acme", reason: "removed", payload: { serverName: "Linear · Acme", serverId: "srv_linear" } }),
     ]);
   });
 
@@ -174,6 +208,38 @@ describe("noteMcpToolFailure for script tools", () => {
     ]));
     // Once per server per chat.
     expect(noteMcpToolFailure("chat-1", openCodeScript(text))).toBe(false);
+  });
+
+  it("reads OpenCode's other failure texts (B6)", () => {
+    freshDb();
+    const text = [
+      'Error: MCP tool "search" on client "Docs" failed: MCP error -32000: Connection closed',
+      'Error: MCP server "Figma" needs authentication: invalid_grant. Sign in from /mcps.',
+      'Error: MCP server "Sentry" lost its connection: socket hang up. It reconnects on the next call; try again shortly.',
+      'Error: MCP server "Notes" is not connected: fetch failed. Reconnect it from /mcps.',
+      'Error: MCP server "Drafts" is not connected.',
+      // Its own setup, not a server Zeros gave it that failed.
+      'Error: MCP server "Wiki" is disabled.',
+      'Error: MCP server "Ghost" is not available',
+    ].join("\n");
+    expect(noteMcpToolFailure("chat-1", openCodeScript(text, "failed"))).toBe(true);
+    const pending = listPendingMcpChatNotices("chat-1").map(({ serverKey, reason }) => `${serverKey}:${reason}`).sort();
+    expect(pending).toEqual(["Docs:failed", "Drafts:failed", "Figma:sign-in-needed", "Notes:failed", "Sentry:failed"]);
+  });
+
+  it("names the servers behind Zeros' gateway when OpenCode has no connection to the gateway (B6)", () => {
+    freshDb();
+    const tool = {
+      ...openCodeScript('Error: MCP server "zeros-gateway" is not connected: fetch failed. Reconnect it from /mcps.', "failed"),
+      // The script's calls: only the ones that failed name a server.
+      rawOutput: { metadata: { error: true, toolCalls: [
+        { tool: "zeros-gateway.Linear__list_issues", status: "error" },
+        { tool: "zeros-gateway.Figma__get_file", status: "completed" },
+        { tool: "Docs.search", status: "error" },
+      ] } },
+    };
+    expect(noteMcpToolFailure("chat-1", tool)).toBe(true);
+    expect(listPendingMcpChatNotices("chat-1")).toEqual([expect.objectContaining({ serverKey: "Linear", reason: "failed" })]);
   });
 
   it("ignores a script whose MCP call answered with the tool's own error, and a running script", () => {
