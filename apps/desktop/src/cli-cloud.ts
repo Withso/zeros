@@ -41,6 +41,11 @@ const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["re
   local_file: "a local file is in the way", type_conflict: "a local file or folder is in the way", changed: "changed while downloading",
 };
 
+/** A workspace file name for the terminal: JSON-quoted, with every control, format (bidi override) and line or paragraph
+ * separator character escaped, so a name can neither drive the terminal nor read as another path. */
+const quoted = (path: string) => JSON.stringify(path)
+  .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+
 function interrupted(error: unknown) {
   if (error instanceof RetryablePull || error instanceof SyncChangedError) return true;
   return error instanceof SyncConnectError && error.kind === "unavailable" &&
@@ -285,8 +290,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     const notice = (result: SyncResult) => {
       const fresh = [...result.skipped, ...result.problems].filter(({ path, reason }) => reported.get(path) !== reason);
       for (const { path, reason } of fresh) if (reported.size < 10_000 || reported.has(path)) reported.set(path, reason);
-      // JSON quoting keeps control characters in a workspace's file names out of the terminal.
-      for (const { path, reason } of fresh.slice(0, 20)) out(`Not mirrored: ${JSON.stringify(path)}, ${skipText[reason]}.`);
+      for (const { path, reason } of fresh.slice(0, 20)) out(`Not mirrored: ${quoted(path)}, ${skipText[reason]}.`);
       if (fresh.length > 20) out(`Not mirrored: ${fresh.length - 20} more paths.`);
       if ((result.git ?? "ok") === gitState) return;
       gitState = result.git ?? "ok";

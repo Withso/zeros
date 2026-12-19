@@ -962,7 +962,8 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
         const reply = (result: unknown) => events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: id, source: "engine", result }), false);
         if (op === "sync.snapshot") return reply({ full: [file("kept.txt"), file("Case.txt"), file("case.txt")], seq: pulls, epoch: "0b6f2a43-3c5f-4c39-9d43-3f0e1d2c4b5a",
           head: { branch: "main", sha: "a".repeat(40) },
-          skipped: [{ path: "big.bin", reason: pulls < 3 ? "too_large" : "unsupported" }, { path: "\u001b[2Jodd", reason: "unsupported" }] });
+          skipped: [{ path: "big.bin", reason: pulls < 3 ? "too_large" : "unsupported" }, { path: "\u001b[2Jodd", reason: "unsupported" },
+            { path: "\u009b2J", reason: "unsupported" }, { path: "\u202egnp.txt", reason: "unsupported" }, { path: "tag\u{e0041}", reason: "unsupported" }] });
         if (op === "sync.read") return reply({ bytes: 1, base64: bytes.toString("base64") });
         events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_FAILED" }), false);
       },
@@ -977,10 +978,13 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
   expect(notes).toEqual([
     'Not mirrored: "big.bin", over the file size limit.',
     'Not mirrored: "\\u001b[2Jodd", not a file, folder or link.',
+    'Not mirrored: "\\u009b2J", not a file, folder or link.',
+    'Not mirrored: "\\u202egnp.txt", not a file, folder or link.',
+    'Not mirrored: "tag\\udb40\\udc41", not a file, folder or link.',
     'Not mirrored: "case.txt", differs from another path only in case.',
     "Could not update the Git checkout. Files keep syncing, and Git is retried on the next pull.",
     'Not mirrored: "big.bin", not a file, folder or link.',
   ]);
-  expect(lines.join("\n")).not.toContain("\u001b");
+  expect(lines.filter(line => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))).toEqual([]);
   expect(lines).not.toContain("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
 });
