@@ -10,6 +10,7 @@ import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpSe
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { wrapSystemInstruction } from "@zeros/protocol/system-instructions";
+import { botParentRole } from "../bot-parent";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import type { DriverMcpServers } from "../../mcp/gateway";
 import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
@@ -57,6 +58,8 @@ export class CursorDriver implements Driver {
   private nativeSessionId?: string;
   /** Cursor has no instruction channel: like Local, a new session's first prompt carries them in-band. */
   private pendingInstructions?: string;
+  /** A Bot parent's role, sent in-band before every turn's owner JSON: SDK `systemPrompt` is account-gated and not persisted. */
+  private parentRole?: string;
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
   private context?: string;
@@ -81,6 +84,7 @@ export class CursorDriver implements Driver {
     if (!input.apiKey) throw new Error("Missing Cursor API key.");
     this.input = input; this.nativeSessionId = input.nativeSessionId;
     if (!input.botParent && !input.nativeSessionId && input.instructions?.trim()) this.pendingInstructions = wrapSystemInstruction(cloudAgentInstructions(input));
+    if (input.botParent) this.parentRole = wrapSystemInstruction(botParentRole(input.botParent));
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
@@ -92,9 +96,10 @@ export class CursorDriver implements Driver {
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.ready();
     if (this.active || this.stopping) throw new Error("Cursor already has an active turn.");
+    const parent = this.parentRole ? [{ type: "text" as const, text: this.parentRole }, { type: "text" as const, text: parentPayload(content) }] : undefined;
     const instructions = this.pendingInstructions;
     this.pendingInstructions = undefined;
-    const message = nativeContent(instructions ? [{ type: "text", text: instructions }, ...content] : content), id = randomUUID();
+    const message = nativeContent(parent ?? (instructions ? [{ type: "text", text: instructions }, ...content] : content)), id = randomUUID();
     const transcripts = new CursorSubagentTranscriptReader({ cwd: this.input!.cwd,
       home: this.options.environment?.HOME, parentAgentId: this.nativeSessionId });
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;
@@ -395,6 +400,14 @@ function validModel(model: string): string {
   if (!model.trim() || model.length > 200 || /\s/.test(model)) throw new Error("Invalid Cursor model.");
   return model;
 }
+/** The owner's turn stays one JSON value after the in-band role. Re-serialized with markup characters escaped, its
+ * data is unchanged but its text cannot close the role block or open another. Anything else fails before sending. */
+function parentPayload(content: ContentBlock[]): string {
+  const value: unknown = content.length === 1 && content[0].type === "text" ? JSON.parse(content[0].text) : undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Bot parent prompt.");
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 function nativeContent(content: ContentBlock[]): SDKUserMessage {
   if (!content.length) throw new Error("A Cursor prompt must contain input.");
   const texts: string[] = [], images: NonNullable<SDKUserMessage["images"]> = [];
