@@ -1,8 +1,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { SERVICE_LOG_FILE, SERVICE_LOG_LIMIT, serviceLog } from "../service-log";
+
+// Runs once the log has been renamed away, before the rotation reopens it.
+const rotation = vi.hoisted(() => ({ renamed: undefined as ((from: string) => void) | undefined }));
+vi.mock("node:fs", async load => {
+  const real = await load<typeof import("node:fs")>();
+  const renameSync = ((from: string, to: string) => {
+    real.renameSync(from, to);
+    rotation.renamed?.(String(from));
+  }) as typeof real.renameSync;
+  return { ...real, renameSync, default: { ...real, renameSync } };
+});
 
 function folder() {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "sl-")));
@@ -50,4 +61,20 @@ it.skipIf(process.platform === "win32")("writes nothing through a link planted i
   expect(readFileSync(elsewhere, "utf8")).toBe("kept\n");
   // The system log still has the line.
   expect(journal).toHaveLength(1);
+});
+
+it.skipIf(process.platform === "win32")("refuses a link planted where rotation reopens the log, and the system log still has the line", () => {
+  const { base, dir } = folder();
+  const file = join(dir, SERVICE_LOG_FILE), elsewhere = join(base, "elsewhere");
+  writeFileSync(elsewhere, "kept\n");
+  rotation.renamed = from => { if (from === file) symlinkSync(elsewhere, file); };
+  onTestFinished(() => { rotation.renamed = undefined; });
+  const journal: string[] = [];
+  const log = serviceLog(dir, "zeros-host", { platform: "linux", stderr: t => journal.push(t) });
+  const long = "x".repeat(SERVICE_LOG_LIMIT / 4);
+  for (let i = 0; i < 4; i++) log(`line ${i} ${long}`);
+  expect(existsSync(`${file}.1`)).toBe(true);
+  expect(readFileSync(elsewhere, "utf8")).toBe("kept\n");
+  expect(journal).toHaveLength(4);
+  expect(journal[3]).toContain("line 3 ");
 });

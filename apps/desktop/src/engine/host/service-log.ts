@@ -27,6 +27,9 @@ const systemLogger = (tag: string, line: string) => {
 // flag; the profile folder is private to the user there.
 const APPEND = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW);
 
+/** The log's only open, for the first write and after rotation: appending, created private, never through a link. */
+const openLog = (file: string) => openSync(file, APPEND, 0o600);
+
 export function serviceLog(directory: string, tag: string, deps: ServiceLogDeps = {}) {
   const platform = deps.platform ?? process.platform;
   const file = path.join(directory, SERVICE_LOG_FILE);
@@ -36,7 +39,7 @@ export function serviceLog(directory: string, tag: string, deps: ServiceLogDeps 
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       // The size comes from the open descriptor, so it is the size of the file written to.
-      fd = openSync(file, APPEND, 0o600);
+      fd = openLog(file);
       if (fstatSync(fd).size + Buffer.byteLength(text) > SERVICE_LOG_LIMIT) {
         closeSync(fd);
         fd = undefined;
@@ -45,7 +48,7 @@ export function serviceLog(directory: string, tag: string, deps: ServiceLogDeps 
           try { renameSync(`${file}.${i}`, `${file}.${i + 1}`); } catch { /* not that many yet */ }
         }
         renameSync(file, `${file}.1`);
-        fd = openSync(file, APPEND, 0o600);
+        fd = openLog(file);
       }
       writeSync(fd, text);
     } catch { /* the system log below still has it */ } finally {
