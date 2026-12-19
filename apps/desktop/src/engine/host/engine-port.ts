@@ -29,7 +29,7 @@ import type {
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
-import type { HostGatewayFactory } from "./agent-gateway";
+import type { HostSessionsOptions } from "./agent-gateway";
 import { HostAgentSessions, isHostSessionProvider } from "./agent-sessions";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import type { HostRepositories } from "./repositories";
@@ -83,13 +83,13 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
     private readonly publishing?: PublishBinding,
     private readonly agents?: HostAgentInventory,
-    gateway?: HostGatewayFactory,
+    sessions?: HostSessionsOptions,
   ) {
     if (agents) this.listAgents = params => agents.list(params);
     const profile = repositories.profileRoot;
-    this.sessions = agents && gateway && !textTurns
-      ? new HostAgentSessions(events => gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
-        provider => agents.runtime(provider), emit)
+    this.sessions = agents && sessions && !textTurns
+      ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
+        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire)
       : null;
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {

@@ -210,18 +210,24 @@ const toolContent = z.discriminatedUnion('type', [
     oldText: z.string().max(REMOTE_AGENT_TEXT_LIMITS.diff).optional(), newText: z.string().max(REMOTE_AGENT_TEXT_LIMITS.diff),
   }).strict(),
 ]);
+/** One item of a provider's plan or to-do list, as Local shows it on the tool call that set it. */
+const todo = z.object({ content: z.string().max(1024), status: z.enum(['pending', 'in_progress', 'completed']) }).strict();
+export const REMOTE_AGENT_TODOS_MAX = 64;
 const toolFields = {
   kind: RemoteToolKindSchema.optional(),
   status: RemoteToolStatusSchema.optional(),
   locations: z.array(location).max(32).optional(),
   content: z.array(toolContent).max(16).optional(),
   parentToolId: toolCallId.optional(),
+  todos: z.array(todo).max(REMOTE_AGENT_TODOS_MAX).optional(),
 };
 const messageId = z.string().min(1).max(128).optional();
+/** Set on a subagent's text: the tool call of the task it works for. */
+const parentToolId = toolCallId.optional();
 
 const updateKinds = z.discriminatedUnion('sessionUpdate', [
-  z.object({ sessionUpdate: z.literal('agent_message_chunk'), messageId, text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.message) }).strict(),
-  z.object({ sessionUpdate: z.literal('agent_thought_chunk'), messageId, text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.message) }).strict(),
+  z.object({ sessionUpdate: z.literal('agent_message_chunk'), messageId, parentToolId, text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.message) }).strict(),
+  z.object({ sessionUpdate: z.literal('agent_thought_chunk'), messageId, parentToolId, text: z.string().max(REMOTE_AGENT_TEXT_LIMITS.message) }).strict(),
   z.object({ sessionUpdate: z.literal('tool_call'), toolCallId, title: z.string().max(REMOTE_AGENT_TEXT_LIMITS.title), ...toolFields }).strict(),
   z.object({ sessionUpdate: z.literal('tool_call_update'), toolCallId, title: z.string().max(REMOTE_AGENT_TEXT_LIMITS.title).optional(), ...toolFields }).strict(),
   z.object({ sessionUpdate: z.literal('current_mode_update'), currentModeId: RemoteAgentModeIdSchema }).strict(),
@@ -238,7 +244,7 @@ export const RemoteAgentUpdateSchema = updateKinds
   .refine(update => utf8Length(JSON.stringify(update)) <= REMOTE_AGENT_UPDATE_MAX_BYTES, 'Update too large');
 export type RemoteAgentUpdate = z.infer<typeof RemoteAgentUpdateSchema>;
 
-/** What an earlier session is shown of an update: assistant text, or nothing at all. */
+/** What an earlier session is shown of an update: the assistant's own text (not a subagent's), or nothing at all. */
 export function remoteUpdateText(update: RemoteAgentUpdate): string | null {
-  return update.sessionUpdate === 'agent_message_chunk' && update.text ? update.text : null;
+  return update.sessionUpdate === 'agent_message_chunk' && !update.parentToolId && update.text ? update.text : null;
 }

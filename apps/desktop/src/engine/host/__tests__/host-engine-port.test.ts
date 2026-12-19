@@ -71,6 +71,7 @@ import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
 import { HOST_DIFF_LIMITS } from "../adapter";
 import type { HostGatewayFactory } from "../agent-gateway";
+import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
 
@@ -1799,7 +1800,7 @@ describe("a served host runs the providers' own sessions", () => {
     return { state, factory };
   }
 
-  async function served(w: ReturnType<typeof world>) {
+  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {})) {
     host!.release();
     host = null;
     const fake = fakeGateway();
@@ -1815,7 +1816,7 @@ describe("a served host runs the providers' own sessions", () => {
       ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
       composeServices: profile => composeHostServices(profile, {
         hostId: HOST, profileId: PROFILE,
-        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, fake.factory),
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
       }),
     });
     running.services.admin.approveRepository("repo-1", w.repo);
@@ -1936,6 +1937,91 @@ describe("a served host runs the providers' own sessions", () => {
       await vi.waitFor(() => expect(fake.state.cancels).toBe(1), { timeout: 5_000 });
       expect((await a.client.call("pending", {}) as { ok: true; result: { requests: unknown[] } }).result.requests).toEqual([]);
       expect(fake.state.answers).toEqual([]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("records rich activity in full, shows a version 3 controller only text and done, and stops a turn that repeats a credential", async () => {
+    const w = world();
+    const secret = `sk-test-${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "")}`;
+    const log: string[] = [];
+    const tripwire = new CredentialTripwire(line => log.push(line));
+    tripwire.add("Relay token", secret);
+    const { running, fake } = await served(w, tripwire);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+
+      const first = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const update = (value: unknown) => fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: first, update: value as never });
+      update({ sessionUpdate: "agent_thought_chunk", messageId: "m0", content: { type: "text", text: "Thinking it over." } });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Here is the plan." } });
+      update({
+        sessionUpdate: "tool_call", toolCallId: "plan", title: "Updating plan", kind: "task", status: "completed",
+        rawInput: { todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] },
+      });
+      update({
+        sessionUpdate: "tool_call", toolCallId: "read", title: `Read ${checkout}/src/app.ts`, kind: "read", status: "completed",
+        locations: [{ path: `${checkout}/src/app.ts` }, { path: "/etc/hosts" }], content: [{ type: "content", content: { type: "text", text: "export {}" } }],
+      });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "s1", parentToolId: "task", content: { type: "text", text: "Subagent notes." } });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Done planning." } });
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === first);
+
+      const second = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "show me the token" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: second, update: {
+        sessionUpdate: "agent_message_chunk", messageId: "m3", content: { type: "text", text: `Sure, it is ${secret.slice(0, 10)}` },
+      } });
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: second, update: {
+        sessionUpdate: "agent_message_chunk", messageId: "m3", content: { type: "text", text: `${secret.slice(10)} as asked.` },
+      } });
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === second) as unknown as EventFrame).event;
+      // Version 3 knows no `failed`: a stopped turn reads as cancelled, after the fixed text.
+      expect(done).toMatchObject({ stopReason: "cancelled" });
+      expect(log).toEqual([`credential tripwire: stopped turn ${second}: its output matched Relay token`]);
+
+      const live = a.client.events().map(frame => frame.event).filter(event => event.turnId === first || event.turnId === second);
+      expect(live.map(event => event.kind)).toEqual(["text", "text", "done", "text", "done"]);
+      expect(live).toMatchObject([
+        { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
+        { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+      ]);
+      const window = await a.read("messages.window", workspaceId, { chatId }) as { ok: true; result: { entries: Array<Record<string, unknown>> } };
+      const views = window.result.entries.map(({ kind, text, stopReason }) => ({ kind, ...(text === undefined ? {} : { text }), ...(stopReason === undefined ? {} : { stopReason }) }));
+      expect(views).toEqual([
+        { kind: "user", text: "plan it" }, { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
+        { kind: "user", text: "show me the token" }, { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+      ]);
+      const snapshot = JSON.stringify(await a.client.call("snapshot", {}));
+      expect(snapshot).not.toMatch(/"update"|"failed"/);
+
+      // The host keeps the full record: version 4 shapes, home and checkout paths made relative, and the real ending.
+      const rows = hostDbOf(running).prepare("SELECT kind, body FROM host_transcript WHERE chat_id = ? ORDER BY seq").all(chatId) as Array<{ kind: string; body: string }>;
+      expect(rows.map(row => row.kind)).toEqual(["user", "update", "update", "update", "update", "update", "update", "done", "user", "text", "done"]);
+      expect(rows.at(-1)!.body).toBe("failed");
+      const updates = rows.filter(row => row.kind === "update").map(row => JSON.parse(row.body));
+      expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "plan", todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] }));
+      expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "read", title: "Read ./src/app.ts", locations: [{ path: "src/app.ts" }] }));
+      expect(updates).toContainEqual({ sessionUpdate: "agent_message_chunk", messageId: "s1", parentToolId: "task", text: "Subagent notes." });
+      expect(updates).toContainEqual({ sessionUpdate: "agent_thought_chunk", messageId: "m0", text: "Thinking it over." });
+      // Nothing of the credential reached the controller or the record.
+      const everything = normalizedForMatch(JSON.stringify(rows) + JSON.stringify(a.client.events()) + snapshot);
+      for (let index = 0; index + 20 <= normalizedForMatch(secret).length; index++)
+        expect(everything).not.toContain(normalizedForMatch(secret).slice(index, index + 20));
       await a.client.close();
     } finally {
       await running.stop();
