@@ -178,8 +178,8 @@ Exit codes (shared with the host service):
 | 2 | Bad arguments | No |
 | 5 | Sign in again: the login was signed out, expired or ended | No, until `zeros login` |
 | 6 | Ended: disconnected, replaced, revoked, or no access to the workspace | No |
-| 8 | Needs the owner: the folder or its metadata changed, its record cannot be opened, or the workspace exceeds sync limits | No |
-| 75 | Try later: network, a server error, a busy login or folder | With back-off |
+| 8 | Needs the owner: the folder or its metadata changed, its record cannot be opened, the workspace exceeds sync limits or has several repositories | No |
+| 75 | Try later: network, a server error, a workspace runtime due an update, a busy login or folder | With back-off |
 
 Without `--service` every failure exits with 1, as before.
 

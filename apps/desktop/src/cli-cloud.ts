@@ -42,9 +42,11 @@ class LoginEnded extends MirrorError {
 const attention = (message: string) => new MirrorError(message, SERVICE_EXIT.needsAttention);
 /** Disconnected, replaced, revoked or without access: a restart must not undo it. */
 const endedBy = (message: string) => new MirrorError(message, SERVICE_EXIT.ended);
-/** A refused request: lost access ends the mirror, a server error passes. */
-const refusedBy = (message: string, status: number) => new MirrorError(message,
-  status === 403 || status === 404 ? SERVICE_EXIT.ended : status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
+/** A refused request: lost access ends the mirror; a server error, or a workspace runtime due an update, passes; a
+ * workspace of several repositories waits for the person. Sync grants never answer the direct_* read or terminal codes. */
+const refusedBy = (message: string, status: number, code?: string) => new MirrorError(message,
+  status === 403 || status === 404 ? SERVICE_EXIT.ended : code === "sync_unsupported" ? SERVICE_EXIT.needsAttention
+    : status >= 500 || code === "worker_update_required" ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
 class RetryablePull extends Error {
   constructor(readonly after?: number, readonly asleep = false) { super(); }
 }
@@ -304,7 +306,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         out("Cloud mirror link renewed.");
         return grant(true);
       }
-      if (response.status !== 200) throw refusedBy("Cloud sync access unavailable. Check workspace status and access.", response.status);
+      if (response.status !== 200) throw refusedBy("Cloud sync access unavailable. Check workspace status and access.", response.status, response.code);
       const value = SyncGrantReplySchema.parse(response.data);
       if (Date.parse(value.expiresAt) <= now()) throw new MirrorError("Cloud sync grant expired.", SERVICE_EXIT.retryLater);
       return value;
