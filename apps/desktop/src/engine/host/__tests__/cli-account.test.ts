@@ -950,7 +950,7 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
   const stop = new AbortController();
   const bytes = Buffer.from("a"), sha256 = createHash("sha256").update(bytes).digest("hex");
   const file = (path: string) => ({ path, size: 1, sha256, mode: 420, mtimeMs: 1 });
-  let pulls = 0;
+  let pulls = 0, bootstraps = 0;
   const dial = vi.fn(() => {
     pulls++;
     const events = new EventEmitter();
@@ -965,6 +965,7 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
           skipped: [{ path: "big.bin", reason: pulls < 3 ? "too_large" : "unsupported" }, { path: "\u001b[2Jodd", reason: "unsupported" },
             { path: "\u009b2J", reason: "unsupported" }, { path: "\u202egnp.txt", reason: "unsupported" }, { path: "tag\u{e0041}", reason: "unsupported" }] });
         if (op === "sync.read") return reply({ bytes: 1, base64: bytes.toString("base64") });
+        if (op === "sync.bootstrap") bootstraps++;
         events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_FAILED" }), false);
       },
     });
@@ -982,11 +983,13 @@ it("keeps a continuous mirror running past skipped files and a failed Git update
     'Not mirrored: "\\u202egnp.txt", not a file, folder or link.',
     'Not mirrored: "tag\\udb40\\udc41", not a file, folder or link.',
     'Not mirrored: "case.txt", differs from another path only in case.',
-    "Could not update the Git checkout. Files keep syncing, and Git is retried on the next pull.",
+    expect.stringMatching(/^Could not update the Git checkout\. Files keep syncing, and Git is retried at \d\d:\d\d\.$/),
     'Not mirrored: "big.bin", not a file, folder or link.',
   ]);
   expect(lines.filter(line => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))).toEqual([]);
   expect(lines).not.toContain("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+  // The failed Git update waits for its retry time instead of starting again on each pull.
+  expect(bootstraps).toBe(1);
 });
 
 it.each(["post", "editor"] as const)("renews once and retries once when Zeros refuses the token (%s)", async kind => {
