@@ -7,7 +7,9 @@ import type { GitHave } from "./git";
 /** Why a sync socket could not be opened. Paused waits for the VM. */
 export class SyncConnectError extends Error {
   /** `detail`: a closed code for the log (dial_<status>, dial_timeout, close_<code>, reply_<CODE>, timeout). */
-  constructor(readonly kind: "paused" | "update_required" | "not_connected" | "unavailable" | "signed_out" | "access_revoked", readonly detail?: string) { super(`Sync connection: ${kind}`); }
+  /** `retryAfter`: a refused upgrade's Retry-After in ms, at most five minutes. */
+  constructor(readonly kind: "paused" | "update_required" | "not_connected" | "unavailable" | "signed_out" | "access_revoked", readonly detail?: string,
+    readonly retryAfter?: number) { super(`Sync connection: ${kind}`); }
 }
 
 /** What a refused sync grant (D+H) means for the run. Team sharing 3A: this person lost access (removed, Hold, no
@@ -28,7 +30,7 @@ export interface SyncSocket {
   on(event: "open" | "close" | "error", listener: () => void): unknown;
   on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
   on(event: "close", listener: (code?: number) => void): unknown;
-  on(event: "unexpected-response", listener: (request: unknown, response: { statusCode?: number }) => void): unknown;
+  on(event: "unexpected-response", listener: (request: unknown, response: { statusCode?: number; headers?: Record<string, string | string[] | undefined> }) => void): unknown;
 }
 export interface DirectDeps {
   /** Cancel a pending handshake. Once open, the caller owns the socket. */
@@ -75,7 +77,10 @@ export class DirectSyncConnection implements SyncSource {
       // upgrade must not turn into a retryable timeout.
       ws.on("unexpected-response", (_request, response) => {
         cleanup();
-        reject(new SyncConnectError("unavailable", `dial_${response.statusCode ?? "refused"}`));
+        const after = response.headers?.["retry-after"];
+        const seconds = typeof after === "string" && /^\d+$/.test(after.trim()) ? Number(after.trim()) : undefined;
+        reject(new SyncConnectError("unavailable", `dial_${response.statusCode ?? "refused"}`,
+          seconds === undefined ? undefined : Math.min(Math.max(seconds, 1), 300) * 1000));
         ws.terminate();
       });
       ws.on("error", () => { cleanup(); reject(new SyncConnectError("unavailable", "dial_error")); });

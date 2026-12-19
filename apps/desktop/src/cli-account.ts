@@ -53,7 +53,15 @@ export class CliLoginEnded extends Error {}
 export class CliLoginPending extends Error {}
 /** A refused Cloud editor request, with the route's error code when present. */
 export class CliRequestRefused extends Error {
-  constructor(readonly status: number, readonly code?: string) { super("Unavailable"); }
+  /** `retryAfter`: how long the server asked to wait, in ms, at most five minutes. */
+  constructor(readonly status: number, readonly code?: string, readonly retryAfter?: number) { super("Unavailable"); }
+}
+/** A reply's Retry-After, in seconds or as a date, in ms between 1 second and 5 minutes; absent or unreadable gives undefined. */
+export function retryAfter(reply: Response, now = Date.now()): number | undefined {
+  const value = reply.headers.get("retry-after")?.trim();
+  if (!value) return undefined;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 1_000), 300_000) : undefined;
 }
 const RENEW_AHEAD_MS = 60_000;
 /** 401 codes that end a sign-in. Any other 401, including `unauthorized`, which the control plane also returns when it
@@ -99,14 +107,17 @@ export type VerifiedCliAccount = {
   mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
   /** The current access token's expiry on this computer's clock. Each request renews the login shortly before it. */
   readonly expiresAt: number;
-  post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string }>;
+  /** `retryAfter`: on a refusal, how long the server asked to wait (ms, at most five minutes). */
+  post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
 };
 
 /** `service`: failures before `onVerified` return the service exit codes instead of 1. `storedUnlock`: open the login
- * with its stored CLI login key and never prompt, as an unattended start must. */
+ * with its stored CLI login key and never prompt, as an unattended start must. `waitForZeros`: a long-running caller
+ * waits out a Zeros that is briefly unavailable (503) while it confirms the account, instead of failing. */
 export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
-  onVerified?: (account: VerifiedCliAccount) => Promise<number>, options: { service?: boolean; storedUnlock?: boolean } = {}) {
+  onVerified?: (account: VerifiedCliAccount) => Promise<number>,
+  options: { service?: boolean; storedUnlock?: boolean; waitForZeros?: boolean } = {}) {
   // `login unlock-key <verb> --preview <lease>` manages the stored key; `whoami` may add `--stored-unlock`.
   const keyVerb = args[0] === "login" && args[1] === "unlock-key" ? args[2] : undefined;
   const [command, flag, lease, ...extra] = keyVerb === undefined ? args : [args[0], ...args.slice(3)];
@@ -140,7 +151,15 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     fetch: (input, init) => request(String(input), init ?? {}),
   });
   const identify = async (access: string) => {
-    const reply = await request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
+    let reply = await request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
+    for (let attempt = 0; reply.status === 503 && options.waitForZeros; attempt++) {
+      if (!attempt) out("Zeros sign-in is temporarily unavailable. Retrying.");
+      const delay = retryAfter(reply, now()) ?? [1_000, 3_000, 10_000, 30_000, 60_000][Math.min(attempt, 4)]!;
+      await reply.body?.cancel().catch(() => {});
+      await wait(delay);
+      reply = await request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
+    }
+    if (reply.status === 503) throw new Refused("Zeros sign-in is temporarily unavailable. Retry shortly.", SERVICE_EXIT.retryLater);
     if (!reply.ok) {
       const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
       throw new Refused("Zeros Dev did not confirm this account.", code?.success && ENDED_CODES.has(code.data.error.code) ? SERVICE_EXIT.needsSignIn
@@ -451,7 +470,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       });
       if (!reply.ok) {
         const code = errorCode.safeParse(await json(reply).catch(() => null));
-        throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined);
+        throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined, retryAfter(reply, now()));
       }
       return json(reply);
     },
@@ -475,7 +494,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       // status, and its route code when present, even if the body is HTML or empty.
       if (reply.status !== 200) {
         const code = errorCode.safeParse(await json(reply).catch(() => null));
-        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }) };
+        const after = retryAfter(reply, now());
+        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
       }
       return { status: reply.status, data: await json(reply) };
     },

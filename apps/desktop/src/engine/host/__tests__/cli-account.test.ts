@@ -1175,6 +1175,63 @@ it("starts a service mirror from the stored CLI login key, and stops for good wi
   expect(prompts).toEqual([]);
 });
 
+const unavailable = (seconds: number) => new Response(JSON.stringify({ error: { code: "authentication_temporarily_unavailable" } }),
+  { status: 503, headers: { "content-type": "application/json", "retry-after": String(seconds) } });
+
+it.each([["me", 3600, 300_000], ["device", 7, 7_000], ["grant", 120, 120_000]] as const)(
+  "waits out a 503 from Zeros as its Retry-After says, at most five minutes, then keeps mirroring (%s)", async (step, seconds, waited) => {
+  const { args, deps, runCloudCli, dial, lines, folder } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  const bodies: string[] = [];
+  let refused = false;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) bodies.push(JSON.parse(String(init.body)).requestId);
+    if (!refused && url.endsWith("/" + step)) { refused = true; return unavailable(seconds); }
+    return send(url, init);
+  });
+  const waits: number[] = [];
+  for (const service of [false, true]) {
+    const stop = new AbortController();
+    refused = false;
+    waits.length = 0;
+    const code = await runCloudCli([...args.slice(0, -1), ...service ? ["--service"] : []], { ...deps, dial, signal: stop.signal,
+      wait: async ms => { waits.push(ms); if (ms === 30_000) stop.abort(); } });
+    expect(code).toBe(0);
+    expect(waits).toEqual([waited, 30_000]);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toMatch(/^synthetic host contents/);
+  }
+  expect(lines).toContain(step === "me" ? "Zeros sign-in is temporarily unavailable. Retrying." : "Cloud mirror interrupted. Retrying.");
+  // A lost enrollment is replayed, never sent as a new one.
+  if (step === "device") expect(bodies[1]).toBe(bodies[0]);
+});
+
+it("waits out a 503 from the sync connection as its Retry-After says, then keeps mirroring", async () => {
+  const { args, deps, runCloudCli, dial, folder } = await mirrorFixture();
+  const { EventEmitter } = await import("node:events");
+  let refused = false;
+  const flaky = vi.fn((...input: Parameters<typeof dial>) => {
+    if (refused) return dial(...input);
+    refused = true;
+    const events = new EventEmitter();
+    queueMicrotask(() => events.emit("unexpected-response", {}, { statusCode: 503, headers: { "retry-after": "45" } }));
+    return Object.assign(events, { readyState: 0, close() {}, terminate() {}, send() {} });
+  });
+  const stop = new AbortController(), waits: number[] = [];
+  expect(await runCloudCli(args.slice(0, -1), { ...deps, dial: flaky as never, signal: stop.signal,
+    wait: async ms => { waits.push(ms); if (ms === 30_000) stop.abort(); } })).toBe(0);
+  expect(waits).toEqual([45_000, 30_000]);
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toMatch(/^synthetic host contents/);
+});
+
+it("says when Zeros sign-in is briefly unavailable to a one-time command", async () => {
+  const { run, deps, lines } = setup();
+  expect(await run("login")).toBe(0);
+  deps.send.mockImplementation(async () => unavailable(30));
+  expect(await run("whoami")).toBe(1);
+  expect(lines.at(-1)).toBe("Zeros sign-in is temporarily unavailable. Retry shortly.");
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async () => 0, { service: true })).toBe(75);
+});
+
 it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
   const { args, deps, runCloudCli, lines } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
