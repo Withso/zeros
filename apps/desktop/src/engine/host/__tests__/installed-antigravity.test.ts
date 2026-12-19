@@ -83,6 +83,8 @@ describe.skipIf(process.platform === "win32")("a host turn through a fake ACP ag
     const root = dirname(start.cwd);
     expect(start.cwd).toBe(join(root, "work"));
     expect(start.argv).toEqual(["acp", "--gemini-dir", join(root, "gemini"), "--disable-telemetry"]);
+    // macOS CoreFoundation adds this to the environment of a process that starts without it.
+    if (process.platform === "darwin") delete start.env.__CF_USER_TEXT_ENCODING;
     expect(start.env).toEqual({ HOME: join(root, "home"), TMPDIR: join(root, "tmp"), PATH: "/usr/bin:/bin", LANG: "C",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true", GEMINI_API_KEY: KEY });
     expect(JSON.parse(start.hooks)["zeros-host"].PreToolUse).toEqual([expect.objectContaining({ matcher: "*" })]);
