@@ -9,7 +9,11 @@ import type { CodexPermissionModeId } from "@zeros/protocol/agent-events";
  * denies even for a command a person lets run outside the sandbox.
  */
 export const CODEX_HOST_PROFILES = {
-  /** Ask First: writes to the checkout and temp folders, and network. Codex asks a person before every command. */
+  /**
+   * Ask First: writes to the checkout and temp folders, and network. Under a
+   * profile, Codex 0.175.0 asks before every command, its own known-safe ones
+   * included (host-codex-sandbox.test.ts), unless the person approved a rule.
+   */
   ask: "zeros-host-ask",
   /** Modes that run a command without asking: the same writes, no network. */
   sandboxed: "zeros-host",

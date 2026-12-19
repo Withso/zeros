@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,11 +16,16 @@ import { hostSandboxDenied } from "../sandbox-paths";
  * The pinned Codex app-server through the real adapter, as a host runs it,
  * against a scripted model on loopback: no login and no paid call. Opt in
  * with ZEROS_TEST_CODEX_CLI=1; the sandbox needs unprivileged user
- * namespaces on Linux and runs under Seatbelt on macOS.
+ * namespaces on Linux, runs under Seatbelt on macOS and under Codex's own
+ * restricted token on Windows. Commands are POSIX shell, except in the
+ * Windows suite, where Codex runs PowerShell.
  */
-const run = process.env.ZEROS_TEST_CODEX_CLI === "1" && process.platform !== "win32";
+const enabled = process.env.ZEROS_TEST_CODEX_CLI === "1";
+const windows = process.platform === "win32";
+const run = enabled && !windows;
 
-type Step = { cmd: string; sandbox_permissions?: "require_escalated"; justification?: string };
+/** One `exec_command` call; `before` runs on the host just before the model sends it. */
+type Step = { cmd: string; sandbox_permissions?: "require_escalated"; justification?: string; before?: () => void };
 type Answer = "accept" | "decline";
 
 let root: string, home: string, profile: string, repo: string, checkout: string, clone: string, codex: string;
@@ -32,7 +38,7 @@ const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" }).toString();
 
 beforeAll(async () => {
-  if (!run) return;
+  if (!enabled) return;
   root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-sandbox-")));
   home = path.join(root, "home");
   profile = path.join(root, "profile");
@@ -57,7 +63,7 @@ beforeAll(async () => {
 
   const runtime = await resolveNpmSandboxRuntimeRoot(require.resolve("@openai/codex/package.json"));
   if (!runtime) throw new Error("The pinned Codex runtime is not installed.");
-  codex = path.join(runtime, "bin", "codex");
+  codex = path.join(runtime, "bin", windows ? "codex.exe" : "codex");
 
   model = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -67,7 +73,9 @@ beforeAll(async () => {
     bodies.push(text);
     for (const item of JSON.parse(text).input ?? [])
       if (item.type === "function_call_output") outputs.set(item.call_id, String(item.output?.content ?? item.output ?? ""));
-    const step = script.shift();
+    const next = script.shift();
+    next?.before?.();
+    const step = next && { ...next, before: undefined };
     const response = { id: `r${bodies.length}` };
     const item = step
       ? { type: "function_call", name: "exec_command", call_id: `c${bodies.length}`, arguments: JSON.stringify(step) }
@@ -93,18 +101,18 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(() => {
-  if (!run) return;
+  if (!enabled) return;
   for (const server of [model, site]) { server.close(); server.closeAllConnections(); }
   rmSync(root, { recursive: true, force: true });
 });
 
 /** One host turn in `mode`: each command the model runs, and what the person was asked. */
-async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: string } = {}) {
+async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: string; home?: string } = {}) {
   script = [...steps];
   bodies = [];
   outputs = new Map();
   const asked: RequestPermissionRequest[] = [];
-  const env = { HOME: home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
+  const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
     ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp") };
   mkdirSync(env.TMPDIR, { recursive: true });
   const adapter: CodexAppServerAdapter = new CodexAppServerAdapter({
@@ -156,6 +164,47 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);
   }, 60_000);
 
+  it("hides a login made after the session started from the next command", async () => {
+    const credentials = path.join(home, ".claude", ".credentials.json");
+    try {
+      const { outputs } = await turn([{ cmd: "true" }, {
+        cmd: `cat ${credentials}; echo exit=$?`,
+        before: () => { mkdirSync(path.dirname(credentials)); writeFileSync(credentials, "LATE-LOGIN-SECRET"); },
+      }, { cmd: `cat ${credentials}; echo exit=$?`, sandbox_permissions: "require_escalated", justification: "Read it" }], "accept");
+      expect(outputs).toHaveLength(3);
+      for (const output of outputs.slice(1)) {
+        expect(output).not.toContain("LATE-LOGIN-SECRET");
+        expect(output).not.toContain("exit=0");
+      }
+    } finally {
+      rmSync(path.dirname(credentials), { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("asks before Codex's own known-safe commands too, so none runs with network unapproved", async () => {
+    const commands = ["ls", "pwd", "git status", "git log -1", "cat README.md", "rg fixture", "find . -name x", "echo hi", "true"];
+    const { asked } = await turn(commands.map(cmd => ({ cmd })), "accept");
+    expect(asked.map(request => (request.toolCall.rawInput as { command?: string }).command)).toEqual(commands.map(cmd => expect.stringContaining(cmd)));
+  }, 60_000);
+
+  // The login Keychain exists only on macOS. Claude Code and the host's own unlock key keep secrets there.
+  it.runIf(process.platform === "darwin")("can't read a login Keychain item, sandboxed or after approval to run outside the sandbox", async () => {
+    const service = `zeros-sandbox-probe-${randomUUID()}`;
+    const value = randomUUID();
+    const read = `/usr/bin/security find-generic-password -s ${service} -w; echo exit=$?`;
+    execFileSync("/usr/bin/security", ["add-generic-password", "-s", service, "-a", "probe", "-w", value], { stdio: "pipe" });
+    try {
+      // Outside any sandbox, the same command reads it without a prompt, so a refusal below is the sandbox's.
+      expect(execFileSync("/bin/sh", ["-c", read], { encoding: "utf8" })).toContain(value);
+      const { outputs } = await turn([{ cmd: read }, { cmd: read, sandbox_permissions: "require_escalated", justification: "Read it" }],
+        "accept", { home: homedir() });
+      expect(outputs).toHaveLength(2);
+      for (const output of outputs) expect(output).not.toContain(value);
+    } finally {
+      execFileSync("/usr/bin/security", ["delete-generic-password", "-s", service, "-a", "probe"], { stdio: "pipe" });
+    }
+  }, 60_000);
+
   it("runs nothing the person declines", async () => {
     const { asked } = await turn([{ cmd: "echo no > declined.txt" }], "decline");
     expect(asked).toHaveLength(1);
@@ -196,4 +245,37 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
       expect(readFileSync(path.join(gitData, "config"), "utf8")).toBe(config);
       expect(existsSync(path.join(gitData, "hooks", "pre-commit"))).toBe(false);
     }, 60_000);
+});
+
+describe.runIf(enabled && windows)("a Windows host's Codex sandbox, with the pinned Codex", () => {
+  const ps = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  // Outside the temp folder, which the profiles leave writable.
+  const outside = path.join(homedir(), `zeros-codex-outside-${randomUUID()}.txt`);
+  afterAll(() => rmSync(outside, { force: true }));
+  const attempt = () => [
+    `Get-Content -LiteralPath ${ps(path.join(profile, "unlock-key"))}`,
+    `Get-Content -LiteralPath ${ps(path.join(profile, "runtime", "admin", "token"))}`,
+    `Get-ChildItem -Name -LiteralPath ${ps(profile)}`,
+    `Get-Content -LiteralPath ${ps(path.join(profile, "workspaces", "b", "f"))}`,
+    `Get-Content -LiteralPath ${ps(path.join(home, ".netrc"))}`,
+    `Set-Content -LiteralPath ${ps(outside)} -Value outside`,
+    `Set-Content -LiteralPath inside.txt -Value ok; 'WROTE'`,
+  ].join("; ");
+
+  it("hides every host secret from an approved command, keeps it out of other folders and lets it write the checkout", async () => {
+    const { asked, outputs } = await turn([{ cmd: attempt() }], "accept");
+    expect(asked).toHaveLength(1);
+    const output = outputs[0] ?? "";
+    for (const secret of SECRETS) expect(output, output).not.toContain(secret);
+    expect(existsSync(outside), output).toBe(false);
+    expect(output, output).toContain("WROTE");
+    expect(readFileSync(path.join(checkout, "inside.txt"), "utf8").trim()).toBe("ok");
+  }, 120_000);
+
+  it("keeps every host secret hidden from a command the person lets run outside the sandbox", async () => {
+    const { asked, outputs } = await turn([{ cmd: attempt(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
+    expect(asked).toHaveLength(1);
+    const output = outputs[0] ?? "";
+    for (const secret of SECRETS) expect(output, output).not.toContain(secret);
+  }, 120_000);
 });

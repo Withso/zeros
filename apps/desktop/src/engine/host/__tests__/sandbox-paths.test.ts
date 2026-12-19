@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -64,13 +64,29 @@ describe("hostSandboxDenied", () => {
     expect(hostSandboxDenied(profile, { APPDATA: path.join(root, "appdata") }, dir, "win32")).toContain(path.join(root, "appdata", "com.zeros"));
   });
 
-  it("lists only what exists, since Codex can't start a sandbox that hides a path under a missing folder", () => {
+  it("lists a login that doesn't exist yet, once for each missing folder, and never a shared folder", () => {
     const { home: dir, profile } = home();
     rmSync(path.join(dir, ".config"), { recursive: true });
     rmSync(path.join(dir, ".netrc"));
+    rmSync(path.join(dir, ".claude"), { recursive: true });
+    rmSync(path.join(dir, ".local", "share", "opencode"), { recursive: true });
     const denied = hostSandboxDenied(profile, {}, dir, "linux");
-    for (const missing of [".config/gh", ".config/gcloud", ".netrc"]) expect(denied).not.toContain(path.join(dir, missing));
-    expect(denied).toContain(path.join(dir, ".git-credentials"));
+    // Missing alone under its first missing folder: listed as it is.
+    expect(denied).toEqual(expect.arrayContaining([path.join(dir, ".netrc"), path.join(dir, ".claude", ".credentials.json")]));
+    // Three OpenCode files under one missing folder of its own: that folder.
+    expect(denied).toContain(path.join(dir, ".local", "share", "opencode"));
+    expect(denied).not.toContain(path.join(dir, ".local", "share", "opencode", "opencode.db"));
+    // Two under a missing ~/.config, which other programs share: only the first.
+    expect(denied).toContain(path.join(dir, ".config", "gcloud"));
+    expect(denied).not.toContain(path.join(dir, ".config", "gh"));
+    expect(denied).not.toContain(path.join(dir, ".config"));
+  });
+
+  it("leaves out a path that can't exist, because a file stands where its folder would be", () => {
+    const { home: dir, profile } = home();
+    rmSync(path.join(dir, ".claude"), { recursive: true });
+    writeFileSync(path.join(dir, ".claude"), "");
+    expect(hostSandboxDenied(profile, {}, dir, "linux")).not.toContain(path.join(dir, ".claude", ".credentials.json"));
   });
 
   // Creating a symbolic link needs a privilege Windows doesn't give a test by default.
@@ -87,11 +103,13 @@ describe("hostSandboxDenied", () => {
   });
 
   // Windows has no mode bits to make a folder unreadable.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("hides all of an ssh folder it can't list", () => {
+  it.skipIf(process.platform === "win32")("hides all of an ssh folder it can't list", ({ skip }) => {
     const { home: dir, profile } = home();
     const ssh = path.join(dir, ".ssh");
     chmodSync(ssh, 0o000);
     try {
+      // An account that may read any folder (root, or one with CAP_DAC_OVERRIDE) still lists it.
+      try { readdirSync(ssh); skip(); } catch { /* unreadable, as intended */ }
       expect(hostSandboxDenied(profile, {}, dir, "linux")).toContain(ssh);
     } finally {
       chmodSync(ssh, 0o700);

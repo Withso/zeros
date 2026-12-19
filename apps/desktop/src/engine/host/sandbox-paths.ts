@@ -27,9 +27,15 @@ const SSH_PUBLIC = /(^known_hosts|\.pub$)/;
  * sandbox's workspace root), the Zeros desktop, Local and CLI data of this
  * account, each provider's login, and the account's other credentials. Each
  * path appears as given and through links, since a command can name either.
- * Only paths that exist now are listed: Codex's sandbox can't start with a
- * hidden path whose folder is missing, and a sandboxed command can't create
- * one in the home folder. A login made later is hidden from the next session.
+ *
+ * A path that doesn't exist yet is listed too, so a login made during the
+ * session is hidden from the next command: Codex 0.175.0 builds each
+ * command's sandbox afresh and covers a missing path by its first missing
+ * folder. Two hidden paths under one missing folder stop every command where
+ * that folder could be written, so such paths are listed once, as that
+ * folder, unless it is home or a folder other programs share (`~/.config`,
+ * `~/.local/share`, app data): then only the first is listed, and the rest are
+ * hidden from the next session once they exist.
  */
 export function hostSandboxDenied(
   profileRoot: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir(),
@@ -49,18 +55,45 @@ export function hostSandboxDenied(
     ...HOME_CREDENTIALS.map(file => path.join(home, file)),
     ...(sshEntries === null ? [ssh] : sshEntries.filter(name => !SSH_PUBLIC.test(name)).map(name => path.join(ssh, name))),
   ];
-  return [...new Set(paths.filter(entry => path.isAbsolute(entry) && exists(entry))
-    .flatMap(entry => [path.resolve(entry), throughLinks(entry)]))];
+  const shared = new Set([home, ...[path.join(home, ".config"), path.join(home, ".local"), path.join(home, ".local", "share"),
+    path.join(home, ".cache"), path.join(home, "Library"), env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, env.XDG_CACHE_HOME,
+    containers.appData, containers.cache, containers.logs].flatMap(dir => dir ? [path.resolve(dir)] : [])]);
+  const listed: string[] = [];
+  const missing = new Map<string, string[]>();
+  for (const entry of paths) {
+    if (!path.isAbsolute(entry)) continue;
+    const resolved = path.resolve(entry);
+    const folder = firstMissing(resolved);
+    if (folder === null) listed.push(resolved);
+    else if (folder !== undefined) missing.set(folder, [...(missing.get(folder) ?? []), resolved]);
+  }
+  for (const [folder, group] of missing) {
+    const holdsHome = !path.relative(folder, home).startsWith("..");
+    if (group.length === 1) listed.push(group[0]!);
+    else listed.push(group.includes(folder) || !(shared.has(folder) || holdsHome) ? folder : group[0]!);
+  }
+  return [...new Set(listed.flatMap(entry => [entry, throughLinks(entry)]))];
 }
 
-/** Whether anything is at the path, a link that leads nowhere included. */
-function exists(entry: string): boolean {
-  try {
-    lstatSync(entry);
-    return true;
-  } catch (error) {
-    // A folder on the way that can't be searched may still hold the path.
-    return (error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ENOTDIR";
+/**
+ * The first folder or file on the way to `entry` that doesn't exist; null
+ * when everything does, and undefined when a file stands where a folder on
+ * the way would be, so the path can't exist.
+ */
+function firstMissing(entry: string): string | null | undefined {
+  let found: string | null = null;
+  for (let at = entry; ; at = path.dirname(at)) {
+    try {
+      lstatSync(at);
+      return found;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOTDIR") return undefined;
+      // A folder on the way that can't be searched may still hold the path.
+      if (code !== "ENOENT") return found;
+      found = at;
+    }
+    if (path.dirname(at) === at) return found;
   }
 }
 
