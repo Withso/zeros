@@ -783,16 +783,19 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     for (const [name, change] of changes) it(`checks again after verification, which may run Git, and writes nothing when ${name}`, async () => {
       const b = await bound();
       let unchanged: (() => void) | undefined;
+      let failed: unknown;
       const providerRequestId = await b.editRequest();
       const outcome = await b.port.writeFixtureFile({
         nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
         // Verification is the slow step: it verifies the repository with Git.
         verify: () => {
-          unchanged = change(b);
+          try { unchanged = change(b); } catch (error) { failed = error; }
           return true;
         },
         authorize: () => true,
       });
+      // The change itself must happen; when Windows refuses it (a folder in use can't be renamed), say how.
+      expect(failed, String(failed)).toBeUndefined();
       expect(unchanged).toBeDefined();
       expect(outcome).toBe("refused");
       unchanged!();
