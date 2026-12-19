@@ -28,7 +28,7 @@ import { protectedHostKeys } from "./protected-host";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
-import { storedUnlockFor, unlockExitCode } from "./unlock-cli";
+import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
@@ -209,8 +209,10 @@ async function unlocked(options: Options, deps: RelayHostDeps) {
     if (error instanceof Refused) throw error;
     // Another run holding the profile lets go of it again; a service retries later.
     if (error instanceof HostProfileBusyError) throw new Refused("This host is already running. Stop it first.", SERVICE_EXIT.retryLater);
+    // Unattended, a missing folder may be a disk not mounted yet, and a profile it refuses needs the owner.
     throw new Refused(error instanceof HostProfileRealPathError ? error.message
-      : "Host unavailable. Run host init first, and check the profile and unlock phrase.");
+      : "Host unavailable. Run host init first, and check the profile and unlock phrase.",
+      options.storedUnlock ? storedStartExit(options.root, error) : SERVICE_EXIT.failed);
   }
 }
 

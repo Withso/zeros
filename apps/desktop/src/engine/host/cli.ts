@@ -27,6 +27,8 @@ export interface HostCliDeps {
   onReady?: (status: HostStatus) => void;
   /** Asks the owner one question at the terminal; `pairing review` needs it. Resolves to the typed line. */
   prompt?: (question: string) => Promise<string>;
+  /** The exit code when another process holds the profile; an unattended start retries later. */
+  busyExit?: number;
 }
 
 const USAGE = `Usage:
@@ -198,7 +200,7 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
     io.err(error instanceof HostProfileBusyError
       ? "This host profile is in use by another host process that is starting or stopping. Try again in a moment."
       : `zeros host: ${error instanceof Error ? error.message : "failed"}`);
-    return HOST_CLI_EXIT.failed;
+    return error instanceof HostProfileBusyError ? deps.busyExit ?? HOST_CLI_EXIT.failed : HOST_CLI_EXIT.failed;
   }
 }
 

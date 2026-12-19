@@ -1,11 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
-import { expect, it, onTestFinished } from "vitest";
+import Database from "better-sqlite3";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { runInternalHost } from "../internal-launch";
 import { runHostCli } from "../cli";
-import { hostProfileLayout } from "../profile";
+import { hostLedgerMarkerFile, hostProfileLayout } from "../profile";
 import { acquireHostProfileLock } from "../profile-lock";
 import { SERVICE_EXIT } from "../service-exit";
 import { manageUnlockKey } from "../unlock-cli";
@@ -68,8 +69,24 @@ it.skipIf(process.platform === "win32")("starts unattended from the stored unloc
   const running = acquireHostProfileLock(hostProfileLayout(path));
   try {
     expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.retryLater);
-    expect(lines.pop()).toBe("Another Zeros host is using this profile. Retrying later.");
+    expect(lines.pop()).toMatch(/^Another Zeros host \(process \d+\) is already running/);
   } finally { running.release(); }
+
+  // A database that cannot answer yet, as at boot, or a damaged sealed record, never costs the stored key.
+  const sealedRead = (reply: () => unknown) => {
+    const prepare = Database.prototype.prepare;
+    return vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql: string) {
+      return sql.includes("FROM host_sealed_keys") ? reply() as Database.Statement : prepare.call(this, sql);
+    });
+  };
+  let read = sealedRead(() => { throw new Database.SqliteError("database is locked", "SQLITE_BUSY"); });
+  try { expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.retryLater); } finally { read.mockRestore(); }
+  expect(existsSync(join(path, HOST_UNLOCK_FILE))).toBe(true);
+  read = sealedRead(() => ({ pluck: () => ({ get: () => Buffer.alloc(12) }) }));
+  try { expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.needsAttention); } finally { read.mockRestore(); }
+  expect(existsSync(join(path, HOST_UNLOCK_FILE))).toBe(true);
+  expect(ids).toHaveLength(0);
+
   expect(await unattended("--stored-unlock")).toBe(0);
   expect(ids).toHaveLength(1);
 
@@ -80,6 +97,13 @@ it.skipIf(process.platform === "win32")("starts unattended from the stored unloc
   expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.unlockUnavailable);
   expect(existsSync(join(path, HOST_UNLOCK_FILE))).toBe(false);
   expect(ids).toHaveLength(1);
+
+  // A profile folder that is not there may be a disk not mounted yet; one the checks refuse needs the owner.
+  renameSync(path, path + ".away");
+  expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.retryLater);
+  renameSync(path + ".away", path);
+  rmSync(hostLedgerMarkerFile(hostProfileLayout(path)));
+  expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.needsAttention);
   expect(lines.join(" ")).not.toContain(phrase);
 });
 

@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { expect, it, onTestFinished } from "vitest";
+import Database from "better-sqlite3";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { accountVault } from "../../../src/cli-vault";
@@ -13,7 +14,7 @@ import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import { RELAY_HOST_USAGE, RELAY_REMOVE_USAGE, RELAY_ROOM_GONE_EXIT, removeRelayRoom, runRelayHost } from "../../../src/engine/host/relay-host";
 import { SERVICE_EXIT } from "../../../src/engine/host/service-exit";
 import { manageUnlockKey } from "../../../src/engine/host/unlock-cli";
-import type { HostUnlockStoreDeps } from "../../../src/engine/host/unlock-store";
+import { HOST_UNLOCK_FILE, type HostUnlockStoreDeps } from "../../../src/engine/host/unlock-store";
 import type { CliAccountDependencies } from "../../../src/cli-account";
 import { internalController } from "../internal-controller";
 import type { TestRelayTarget } from "../relay-target";
@@ -346,6 +347,18 @@ it("starts unattended from the stored unlock key, and gives an ended or lapsed l
   expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.unlockUnavailable);
   expect(w.errors.pop()).toMatch(/^No unlock key is stored/);
   await w.storeUnlock();
+  // A database that cannot answer yet, as at boot, keeps the key and retries later.
+  const prepare = Database.prototype.prepare;
+  const busy = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql: string) {
+    if (sql.includes("FROM host_sealed_keys")) throw new Database.SqliteError("database is locked", "SQLITE_BUSY");
+    return prepare.call(this, sql);
+  });
+  try { expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.retryLater); } finally { busy.mockRestore(); }
+  expect(existsSync(join(w.root, HOST_UNLOCK_FILE))).toBe(true);
+  // A profile folder that is not there may be a disk not mounted yet.
+  renameSync(w.root, w.root + ".away");
+  expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.retryLater);
+  renameSync(w.root + ".away", w.root);
   // No room yet: reserving one asks for the login's phrase, so an unattended start waits for the owner.
   expect(await w.run([...w.base, "--preview", LEASE, "--stored-unlock"]).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toMatch(/^This host has no Relay room yet\. Start it once in a terminal/);
@@ -383,6 +396,12 @@ it("starts unattended from the stored unlock key, and gives an ended or lapsed l
   await expect.poll(online, { timeout: 30_000 }).toBe(2);
   expect(await unattended.stop()).toBe(0);
   expect(w.calls.length).toBe(calls);
+
+  // Only a key the profile refuses is removed.
+  const entry = JSON.parse(readFileSync(join(w.root, HOST_UNLOCK_FILE), "utf8"));
+  writeFileSync(join(w.root, HOST_UNLOCK_FILE), JSON.stringify({ ...entry, key: randomBytes(32).toString("hex") }), { mode: 0o600 });
+  expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.unlockUnavailable);
+  expect(existsSync(join(w.root, HOST_UNLOCK_FILE))).toBe(false);
 }, 120_000);
 
 it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {

@@ -19,7 +19,7 @@ import { protectedHostKeys } from "./protected-host";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
-import { manageUnlockKey, offerToStoreUnlock, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
+import { manageUnlockKey, offerToStoreUnlock, storedStartExit, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
@@ -223,12 +223,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     let unlockFor: (profileId: string) => Buffer;
     if (stored) {
       // Read and confirmed under the profile lock, which the host takes again to serve.
-      let profile;
-      try { profile = openHostProfile({ root }, { expectRoot: identity }); } catch (error) {
-        if (!(error instanceof HostProfileBusyError)) throw error;
-        err("Another Zeros host is using this profile. Retrying later.");
-        return SERVICE_EXIT.retryLater;
-      }
+      const profile = openHostProfile({ root }, { expectRoot: identity });
       let loaded;
       try { loaded = await storedUnlockFor(profile, deps.unlockStore); } finally { profile.release(); }
       if (!loaded.ok) {
@@ -246,6 +241,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     const sessions = hostSessions();
     return await runHostCli(args.slice(0, 3), {
       ...deps,
+      // Another start can take the profile between reading the key and serving.
+      ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
         deviceAdmission(_, db) {
@@ -269,8 +266,10 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       },
     });
   } catch (error) {
-    err(error instanceof HostProfileRealPathError ? error.message : "Host unavailable. Check the private profile, platform and unlock phrase.");
-    return 1;
+    err(error instanceof HostProfileRealPathError || (stored && error instanceof HostProfileBusyError) ? error.message
+      : "Host unavailable. Check the private profile, platform and unlock phrase.");
+    // Unattended, only a failure that can clear on its own is worth restarting.
+    return stored ? storedStartExit(root, error) : 1;
   } finally {
     held?.fill(0);
   }
