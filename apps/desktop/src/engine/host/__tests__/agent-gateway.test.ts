@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,8 +34,16 @@ afterEach(async () => {
   setStateRootForTesting(null);
   resetLoginShellPathForTests();
   vi.unstubAllEnvs();
+  await writable(root);
   await rm(root, { recursive: true, force: true });
 });
+
+/** The OpenCode adapter installs its permission defaults read-only; without CAP_DAC_OVERRIDE, rm needs its folders writable again. */
+async function writable(dir: string): Promise<void> {
+  await chmod(dir, 0o700);
+  for (const entry of await readdir(dir, { withFileTypes: true }))
+    if (entry.isDirectory()) await writable(path.join(dir, entry.name));
+}
 
 async function checkoutAndRuntime(name: string, script: string) {
   const checkout = path.join(root, "checkout");
