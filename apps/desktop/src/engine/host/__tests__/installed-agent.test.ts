@@ -1,6 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
-import { localCodingTool, selectedAgent, singleCommandTurn } from "../installed-agent";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { installedAgent, installedTurns, localCodingTool, selectedAgent, singleCommandTurn } from "../installed-agent";
 import type { GenerateText } from "../text-turns";
 
 const scope = { controllerId: randomUUID(), profileId: randomUUID(), hostId: randomUUID(), grantEpoch: 2, repositoryId: "web" };
@@ -74,4 +77,18 @@ it("preserves the fatal provider shutdown signal when scratch cleanup also fails
   await expect(finishProvider(() => { throw Error("shutdown"); }, clean)).rejects.toBeInstanceOf(ProviderShutdownError);
   expect(clean).toHaveBeenCalledOnce();
   await expect(finishProvider(async () => {}, clean)).rejects.toThrow("scratch");
+});
+
+it.skipIf(process.platform === "win32")("runs Antigravity only from a pinned executable with the owner's key", () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "agy-pin-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const executable = join(dir, "antigravity");
+  writeFileSync(executable, "binary", { mode: 0o755 });
+  const sha256 = createHash("sha256").update("binary").digest("hex");
+  const config = { provider: "antigravity", scope, commands: true, credential: Buffer.from("key"), executable, sha256 };
+  expect(installedAgent.parse(config)).toEqual(config);
+  for (const changed of [{ commands: false }, { sha256: undefined }, { credential: Buffer.alloc(0) }, { port: 4000 }])
+    expect(installedAgent.safeParse({ ...config, ...changed }).success).toBe(false);
+  expect(installedTurns(installedAgent.parse(config), vi.fn()).agentId).toBe("antigravity");
+  expect(() => installedTurns(installedAgent.parse({ ...config, sha256: "0".repeat(64) }), vi.fn())).toThrow("Changed agent executable");
 });
