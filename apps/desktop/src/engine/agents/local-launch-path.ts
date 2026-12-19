@@ -46,6 +46,8 @@ export class LocalLaunchPathRecovery {
     private readonly stage: AgentFailureStage,
     private readonly assertCurrent: () => void,
     originalPath = env.PATH ?? "",
+    /** Applied to the refreshed PATH and the result, as a host session's PATH is. */
+    private readonly filterPath?: (probed: string) => string,
   ) {
     this.inheritedPath = originalPath;
   }
@@ -127,9 +129,10 @@ export class LocalLaunchPathRecovery {
       const prefix = (this.env.PATH ?? "")
         .split(path.delimiter)
         .filter((directory) => directory && !inherited.has(directory));
-      this.env.PATH = [...prefix, refreshed]
+      const next = [...prefix, refreshed]
         .filter(Boolean)
         .join(path.delimiter);
+      this.env.PATH = this.filterPath ? this.filterPath(next) : next;
       return start();
     }
   }

@@ -222,13 +222,19 @@ export function resolveSpawnEnv(
   return { env: out, warnings };
 }
 
-/** Caller values override settings, which override login-shell variables; strip the local-development admission flag from any returned environment. */
+/**
+ * Caller values override settings, which override login-shell variables; strip
+ * the local-development admission flag from any returned environment. Without
+ * `settings`, no repository or user settings layer is read (a remote host's
+ * sessions: a controller can edit the checkout's settings).
+ */
 export function mergeSpawnEnv(
   cwd: string,
   callerEnv: Record<string, string> | undefined,
   mainRepoRoot?: string,
+  settings = true,
 ): Record<string, string> | undefined {
-  const { env, warnings } = resolveSpawnEnv(cwd, mainRepoRoot);
+  const { env, warnings } = settings ? resolveSpawnEnv(cwd, mainRepoRoot) : { env: {}, warnings: [] };
   for (const w of warnings)
     console.warn(`[agents] settings env (${cwd}): ${w}`);
   if (!callerEnv && Object.keys(env).length === 0) return undefined;
