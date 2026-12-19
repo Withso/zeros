@@ -920,7 +920,7 @@ struct StoreTests {
     /// to the composer, and one saved says nothing about words still in it, so neither ends the way back.
     @Test func unsentWordsKeepAWayBackUntilTheyAreSentOrCleared() async throws {
         let cache = HeldQueueSaves()
-        let app = AppDependencies(transport: UnreadableAgents(), credentials: { FixtureTransport.account },
+        let app = AppDependencies(transport: FixtureExcept(agentsUnreadable: true), credentials: { FixtureTransport.account },
                                   cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope)
@@ -956,7 +956,7 @@ struct StoreTests {
         try await waitUntil { await cache.heldSaves == 1 }
         #expect(store.sender.queue.entries.map(\.text) == ["Run the tests"])
         draft.settleUnsent()
-        #expect(draft.unsent != nil && draft.unsentWaits)
+        #expect(!draft.unsent.isEmpty && draft.unsentWaits)
         // The message on its way keeps it on its own, even with the composer emptied meanwhile.
         store.draft = ""
         #expect(draft.unsentWaits)
@@ -978,7 +978,7 @@ struct StoreTests {
         store.draft = ""
         #expect(!draft.unsentWaits && draft.shownFailure == nil)
         draft.settleUnsent()
-        #expect(draft.unsent == nil && draft.failure == nil)
+        #expect(draft.unsent.isEmpty && draft.failure == nil)
     }
 
     /// A message edited back out of its card while the workspace is made goes into the new session's composer with the
@@ -1015,7 +1015,7 @@ struct StoreTests {
         // failed, shown since, stays.
         store.draft = ""
         draft.settleUnsent()
-        #expect(draft.unsent == nil && !draft.unsentWaits && draft.shownFailure == nil)
+        #expect(draft.unsent.isEmpty && !draft.unsentWaits && draft.shownFailure == nil)
         guard let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
             Issue.record("No fixture repository")
             return
@@ -1030,6 +1030,82 @@ struct StoreTests {
         draft.keep(spoken: "with the logs", in: scope, from: round)
         #expect(store.draft == "with the logs" && draft.unsentWaits && draft.openUnsent(in: scope) == chat)
         #expect(draft.shownFailure == refused)
+    }
+
+    /// A message saved on this iPhone for a new workspace's session may never leave it, and nothing lists that session
+    /// until the server takes a message there. So the save alone doesn't end the way back: with the post never leaving,
+    /// the message waiting in that session can still be reached once you leave it.
+    @Test func aMessageSavedButNeverPostedKeepsAWayBackToItsSession() async throws {
+        let (app, scope, project) = try await creator(sending: FixtureExcept(postsNeverLeave: true))
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Run the tests"
+        #expect(draft.send(in: scope))
+        let chat = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: chat))
+        await store.sender.posting?.value
+        #expect(store.sender.queue.entries.map(\.text) == ["Run the tests"] && store.draft.isEmpty)
+        draft.pendingShown = false
+        draft.leftPending()
+        #expect(draft.unsentWaits && draft.shownFailure == .unsent)
+        #expect(draft.openUnsent(in: scope) == chat)
+        withExtendedLifetime(app) {}
+    }
+
+    /// Each session a create opened with words it couldn't send keeps its own way back: a later one's never takes an
+    /// earlier one's. Open session goes to the latest that still waits, then to the one before once that one is done.
+    @Test func eachSessionWithUnsentWordsKeepsItsOwnWayBack() async throws {
+        let (app, scope, project) = try await creator(sending: FixtureExcept(agentsUnreadable: true))
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.text = "Run the tests"
+        let first = try #require(await draft.create(in: scope))
+        draft.text = "Check the build"
+        let second = try #require(await draft.create(in: scope))
+        let earlier = try #require(scope.chats.store(for: first))
+        let later = try #require(scope.chats.store(for: second))
+        #expect(first != second && earlier.draft == "Run the tests" && later.draft == "Check the build")
+        #expect(draft.unsentWaits && draft.shownFailure == .unsent && draft.openUnsent(in: scope) == second)
+        later.draft = ""
+        #expect(draft.unsentWaits && draft.openUnsent(in: scope) == first)
+        earlier.draft = ""
+        #expect(!draft.unsentWaits && draft.shownFailure == nil && draft.openUnsent(in: scope) == nil)
+        #expect(draft.unsent.isEmpty)
+        withExtendedLifetime(app) {}
+    }
+
+    /// The New workspace screen that gives its place to the session it made doesn't show that session's way back as
+    /// it goes, so nothing says "not sent" on the way out. It shows once the screen shows again, if the words still wait.
+    @Test func theWayBackToASessionTheScreenOpenedShowsOnlyOnceTheScreenShowsAgain() async throws {
+        let (app, scope, project) = try await creator(sending: FixtureExcept(postsNeverLeave: true))
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.presenting = UUID()
+        draft.text = "Run the tests"
+        let chat = try #require(await draft.create(in: scope))
+        let store = try #require(scope.chats.store(for: chat))
+        await store.sender.posting?.value
+        #expect(draft.opened == chat && store.sender.queue.entries.map(\.text) == ["Run the tests"])
+        #expect(!draft.unsentWaits && draft.shownFailure == nil)
+        draft.settleUnsent()
+        #expect(draft.unsentWaits && draft.shownFailure == .unsent && draft.openUnsent(in: scope) == chat)
+        withExtendedLifetime(app) {}
+    }
+
+    /// The app open on the fixture's organization, sending through `transport`, and the fixture's project to create in.
+    private func creator(sending transport: any ShellTransport) async throws
+        -> (AppDependencies, OrganizationStores, RepositoryChoice) {
+        let app = AppDependencies(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                  now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            throw ShellError.missingFixture
+        }
+        return (app, scope, project)
     }
 
     /// A Home read cut short, as when the app goes inactive while it runs, may have skipped the Archived row's count:
@@ -1583,9 +1659,16 @@ private final class Gate {
     func finish(_ value: Int) { continuation?.resume(returning: value) }
 }
 
-/// The fixture, except that no workspace's agent options can be read.
-private actor UnreadableAgents: ShellTransport {
+/// The fixture, except that no workspace's agent options can be read, or no message leaves this iPhone.
+private actor FixtureExcept: ShellTransport {
     private let fixture = FixtureTransport()
+    private let agentsUnreadable: Bool
+    private let postsNeverLeave: Bool
+
+    init(agentsUnreadable: Bool = false, postsNeverLeave: Bool = false) {
+        self.agentsUnreadable = agentsUnreadable
+        self.postsNeverLeave = postsNeverLeave
+    }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
         try await fixture.range(key, request: request)
@@ -1605,11 +1688,17 @@ private actor UnreadableAgents: ShellTransport {
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         try await fixture.prompts(key, query: query)
     }
-    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { await fixture.send(key, body: body) }
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        if postsNeverLeave { return .neverLeft }
+        return await fixture.send(key, body: body)
+    }
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         try await fixture.stop(key, stop)
     }
-    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? { throw CloudReadFailure.transient }
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
+        if agentsUnreadable { throw CloudReadFailure.transient }
+        return try await fixture.agentOptions(key)
+    }
     func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
         try await fixture.branches(owner, repository: repository)
     }
