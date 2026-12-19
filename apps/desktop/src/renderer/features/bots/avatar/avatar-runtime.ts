@@ -100,6 +100,8 @@ class MotionSource {
   opening: AvatarPose[] = [];
   opened = 0;
   waiting = new Set<Rested>();
+  /** Whether the portraits first in view have been given every state. */
+  mixed = false;
 }
 export type AvatarMotionSource = MotionSource;
 export function createAvatarMotionSource(): AvatarMotionSource {
@@ -319,6 +321,47 @@ function startPose(slot: Slot, source: MotionSource, cog: boolean): AvatarPose {
   return pose;
 }
 
+/** On a gallery's first shown frame, whichever part of the grid is in view gets every state: thinking and done at their
+ * share, the opening sleeping and blocked plush, and both lively states. Nothing has been painted yet, so nothing jumps. */
+function openShown(source: MotionSource, shown: Slot[], now: number): void {
+  if (shown.length < 6) return;
+  const counts = countPoses(shown), goal = targets(shown.length);
+  const assign = (slot: Slot, pose: AvatarPose) => {
+    counts.set(slot.pose, counts.get(slot.pose)! - 1);
+    counts.set(pose, (counts.get(pose) ?? 0) + 1);
+    const painted = slot.paintedAt !== -Infinity;
+    setPose(slot, pose, now);
+    if (!painted) slot.blendFrom = null;
+  };
+  // A tile may give up its state while another shown tile keeps it and that state is not short of its share.
+  const spare = (slot: Slot) => (counts.get(slot.pose) ?? 0) > ((goal as Partial<Record<AvatarPose, number>>)[slot.pose] ?? 1)
+    && slot.pose !== "sleeping" && slot.pose !== "failed";
+  for (const rest of ["sleeping", "failed"] as const) {
+    if (shown.some((slot) => slot.pose === rest)) continue;
+    const plush = shuffle(shown.filter((slot) => slot.look?.kind !== "mech" && spare(slot)))[0];
+    if (!plush) continue;
+    const away = source.rests[rest]?.slot;
+    if (away) setPose(away, livelyPose(), now);
+    assign(plush, rest);
+    source.rests[rest] = { slot: plush, since: now };
+    source.waiting.delete(rest);
+  }
+  // Thinking and done above their share go back to lively first, so the view stays mostly lively.
+  for (const pose of SPECIAL) {
+    for (const slot of shuffle(shown.filter((slot) => slot.pose === pose))) {
+      if ((counts.get(pose) ?? 0) <= goal[pose]) break;
+      assign(slot, livelyPose());
+    }
+  }
+  for (const pose of [...SPECIAL, "idle", "working"] as const) {
+    const want = (goal as Partial<Record<AvatarPose, number>>)[pose] ?? 1;
+    for (const slot of shuffle(shown.filter(spare))) {
+      if ((counts.get(pose) ?? 0) >= want) break;
+      if (slot.pose !== pose && spare(slot)) assign(slot, pose);
+    }
+  }
+}
+
 function targets(count: number): Record<Special, number> {
   const least = count >= 6 ? 1 : 0;
   return { thinking: Math.max(least, Math.round(count * SHARE.thinking)), done: Math.max(least, Math.round(count * SHARE.done)) };
@@ -363,28 +406,48 @@ function pickPose(slot: Slot, source: MotionSource, shown: Slot[], now: number):
  * the round changes. The first round is shuffled; each later round keeps the order with adjacent swaps, so a
  * portrait's turns stay about one round apart and none is starved. */
 function rotate(source: MotionSource, shown: Slot[], now: number): void {
+  if (!source.mixed) {
+    source.mixed = true;
+    openShown(source, shown, now);
+    return;
+  }
   if (wake(source, now)) return;
   const step = Math.min(STEP_MAX_MS, Math.max(STEP_MIN_MS, ROUND_MS / shown.length));
   if (!source.nextAt) source.nextAt = now + step;
   if (now < source.nextAt) return;
-  // Steps keep their own cadence rather than drifting by a frame each time.
-  source.nextAt = Math.max(source.nextAt + step, now);
-  const visible = new Set(shown), counts = countPoses(shown);
+  const visible = new Set(shown), counts = countPoses(shown), goal = targets(shown.length);
+  joinRound(source, shown);
   let slot: Slot | undefined;
   for (let tries = 0; !slot && tries <= shown.length; tries++) {
     if (source.cursor >= source.order.length) nextRound(source, shown, visible);
     const order = source.order, i = source.cursor;
-    // A portrait that changed a moment ago (one that just woke), or the last shown in a special state, lets one of the
-    // next few go first and keeps its place. Holding is firm: when none of them has held long enough, this step waits.
+    // A portrait that changed a moment ago (one that just woke) lets one of the next few go first and keeps its place;
+    // so does the last shown in a special state that has not yet waited a round. Holding is firm: when none of
+    // them has held long enough, the step tries again next frame.
     const turns = order.slice(i, i + TURN_SWAPS + 1), held = (slot: Slot) => now - slot.blendAt >= HOLD_MS;
-    const pick = turns.find((slot) => held(slot) && !soleSpecial(slot, counts)) ?? turns.find(held);
+    const keeps = (slot: Slot) => soleSpecial(slot, counts) && goal[slot.pose as Special] > 0 && now - slot.blendAt < ROUND_MS;
+    const pick = turns.find((slot) => held(slot) && !keeps(slot)) ?? turns.find(held);
     if (!pick) return;
     const at = order.indexOf(pick, i);
     if (at !== i) order.splice(i, 0, ...order.splice(at, 1));
     const next = order[source.cursor++]!;
     if (visible.has(next)) slot = next;
   }
+  // Steps keep their own cadence rather than drifting by a frame each time.
+  source.nextAt = Math.max(source.nextAt + step, now);
   if (slot) setPose(slot, pickPose(slot, source, shown, now), now);
+}
+
+/** Portraits newly in view join the current round at random places among the turns still to come, so none waits
+ * for the next round to start. */
+function joinRound(source: MotionSource, shown: Slot[]): void {
+  if (source.cursor >= source.order.length) return;
+  const queued = new Set(source.order);
+  for (const slot of shown) {
+    if (queued.has(slot)) continue;
+    const at = source.cursor + Math.floor(Math.random() * (source.order.length - source.cursor + 1));
+    source.order.splice(at, 0, slot);
+  }
 }
 
 function nextRound(source: MotionSource, shown: Slot[], visible: Set<Slot>): void {
@@ -459,7 +522,7 @@ function paintGallery(now: number): boolean {
   for (const slot of due) {
     if (painted === GALLERY_PAINTS || performance.now() - started > GALLERY_BUDGET_MS) break;
     // A change eases at full rate so it stays smooth.
-    if (now - slot.paintedAt < (now - slot.blendAt < GALLERY_BLEND_MS ? GALLERY_FRAME_MS.working : GALLERY_FRAME_MS[slot.pose])) continue;
+    if (now - slot.paintedAt < (slot.blendFrom && now - slot.blendAt < GALLERY_BLEND_MS ? GALLERY_FRAME_MS.working : GALLERY_FRAME_MS[slot.pose])) continue;
     slot.paintedAt = now;
     painted++;
     guarded(slot, () => paintMoving(slot, now));

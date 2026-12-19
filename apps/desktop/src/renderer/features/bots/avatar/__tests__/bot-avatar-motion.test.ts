@@ -271,6 +271,8 @@ describe("BotAvatar motion", () => {
 
     it("changes one tile at a time in a shuffled round that reaches every shown tile about every 6s", async () => {
       await render(gallery(30));
+      // The first frame settles the opening mix before anything is painted.
+      runFrame(984);
       let last = poses();
       const first = new Map<number, number>();
       const counts = Array.from({ length: 30 }, () => 0);
@@ -300,6 +302,22 @@ describe("BotAvatar motion", () => {
       expect(order).not.toEqual([...order].sort((a, b) => a - b));
       expect(Math.min(...counts)).toBeGreaterThanOrEqual(8);
       expect(Math.max(...counts)).toBeLessThanOrEqual(14);
+    });
+
+    it("never leaves a tile out of a small gallery's rotation", async () => {
+      await render(gallery(4));
+      let last = poses();
+      const since = [1000, 1000, 1000, 1000];
+      let longest = 0;
+      simulate(60_000, (now) => {
+        const next = poses();
+        for (let i = 0; i < 4; i++) {
+          if (next[i] !== last[i]) since[i] = now;
+          longest = Math.max(longest, now - since[i]!);
+        }
+        last = next;
+      });
+      expect(longest).toBeLessThanOrEqual(7_500);
     });
 
     it("keeps thinking and done in view, never needs you, sleeps one plush regularly and briefly, never a cog, and blocks rarely", async () => {
