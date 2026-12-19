@@ -14,6 +14,7 @@ import { antigravityRuntime } from "../agents/adapters/antigravity/runtime";
 import { acpRuntimeLocation } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { cliVersionIn, compareVersions } from "../agents/probes";
+import { internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
 import { sanitizeProbedPath } from "../env/launcher-env";
@@ -365,8 +366,8 @@ declare const __ZEROS_INTERNAL_CURSOR__: boolean;
 /** Provider runtimes this host package was built with, beside the launcher. */
 export function packagedAgentRuntimes(): HostAgentInventoryOptions["packaged"] {
   return {
-    ...(typeof __ZEROS_INTERNAL_CLAUDE__ !== "undefined" && __ZEROS_INTERNAL_CLAUDE__ ? { claude: join(__dirname, "claude") } : {}),
-    ...(typeof __ZEROS_INTERNAL_CODEX__ !== "undefined" && __ZEROS_INTERNAL_CODEX__ ? { codex: join(__dirname, "codex") } : {}),
+    ...(typeof __ZEROS_INTERNAL_CLAUDE__ !== "undefined" && __ZEROS_INTERNAL_CLAUDE__ ? { claude: join(__dirname, internalHostRuntimeFile("claude")) } : {}),
+    ...(typeof __ZEROS_INTERNAL_CODEX__ !== "undefined" && __ZEROS_INTERNAL_CODEX__ ? { codex: join(__dirname, internalHostRuntimeFile("codex")) } : {}),
     ...(typeof __ZEROS_INTERNAL_CURSOR__ !== "undefined" && __ZEROS_INTERNAL_CURSOR__ ? { cursor: join(__dirname, "cursor.cjs") } : {}),
   };
 }

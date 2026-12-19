@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { HostAgentEvent } from "./adapter";
 import { devAgentLogin } from "./dev-agent-login";
@@ -99,14 +100,14 @@ export function singleCommandTurn(credential: Buffer, create: (key: string) => G
 export function installedTurns(config: z.infer<typeof installedAgent>, emit: (event: HostAgentEvent) => void) {
   if (config.provider === "codex") {
     if (typeof __ZEROS_INTERNAL_CODEX__ === "undefined" || !__ZEROS_INTERNAL_CODEX__) throw new Error("Codex unavailable");
-    const generate = singleCommandTurn(config.credential, apiKey => codexCommandTurn(join(__dirname, "codex"), { apiKey }));
+    const generate = singleCommandTurn(config.credential, apiKey => codexCommandTurn(join(__dirname, internalHostRuntimeFile("codex")), { apiKey }));
     return devAgentLogin({ provider: "codex", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
   }
   if (config.provider === "claude") {
     if (typeof __ZEROS_INTERNAL_CLAUDE__ === "undefined" || !__ZEROS_INTERNAL_CLAUDE__) throw new Error("Claude unavailable");
     const sdk: typeof import("./dev-claude") = require(join(__dirname, "claude.cjs"));
     const generate = singleCommandTurn(config.credential, key =>
-      sdk.devClaudeText({ apiKey: key }, join(__dirname, "claude")));
+      sdk.devClaudeText({ apiKey: key }, join(__dirname, internalHostRuntimeFile("claude"))));
     return devAgentLogin({ provider: "claude", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
   }
   if (config.provider === "cursor") {

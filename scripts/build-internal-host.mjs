@@ -5,6 +5,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
 
 const require = createRequire(import.meta.url);
 if (process.versions.node.split(".")[0] !== "24" || process.argv.length !== 3) {
@@ -41,13 +42,13 @@ if (codex) {
   const pkg = dirname(sdk.resolve(`@openai/codex-${process.platform}-${process.arch}/package.json`));
   const triple = (process.arch === "arm64" ? "aarch64" : "x86_64") +
     (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-musl");
-  assets.codex = readFileSync(join(pkg, "vendor", triple, "bin", "codex"));
+  assets[internalHostRuntimeFile("codex")] = readFileSync(join(pkg, "vendor", triple, "bin", "codex"));
 }
 const claude = process.env.ZEROS_INTERNAL_CLAUDE === "1";
 if (claude) {
   if (process.platform === "win32") throw Error("Agent commands require an isolated shell.");
   const sdk = createRequire(require.resolve("@anthropic-ai/claude-agent-sdk"));
-  assets.claude = readFileSync(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`));
+  assets[internalHostRuntimeFile("claude")] = readFileSync(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`));
   const result = await build({
     entryPoints: ["apps/desktop/src/engine/host/dev-claude.ts"],
     platform: "node", format: "cjs", target: "node24", bundle: true, write: false, minify: true,
@@ -104,6 +105,7 @@ const built = await build({
 });
 const inputs = Object.keys(built.metafile.inputs);
 if (inputs.some(file => /\/__tests__\/|\/remote-hosts\/driver\//.test(file))) throw Error("Unexpected test module");
+const runtimeFiles = ["claude", "codex"].map(name => internalHostRuntimeFile(name));
 const app = built.outputFiles[0].contents;
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 assets["host.cjs"] = app;
@@ -116,7 +118,7 @@ const {lstatSync, readFileSync} = require("node:fs");
 function digest(name) {
   const file = join(__dirname, name);
   const stat = lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > (name === "claude" || name === "codex" ? 512 : 128) * 1024 * 1024) throw Error("Invalid host file");
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > (${JSON.stringify(runtimeFiles)}.includes(name) ? 512 : 128) * 1024 * 1024) throw Error("Invalid host file");
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 const key = createPublicKey({format:"der",type:"spki",key: Buffer.from("${publicKey.export({ format: "der", type: "spki" }).toString("base64")}","base64")});
@@ -127,6 +129,6 @@ require("./host.cjs");
 `;
 mkdirSync(out, { mode: 0o700 });
 for (const [name, bytes] of Object.entries({ ...assets, "zeros.cjs": launcher })) {
-  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || name === "codex" || name === "claude" || name === "spawn-helper" ? 0o700 : 0o600 });
+  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || runtimeFiles.includes(name) || name === "spawn-helper" ? 0o700 : 0o600 });
 }
 console.log("Internal host launcher SHA-256", sha(launcher));

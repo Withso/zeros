@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { agentCli } from "../agent-cli";
 import { npmShimScript, parseShebang } from "../agent-launch";
+import { internalHostRuntimeFile } from "../../../../../../scripts/internal-host-runtimes.mjs";
 import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "../agent-settings";
 
 const posix = process.platform !== "win32";
@@ -29,6 +30,12 @@ describe("what a found CLI runs", () => {
     expect(npmShimScript('"%dp0%\\elsewhere\\codex.js"')).toBeNull();
     expect(npmShimScript("@ECHO off")).toBeNull();
   });
+});
+
+it("names packaged runtimes as the host's Windows trust check expects", () => {
+  expect(["claude", "codex"].map(name => internalHostRuntimeFile(name as "claude", "win32"))).toEqual(["claude.exe", "codex.exe"]);
+  expect(internalHostRuntimeFile("codex", "linux")).toBe("codex");
+  expect(() => internalHostRuntimeFile("node" as "codex")).toThrow();
 });
 
 describe.runIf(posix)("the host owner's chosen CLI", () => {
