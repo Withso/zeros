@@ -190,7 +190,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const enrolled = await account.post(path + "device", { platform: process.platform, requestId: attempt,
         ...(proof && { takeover: { registrationId: proof.registrationId, instanceId: proof.instanceId } }), ...(relink && { relink: true }) })
         .catch((error: unknown) => {
-          if (relink && !(error instanceof CliLoginEnded)) throw new RetryablePull();
+          if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+          if (relink || error instanceof CliLoginPending) throw new RetryablePull();
           throw error;
         });
       if (enrolled.status >= 400 && enrolled.status < 500) {
@@ -214,7 +215,14 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       attempt = randomUUID();
       record({ device });
     };
-    await enroll(false);
+    // A login the server briefly refuses (CliLoginPending) does not stop a starting mirror; anything else does.
+    for (let retries = 0; ; retries++) {
+      try { await enroll(false); break; } catch (error) {
+        if (once || !(error instanceof RetryablePull)) throw error;
+        await (deps.wait ? deps.wait(retryMs[Math.min(retries, retryMs.length - 1)]!)
+          : sleep(retryMs[Math.min(retries, retryMs.length - 1)]!, undefined, { signal }));
+      }
+    }
     const sameFolder = () => {
       if (!root) return false;
       const live = lstatSync(folder, { bigint: true, throwIfNoEntry: false });

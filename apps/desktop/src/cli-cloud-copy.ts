@@ -3,12 +3,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import {
+  CLIENT_TOKEN_ROLLOVER_PROTOCOL, CloudConnectionAuthFrameSchema, CloudConnectionRenewedFrameSchema,
+} from "@zeros/protocol/cloud-v2-relay";
+import {
   CliLoginEnded, CliLoginPending, CliRequestRefused, runCliAccount, type CliAccountDependencies, type VerifiedCliAccount,
 } from "./cli-account";
 
 type Socket = {
   on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
-  on(event: "close" | "error", listener: () => void): unknown;
+  on(event: "close", listener: (code?: number, reason?: unknown) => void): unknown;
+  on(event: "error", listener: () => void): unknown;
   send(text: string): void;
   terminate(): void;
 };
@@ -33,9 +37,10 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const baseline = z.strictObject({ confirmed: digest, sending: digest.optional() });
 const read = z.object({ kind: z.literal("text"), exactUtf8: z.literal(true), path: z.string(), content: z.string().max(96 * 1024), bytes: z.int().max(96 * 1024) });
 const saved = z.object({ kind: z.literal("success"), path: z.string(), bytes: z.int() });
-/** A closed connection, a lapsed login or a stopped workspace. A later pass reconnects. */
+/** A closed connection, a lapsed login or a stopped workspace. A later pass reconnects. `planned`: the relay ended the
+ * socket at its token's end, which a later pass replaces without reporting an interruption. */
 class Transient extends Error {
-  constructor(readonly asleep = false) { super("Cloud file unavailable"); }
+  constructor(readonly asleep = false, readonly planned = false) { super("Cloud file unavailable"); }
 }
 const disconnected = () => new Transient();
 const invalid = () => new Error("Cloud file unavailable");
@@ -43,20 +48,81 @@ const open: NonNullable<CopyOptions["openEditor"]> = (url, protocols) => new Web
   perMessageDeflate: false, followRedirects: false, handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
 });
 
+const ROLLOVER_ACK_MS = 10_000, ROLLOVER_RETRY_MS = [1_000, 3_000, 10_000];
+
 async function editor(account: VerifiedCliAccount, workspace: string, deps: CopyOptions, cycle: AbortSignal, signal: AbortSignal) {
-  const target = ticket.parse(await account.editor(workspace, true, cycle));
+  // One instance binds this socket's first ticket and each renewal ticket. A shared workspace's relay renews the
+  // socket in place before its login token ends; any other workspace never sends a schedule.
+  const instance = randomUUID();
+  let presented = 0;
+  const target = ticket.parse(await account.editor(workspace, true, cycle, { instance, presented: value => { presented = value; } }));
   cycle.throwIfAborted();
   const now = deps.now ?? Date.now;
+  const serverNow = () => account.serverNow?.() ?? now();
   const active = () => !signal.aborted && now() < account.expiresAt - 10_000;
   if (target.url !== account.base.replace(/^https:/, "wss:") + "/v2/cloud/workspaces/" + workspace + "/bridge") throw invalid();
   if (!active() || Date.parse(target.expiresAt) <= now()) throw disconnected();
-  const socket = (deps.openEditor ?? open)(target.url, [...target.protocols, "zeros.cloud.v2.explicit-wake"]);
+  const socket = (deps.openEditor ?? open)(target.url, [...target.protocols, "zeros.cloud.v2.explicit-wake", CLIENT_TOKEN_ROLLOVER_PROTOCOL]);
   let closed = false;
   let failure: Error | undefined;
   let pending: { id?: string; resolve(reply: unknown): void; reject(error: Error): void } | undefined;
+  let rollover: { timer?: ReturnType<typeof setTimeout>; request?: string; expiresAt: number; retryUntil: number; attempt: number } | undefined;
+  const schedule = (value: { expiresAt: number; refreshAt: number; retryUntil: number }) => {
+    clearTimeout(rollover?.timer);
+    rollover = { expiresAt: value.expiresAt, retryUntil: value.retryUntil, attempt: 0 };
+    const current = rollover;
+    current.timer = setTimeout(() => void renew(current), Math.max(0, value.refreshAt - serverNow()));
+  };
+  const retry = (current: NonNullable<typeof rollover>) => {
+    const delay = ROLLOVER_RETRY_MS[Math.min(current.attempt++, ROLLOVER_RETRY_MS.length - 1)]!;
+    if (closed || rollover !== current || serverNow() + delay >= current.retryUntil) return;
+    current.timer = setTimeout(() => void renew(current), delay);
+  };
+  /** A fresh ticket for the same instance, under a login token newer than the one this socket presented. */
+  async function renew(current: NonNullable<typeof rollover>) {
+    if (closed || rollover !== current || current.request || serverNow() >= current.retryUntil) return;
+    const id = randomUUID();
+    current.request = id;
+    let next: string;
+    try {
+      const minted = ticket.parse(await account.editor(workspace, true, signal,
+        { instance, notExpiringBefore: Math.max(current.expiresAt, presented) + 1_000, presented: value => { presented = value; } }));
+      next = minted.protocols[1].slice("ticket.".length);
+      if (closed || rollover !== current || current.request !== id) return;
+      socket.send(JSON.stringify({ type: "CLOUD_CONNECTION_RENEW", id, ticket: next }));
+    } catch {
+      if (rollover === current && current.request === id) { current.request = undefined; retry(current); }
+      return;
+    }
+    current.timer = setTimeout(() => {
+      if (rollover !== current || current.request !== id) return;
+      current.request = undefined;
+      retry(current);
+    }, ROLLOVER_ACK_MS);
+  }
+  /** Relay frames for the socket's own login, never passed to a request. */
+  const relayFrame = (frame: { type?: unknown; requestId?: unknown }) => {
+    if (frame.type === "CLOUD_CONNECTION_AUTH") {
+      const auth = CloudConnectionAuthFrameSchema.safeParse(frame);
+      if (auth.success) schedule(auth.data);
+      return true;
+    }
+    if (frame.type !== "CLOUD_CONNECTION_RENEWED") return false;
+    const reply = CloudConnectionRenewedFrameSchema.safeParse(frame);
+    const current = rollover;
+    if (!reply.success || !current || current.request !== reply.data.requestId) return true;
+    clearTimeout(current.timer);
+    current.request = undefined;
+    if (!("error" in reply.data)) schedule(reply.data);
+    // A changed binding ends at the token's end; the next pass reconnects.
+    else if (reply.data.error.code !== "binding_changed") retry(current);
+    return true;
+  };
   function close() {
     if (closed) return;
     closed = true;
+    clearTimeout(rollover?.timer);
+    rollover = undefined;
     signal.removeEventListener("abort", close);
     pending?.reject(failure ?? disconnected());
     pending = undefined;
@@ -74,12 +140,19 @@ async function editor(account: VerifiedCliAccount, workspace: string, deps: Copy
   };
   signal.addEventListener("abort", close, { once: true });
   socket.on("error", () => close());
-  socket.on("close", () => close());
+  // Only a socket that lasted is replaced quietly: a relay that ends each new socket at once is a normal
+  // interruption, with its backoff, never a silent loop of fresh tickets.
+  const opened = now();
+  socket.on("close", (code, reason) => {
+    if (code === 1013 && String(reason) === "token_expired" && now() - opened >= 30_000) failure ??= new Transient(false, true);
+    close();
+  });
   socket.on("message", (bytes, binary) => {
     try {
       if (!active()) return close();
       if (binary) return refuse();
       const frame = JSON.parse(String(bytes));
+      if (relayFrame(frame ?? {})) return;
       if (!pending) return;
       if (pending.id === undefined) {
         if (frame.type !== "ENGINE_READY") return;
@@ -107,6 +180,8 @@ async function editor(account: VerifiedCliAccount, workspace: string, deps: Copy
     return {
       close,
       live: () => !closed && active(),
+      /** The relay ended this socket at its token's end, as planned when renewal was not possible. */
+      planned: () => failure instanceof Transient && failure.planned,
       async read(path: string) {
         const result = read.parse(await request("file.read", { path, exactUtf8: true }));
         if (result.path !== path || result.bytes !== Buffer.byteLength(result.content) ||
@@ -241,8 +316,13 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
           } catch (error) {
             signal.throwIfAborted();
             if (once || !retryable(error)) throw error;
+            const planned = error instanceof Transient && error.planned || !!source?.planned() || !!target?.planned();
             terminate();
             source = target = undefined;
+            if (planned) {
+              await pause(1_000);
+              continue;
+            }
             const asleep = error instanceof Transient && error.asleep ||
               error instanceof CliRequestRefused && error.code === "cloud_workspace_not_running";
             if (asleep ? !waiting : !retries)
