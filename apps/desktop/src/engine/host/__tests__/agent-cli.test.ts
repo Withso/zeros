@@ -39,6 +39,14 @@ it.skipIf(process.platform === "win32")("lists known binaries without executing 
   expect(existsSync(join(options.home,"ran"))).toBe(true);
 });
 
+it.skipIf(process.platform === "win32")("signs in to OpenCode without starting its background service", async () => {
+  const { options, bin } = harness();
+  writeFileSync(join(bin,"opencode"), '#!/bin/sh\ntest "$1" = "--version" && { echo "opencode v2.4.4"; exit 0; }\necho "$*" > "$HOME/argv"', {mode:0o700});
+  expect(await agentCli(["login","opencode"],options)).toBe(0);
+  const { readFileSync } = await import("node:fs");
+  expect(readFileSync(join(options.home,"argv"),"utf8").trim()).toBe("auth login --standalone");
+});
+
 it.skipIf(process.platform === "win32")("rejects a shared writable provider and redacts status details", async () => {
   const { options, bin, lines } = harness();
   const file = join(bin,"claude");

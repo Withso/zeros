@@ -14,13 +14,21 @@ import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime
 
 const providers = z.enum(["claude", "codex", "cursor", "opencode", "antigravity"]);
 type Provider = z.infer<typeof providers>;
-const commands = {
+/**
+ * Each provider's own sign-in command. OpenCode runs `--standalone`: without
+ * it, an OpenCode command starts its detached background service, which
+ * inherits this environment (including the scratch TMPDIR removed below) and
+ * keeps running, holding the account's provider credentials, after sign-in
+ * ends. The standalone form writes to the same store sessions read.
+ */
+export const HOST_LOGIN_COMMANDS = {
   claude: ["claude", "auth", "login"],
   codex: ["codex", "login"],
   cursor: ["cursor-agent", "login"],
-  opencode: ["opencode", "auth", "login"],
+  opencode: ["opencode", "auth", "login", "--standalone"],
   antigravity: ["agy", "acp", "--login"],
 } as const;
+const commands = HOST_LOGIN_COMMANDS;
 const usage = "Usage: zeros agents list [--json] | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
