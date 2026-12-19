@@ -78,7 +78,7 @@ export function BotsPage({ active }: { active: boolean }) {
   if (!offered) {
     return internalUser
       ? <PageMessage title="Bots are turned off" detail="Turn on Bots in Settings, under Internal." />
-      : <PageMessage title="Bots aren’t available" detail="This account can’t use Bots yet." />;
+      : <PageMessage title="This page isn’t available" detail="Choose another page from the sidebar." />;
   }
   if (!scope) {
     return (

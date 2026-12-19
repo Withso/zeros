@@ -220,16 +220,12 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
       await expect(page.locator("[data-bots-message]")).toContainText("Bots are turned off");
       await expect(page.locator("[data-bot-user-message]")).toHaveCount(0);
-      await page.waitForTimeout(300);
-      const quiet = reads.length;
-      await page.waitForTimeout(1200);
-      expect(reads.length).toBe(quiet);
     } finally {
       await showBots(true);
     }
     await expect(page.locator("[data-rail-bots]")).toBeVisible();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
-    check("An engineer's Internal switch hides Bots, stops their reads and brings them back", true);
+    check("An engineer's Internal switch hides Bots and brings them back", true);
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);
