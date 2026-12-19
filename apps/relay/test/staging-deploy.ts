@@ -2,9 +2,17 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { bundle, name, startStage } from "./staging-worker";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  accountBundle,
+  bundle,
+  name,
+  startStage,
+  type AccountRun,
+} from "./staging-worker";
 import {
   checkBudget,
+  concurrency,
   provision,
   rehearsal,
   runDuration,
@@ -70,6 +78,7 @@ export function checkTarget(settings: Settings) {
     "RUN_UNTIL",
     "RUN_KEY",
     "TICKET_PUBLIC_KEY",
+    "ISSUER_KEY",
     "DIRECTORY",
     "ROOMS",
     "OWNERS",
@@ -217,6 +226,73 @@ export async function runStage(
           await run.ready("drain");
         });
         return { started, ...report };
+      },
+    );
+  } finally {
+    worker.dispose();
+  }
+}
+
+// An unsigned issuer request has no side effect. It is refused as
+// unauthenticated only by an enabled ordinary entry with issuer keys.
+export async function accountReady(origin: string, wait = delay) {
+  stagingTarget(origin);
+  const live = origin.startsWith("https:");
+  const end = performance.now() + (live ? 45000 : 20000);
+  let consecutive = 0;
+  do {
+    const results = await Promise.all(
+      Array.from({ length: live ? concurrency : 1 }, async () => {
+        const response = await fetch(origin + "/issuer/reserve", {
+          method: "POST",
+          body: "{}",
+          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        }).catch(() => undefined);
+        await response?.body?.cancel();
+        return response?.status === 401;
+      }),
+    );
+    consecutive = results.every(Boolean) ? consecutive + 1 : 0;
+    if (consecutive >= (live ? 3 : 1)) return;
+    await wait(live ? 2000 : 200);
+  } while (performance.now() < end);
+  throw Error("staging version unavailable");
+}
+
+/**
+ * Serves the ordinary entry with a Dev preview's public issuer keys while
+ * `execute` runs, then publishes the disabled configuration even on failure.
+ * Rooms expire at the run's deadline.
+ */
+export async function withAccountStage<T>(
+  env: NodeJS.ProcessEnv,
+  issuer: { request: string; ticket: string },
+  execute: (origin: string, until: number) => Promise<T>,
+) {
+  const access = credentials(env);
+  checkDurationHeadroom(env);
+  const origin = await preflight(access);
+  const tier = plan(env);
+  const run: AccountRun = {
+    plan: tier,
+    issuer,
+    until: Date.now() + runDuration(tier),
+  };
+  const worker = await accountBundle(run);
+  try {
+    worker.enable(true);
+    await deploy(worker.dir);
+    checkDurationHeadroom(env);
+    return await withDeployment(
+      async (mode) => {
+        worker.enable(mode === true);
+        await deploy(worker.dir, access);
+      },
+      async () => {
+        await accountReady(origin);
+        return execute(origin, run.until);
       },
     );
   } finally {

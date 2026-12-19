@@ -17,7 +17,8 @@ import { readFileSync } from "node:fs";
 import { cloudWorkspaceChannelEnabled } from "../shared/cloud-workspace-channel";
 
 import { controllerBuild } from "./remote-hosts/controller-build";
-const remote = controllerBuild(process.env.ZEROS_CHANNEL, process.env.ZEROS_INTERNAL_RELAY_PORT);
+const remote = controllerBuild(process.env.ZEROS_CHANNEL, process.env.ZEROS_INTERNAL_RELAY_PORT,
+  process.env.ZEROS_INTERNAL_RELAY_ORIGIN);
 
 export default defineConfig({
   esbuildPlugins: remote.plugins,

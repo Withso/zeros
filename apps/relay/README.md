@@ -2,7 +2,7 @@
 
 The ordinary entry point runs locally in workerd. The separate staging entry
 point accepts disposable synthetic traffic only. A Dev preview control plane
-issues tickets to signed-in staff accounts; no deployment binds its keys yet.
+issues tickets to signed-in staff accounts; only a bounded staging run binds its keys.
 Run `pnpm test:git apps/relay` from the repository root.
 
 ## Who owns the room
@@ -142,6 +142,15 @@ explicit mode. No push, test or build deploys this Worker.
   the disabled configuration even on an ordinary failure. Only run this
   after the operator has approved the run and verified the budget and access.
   Never rerun a failed live test without accounting for the first run.
+- `pnpm exec tsx apps/relay/test/staging-cli.ts --account` serves the ordinary
+  entry with a Dev preview's issuer keys instead of run proofs. Set
+  `RELAY_STAGING_ISSUER_REQUEST_KEY` and `RELAY_STAGING_ISSUER_TICKET_KEY` to the
+  public keys a staff session reads from `GET /v1/remote-hosts/relay/issuer`.
+  After the same preflight and duration checks it prints the origin and the
+  run's deadline, waits for that deadline or Ctrl-C, then deploys the disabled
+  configuration. Staging rooms end at the deadline. Free runs last six minutes.
+  `ZEROS_TEST_RELAY_ACCOUNT=1 pnpm test:git relay-host.test.ts` runs the host
+  CLI and a controller through it with a fresh issuer, then removes the room.
 
 ### Operator checks
 
