@@ -144,7 +144,7 @@ async function manageWorkspaces(args: readonly string[], deps: Options): Promise
     answer = await askRunningHost(command) ?? await answerOffline(command);
   } catch (error) {
     err(error instanceof HostProfileBusyError
-      ? "Another host process holds this profile and takes no workspace commands, such as a Relay host. Stop it, then rerun this command."
+      ? "Another host process holds this profile without an admin channel, such as a Relay host on Windows. Stop it, then rerun this command."
       : error instanceof HostAdminChannelError
         ? "The running host did not accept this command. Update it, or stop it and rerun this command."
         : "Workspace administration unavailable. Check the existing profile.");

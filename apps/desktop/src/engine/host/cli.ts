@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
-import { callHostAdmin, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
+import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import type { PairingView } from "./pairing";
 import { HostControllers } from "./controllers";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
@@ -212,26 +212,10 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
   const startedAt = Date.now();
   const { admin } = running.services;
   let channel: HostAdminChannel | null = null;
-  const statusNow = (): HostStatus => {
-    const grants = admin.listControllers();
-    const repositories = admin.listRepositories();
-    const now = Date.now();
-    const revoked = grants.filter(grant => grant.revokedAt !== undefined);
-    const expired = grants.filter(grant => grant.revokedAt === undefined && grant.expiresAt !== undefined && grant.expiresAt <= now);
-    return {
-      pid: process.pid,
-      bootId: running.profile.bootId,
-      hostId: running.profile.identity.hostId,
-      profileId: running.profile.identity.profileId,
-      profileRoot: running.profile.layout.root,
-      startedAt,
-      controllerSocket: running.services.transport.socketPath ?? null,
-      adminSocket: channel?.socketPath ?? null,
-      services: HOST_SERVICES,
-      controllers: { active: grants.length - revoked.length - expired.length, expired: expired.length, revoked: revoked.length },
-      repositories: { approved: repositories.filter(row => row.state === "approved").length, retired: repositories.filter(row => row.retired).length },
-    };
-  };
+  const statusNow = (): HostStatus => describeHost({
+    admin, profile: running.profile, startedAt, services: HOST_SERVICES,
+    controllerSocket: running.services.transport.socketPath ?? null, adminSocket: channel?.socketPath ?? null,
+  });
   let requestStop!: () => void;
   const stopped = new Promise<void>(resolve => { requestStop = resolve; });
   const admitting = new HostAdminChannel({

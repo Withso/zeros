@@ -8,6 +8,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { accountVault } from "../../../src/cli-vault";
+import { callHostAdmin, HostNotRunningError } from "../../../src/engine/host/admin-channel";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import { RELAY_HOST_USAGE, RELAY_REMOVE_USAGE, RELAY_ROOM_GONE_EXIT, removeRelayRoom, runRelayHost } from "../../../src/engine/host/relay-host";
 import { internalController } from "../internal-controller";
@@ -311,4 +312,60 @@ it("registers the same room again after Relay forgets it, and frees a room Relay
   expect(await w.remove([...w.base, "--preview", LEASE])).toBe(0);
   expect(w.output.pop()).toBe("Relay no longer had this host's room, so this profile no longer records it.");
   expect(existsSync(join(w.root, "relay-room"))).toBe(false);
+}, 120_000);
+
+it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
+  const w = await setup();
+  const owner = terminal();
+  const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo], { lines: owner.lines });
+  onTestFinished(async () => { await run.stop(); });
+  await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
+  const status = await callHostAdmin(w.root, { op: "status" });
+  expect(status).toMatchObject({ ok: true, status: { profileRoot: w.root, controllerSocket: null, adminSocket: expect.any(String) } });
+
+  const invite = async () => {
+    const invited = await callHostAdmin(w.root, { op: "relay.invite" });
+    if (!invited.ok || !("invitation" in invited)) throw new Error("no invitation");
+    return invited.invitation;
+  };
+  const pair = async (name: string) => {
+    const invitation = await invite();
+    const controller = internalController(join(w.dir, name), name, fixtureSealing(), w.target);
+    onTestFinished(() => controller.shutdown());
+    let code = "";
+    const paired = controller.pairRelay({ invitation, label: "Host", source: "copied-text", controllerName: name,
+      confirmCode: async view => { code = view.code; return true; } });
+    return { paired, code: () => code };
+  };
+  const offer = async () => {
+    const reviewed = await callHostAdmin(w.root, { op: "relay.review" });
+    return reviewed.ok && "offer" in reviewed && reviewed.offer?.state === "connected" && reviewed.offer.confirmed ? reviewed.offer : null;
+  };
+  const peer = await pair("Peer");
+  await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
+  const { pairingId } = (await offer())!;
+  await expect.poll(() => w.output.some(line => line.startsWith('Pairing request from "Peer"')), { timeout: 15_000 }).toBe(true);
+  const approve = (code: string, id = pairingId) => callHostAdmin(w.root, { op: "relay.approve", pairingId: id, code, repositories: { web: ["read"] } });
+  expect(await callHostAdmin(w.root, { op: "relay.approve", pairingId: randomUUID(), code: peer.code(), repositories: { web: ["read"] } }))
+    .toEqual({ ok: false, reason: "not-confirmed" });
+  expect(await approve(peer.code())).toMatchObject({ ok: true, paired: { controllerId: expect.any(String) } });
+  expect(await peer.paired).toMatchObject({ ok: true });
+  // The prompt this terminal showed for the same request is withdrawn.
+  await expect.poll(() => w.output.includes("That pairing request was answered from another terminal, or it ended."), { timeout: 15_000 })
+    .toBe(true);
+
+  // One wrong code refuses the request, as at the terminal.
+  const other = await pair("Other");
+  await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
+  expect(await approve(other.code() === "000000" ? "111111" : "000000", (await offer())!.pairingId))
+    .toEqual({ ok: false, reason: "pairing-refused" });
+  expect(await other.paired).toMatchObject({ ok: false });
+
+  const listed: string[] = [];
+  expect(await runInternalHost(["workspaces", "list", "--profile", w.root], { io: { out: line => listed.push(line), err: () => {} } })).toBe(0);
+  expect(JSON.parse(listed[0]!)).toEqual({ workspaces: [] });
+
+  expect(await callHostAdmin(w.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
+  expect(await run.done).toBe(0);
+  await expect(callHostAdmin(w.root, { op: "status" })).rejects.toThrow(HostNotRunningError);
 }, 120_000);

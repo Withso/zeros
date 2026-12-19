@@ -5,6 +5,8 @@ import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
 import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
+import type { RelayPairingAdmin } from "./admin";
+import { describeHost, HostAdminChannel } from "./admin-channel";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
@@ -21,7 +23,7 @@ import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
-import { hostServeSteps, serveHost } from "./serve";
+import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
 const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
@@ -148,6 +150,31 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     }
     return {};
   };
+  const relay: RelayPairingAdmin = {
+    invite: async () => ingress.authority.invite(await ingress.publish()),
+    review: () => ingress.authority.review(),
+    approve(pairingId, code, input) {
+      const offer = ingress.authority.review();
+      if (offer?.state !== "connected" || offer.pairingId !== pairingId || !offer.confirmed) return "not-confirmed";
+      try { return ingress.authority.approve(pairingId, code, input); }
+      catch {
+        ingress.authority.cancel(offer.invitationId);
+        return "refused";
+      }
+    },
+    refuse: invitationId => ingress.authority.cancel(invitationId),
+  };
+  let requestStop!: () => void;
+  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
+  const startedAt = Date.now();
+  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
+  // Windows has no owner-only Unix socket for it yet.
+  const channel: HostAdminChannel | null = process.platform === "win32" ? null : new HostAdminChannel({
+    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
+    status: () => describeHost({
+      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel?.socketPath ?? null,
+    }),
+  });
   let active: Promise<void> | undefined;
   function receive(value: unknown) {
     if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;
@@ -168,12 +195,17 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     if (process.connected) {
       process.on("message", receive);
       const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
+      // The terminal still administers the host when the channel cannot open. The cause can name a path, so it is not shown.
+      await channel?.start().catch(() => {
+        process.stderr.write("Commands from other terminals are unavailable for this host. Use this terminal, or stop the host first.\n");
+      });
       reply(id, { ok: true, identity: service.profile.identity });
-      await ended;
+      await Promise.race([ended, stopRequested]);
     }
     return 0;
   } finally {
     process.off("message", receive);
+    await channel?.stop();
     link.close();
     await active;
     await service.stop();

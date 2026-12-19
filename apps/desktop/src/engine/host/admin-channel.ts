@@ -4,11 +4,12 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import path from "node:path";
 import { z } from "zod";
 import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote-host";
+import { encoded } from "@zeros/protocol/relay/credentials";
 import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
   type ControllerSocketLocation,
 } from "../transport/remote-host";
-import type { HostAdmin } from "./admin";
+import type { HostAdmin, RelayOffer } from "./admin";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
@@ -29,6 +30,36 @@ export interface HostStatus {
   repositories: { approved: number; retired: number };
 }
 
+/** What a running host reports about itself, whichever command serves the profile. */
+export function describeHost(input: {
+  admin: Pick<HostAdmin, "listControllers" | "listRepositories">;
+  profile: { bootId: string; identity: { hostId: string; profileId: string }; layout: { root: string } };
+  startedAt: number;
+  services: Readonly<Record<string, boolean>>;
+  controllerSocket: string | null;
+  adminSocket: string | null;
+}): HostStatus {
+  const { admin, profile } = input;
+  const grants = admin.listControllers();
+  const repositories = admin.listRepositories();
+  const now = Date.now();
+  const revoked = grants.filter(grant => grant.revokedAt !== undefined);
+  const expired = grants.filter(grant => grant.revokedAt === undefined && grant.expiresAt !== undefined && grant.expiresAt <= now);
+  return {
+    pid: process.pid,
+    bootId: profile.bootId,
+    hostId: profile.identity.hostId,
+    profileId: profile.identity.profileId,
+    profileRoot: profile.layout.root,
+    startedAt: input.startedAt,
+    controllerSocket: input.controllerSocket,
+    adminSocket: input.adminSocket,
+    services: input.services,
+    controllers: { active: grants.length - revoked.length - expired.length, expired: expired.length, revoked: revoked.length },
+    repositories: { approved: repositories.filter(row => row.state === "approved").length, retired: repositories.filter(row => row.retired).length },
+  };
+}
+
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
@@ -42,12 +73,15 @@ export type HostAdminResult =
   | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
   | { ok: true; retired: boolean }
   | { ok: true; removal: WorkspaceRemovalOutcome }
+  | { ok: true; invitation: unknown }
+  | { ok: true; offer: RelayOffer | null }
+  | { ok: true; paired: { controllerId: string; grantEpoch: number } }
   | { ok: false; reason: HostAdminRefusal; message?: string };
 
 export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant"
-  | "unknown-repository" | "repository-refused" | "not-available";
+  | "unknown-repository" | "repository-refused" | "not-available" | "pairing-refused";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;
@@ -78,6 +112,14 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     ...envelope, op: z.literal("workspaces.remove"), workspaceId: uuid, generation: z.int().positive(),
     deleteBranch: z.boolean(), discardChanges: z.boolean(),
   }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.invite") }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.review") }).strict(),
+  z.object({
+    ...envelope, op: z.literal("relay.approve"), pairingId: uuid, code: z.string().min(6).max(7),
+    repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
+    expiresAt: z.number().int().positive().safe().optional(),
+  }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.refuse"), invitationId: encoded(16) }).strict(),
 ]);
 type AdminRequest = z.infer<typeof AdminRequestSchema>;
 
@@ -293,6 +335,21 @@ export class HostAdminChannel {
             ? { ok: true, removal: await this.deps.admin.workspaces.remove(workspaceId, generation, { deleteBranch, discardChanges }) }
             : { ok: false, reason: "not-available" };
         }
+        case "relay.invite":
+          return this.deps.admin.relay ? { ok: true, invitation: await this.deps.admin.relay.invite() } : { ok: false, reason: "not-available" };
+        case "relay.review":
+          return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
+        case "relay.approve": {
+          if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
+          const { pairingId, code, repositories, expiresAt } = request;
+          const paired = this.deps.admin.relay.approve(pairingId, code, { repositories, ...(expiresAt === undefined ? {} : { expiresAt }) });
+          if (paired === "not-confirmed") return { ok: false, reason: "not-confirmed" };
+          return paired === "refused" ? { ok: false, reason: "pairing-refused" } : { ok: true, paired };
+        }
+        case "relay.refuse":
+          if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
+          this.deps.admin.relay.refuse(request.invitationId);
+          return { ok: true, refused: true };
       }
     } catch {
       return { ok: false, reason: "failed" };
