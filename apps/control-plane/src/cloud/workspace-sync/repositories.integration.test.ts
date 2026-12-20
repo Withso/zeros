@@ -120,6 +120,16 @@ suite("sync of a workspace of several repositories (sync-repositories-v1) throug
     expect((await refusal(await list(fixture, mac.headers))).body.error.code).toBe("mac_not_connected");
   });
 
+  it("tells the app it may sync a workspace of several repositories only with the flag on", async () => {
+    const capabilities = async (fixture: SyncFixture, headers: Record<string, string>) =>
+      ((await (await fixture.call(fixture.path, "GET", undefined, headers)).json()) as { workspace: { capabilities: Record<string, unknown> } }).workspace.capabilities;
+    const on = await setup(true);
+    expect((await capabilities(on.fixture, on.mac.headers)).syncRepositories).toBe(1);
+    await on.fixture.close();
+    const off = f = (await setup(false)).fixture;
+    expect(await capabilities(off, {})).not.toHaveProperty("syncRepositories");
+  });
+
   it("gives a client that does not ask today's refusal and reply byte for byte, and keeps one repository's sync whole", async () => {
     const off = await setup(false), today = await refusal(await off.fixture.grant(off.mac.headers));
     expect(today).toEqual({ status: 409, body: { error: { code: "sync_unsupported",
