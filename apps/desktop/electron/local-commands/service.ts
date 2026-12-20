@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_LIMITS, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE,
-  type LocalCommandDevice, type LocalCommandMacResult, type LocalCommandNotice, type LocalCommandPendingNotice, type LocalCommandPresence,
+  type LocalCommandApprovalStatement, type LocalCommandDevice, type LocalCommandMacResult, type LocalCommandNotice, type LocalCommandPendingNotice,
+  type LocalCommandPresence,
 } from "@zeros/protocol/local-commands";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import type { DeviceControl, DeviceEvent } from "./control";
@@ -36,7 +37,17 @@ export interface LocalCommandServiceDeps {
   /** A paired machine's executor: a request recovered after a restart reports `mayHaveRun` (its journal said running)
    * with its interruption. A Mac never sends it. */
   reportsMayHaveRun?: boolean;
+  /** A paired machine's executor: each request it first sees gets 32 fresh random bytes, journaled with it and sent with
+   * `received`, which an approver's statement must name. A Mac never makes one. */
+  challenges?: boolean;
+  /** A paired machine's executor: a decision taken here without the prompt, from a verified approver statement or this
+   * device's Always allow. `held` is the notice this device holds and would run; `approval` the statement on the latest
+   * notice; `challenge` the journaled one. Null leaves the prompt up. A Mac has none (its Always allow is `settings`). */
+  decides?(held: LocalCommandPendingNotice, approval: LocalCommandApprovalStatement | undefined, challenge: string | undefined):
+    Promise<{ decision: "approve" | "deny"; via: LocalCommandDecidedVia } | null>;
 }
+/** Who decided a paired machine's command, as its claim reports (display only). */
+export type LocalCommandDecidedVia = "terminal" | "app" | "always";
 
 /** A full device cap (429 local_commands_limited) frees only when a person signs out elsewhere: 1 min, doubling to 30 min, ±25%. */
 const LIMITED_FIRST_MS = 60_000;
@@ -131,7 +142,7 @@ export class LocalCommandService {
 
   /** This Mac's person decided. Accepted once, only for a request this Mac
    * raised and only before its approval deadline. */
-  async decide(requestId: string, decision: LocalCommandDecision): Promise<void> {
+  async decide(requestId: string, decision: LocalCommandDecision, via?: LocalCommandDecidedVia): Promise<void> {
     const pending = this.pending.get(requestId);
     if (!pending) return;
     this.withdraw(requestId);
@@ -140,7 +151,7 @@ export class LocalCommandService {
     this.log(`request decided id=${idPrefix(requestId)} decision=${decision}`);
     if (decision === "always" && this.accountId) this.deps.settings.setAlwaysAllow(this.accountId, true);
     // Queued, not awaited: the command may run for minutes.
-    void this.serial(requestId, () => this.execute(pending.notice, decision === "deny" ? "deny" : "approve"));
+    void this.serial(requestId, () => this.execute(pending.notice, decision === "deny" ? "deny" : "approve", via));
   }
 
   private publish(): void { this.deps.publish(this.approvals()); }
@@ -333,15 +344,30 @@ export class LocalCommandService {
     }
     const known = journal.state(notice.requestId);
     if (notice.state === "claimed") return; // Only this Mac claims; a restart already reported it.
-    if (known === undefined) { if (!await journal.begin(notice.requestId)) return; }
-    else if (known !== "prompted" || this.pending.has(notice.requestId)) return;
-    await this.deps.control.received(device, notice.requestId).catch(() => {});
+    const shown = this.pending.get(notice.requestId);
+    if (shown) {
+      // A paired machine: an approver's statement arrives on a later notice of a request already shown here. It is
+      // checked against the notice held since then, which is the one that would run.
+      if (this.deps.decides && notice.approval) await this.decideOutside(shown.notice, notice.approval);
+      return;
+    }
+    if (known === undefined) {
+      if (!await journal.begin(notice.requestId, this.deps.challenges ? randomBytes(32).toString("base64url") : undefined)) return;
+    } else if (known !== "prompted") return;
+    const challenge = journal.challenge(notice.requestId);
+    await (challenge === undefined ? this.deps.control.received(device, notice.requestId) : this.deps.control.received(device, notice.requestId, challenge))
+      .catch(() => {});
     this.log(`request received id=${idPrefix(notice.requestId)} default_target=${notice.isDefaultTarget ? "yes" : "no"}`);
     // Past its deadline: never offered or run; the server's terminal notice settles the journal.
     if (this.expired(notice)) return;
     if (this.deps.settings.alwaysAllow(accountId) && notice.isDefaultTarget) {
       this.log(`request decided id=${idPrefix(notice.requestId)} decision=always_allow`);
       await this.execute(notice, "approve"); return;
+    }
+    const outside = this.deps.decides ? await this.deps.decides(notice, notice.approval, challenge).catch(() => null) : null;
+    if (outside) {
+      this.log(`request decided id=${idPrefix(notice.requestId)} decision=${outside.decision} via=${outside.via}`);
+      await this.execute(notice, outside.decision, outside.via); return;
     }
     const view = this.view(notice);
     const timer = setTimeout(() => this.withdraw(notice.requestId), Math.max(0, Date.parse(notice.approvalDeadline) - this.now()));
@@ -359,12 +385,27 @@ export class LocalCommandService {
       ...(!notice.isDefaultTarget ? { explicitFrom: notice.defaultMac ?? "another Mac" } : {}), approvalDeadline: notice.approvalDeadline };
   }
 
+  /** A paired machine: an approver's statement on a request shown here. Whichever decides first, it or this device's
+   * prompt, wins: each withdraws the prompt, and the journal's step from `prompted` is the commit point. */
+  private async decideOutside(held: LocalCommandPendingNotice, approval: LocalCommandApprovalStatement): Promise<void> {
+    const journal = this.journal;
+    if (!journal || !this.deps.decides) return;
+    const decided = await this.deps.decides(held, approval, journal.challenge(held.requestId)).catch(() => null);
+    if (!decided || !this.pending.has(held.requestId)) return;
+    this.withdraw(held.requestId);
+    if (this.expired(held)) { this.log(`request decided id=${idPrefix(held.requestId)} decision=late`); return; }
+    this.log(`request decided id=${idPrefix(held.requestId)} decision=${decided.decision} via=${decided.via}`);
+    await this.execute(held, decided.decision, decided.via);
+  }
+
   /** Journal before claiming, claim before spawning, report once. */
-  private async execute(notice: LocalCommandPendingNotice, decision: "approve" | "deny"): Promise<void> {
+  private async execute(notice: LocalCommandPendingNotice, decision: "approve" | "deny", via?: LocalCommandDecidedVia): Promise<void> {
     const device = this.device, journal = this.journal;
     if (!device || !journal || journal.state(notice.requestId) !== "prompted") return;
+    const claim = (choice: "approve" | "deny") => via === undefined ? this.deps.control.claim(device, notice.requestId, choice)
+      : this.deps.control.claim(device, notice.requestId, choice, via);
     if (decision === "deny") {
-      try { const reply = await this.deps.control.claim(device, notice.requestId, "deny"); if (reply.state === "terminal") await journal.finish(notice.requestId, reply.outcome); }
+      try { const reply = await claim("deny"); if (reply.state === "terminal") await journal.finish(notice.requestId, reply.outcome); }
       catch { await this.reconcile(device, notice.requestId); }
       return;
     }
@@ -377,7 +418,7 @@ export class LocalCommandService {
     try {
       await journal.mark(notice.requestId, "approved");
       let claimed: LocalCommandNotice;
-      try { claimed = await this.deps.control.claim(device, notice.requestId, "approve"); }
+      try { claimed = await claim("approve"); }
       catch { await this.reconcile(device, notice.requestId); return; }
       if (claimed.state !== "claimed") { if (claimed.state === "terminal") await journal.finish(notice.requestId, claimed.outcome); return; }
       this.log(`request claimed id=${idPrefix(notice.requestId)}`);

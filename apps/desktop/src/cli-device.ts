@@ -16,6 +16,8 @@ import {
   DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, devicePairingCommitmentMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
 import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+import { alwaysAllowFile } from "./cli-device-approvals";
+import { vaultRoot } from "./cli-vault";
 import { serveMachineCommands, shownText, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
 import { MachineBusyError, openMachineStore, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
@@ -27,6 +29,7 @@ export const MACHINE_USAGE = [
   "       zeros connect --preview zd-<id>/<lease> [--name <name>]   (serve commands on this paired computer)",
   "       zeros machine status --preview zd-<id>/<lease>",
   "       zeros machine forget --preview zd-<id>/<lease> [--local-only]",
+  "       zeros machine always-allow off --preview zd-<id>/<lease>",
 ].join("\n");
 
 /** The login's paired-machine access (cli-account.ts). */
@@ -43,7 +46,9 @@ export type DeviceCliDeps = CliAccountDependencies & {
   computerName?: () => string;
   pollMs?: number;
   /** Serving commands: the approval terminal, when to stop, and the runner and journal; tests pass fakes. */
-  serve?: Partial<Pick<ServeDeps, "terminal" | "stopped" | "interrupt" | "run" | "journal" | "sleep" | "clock">>;
+  /** `terminal: null`: no terminal, as without a TTY. */
+  serve?: Partial<Pick<ServeDeps, "stopped" | "interrupt" | "run" | "journal" | "sleep" | "clock" | "localNow" | "alwaysAllow">>
+    & { terminal?: ApprovalTerminal | null };
 };
 
 const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
@@ -142,15 +147,28 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
         out(`Machine key ${fingerprint(record.publicKey)}, sealed: ${store.storage() ?? "unknown"}. ${store.storage() ? store.protection[store.storage()!] : ""}`.trim());
         for (const approver of record.approvers)
           out(`Approves commands: Zeros app key ${fingerprint(approver.publicKey)}, pinned ${approver.pinnedAt} for workspace ${approver.workspaceId}.`);
+        const always = alwaysAllowFile(store.root, lease).read(record.machineId);
+        out(always ? `Always allow is on (since ${always.enabledAt}, from ${always.via === "app" ? "the Zeros app" : "this terminal"}): commands from its paired workspaces run without asking. zeros machine always-allow off turns it off.`
+          : "Always allow is off: each command is approved here or in the Zeros app.");
         out("zeros logout keeps this pairing. The next zeros login moves it to the new login.");
         return 0;
       } finally { store.release(); }
+    }
+    if (command === "machine" && rest[0] === "always-allow" && rest[1] === "off" && rest.length === 2) {
+      // Needs no login, no network and not the machine's lock, so it works while zeros connect serves: turning it off
+      // is always this computer's own choice, and serving reads the file again for each request.
+      const { root, check } = vaultRoot(home);
+      check();
+      out(alwaysAllowFile(root, lease).disable() ? "Always allow is off. Each command is approved here or in the Zeros app again."
+        : "Always allow was already off.");
+      return 0;
     }
     if (command === "machine" && rest[0] === "forget") {
       rest.shift();
       const localOnly = has("--local-only");
       if (rest.length) { out(MACHINE_USAGE); return 2; }
       const forget = (store: MachineStore) => {
+        alwaysAllowFile(store.root, lease).disable();
         out(store.forget() ? "Removed this computer's machine key and pairing record." : "This computer had no machine identity in this preview.");
         return 0;
       };
@@ -211,11 +229,8 @@ async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: 
   const platform = deps.platform ?? process.platform;
   if (platform === "win32") { out("Serving commands on Windows comes in a later release. This computer's pairing is kept."); return 1; }
   if (platform !== "darwin" && platform !== "linux") { out("Serving commands needs macOS or Linux."); return 1; }
-  const terminal = deps.serve?.terminal ?? (process.stdin.isTTY && process.stdout.isTTY ? rawTerminal() : undefined);
-  if (!terminal) {
-    out("Serving commands needs a person at this terminal to approve each one. Run zeros connect in an interactive terminal.");
-    return 2;
-  }
+  // Without a terminal, only an approver (the Zeros app) and Always allow decide; serving says which at its start.
+  const terminal = deps.serve?.terminal === null ? undefined : deps.serve?.terminal ?? (process.stdin.isTTY && process.stdout.isTTY ? rawTerminal() : undefined);
   return account(preview, async login => {
     const store = open();
     if (!store) return 1;
@@ -240,10 +255,12 @@ async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: 
       const onSignal = () => stop();
       process.once("SIGINT", onSignal); process.once("SIGTERM", onSignal);
       try {
-        return await serveMachineCommands(login as CommandAccount, identity, { out, terminal, platform, vault: store.root, lease, stopped, interrupt: stop,
+        return await serveMachineCommands(login as CommandAccount, identity, { out, ...(terminal ? { terminal } : {}), platform, vault: store.root, lease,
+          stopped, interrupt: stop, saveRecord: record => store.save(record),
           ...(name === undefined ? { name: machineName((deps.computerName ?? hostname)(), platform) } : { name: machineName(name, platform) }),
           ...(deps.serve?.run ? { run: deps.serve.run } : {}), ...(deps.serve?.journal ? { journal: deps.serve.journal } : {}),
-          ...(deps.serve?.sleep ? { sleep: deps.serve.sleep } : {}), ...(deps.serve?.clock ? { clock: deps.serve.clock } : {}) });
+          ...(deps.serve?.sleep ? { sleep: deps.serve.sleep } : {}), ...(deps.serve?.clock ? { clock: deps.serve.clock } : {}),
+          ...(deps.serve?.localNow ? { localNow: deps.serve.localNow } : {}), ...(deps.serve?.alwaysAllow ? { alwaysAllow: deps.serve.alwaysAllow } : {}) });
       } finally { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal); }
     } finally { store.release(); }
   });
