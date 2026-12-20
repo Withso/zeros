@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -57,7 +57,7 @@ function setup() {
   const deps: MirrorServiceDeps = {
     io, install: s.install, home, node: process.execPath, launcher: __filename, tempRoots: [],
     storedKey: () => stored(), removeKey: async (_home, name) => { removedKeys.push(name); return true; },
-    wait: ms => new Promise(resolve => setTimeout(resolve, ms / 50)),
+    wait: ms => new Promise(resolve => setTimeout(resolve, ms / 50)), nodeLinks: { major: 24 }, nodeVersion: async () => "24.0.0",
   };
   const label = mirrorServiceLabel(workspaceId, folder), dir = mirrorServiceFolder(home, label);
   const run = (verb: string, ...extra: string[]) => manageMirrorService([verb, "--cloud", workspaceId, ...extra, "--folder", folder], deps);
@@ -177,6 +177,61 @@ it.skipIf(process.platform === "win32")("names one service for every spelling of
     `The mirror folder ${m.folder} is not available. If its disk is not mounted yet, the service waits for it.`]);
   // The update and the service's own definition select it by label.
   expect(await manageMirrorService(["status", "--label", m.label], m.deps)).toBe(MIRROR_NOT_CONNECTED);
+});
+
+it.skipIf(process.platform === "win32")("runs Node through a link to the same binary, so an upgrade that replaces the binary keeps it", async () => {
+  const m = setup();
+  // The versioned binary a package manager installs and the stable link it keeps pointing at the current one.
+  const versioned = join(m.base, "Cellar", "node", "24.1.0", "node"), bin = join(m.base, "bin");
+  mkdirSync(join(versioned, ".."), { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(versioned, "");
+  symlinkSync(versioned, join(bin, "node"));
+  const deps = { ...m.deps, node: versioned, nodeLinks: { searchPath: bin, runtime: "", major: 24 } };
+  const enable = (extra: Partial<MirrorServiceDeps> = {}) =>
+    manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", m.folder], { ...deps, ...extra });
+  // A link outside the temporary folder does not make a binary inside it last.
+  expect(await enable({ tempRoots: [join(m.base, "Cellar")] })).toBe(1);
+  expect(m.lines.pop()).toMatch(/^Install zeros outside a temporary folder/);
+  // A link in a folder anyone can change is passed over.
+  chmodSync(bin, 0o777);
+  expect(await enable()).toBe(0);
+  expect(JSON.parse(readFileSync(join(m.dir, "service.json"), "utf8"))).toMatchObject({ node: versioned });
+  chmodSync(bin, 0o755);
+  expect(await enable()).toBe(0);
+  expect(JSON.parse(readFileSync(join(m.dir, "service.json"), "utf8"))).toMatchObject({ node: join(bin, "node"), nodeMajor: 24 });
+  expect(String([...m.s.files.values()][0])).toContain(`ExecStart="${join(bin, "node")}" `);
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe("Mirror service: enabled, not running, not connected.");
+  // The link now follows an upgrade to another major, which the package refuses before the supervisor runs.
+  expect(await manageMirrorService(["status", "--cloud", m.workspaceId, "--folder", m.folder], { ...deps, nodeVersion: async () => "26.0.0" }))
+    .toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe(`The service runs ${join(bin, "node")}, which now starts Node 26.0.0; it needs Node 24. ` +
+    "Install Node 24, then run zeros mirror service enable again.");
+  // The status names a link whose binary is gone.
+  rmSync(versioned);
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe(`The service runs ${join(bin, "node")}, which no longer exists. Run zeros mirror service enable again.`);
+});
+
+it.skipIf(process.platform === "win32")("never leaves a definition without its settings when an enable races a disable", async () => {
+  const m = setup();
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  // Disabling removes the login's last key; an enable of the same mirror starts while the definition is being removed.
+  m.deps.removeKey = async (_home, name) => { m.removedKeys.push(name); m.setStored(false); return true; };
+  const run = m.s.install.run!;
+  let racing: Promise<number> | undefined;
+  m.s.install.run = (file, args) => {
+    if (!racing && args.includes("disable")) racing = m.run("enable", "--preview", LEASE);
+    return run(file, args);
+  };
+  expect(await m.run("disable")).toBe(0);
+  expect(racing).toBeDefined();
+  // The enable waits for the disable, then finds no key and enables nothing.
+  expect(await racing).toBe(1);
+  expect(m.lines.pop()).toBe(`Store the CLI login key first: zeros login unlock-key store --preview ${LEASE}`);
+  expect(existsSync(join(m.dir, "service.json"))).toBe(false);
+  expect(m.s.files.size).toBe(0);
 });
 
 it.skipIf(process.platform === "win32")("supervises one mirror, reports it connected only from its live child, stops it in order and stays stopped after a permanent exit", async () => {

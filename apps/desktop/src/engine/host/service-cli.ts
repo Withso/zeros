@@ -20,6 +20,7 @@ import {
   folderPresent, runningSupervisor, runSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, stopRunningSupervisor,
   type SupervisorOwner, type SupervisorRunDeps,
 } from "./service-runner";
+import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { checkedProfileRoot } from "./unlock-cli";
 import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
@@ -36,6 +37,8 @@ const Config = z.strictObject({
   relay: z.url({ protocol: /^https?$/ }).nullable(),
   terminal: z.boolean(),
   node: z.string().min(1).max(4096),
+  /** The Node major the service was enabled with; absent in settings from before it was recorded. */
+  nodeMajor: z.number().int().positive().optional(),
   launcher: z.string().min(1).max(4096),
 });
 type Config = z.infer<typeof Config>;
@@ -46,6 +49,10 @@ export interface ServiceCliDeps {
   store?: HostUnlockStoreDeps;
   /** The running program; recorded at enable so the service runs the same one. */
   node?: string;
+  /** How the recorded Node is chosen; see serviceNode. */
+  nodeLinks?: ServiceNodeDeps;
+  /** The Node version a recorded program now starts; see serviceNodeVersion. */
+  nodeVersion?: (file: string) => Promise<string | null>;
   launcher?: string;
   tempRoots?: readonly string[];
   stopHost?: (root: string) => Promise<boolean>;
@@ -150,13 +157,14 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
   }
   try {
     if (verb === "enable") {
-      const node = deps.node ?? process.execPath, launcher = deps.launcher ?? path.resolve(process.argv[1] ?? "");
       const temps = deps.tempRoots ?? [realpathSync.native(tmpdir())];
+      const node = serviceNode(deps.node ?? process.execPath, temps, deps.nodeLinks);
+      const launcher = deps.launcher ?? path.resolve(process.argv[1] ?? "");
       if ((deps.install?.platform ?? process.platform) === "win32" && !command.relay) {
         err("On Windows a host service needs --relay <origin>: direct SSH hosting requires macOS or Linux.");
         return SERVICE_EXIT.usage;
       }
-      if (!path.isAbsolute(launcher) || !exists(node) || !exists(launcher) || insideTemp(node, temps) || insideTemp(launcher, temps)) {
+      if (!path.isAbsolute(launcher) || !serviceNodeExists(node) || !exists(launcher) || insideTemp(node, temps) || insideTemp(launcher, temps)) {
         err("Install zeros outside a temporary folder before enabling the service, so it still exists after a restart.");
         return 1;
       }
@@ -173,7 +181,8 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
           err(`Store the unlock key first: zeros host unlock-key store --profile ${root}`);
           return 1;
         }
-        config = Config.parse({ version: 1, profileId: identity.profileId, relay: command.relay ?? null, terminal: command.terminal, node, launcher });
+        config = Config.parse({ version: 1, profileId: identity.profileId, relay: command.relay ?? null, terminal: command.terminal, node,
+          nodeMajor: deps.nodeLinks?.major ?? runningNodeMajor(), launcher });
         assertServiceSpec(hostServiceSpec(root, config));
         writePrivateFile(root, SERVICE_CONFIG_FILE, JSON.stringify(config), { exclusive: false });
         clearServiceMarker(root);
@@ -226,9 +235,11 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         const reason = serviceStopReason(marker.code, root);
         out(`Stopped at ${marker.at}: ${reason.meaning} To start it again: ${reason.clear}`);
       }
-      for (const file of [config.node, config.launcher]) {
-        if (!exists(file)) out(`The service runs ${file}, which no longer exists. Run zeros host service enable again.`);
+      for (const [file, present] of [[config.node, serviceNodeExists], [config.launcher, exists]] as const) {
+        if (!present(file)) out(`The service runs ${file}, which no longer exists. Run zeros host service enable again.`);
       }
+      const mismatch = await serviceNodeMismatch(config.node, config.nodeMajor, "zeros host service enable", deps.nodeVersion);
+      if (mismatch) out(mismatch);
       return 0;
     }
     // disable: remove the definition, stop gracefully, then the key and settings.
