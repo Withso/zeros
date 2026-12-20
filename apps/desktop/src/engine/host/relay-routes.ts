@@ -37,7 +37,8 @@ export const RECOVERY_LIMIT_MAX_MS = 10 * 60_000;
 /**
  * Runs restore rounds for one connection: the first at once, and after a
  * round that stopped at a full room another after a growing wait, while
- * `live` holds. Each round is reported by count only. Returns a cancel.
+ * `live` holds. Each round is reported by count only, and a failed round
+ * by its error's name. Returns a cancel.
  */
 export function restoreRounds(round: () => Promise<RestoreRound>, options: {
   live(): boolean; log(line: string): void; random?: () => number;
@@ -59,7 +60,10 @@ export function restoreRounds(round: () => Promise<RestoreRound>, options: {
       if (!result.limited || cancelled || !options.live()) return;
       pending = later(run, delay * (0.8 + 0.2 * random()));
       delay = Math.min(delay * 2, RECOVERY_LIMIT_MAX_MS);
-    }, () => undefined);
+    }, error => {
+      // A round that fails while its connection still lives names only the error's kind: its message may carry a pass ID.
+      if (!cancelled && options.live()) options.log(`Recovery restore stopped: ${error instanceof Error ? error.name : "unknown error"}.`);
+    });
   };
   // After the current turn: a round never delays the connection it starts on.
   pending = later(run, 0);

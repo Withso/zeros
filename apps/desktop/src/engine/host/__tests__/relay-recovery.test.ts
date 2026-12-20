@@ -201,5 +201,16 @@ it("runs a round after the connection starts, waits longer after each full room,
   timers.at(-1)!.run();
   await settle();
   expect(rounds).toBe(before);
+  // A failed round names only the error's kind, never its message, while its connection lives.
+  live = true;
+  const failures: string[] = [];
+  restoreRounds(async () => { throw new TypeError("pass 0123456789abcdef"); }, { live: () => live, log: line => failures.push(line), later });
+  timers.at(-1)!.run();
+  await settle();
+  expect(failures).toEqual(["Recovery restore stopped: TypeError."]);
+  restoreRounds(async () => { live = false; throw new Error("closed"); }, { live: () => live, log: line => failures.push(line), later });
+  timers.at(-1)!.run();
+  await settle();
+  expect(failures).toHaveLength(1);
   cancel();
 });
