@@ -108,6 +108,17 @@ describe("engine startup readiness", () => {
     } finally { seedGithubCredential(null); }
   });
 
+  it("does not invent an encrypted write when a read-only vault operation finishes", async () => {
+    const engine = fixture();
+    Object.assign(engine, { independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0 });
+    const release = engine.holdMcpVaultPersist();
+    release();
+    try {
+      expect(engine.pendingVaultRevision).toBeUndefined();
+      await expect(engine.desktopEndpoint().prepareShutdown()).resolves.toBeUndefined();
+    } finally { clearTimeout(engine.vaultPersistTimer); }
+  });
+
   it("requires confirmation of a pending encrypted write before full shutdown", async () => {
     const engine = fixture();
     const writes: string[] = [];

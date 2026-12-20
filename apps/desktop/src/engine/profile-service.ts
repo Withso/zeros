@@ -148,6 +148,7 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     } catch {
       // Keep the writer and its private channel available for a retry.
       draining = false;
+      if (!caller) console.warn("Shutdown postponed. Reconnect Local, finish pending saves and retry engine stop.");
       caller?.destroy();
       return;
     }

@@ -61,6 +61,7 @@ describe("one writer per physical data directory", () => {
     const next = claimProfile(data, "sidecar");
     try { expect(next.bootId).not.toBe(previous.bootId); }
     finally { next.release(); }
+    claimProfile(data, "service").release();
   });
 
   it.each(["wal", "shm", "journal"])("does not rebuild a missing database beside a surviving %s", suffix => {

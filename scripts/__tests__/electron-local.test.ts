@@ -372,6 +372,19 @@ describe("Local launch ownership", () => {
     expect(opted.env.ZEROS_INSTANCE).toBe(initial.env.ZEROS_INSTANCE);
   });
 
+  it.skipIf(process.platform === "win32")("never escalates a postponed foreground writer shutdown", async () => {
+    const control = new AbortController();
+    const result = await runOwnedProcess(process.execPath, ["-e", `
+      process.once("SIGTERM", () => setTimeout(() => process.exit(7), 250));
+      console.log("ready");
+      setTimeout(() => process.exit(8), 2000);
+    `], {
+      cwd: directory(), env: {}, signal: control.signal, output: () => control.abort(),
+      killGraceMs: 25, foregroundOwner: true,
+    });
+    expect(result.code).toBe(7);
+  });
+
   it("addresses the same Local identity from the CLI without starting Electron", async () => {
     const root = directory(), home = directory();
     const commands: string[][] = [];

@@ -201,7 +201,7 @@ export async function pickLocalPorts(
 export function runOwnedProcess(
   command,
   args,
-  { cwd, env, signal, output, killGraceMs = 20_000, startup },
+  { cwd, env, signal, output, killGraceMs = 20_000, startup, foregroundOwner = false },
 ) {
   if (signal?.aborted) return Promise.resolve({ code: 0, cancelled: true });
   return new Promise((resolve, reject) => {
@@ -215,7 +215,7 @@ export function runOwnedProcess(
       child.once("exit", done);
       child.once("error", done);
     });
-    const guardian = child.pid
+    const guardian = child.pid && !foregroundOwner
       ? spawn(
           process.execPath,
           [
@@ -249,11 +249,17 @@ export function runOwnedProcess(
       failure ??= error;
       if (stopping) return;
       stopping = true;
-      signalGroup(child.pid, "SIGTERM");
-      const deadline = Date.now() + killGraceMs;
-      while (groupAlive(child.pid) && Date.now() < deadline) await delay(25);
-      if (groupAlive(child.pid)) signalGroup(child.pid, "SIGKILL");
-      while (groupAlive(child.pid)) await delay(25);
+      if (foregroundOwner) {
+        // A writer can postpone shutdown for an encrypted save. Its own
+        // teardown deadline starts only after the write is confirmed.
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      } else {
+        signalGroup(child.pid, "SIGTERM");
+        const deadline = Date.now() + killGraceMs;
+        while (groupAlive(child.pid) && Date.now() < deadline) await delay(25);
+        if (groupAlive(child.pid)) signalGroup(child.pid, "SIGKILL");
+        while (groupAlive(child.pid)) await delay(25);
+      }
       await terminated;
       guardian?.kill("SIGTERM");
       await guardianExited;
@@ -263,7 +269,7 @@ export function runOwnedProcess(
       if (failure) reject(failure);
       else
         resolve({
-          code: signal?.aborted ? 0 : collision ? 98 : (child.exitCode ?? 1),
+          code: foregroundOwner ? (child.exitCode ?? 1) : signal?.aborted ? 0 : collision ? 98 : (child.exitCode ?? 1),
           cancelled: signal?.aborted ?? false,
         });
     };
@@ -386,7 +392,7 @@ export async function runLocalDevelopment({
       { vitePort: 5193, engineBase: 24293 };
     const env = localEnvironment({ identity, ...ports, layout, environment });
     const result = await run("bun", [path.join(root, "apps/desktop/src/cli.ts"), "engine", engineCommand, "--root", root],
-      { cwd: root, env, signal });
+      { cwd: root, env, signal, foregroundOwner: engineCommand === "start" });
     return result.code;
   }
   const unlock = launcherLock(root, identity.slug);

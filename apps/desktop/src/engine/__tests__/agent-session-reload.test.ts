@@ -182,6 +182,50 @@ describe("agent session continuity across a local renderer reload", () => {
     state.clearPendingAgentInteractions("session-1");
     expect(state.pendingQuestionRequests.has("ask")).toBe(false);
   });
+  it("passes the original desktop's lifetime to the provider preamble", async () => {
+    const engine = new ZerosEngine({ root: process.cwd(), port: 29_899, independent: true });
+    Object.assign(engine, { running: true });
+    const controller = engine.desktopEndpoint().attach(vi.fn(), {});
+    const state = internals(engine);
+    const { client } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "codex");
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    await state.handleMessage({ type: "AGENT_PROMPT", id: "pending", source: "browser", timestamp: 1,
+      agentId: "codex", sessionId: "session-1", prompt: [{ type: "text", text: "hi" }] } as EngineMessage, client);
+    const signal = prompt.mock.calls[0]?.at(-1) as AbortSignal | undefined;
+    expect(signal?.aborted).toBe(false);
+    controller.detach();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("does not dispatch a waiting prompt through the next desktop's provider", async () => {
+    const engine = new ZerosEngine({ root: process.cwd(), port: 29_899, independent: true });
+    Object.assign(engine, { running: true });
+    const endpoint = engine.desktopEndpoint();
+    const first = endpoint.attach(vi.fn(), {});
+    const state = internals(engine);
+    const { client } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "codex");
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const snapshot = vi.spyOn(engine as unknown as { beginTurn(): Promise<null> }, "beginTurn")
+      .mockImplementation(async () => { await gate; return null; });
+    const pending = state.handleMessage({ type: "AGENT_PROMPT", id: "pending", source: "browser", timestamp: 1,
+      agentId: "codex", sessionId: "session-1", prompt: [{ type: "text", text: "hi" }] } as EngineMessage, client);
+    await vi.waitFor(() => expect(snapshot).toHaveBeenCalled());
+    first.detach();
+    const next = endpoint.attach(vi.fn(), {});
+    resume();
+    try {
+      await pending;
+      expect(prompt).not.toHaveBeenCalled();
+      expect(state.sessionAgent.get("session-1")).toBe("codex");
+    } finally { next.detach(); }
+  });
+
   it.each(["end_turn", "cancelled", "failed"] as const)("retains empty-session replay across reload only until a successful prompt: %s", async (outcome) => {
     const engine = new ZerosEngine({ root: process.cwd(), port: 29_899 });
     const state = internals(engine);

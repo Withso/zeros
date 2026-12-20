@@ -2518,7 +2518,10 @@ export class ZerosEngine {
    *  gateway backends keeps their live tokens. */
   private ensureMcpVault(): OAuthVault {
     if (!this.mcpVault) {
-      this.mcpVault = new OAuthVault(() => this.scheduleVaultPersist());
+      this.mcpVault = new OAuthVault(() => {
+        if (this.independent) this.pendingVaultRevision = ++this.vaultRevision;
+        this.scheduleVaultPersist();
+      });
       if (this.mcpVaultSeed) {
         this.mcpVault.restore(this.mcpVaultSeed);
         this.mcpVaultSeed = null;
@@ -2595,7 +2598,7 @@ export class ZerosEngine {
   /** Coalesce a burst of vault writes (e.g. a refresh that rotates several
    *  tokens) into one control-fd message. */
   private scheduleVaultPersist(): void {
-    if (this.independent) this.pendingVaultRevision = ++this.vaultRevision;
+    if (this.independent && this.pendingVaultRevision === undefined) return;
     if (this.vaultPersistTimer || this.vaultTransactionCount) return;
     this.vaultPersistTimer = setTimeout(() => {
       this.vaultPersistTimer = null;
@@ -4994,11 +4997,15 @@ export class ZerosEngine {
     // Capture the desktop before any await. Only pending admissions belong
     // to this lease. Existing Local turns and terminals have their own lifetime.
     const desktop = this.desktopAdmission?.signal;
+    const pending = desktop && (msg.type === "AGENT_NEW_SESSION" || msg.type === "AGENT_LOAD_SESSION" ||
+      msg.type === "AGENT_FORK_CONVERSATION") ? new AbortController() : undefined;
+    const cancelStart = () => pending?.abort();
+    if (pending) desktop?.addEventListener("abort", cancelStart, { once: true });
     const bindCurrent = (id: string | undefined, token: number | null) =>
       !desktop?.aborted && this.conversationBindIsCurrent(id, token);
     const admissionForBind = (id: string | undefined, token: number | null) => {
       const bind = this.conversationAdmissionSignal(id, token);
-      return desktop && bind ? AbortSignal.any([desktop, bind]) : desktop ?? bind;
+      return pending && bind ? AbortSignal.any([pending.signal, bind]) : pending?.signal ?? bind;
     };
     let bindToFinish: {
       conversationId: string | undefined;
@@ -5631,6 +5638,7 @@ export class ZerosEngine {
             // can recognise THIS turn's row by reference instead of re-deriving
             // a turn id that can disagree with beginTurn's (see turnSnapshot).
             activePrompt.turnSnapshot = turnCtx;
+            desktop?.throwIfAborted();
             this.assertAgentSessionProcessStartAllowed(
               msg.sessionId,
               lifecycleWorkspaceId,
@@ -5713,12 +5721,14 @@ export class ZerosEngine {
             const replayAtDispatch = this.sessionLoadResponses.get(msg.sessionId);
             activePrompt.providerBinaryPath = this.agents.providerBinaryOverridePath(msg.agentId, msg.sessionId) ?? undefined;
             const promptArgs = [msg.agentId, msg.sessionId, providerPrompt, activePrompt.turnId] as const;
+            const dispatchPrompt = () => {
+              if (desktop) return this.agents.prompt(...promptArgs, undefined, undefined, reservation, desktop);
+              if (reservation) return this.agents.prompt(...promptArgs, undefined, undefined, reservation);
+              return this.agents.prompt(...promptArgs);
+            };
             const response: PromptResponse = activePrompt.cancelledByUser
               ? { stopReason: "cancelled" }
-              : await (reservation
-                  ? this.agents.prompt(...promptArgs, undefined, undefined, reservation)
-                  : this.agents.prompt(...promptArgs))
-                  .finally(() => {
+              : await dispatchPrompt().finally(() => {
                     activePrompt.adapterSettled = true;
                   });
             const loaded = this.sessionLoadResponses.get(msg.sessionId);
@@ -7416,6 +7426,7 @@ export class ZerosEngine {
         }),
       );
     } finally {
+      if (pending) desktop?.removeEventListener("abort", cancelStart);
       if (bindToFinish) {
         this.finishConversationBind(
           bindToFinish.conversationId,

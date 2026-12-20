@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
@@ -61,12 +61,17 @@ function checkLegacyOwners(data: string, retired?: OwnerRecord): void {
   for (const item of readdirSync(engines, { withFileTypes: true })) {
     if (item.isSymbolicLink()) throw new Error("Ambiguous engine directory.");
     if (!item.isDirectory()) continue;
-    const raw = readRegularFile(path.join(engines, item.name, "engine.json"));
+    const file = path.join(engines, item.name, "engine.json");
+    const raw = readRegularFile(file);
     if (raw === null) continue;
     const manifest = z.object({ pid: z.int().positive(), ownerBootId: z.uuid().optional() }).parse(JSON.parse(raw));
     // The profile lock can prove a recycled PID, but only for the exact
     // generation that wrote this manifest. Older manifests stay fail-closed.
-    if (retired && retired.pid === manifest.pid && retired.bootId === manifest.ownerBootId) continue;
+    if (retired && retired.pid === manifest.pid && retired.bootId === manifest.ownerBootId) {
+      if (readRegularFile(file) !== raw) throw new ProfileOwnerError("changed");
+      unlinkSync(file);
+      continue;
+    }
     if (pidAlive(manifest.pid)) throw new ProfileOwnerError("busy");
   }
 }
