@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, constants, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -102,6 +102,25 @@ describe("SyncTracker", () => {
     await rename(parked, checkout);
     expect(await tracker.snapshot({ epoch, seq })).toMatchObject({ resyncReason: "unknown_epoch", full: [{ path: "a.txt" }] });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a listed but unreadable file out of the deletion stream", async context => {
+      const f = await fixture();
+      await f.put("work.txt", "before");
+      const first = await f.tracker.snapshot({});
+      const file = join(f.root, "work.txt");
+      await f.put("work.txt", "changed");
+      await chmod(file, 0);
+      try {
+        if (await access(file, constants.R_OK).then(() => true, () => false)) context.skip("Process can read mode 000 files");
+        expect(await f.tracker.refresh()).toBe(false);
+        expect(f.tracker.usage()).toEqual({ files: 1, bytes: 6 });
+        await expect(f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).rejects.toMatchObject({ code: "SYNC_CHANGED" });
+      } finally { await chmod(file, 0o600); }
+      expect(await f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).toMatchObject({
+        resyncReason: "unknown_epoch", full: [{ path: "work.txt", sha256: sha("changed") }],
+      });
+    });
 
   it("distinguishes a failed source listing from a confirmed empty checkout", async () => {
     const f = await fixture();

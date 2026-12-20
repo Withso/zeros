@@ -159,7 +159,7 @@ export class SyncTracker {
     const totalFiles = Math.min(this.limits.totalFiles, allowed?.files ?? Infinity), totalBytes = Math.min(this.limits.totalBytes, allowed?.bytes ?? Infinity);
     const results = await pool(paths, HASH_CONCURRENCY, path => this.entry(path));
     // A scan that straddled a replacement or lost event cannot publish files or deletions.
-    if (await this.rootIdentity() !== root || this.epoch !== epoch) { this.lossy(); return false; }
+    if (results.includes(null) || await this.rootIdentity() !== root || this.epoch !== epoch) { this.lossy(); return false; }
     this.scannedRoot = root;
     for (const [index, result] of results.entries()) {
       if (!result) continue;
@@ -189,14 +189,19 @@ export class SyncTracker {
     return true;
   }
 
-  private async entry(path: string): Promise<SyncEntry | { reason: Skip["reason"] } | undefined> {
+  // A tracked path may be absent from the working tree (undefined).
+  // A failed read (null) invalidates the scan, never the mirrored file.
+  private async entry(path: string): Promise<SyncEntry | { reason: Skip["reason"] } | undefined | null> {
     const absolute = resolve(this.options.root, ...path.split("/"));
     let info;
-    try { info = await lstat(absolute); } catch { return undefined; } // listed but gone (deleted, index-only)
+    try { info = await lstat(absolute); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === "ENOENT" || code === "ENOTDIR" ? undefined : null;
+    }
     const mode = info.mode & 0o777, mtimeMs = Math.max(0, Math.round(info.mtimeMs));
     if (info.isSymbolicLink()) {
       let target: string;
-      try { target = await readlink(absolute); } catch { return undefined; }
+      try { target = await readlink(absolute); } catch { return null; }
       if (!isSyncLinkTarget(path, target)) return { reason: "symlink_outside" };
       return { path, size: Buffer.byteLength(target), mode, mtimeMs, sha256: createHash("sha256").update(target).digest("hex"), symlink: target };
     }
@@ -206,7 +211,7 @@ export class SyncTracker {
     const cached = this.hashes.get(path);
     let sha256 = cached?.key === key ? cached.sha256 : undefined;
     if (!sha256) {
-      try { sha256 = await hashFile(absolute); } catch { return undefined; }
+      try { sha256 = await hashFile(absolute); } catch { return null; }
       this.hashes.set(path, { key, sha256 });
     }
     return { path, size: info.size, mode, mtimeMs, sha256 };
