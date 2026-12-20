@@ -14,8 +14,13 @@ if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000 });
 const lease = "zd-1234abcd-12345678abcd";
 const other = "zd-1234abcd-12345678abce";
 const mirror = "a".repeat(64);
-// The user-only file needs no Keychain, DPAPI or systemd-creds, so the test runs anywhere.
-const store: SealedKeyStoreDeps = { platform: "linux", exists: () => false };
+// The user-only file needs no Keychain or systemd-creds. Windows keeps no POSIX file modes, so there the
+// key is stored as a Windows host stores it, with a stand-in for DPAPI and the access-list check.
+const onWindows = process.platform === "win32";
+const store: SealedKeyStoreDeps = onWindows
+  ? { platform: "win32", dpapi: (_method, data) => Buffer.from(data.map(byte => byte ^ 0x5a)), windowsStorage: () => {} }
+  : { platform: "linux", exists: () => false };
+const storage = onWindows ? "dpapi" : "user-file";
 
 function setup() {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cvk-"));
@@ -38,8 +43,8 @@ it("keeps the first format until a key is stored, then opens the login and its m
   expect(isV2(readFileSync(file(lease)))).toBe(false);
   expect(storedVaultKey(home, lease, store)).toBeNull();
 
-  expect(await storeVaultKey(home, lease, phrase, store)).toBe("user-file");
-  expect(storedVaultKey(home, lease, store)).toBe("user-file");
+  expect(await storeVaultKey(home, lease, phrase, store)).toBe(storage);
+  expect(storedVaultKey(home, lease, store)).toBe(storage);
   expect(VAULT_KEY_PROTECTION["user-file"]).toMatch(/^The CLI login key is kept in a file only your account can read.*can use this CLI login\.$/);
   expect([file(lease), file(lease + ".mirror-" + mirror)].map(f => isV2(readFileSync(f)))).toEqual([true, true]);
   await expect(storeVaultKey(home, lease, phrase, store)).rejects.toThrow(/already stored/);
@@ -105,7 +110,7 @@ it("removes the key: without the phrase only the slot goes; with it everything r
     expect(held(vault(name), v => v.open(phrase))).toEqual(record);
     expect(() => held(vault(name), v => v.open(second.key))).toThrow();
   }
-});
+}, process.platform === "win32" ? 240_000 : undefined);
 
 it("waits for a running mirror, rejects a key the login no longer accepts, and forgets the key at logout", async () => {
   const { home, phrase, vault, held } = setup();

@@ -79,7 +79,7 @@ import type { HostGatewayFactory } from "../agent-gateway";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
-import { describeDirectHost, onWindows, profileRoot } from "./profile-fixtures";
+import { describeDirectHost, itDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -751,7 +751,7 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
   });
 
   {
-    const changes: Array<[string, (b: Awaited<ReturnType<typeof bound>>) => () => void]> = [
+    const changes: Array<[string, (b: Awaited<ReturnType<typeof bound>>) => () => void, ("written" | undefined)?]> = [
       ["the file is moved away and another takes its name", b => {
         const readme = path.join(b.checkout, "README.md");
         const away = path.join(b.w.t, "moved-readme");
@@ -765,10 +765,16 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
         return () => expect(fs.readFileSync(second, "utf8")).toBe("changed in place\n");
       }],
       ["the checkout is replaced by another managed checkout", b => {
+        // Windows refuses to rename a folder while a file in it is open, and the edit holds its file open from
+        // before verification until the write, so there the checkout cannot be replaced and the edit lands in place.
+        if (process.platform === "win32") {
+          expect(() => fs.renameSync(b.checkout, b.moved)).toThrow(expect.objectContaining({ code: "EPERM" }));
+          return () => expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: FIXTURE_EDIT_CONTENT, [b.sibling]: "sibling change\n" });
+        }
         fs.renameSync(b.checkout, b.moved);
         fs.renameSync(b.sibling, b.checkout);
         return () => expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
-      }],
+      }, process.platform === "win32" ? "written" : undefined],
       ["the folder stays, but Git now names it another worktree", b => {
         const gitFile = path.join(b.checkout, ".git");
         overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
@@ -780,21 +786,24 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
         return () => expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
       }],
     ];
-    for (const [name, change] of changes) it(`checks again after verification, which may run Git, and writes nothing when ${name}`, async () => {
+    for (const [name, change, landed] of changes) it(`checks again after verification, which may run Git, and writes nothing when ${name}`, async () => {
       const b = await bound();
       let unchanged: (() => void) | undefined;
+      let failed: unknown;
       const providerRequestId = await b.editRequest();
       const outcome = await b.port.writeFixtureFile({
         nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
         // Verification is the slow step: it verifies the repository with Git.
         verify: () => {
-          unchanged = change(b);
+          try { unchanged = change(b); } catch (error) { failed = error; }
           return true;
         },
         authorize: () => true,
       });
+      // The change itself must happen; when Windows refuses it (a folder in use can't be renamed), say how.
+      expect(failed, String(failed)).toBeUndefined();
       expect(unchanged).toBeDefined();
-      expect(outcome).toBe("refused");
+      expect(outcome).toBe(landed ?? "refused");
       unchanged!();
     });
   }
@@ -2389,7 +2398,7 @@ describe("a served host signs in to a provider for one controller", () => {
     }
   }, 30_000);
 
-  it("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
+  itDirectHost("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
     const w = world();
     host!.release();
     host = null;

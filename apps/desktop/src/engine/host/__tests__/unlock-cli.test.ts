@@ -12,8 +12,13 @@ import { openHostProfile } from "../start";
 import { manageUnlockKey, storedUnlockFor, UNLOCK_KEY_USAGE, unlockExitCode } from "../unlock-cli";
 import { HOST_UNLOCK_FILE, HOST_UNLOCK_PROTECTION, hostUnlockKey, type HostUnlockStoreDeps } from "../unlock-store";
 
-// A Linux machine without systemd-creds: the key goes to the user-only file.
-const store: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
+// A Linux machine without systemd-creds: the key goes to the user-only file. Windows keeps no POSIX file
+// modes, so there the key is stored as a Windows host stores it, with a stand-in for DPAPI and the access-list check.
+const onWindows = process.platform === "win32";
+const store: HostUnlockStoreDeps = onWindows
+  ? { platform: "win32", dpapi: (_method, data) => Buffer.from(data.map(byte => byte ^ 0x5a)), windowsStorage: () => {} }
+  : { platform: "linux", exists: () => false };
+const storage = onWindows ? "dpapi" : "user-file";
 
 it.skipIf(process.platform === "win32")("stores, reports and removes the unlock key, and drops one the profile refuses", async () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zu-"));
@@ -75,6 +80,7 @@ it("maps permanent and transient refusals to the service exit codes", () => {
   expect(unlockExitCode({ kind: "transient", reason: "keychain-locked", message: "" })).toBe(SERVICE_EXIT.retryLater);
 });
 
+// Each init makes a private Windows profile through PowerShell, which takes several seconds there.
 it("offers to store the key once init has made the profile", async () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zu-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -91,9 +97,9 @@ it("offers to store the key once init has made the profile", async () => {
     expect(existsSync(join(root, HOST_UNLOCK_FILE))).toBe(answer === "y");
   }
   expect(out.filter(line => line === "Protected host initialized.")).toHaveLength(2);
-  expect(out.at(-1)).toBe("Stored the unlock key: user-file. " + HOST_UNLOCK_PROTECTION["user-file"]);
+  expect(out.at(-1)).toBe(`Stored the unlock key: ${storage}. ` + HOST_UNLOCK_PROTECTION[storage]);
   // Without a terminal to ask, init stores nothing and still makes the profile.
   const answers = [phrase, phrase];
   expect(await runInternalHost(["init", "--profile", join(dir, "quiet")], { io, secret: async () => answers.shift()!, unlockStore: store })).toBe(0);
   expect(existsSync(join(dir, "quiet", HOST_UNLOCK_FILE))).toBe(false);
-});
+}, onWindows ? 120_000 : undefined);
