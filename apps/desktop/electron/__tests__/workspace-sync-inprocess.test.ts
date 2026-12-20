@@ -1,12 +1,48 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { readFile, mkdtemp, rename, writeFile, rm } from "node:fs/promises";
+import { lstat, open, readFile, mkdtemp, rename, writeFile, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { repositoryFixture } from "../../../cloud-worker/src/workspace/__tests__/repository-fixture";
+import { CheckedFiles } from "../../../cloud-worker/src/workspace/checked-files";
 import { commandRunner } from "../../../cloud-worker/src/workspace/commands";
 import { SyncService } from "../../../cloud-worker/src/workspace/sync-service";
 import { SyncEngine, type SyncSource } from "../workspace-sync/engine";
+
+// The Linux worker checks /proc/self/fd before and after each read. For the
+// in-process Mac fixture, require the same open file as one of the two
+// regular, single-link files that this test creates directly in the checkout.
+async function checkFixtureFile(root: string, file: FileHandle) {
+  const held = await file.stat({ bigint: true });
+  if (held.isFile() && held.nlink === 1n) {
+    for (const name of ["readme.txt", "new.txt"]) {
+      const entry = await lstat(join(root, name), { bigint: true }).catch(() => null);
+      if (entry?.isFile() && entry.dev === held.dev && entry.ino === held.ino) return;
+    }
+  }
+  throw new Error("The fixture file is no longer in this checkout.");
+}
+
+async function mirrorFixture() {
+  const fixture = await repositoryFixture();
+  if (process.platform === "darwin") {
+    const guard = vi.spyOn(CheckedFiles.prototype, "assertDescriptor").mockImplementation(file => checkFixtureFile(fixture.root, file));
+    onTestFinished(() => { guard.mockRestore(); });
+  }
+  return fixture;
+}
+
+it("rejects a held Mac fixture file after it moves out of the checkout", async () => {
+  const fixture = await repositoryFixture();
+  const path = join(fixture.root, "readme.txt");
+  const file = await open(path, "r");
+  try {
+    await checkFixtureFile(fixture.root, file);
+    await rename(path, join(fixture.directory, "moved.txt"));
+    await writeFile(path, "initial\n");
+    await expect(checkFixtureFile(fixture.root, file)).rejects.toThrow("no longer in this checkout");
+  } finally { await file.close(); }
+});
 
 function workerSource(worker: SyncService): SyncSource {
   return {
@@ -20,7 +56,7 @@ function workerSource(worker: SyncService): SyncSource {
 }
 
 it("mirrors real worker snapshots, Git bundles and follow-up batches when a device reopens the mirror", async () => {
-  const fixture = await repositoryFixture();
+  const fixture = await mirrorFixture();
   const folder = await mkdtemp(join(tmpdir(), "connected-"));
   onTestFinished(() => rm(folder, { recursive: true, force: true }));
   const worker = new SyncService(fixture.scope, commandRunner(fixture.root), () => {}, { bundleDirectory: fixture.state });
@@ -43,7 +79,7 @@ it("mirrors real worker snapshots, Git bundles and follow-up batches when a devi
 }, 30_000);
 
 it.each(["watch loss", "worker restart"])("resumes from the remounted checkout after 13 hours and a %s", async event => {
-  const fixture = await repositoryFixture();
+  const fixture = await mirrorFixture();
   const folder = await mkdtemp(join(tmpdir(), "connected-"));
   onTestFinished(() => rm(folder, { recursive: true, force: true }));
   let now = Date.now();
