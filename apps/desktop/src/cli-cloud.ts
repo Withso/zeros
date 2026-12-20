@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
+  type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import { LOCAL_COMMAND_DEVICE_HEADERS as headers } from "@zeros/protocol/local-commands";
-import { SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
+import { SYNC_REPOSITORY_CLOSE_CODE, SyncGrantReplySchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema, SyncRepositorySchema,
+  syncRepositoryRefusal, type SyncRepository, type SyncRepositoryRefusal } from "@zeros/protocol/workspace-sync";
 import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
 import { SyncEngine, SyncChangedError, type SyncResult } from "../electron/workspace-sync/engine";
+import { SyncRootError } from "../electron/workspace-sync/engine-errors";
 import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
 import { CliLoginEnded, CliLoginPending, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
@@ -66,6 +69,24 @@ const refusedBy = (message: string, status: number, code?: string) => new Mirror
 class RetryablePull extends Error {
   constructor(readonly after?: number, readonly asleep = false) { super(); }
 }
+/** One repository changed while it was pulled: it is pulled again, after the others in its pass. */
+class RepositoryBusy extends RetryablePull {}
+/** sync-repositories-v1: the workspace has several repositories, each mirrored into its own subfolder. */
+class SeveralRepositories extends Error {}
+/** That repository is no longer the workspace's at that position under that folder: its subfolder stops. */
+class RepositoryChanged extends Error {}
+const sameRepository = (a: SyncRepository, b: SyncRepository) =>
+  a.position === b.position && a.repositoryId === b.repositoryId && a.folder === b.folder;
+/** Why a subfolder is not mirrored now, as the terminal names it once per change. */
+type RepositoryState = SyncRepositoryRefusal | "held" | "in_the_way" | "changed" | "removed" | "moved" | "unavailable" | "too_many_files" | "too_many_bytes";
+const repositoryText: Record<RepositoryState, string> = {
+  no_folder: "it has no folder in the workspace yet", reserved_name: "its folder name is reserved", unportable_name: "its folder name is not portable",
+  duplicate_name: "its folder name matches another repository's on this computer", held: "the folder holds another repository's files",
+  in_the_way: "a local file or folder is in the way", changed: "the repository changed in the workspace; its folder is kept",
+  removed: "no longer in the workspace; its folder is kept", moved: "the repository moved; its folder is kept",
+  unavailable: "not available in the workspace right now",
+  too_many_files: "the workspace's mirror is over its file limit", too_many_bytes: "the workspace's mirror is over its size limit",
+};
 const retryMs = [1_000, 3_000, 10_000, 30_000, 60_000];
 const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["reason"], string> = {
   too_large: "over the file size limit", symlink_outside: "a link outside the workspace", unsupported: "not a file, folder or link",
@@ -128,27 +149,66 @@ const enrollment = z.strictObject({ device: binding.optional(), pending: z.uuid(
 /** The enrollment fields of either record. */
 const proof = z.object(enrollment.shape);
 
-function metadataDigest(folder: string, incoming?: string) {
+/** A metadata file as the sealed record hashes it, or null when there is none. */
+function metadataFile(path: string): Buffer | null {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 * 1024) throw attention("Unsafe mirror metadata.");
+    return readFileSync(fd);
+  } finally { closeSync(fd); }
+}
+
+/** One engine folder's `.zeros-sync` (root.json and state.json). `incoming`: the state about to be written. `optional`: a
+ * repository's subfolder, which counts as none until its engine writes state. */
+function engineDigest(folder: string, incoming?: string, optional = false) {
   const meta = join(folder, ".zeros-sync");
+  if (optional && !lstatSync(meta, { throwIfNoEntry: false })) return "-";
   if (realpathSync(meta) !== meta || !lstatSync(meta).isDirectory()) throw attention("Unsafe mirror metadata.");
-  const hash = createHash("sha256");
-  for (const name of ["root.json", "state.json"]) {
-    if (name === "state.json" && incoming !== undefined) {
-      hash.update(String(Buffer.byteLength(incoming)) + "/").update(incoming);
-      continue;
-    }
-    let fd: number;
-    try { fd = openSync(join(meta, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
-      // No state yet: the folder as it is just before the engine's first state write, which the first seal records.
-      if (name !== "state.json" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      hash.update("-/");
-      continue;
-    }
-    try {
-      const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 * 1024) throw attention("Unsafe mirror metadata.");
-      hash.update(String(info.size) + "/").update(readFileSync(fd));
-    } finally { closeSync(fd); }
+  const state = incoming === undefined ? metadataFile(join(meta, "state.json")) : Buffer.from(incoming);
+  if (optional && !state) return "-";
+  const marker = metadataFile(join(meta, "root.json"));
+  // The folder as it is just before the engine's first state write, which the first seal records.
+  if (!marker) throw attention("Unsafe mirror metadata.");
+  const hash = createHash("sha256").update(String(marker.length) + "/").update(marker);
+  hash.update(state ? String(state.length) + "/" : "-/");
+  if (state) hash.update(state);
+  return hash.digest("hex");
+}
+
+/** sync-repositories-v1: the top level of a mirror of several repositories. It holds only this index and one subfolder
+ * per repository, and names each subfolder this mirror created with the repository it holds: no other repository is
+ * ever synced into one. A subfolder whose repository left the workspace stays, unsynced. The workspace and account
+ * name the mirror as a single repository's `.zeros-sync/root.json` does. */
+const PROJECT_INDEX = ".zeros-sync-project.json";
+const projectIndex = z.strictObject({
+  version: z.literal(1), workspaceId: z.uuid(), accountId: z.string().min(1).max(256),
+  // Every subfolder this mirror ever created, a moved repository's old one too.
+  repositories: z.array(SyncRepositorySchema).max(1000),
+});
+
+/**
+ * The mirror's metadata as its sealed record names it. One repository: the folder's `.zeros-sync`. Several: the
+ * project index and each indexed subfolder's `.zeros-sync`. `incoming`: a file's next contents, as a write is about to
+ * publish it.
+ */
+function metadataDigest(folder: string, incoming?: { file: string; text: string }) {
+  const own = (file: string) => incoming?.file === file ? incoming.text : undefined;
+  if (lstatSync(join(folder, ".zeros-sync"), { throwIfNoEntry: false })) return engineDigest(folder, own(join(folder, ".zeros-sync", "state.json")));
+  const indexPath = join(folder, PROJECT_INDEX), next = own(indexPath);
+  const index = next === undefined ? metadataFile(indexPath) : Buffer.from(next);
+  const hash = createHash("sha256").update("several/");
+  if (!index) return hash.update("-").digest("hex");
+  hash.update(String(index.length) + "/").update(index);
+  let entries: z.infer<typeof projectIndex>["repositories"];
+  try { entries = projectIndex.parse(JSON.parse(index.toString("utf8"))).repositories; } catch { throw attention("Unsafe mirror metadata."); }
+  for (const entry of entries) {
+    const sub = join(folder, entry.folder);
+    hash.update("\0" + entry.folder + "/" + engineDigest(sub, own(join(sub, ".zeros-sync", "state.json")), true));
   }
   return hash.digest("hex");
 }
@@ -353,11 +413,13 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     };
     // Writes stop while the login is lapsed. A renewed login resumes them.
     const current = () => !signal.aborted && now() < account.expiresAt && sameFolder();
-    const grant = async (relinked = false): Promise<z.infer<typeof SyncGrantReplySchema>> => {
+    type Reply = Awaited<ReturnType<VerifiedCliAccount["post"]>>;
+    /** One sync request for this registration. A lapsed or replaced link is renewed and the request sent once more. */
+    const call = async (send: (deviceHeaders: Record<string, string>) => Promise<Reply>, relinked = false): Promise<Reply> => {
       signal.throwIfAborted();
       if (root && !sameFolder()) throw attention("Cloud mirror folder changed.");
       const { deviceId, registrationId, instanceId } = device!;
-      const response = await account.post(path + "grant", {}, {
+      const response = await send({
         [headers.deviceId]: deviceId, [headers.registrationId]: registrationId, [headers.instanceId]: instanceId,
       }).catch((error: unknown) => {
         if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
@@ -379,7 +441,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         if (inFlight && !relinked) {
           await enroll(true);
           out("Cloud mirror link renewed.");
-          return grant(true);
+          return call(send, true);
         }
         // Disconnected, or replaced by a newer run: this run's enrollment is no longer its to end.
         ended = true;
@@ -389,12 +451,37 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (response.status === 403 && response.code === "sync_link_lapsed" && !relinked) {
         await enroll(true);
         out("Cloud mirror link renewed.");
-        return grant(true);
+        return call(send, true);
       }
+      return response;
+    };
+    /** `repository`: that repository's grant, in a mirror of several (sync-repositories-v1). */
+    const grant = async (repository?: SyncRepository): Promise<z.infer<typeof SyncGrantReplySchema>> => {
+      const response = await call(deviceHeaders => account.post(path + "grant", repository ? { repository } : {}, deviceHeaders));
+      // A workspace of several repositories mirrors each into its own subfolder.
+      if (!repository && response.status === 409 && response.code === "sync_unsupported") throw new SeveralRepositories();
+      if (repository && response.status === 409 && response.code === "sync_repository_changed") throw new RepositoryChanged();
       if (response.status !== 200) throw refusedBy("Cloud sync access unavailable. Check workspace status and access.", response.status, response.code);
-      const value = SyncGrantReplySchema.parse(response.data);
+      let value: z.infer<typeof SyncGrantReplySchema>;
+      if (repository) {
+        const { repository: granted, ...reply } = SyncRepositoryGrantReplySchema.parse(response.data);
+        if (!sameRepository(granted, repository)) throw new RepositoryChanged();
+        value = reply;
+      } else value = SyncGrantReplySchema.parse(response.data);
       if (Date.parse(value.expiresAt) <= now()) throw new MirrorError("Cloud sync grant expired.", SERVICE_EXIT.retryLater);
       return value;
+    };
+    /** The workspace's repositories, or undefined once it has one. Needs only the link, never a running workspace. */
+    const listRepositories = async () => {
+      // The workspace said it has several just before: a Zeros without the list cannot mirror it yet.
+      const unavailable = () => attention("Mirroring a workspace of several repositories isn't available yet.");
+      const list = account.get;
+      if (!list) throw unavailable();
+      const response = await call(deviceHeaders => list(path + "repositories", deviceHeaders));
+      if (response.status === 409 && response.code === "sync_repositories_single") return undefined;
+      if (response.status === 404) throw unavailable();
+      if (response.status !== 200) throw refusedBy("Cloud sync access unavailable. Check workspace status and access.", response.status, response.code);
+      return SyncRepositoryListSchema.parse(response.data).repositories;
     };
     let engine: SyncEngine | undefined;
     let lastDigest = resumed && storage ? metadataDigest(folder) : undefined;
@@ -406,9 +493,10 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       storage.write({ dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs), persistent, metadata, previous, device });
       sealed = true;
     };
-    const beforeStatePublish = (text: string) => {
+    /** Seals the metadata as `file` is about to be written, before it is: a stop on either side of the write resumes. */
+    const beforePublish = (file: string, text: string) => {
       if (lastDigest && metadataDigest(folder) !== lastDigest) throw attention("Cloud mirror metadata changed.");
-      const next = metadataDigest(folder, text);
+      const next = metadataDigest(folder, { file, text });
       if (next === lastDigest) return;
       // The first seal also accepts the folder without that state, so a stop before the write still resumes.
       seal(next, lastDigest ?? metadataDigest(folder));
@@ -418,24 +506,28 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     const wait = (ms: number) => deps.wait ? deps.wait(ms) : sleep(ms, undefined, { signal });
     // Each path the mirror lacks, and the Git state, is printed when it first appears or its reason changes.
     const reported = new Map<string, string>();
-    let gitState = "ok";
-    const notice = (result: SyncResult) => {
-      const fresh = [...result.skipped, ...result.problems].filter(({ path, reason }) => reported.get(path) !== reason);
-      for (const { path, reason } of fresh) if (reported.size < 10_000 || reported.has(path)) reported.set(path, reason);
-      for (const { path, reason } of fresh.slice(0, 20)) out(`Not mirrored: ${quoted(path)}, ${skipText[reason]}.`);
+    const gitStates = new Map<string, string>();
+    /** `prefix`: the repository's subfolder in a mirror of several, which names its paths and its Git checkout. */
+    const notice = (result: SyncResult, prefix?: string) => {
+      const named = (path: string) => prefix ? `${prefix}/${path}` : path;
+      const fresh = [...result.skipped, ...result.problems].filter(({ path, reason }) => reported.get(named(path)) !== reason);
+      for (const { path, reason } of fresh) if (reported.size < 10_000 || reported.has(named(path))) reported.set(named(path), reason);
+      for (const { path, reason } of fresh.slice(0, 20)) out(`Not mirrored: ${quoted(named(path))}, ${skipText[reason]}.`);
       if (fresh.length > 20) out(`Not mirrored: ${fresh.length - 20} more paths.`);
       // A failed update is named once per attempt, with when the engine tries again.
       const git = result.git ?? "ok", state = git === "failed" ? git + "@" + (result.gitRetryAt ?? "") : git;
-      if (state === gitState) return;
-      gitState = state;
+      if (state === (gitStates.get(prefix ?? "") ?? "ok")) return;
+      gitStates.set(prefix ?? "", state);
+      const checkout = prefix ? `the Git checkout of ${quoted(prefix)}` : "the Git checkout";
       if (git === "missing") out("Git is not installed here. Files keep syncing without the Git checkout.");
-      else if (git === "failed") out("Could not update the Git checkout. Files keep syncing, and Git is retried " +
+      else if (git === "failed") out(`Could not update ${checkout}. Files keep syncing, and Git is retried ` +
         (result.gitRetryAt ? `at ${new Date(result.gitRetryAt).toTimeString().slice(0, 5)}.` : "on the next pull."));
-      else out("Git checkout recovered.");
+      else out(prefix ? `Git checkout of ${quoted(prefix)} recovered.` : "Git checkout recovered.");
     };
-    const pull = async () => {
-      // One engine across pulls. A late renewal belongs only to the socket
-      // that asked for it, never to a later connection.
+    /** Opens one sync socket with `grantFor`, runs `work` on it, and closes it. A late renewal belongs only to the socket
+     * that asked for it, never to a later connection. */
+    const connected = async <T>(grantFor: () => Promise<z.infer<typeof SyncGrantReplySchema>>,
+      work: (connection: DirectSyncConnection) => Promise<T>): Promise<T> => {
       let connection: DirectSyncConnection | undefined;
       let renewalFailure: unknown;
       let disconnected: SyncConnectError | undefined;
@@ -443,7 +535,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         connection = await DirectSyncConnection.connect({
           signal, renewMs: deps.renewMs ?? 30_000, dial: deps.dial ?? dial,
           grant: async () => {
-            try { return await grant(); }
+            try { return await grantFor(); }
             catch (error) {
               // A Zeros briefly unavailable at a renewal leaves the open socket syncing: the worker allows 10 minutes
               // between grants, and the next renewal tries again in 30 seconds.
@@ -461,36 +553,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         if (disconnected) throw disconnected;
         active = connection;
         signal.throwIfAborted();
-        if (!root) {
-          requireNewFolder(folder);
-          if (process.platform === "win32") createPrivateWindowsProfile(folder);
-          else mkdirSync(folder, { mode: 0o700 });
-          root = lstatSync(folder, { bigint: true });
-          // Before the engine saves anything there, so a run stopped in between resumes this folder.
-          record({ folder: { dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs),
-            persistent: persistentIdentityOf(folder, root, systemIdentityPlatform) } });
-        }
-        if (!current()) throw attention("Cloud mirror folder changed.");
-        if (!engine && resumed && storage) {
-          const verified = resumeFolder(folder, storage.read());
-          if (verified.dev !== root.dev || verified.ino !== root.ino || !current()) throw attention("Cloud mirror folder changed.");
-        }
-        engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device!.deviceId },
-          { signal, isCurrent: () => !!active && current(), retryGitFailure: interrupted, beforeStatePublish: storage ? beforeStatePublish : undefined });
-        const result = await engine.pull(connection);
-        if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.", SERVICE_EXIT.retryLater);
-        if (result.state === "retry") throw new RetryablePull();
-        if (result.state === "in_sync") notice(result);
-        // A continuous mirror keeps every file it can, as the desktop does. A snapshot reports what it lacks by exit status.
-        if (result.state !== "in_sync" || once && (result.problems.length || result.skipped.length || (result.git && result.git !== "ok")))
-          throw attention("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
-        if (storage) {
-          if (!lastDigest || metadataDigest(folder) !== lastDigest) throw attention("Cloud mirror metadata changed.");
-          if (pending) {
-            seal(lastDigest);
-            pending = false;
-          }
-        }
+        return await work(connection);
       } catch (error) {
         // A mid-read close also prevents the engine's final state write.
         // Keep ownership of published files even if the final state write
@@ -500,6 +563,194 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         connection?.close();
         connection = undefined;
         active = undefined;
+      }
+    };
+    /** Creates the mirror folder on the first pull that reaches the workspace. */
+    const ensureRoot = () => {
+      if (!root) {
+        requireNewFolder(folder);
+        if (process.platform === "win32") createPrivateWindowsProfile(folder);
+        else mkdirSync(folder, { mode: 0o700 });
+        root = lstatSync(folder, { bigint: true });
+        // Before the engine saves anything there, so a run stopped in between resumes this folder.
+        record({ folder: { dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs),
+          persistent: persistentIdentityOf(folder, root, systemIdentityPlatform) } });
+      }
+      if (!current()) throw attention("Cloud mirror folder changed.");
+    };
+    let verified = false;
+    /** A resumed folder is checked against its sealed record once more before any engine opens in it. */
+    const verifyResumed = () => {
+      if (verified || !resumed || !storage) return;
+      const checked = resumeFolder(folder, storage.read());
+      if (checked.dev !== root!.dev || checked.ino !== root!.ino || !current()) throw attention("Cloud mirror folder changed.");
+      verified = true;
+    };
+    /** After a whole pass: the metadata is still what this run sealed, and its last write is sealed as done. */
+    const settle = () => {
+      if (!storage) return;
+      if (!lastDigest || metadataDigest(folder) !== lastDigest) throw attention("Cloud mirror metadata changed.");
+      if (pending) {
+        seal(lastDigest);
+        pending = false;
+      }
+    };
+    const pullOne = () => connected(() => grant(), async connection => {
+      ensureRoot();
+      if (lstatSync(join(folder, PROJECT_INDEX), { throwIfNoEntry: false }))
+        throw attention("This folder mirrors a workspace of several repositories, and this workspace now has one. Choose a new folder.");
+      verifyResumed();
+      engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device!.deviceId },
+        { signal, isCurrent: () => !!active && current(), retryGitFailure: interrupted,
+          beforeStatePublish: storage ? text => beforePublish(join(folder, ".zeros-sync", "state.json"), text) : undefined });
+      const result = await engine.pull(connection);
+      if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.", SERVICE_EXIT.retryLater);
+      if (result.state === "retry") throw new RetryablePull();
+      if (result.state === "in_sync") notice(result);
+      // A continuous mirror keeps every file it can, as the desktop does. A snapshot reports what it lacks by exit status.
+      if (result.state !== "in_sync" || once && (result.problems.length || result.skipped.length || (result.git && result.git !== "ok")))
+        throw attention("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+      settle();
+    });
+
+    // sync-repositories-v1: a mirror of several repositories, one engine per subfolder.
+    let several = false;
+    const engines = new Map<number, { repository: SyncRepository; engine: SyncEngine; dev: bigint; ino: bigint }>();
+    const readIndex = (): z.infer<typeof projectIndex>["repositories"] | undefined => {
+      const text = metadataFile(join(folder, PROJECT_INDEX));
+      if (!text) return undefined;
+      let index: z.infer<typeof projectIndex>;
+      try { index = projectIndex.parse(JSON.parse(text.toString("utf8"))); } catch { throw attention("Unsafe mirror metadata."); }
+      if (index.workspaceId !== workspaceId || index.accountId !== account.accountId) throw attention("This folder mirrors another workspace. Choose a new folder.");
+      return index.repositories;
+    };
+    const writeIndex = (repositories: z.infer<typeof projectIndex>["repositories"]) => {
+      const file = join(folder, PROJECT_INDEX), text = JSON.stringify({ version: 1, workspaceId, accountId: account.accountId, repositories });
+      if (storage) beforePublish(file, text);
+      if (!current()) throw attention("Cloud mirror folder changed.");
+      const temporary = join(folder, `.zeros-sync-project.${randomUUID()}.tmp`);
+      try {
+        writeFileSync(temporary, text, { flag: "wx", mode: 0o600 });
+        renameSync(temporary, file);
+      } finally { rmSync(temporary, { force: true }); }
+    };
+    /** Names a subfolder's state once per change; a repository that syncs again clears it. */
+    /** `to`: where a moved repository is mirrored now. */
+    const announce = (name: string, state: RepositoryState | undefined, to?: string) => {
+      const key = "\0repository:" + name, value = to ? `${state}:${to}` : state;
+      if (!state) { reported.delete(key); return; }
+      if (reported.get(key) === value) return;
+      reported.set(key, value!);
+      const text = state === "moved" && to ? `the repository moved to ${quoted(to)}; its folder is kept` : repositoryText[state];
+      out(`${state === "changed" || state === "removed" || state === "moved" ? "Stopped mirroring" : "Not mirrored"}: ${quoted(name)}, ${text}.`);
+    };
+    /** One repository's pull into its subfolder; true when it is in sync. A problem only this repository has is named,
+     * and the others keep syncing. */
+    const pullRepository = async (repository: SyncRepository, index: z.infer<typeof projectIndex>["repositories"]): Promise<boolean> => {
+      const sub = join(folder, repository.folder);
+      const recorded = index.some(entry => entry.folder === repository.folder);
+      if (!recorded && lstatSync(sub, { throwIfNoEntry: false })) { announce(repository.folder, "in_the_way"); return false; }
+      if (!recorded) { index.push(repository); writeIndex(index); }
+      // A subfolder this mirror created and the person removed is created again, empty.
+      if (!lstatSync(sub, { throwIfNoEntry: false })) mkdirSync(sub, { mode: 0o700 });
+      const info = lstatSync(sub, { bigint: true });
+      if (!info.isDirectory() || realpathSync(sub) !== sub) { announce(repository.folder, "in_the_way"); engines.delete(repository.position); return false; }
+      const slot = engines.get(repository.position);
+      if (slot && (slot.dev !== info.dev || slot.ino !== info.ino)) throw attention("Cloud mirror folder changed.");
+      const same = () => {
+        const live = lstatSync(sub, { bigint: true, throwIfNoEntry: false });
+        return !!live?.isDirectory() && live.dev === info.dev && live.ino === info.ino && realpathSync(sub) === sub;
+      };
+      const currentHere = () => current() && same();
+      let result: SyncResult | "held";
+      try {
+        // Opened on its socket, as the engine of a single repository is.
+        result = await connected(() => grant(repository), async connection => {
+          let opened = slot?.engine;
+          if (!opened) {
+            try {
+              opened = await SyncEngine.open(sub, { accountId: account.accountId, workspaceId, deviceId: device!.deviceId, repositoryId: repository.repositoryId },
+                { signal, isCurrent: () => !!active && currentHere(), retryGitFailure: interrupted,
+                  beforeStatePublish: storage ? text => beforePublish(join(sub, ".zeros-sync", "state.json"), text) : undefined });
+            } catch (error) {
+              if (error instanceof SyncRootError && (error.code === "other_workspace" || error.code === "not_empty")) return "held" as const;
+              throw error;
+            }
+            engines.set(repository.position, { repository, engine: opened, dev: info.dev, ino: info.ino });
+          }
+          const pulled = await opened.pull(connection);
+          if (active !== connection || !currentHere()) throw new MirrorError("Cloud mirror interrupted.", SERVICE_EXIT.retryLater);
+          return pulled;
+        });
+      } catch (error) {
+        // The worker no longer holds this repository there, or does not have it ready: this subfolder only.
+        if (error instanceof RepositoryChanged || error instanceof SyncConnectError && error.detail === `close_${SYNC_REPOSITORY_CLOSE_CODE}`) {
+          engines.delete(repository.position);
+          announce(repository.folder, "changed");
+          return false;
+        }
+        if (error instanceof SyncConnectError && error.detail === "reply_SYNC_REPOSITORY_UNAVAILABLE") { announce(repository.folder, "unavailable"); return false; }
+        throw error;
+      }
+      if (result === "held") { announce(repository.folder, "held"); return false; }
+      if (result.state === "retry") throw new RepositoryBusy();
+      if (result.state === "stopped") { announce(repository.folder, result.stopped === "too_many_files" ? "too_many_files" : "too_many_bytes"); return false; }
+      announce(repository.folder, undefined);
+      notice(result, repository.folder);
+      return !(result.problems.length || result.skipped.length || (result.git && result.git !== "ok"));
+    };
+    const pullSeveral = async () => {
+      const listed = await listRepositories();
+      if (!listed) throw attention("This folder mirrors a workspace of several repositories, and this workspace now has one. Choose a new folder.");
+      ensureRoot();
+      if (lstatSync(join(folder, ".zeros-sync"), { throwIfNoEntry: false }))
+        throw attention("This folder mirrors one repository, and this workspace now has several. Choose a new folder.");
+      verifyResumed();
+      const index = readIndex() ?? [];
+      // Written before any subfolder, so the folder is never an unsealed mix.
+      if (!metadataFile(join(folder, PROJECT_INDEX))) writeIndex(index);
+      const admitted: string[] = [], wanted: SyncRepository[] = [];
+      for (const entry of listed) {
+        const name = entry.folder ?? entry.repository;
+        // Beside what this pass admitted and the subfolders other repositories left, never under another's name.
+        const refusal = syncRepositoryRefusal(entry, [...admitted, ...index.filter(other => other.folder !== entry.folder).map(other => other.folder)]);
+        if (refusal) { announce(name, refusal); continue; }
+        const repository = { position: entry.position, repositoryId: entry.repositoryId!, folder: entry.folder! };
+        if (index.some(other => other.folder === repository.folder && other.repositoryId !== repository.repositoryId)) { announce(name, "held"); continue; }
+        admitted.push(repository.folder);
+        wanted.push(repository);
+      }
+      // A repository that left, or moved, stops; its subfolder stays as it is.
+      for (const [position, slot] of engines) if (!wanted.some(repository => sameRepository(repository, slot.repository))) engines.delete(position);
+      for (const entry of index) {
+        if (wanted.some(repository => repository.folder === entry.folder) || listed.some(other => other.folder === entry.folder)) continue;
+        // Still in the workspace under another folder: it moved, and is mirrored there.
+        const moved = listed.find(other => other.repositoryId === entry.repositoryId && other.folder);
+        if (moved) announce(entry.folder, "moved", moved.folder!);
+        else announce(entry.folder, "removed");
+      }
+      let complete = wanted.length === listed.length, busy: RepositoryBusy | undefined;
+      for (const repository of wanted) {
+        try { complete = await pullRepository(repository, index) && complete; }
+        catch (error) {
+          // A repository that keeps changing waits its turn again after the others; a stopped workspace, the network
+          // or the login still ends the pass, since every repository shares them.
+          if (!(error instanceof RepositoryBusy)) throw error;
+          complete = false;
+          if (!busy || (error.after ?? 0) < (busy.after ?? 0)) busy = error;
+        }
+      }
+      settle();
+      if (busy) throw busy;
+      if (once && !complete) throw attention("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+    };
+    const pull = async () => {
+      if (several) return pullSeveral();
+      try { await pullOne(); }
+      catch (error) {
+        if (!(error instanceof SeveralRepositories)) throw error;
+        several = true;
+        await pullSeveral();
       }
     };
     let ready = false, retries = 0, waiting = false, warnedAt = -Infinity;
