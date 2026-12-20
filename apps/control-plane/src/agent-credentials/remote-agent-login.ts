@@ -96,9 +96,16 @@ export async function currentRemoteAgentLogin(deps: Dependencies, owner: Owner, 
   return openLogin(deps, owner, record.approval, record);
 }
 
-export async function renewRemoteAgentLogin(deps: Dependencies, owner: Owner, grantId: string) {
-  const record = await load(deps, { grantId });
-  if (!record || !sameSession(owner, record)) return null;
+export async function renewRemoteAgentLogin(deps: Dependencies, owner: Owner, grantId: string, consentId?: string) {
+  let record = await load(deps, { grantId });
+  if (!record && consentId && id.safeParse(grantId).success) {
+    // Both the renewal reply and the current-grant lookup may have been lost.
+    // Only recover after the intervening lease expires. The normal owner, payer,
+    // remembered consent and atomic grant rotation checks still apply.
+    record = await load(deps, { consentId });
+    if (!record || record.grantExpiresAt.getTime() > (deps.now ?? Date.now)()) return null;
+  }
+  if (!record || (consentId !== undefined && record.id !== consentId) || !sameSession(owner, record)) return null;
   return openLogin(deps, owner, record.approval, record, true);
 }
 
