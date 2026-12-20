@@ -3325,8 +3325,15 @@ export class ZerosEngine {
     ]);
   }
 
-  /** Stop the engine gracefully. */
-  async stop(): Promise<void> {
+  private teardown?: Promise<void>;
+
+  /** Parent loss and an explicit stop can race. Neither may release the
+   * writer while the other is still draining provider processes. */
+  stop(): Promise<void> {
+    return this.teardown ??= this.stopEngine().finally(() => { this.teardown = undefined; });
+  }
+
+  private async stopEngine(): Promise<void> {
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
     this.stopSettingsNotices = null;

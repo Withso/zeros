@@ -69,15 +69,16 @@ async function runServe(
     // Leave enough time to retire owned provider process groups and flush
     // durable state before exiting. A wedged provider round-trip remains
     // bounded; Electron's parent SIGKILL ceiling stays above this cap.
-    await Promise.race([
+    const clean = await Promise.race([
       engine.stop().then(async () => {
         const { sealZerosDbForRuntimeHandoff } = await import("./engine/db/database");
         sealZerosDbForRuntimeHandoff();
         owner.release();
-      }).catch(() => {}),
-      new Promise<void>((resolve) => setTimeout(resolve, 12_000)),
+        return true;
+      }).catch(() => false),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 12_000)),
     ]);
-    process.exit(0);
+    process.exit(clean ? 0 : 1);
   };
 
   process.on("SIGTERM", shutdown);
@@ -170,7 +171,8 @@ function showHelp() {
 
   \x1b[1mCommands:\x1b[0m
     serve         Start the Zeros engine (design server)
-    engine        Local development service: start, status or stop with --root <dir>
+    engine        Start, check or stop the Local development service
+                  engine start|status|stop --root <dir>
                   Linux without secure storage needs explicit --allow-user-file
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
@@ -233,7 +235,12 @@ if (command === "serve" || command === "engine") {
       }))
     : runServe(process.cwd(), port, portStart, portSpan, root);
   void start.catch(() => {
-    console.error("Could not start the engine. Check whether the profile already has an owner.");
+    const error = command !== "engine"
+      ? "Could not start the engine. Check whether the profile already has an owner."
+      : args[1] === "stop"
+        ? "Engine shutdown unconfirmed. Reconnect the matching Local desktop, finish pending saves and retry."
+        : "Local engine unavailable. Check the checkout, profile owner, version and secure storage.";
+    console.error(error);
     process.exit(1);
   });
 } else if (command === "design") {

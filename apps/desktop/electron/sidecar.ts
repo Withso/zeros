@@ -63,7 +63,7 @@ import {
   createEngineHealthActivityTracker,
   engineStartupWaitDecision,
   parseOwnedEngineManifest,
-  profileClientStopped,
+  retireStoppedProfile,
   selectEnginePort,
 } from "./engine-health";
 import { createSharedBackpressureGate } from "./stream-backpressure";
@@ -1103,7 +1103,7 @@ async function doSpawnEngine(
   // Run them concurrently, then spawn only after both are complete.
   await Promise.all([prerequisite, orphanCleanup]);
   if (state.shuttingDown) {
-    throw new Error("engine spawn cancelled while the app is shutting down");
+    throw new Error("Engine stopped. Reopen the app to start it again.");
   }
   // Prerequisites can yield after the spawn queue's ownership check. Validate
   // the watchdog's evidence again immediately before clearing/signalling its
@@ -1447,9 +1447,7 @@ async function doSpawnEngine(
         }
         if (controlValue.type === "engine.profileStopping") {
           // An explicit full shutdown must not trigger watchdog replacement.
-          state.port = null;
-          state.instance = null;
-          state.localToken = null;
+          retireStoppedProfile(state, independentEngine, 0);
           attachedManifest = null;
           return;
         }
@@ -1587,11 +1585,7 @@ async function doSpawnEngine(
     // Clearing either on exit would make the
     // watchdog treat a dead engine as "nothing to monitor" and skip respawn.
     if (state.child === child) {
-      if (profileClientStopped(independentEngine, code)) {
-        state.port = null;
-        state.instance = null;
-        state.localToken = null;
-      }
+      retireStoppedProfile(state, independentEngine, code);
       state.child = null;
     }
     console.log(`[Zeros] engine exited code=${code} signal=${signal ?? ""}`);

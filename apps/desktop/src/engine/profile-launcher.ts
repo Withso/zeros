@@ -46,9 +46,11 @@ function holdPower() {
 async function serve(options: Launch) {
   const data = zerosDataDir();
   const owner = claimProfile(data, "service");
+  const { openZerosDb, preflightZerosDb, sealZerosDbForRuntimeHandoff } = await import("./db/database");
+  owner.verify();
+  preflightZerosDb();
   const endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile, owner);
   owner.verify();
-  const { openZerosDb, sealZerosDbForRuntimeHandoff } = await import("./db/database");
   const { ZerosEngine } = await import("./zeros-engine");
   owner.verify();
   openZerosDb({ requireMigrationBackup: true });

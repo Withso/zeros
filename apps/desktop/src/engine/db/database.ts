@@ -1,7 +1,7 @@
 // The engine owns this database; other surfaces reach its state through the bridge.
 
 import type Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { openSqlite } from "./sqlite";
 import { zerosDbPath } from "./paths";
@@ -62,6 +62,21 @@ function unsupportedSchema(schema: Extract<DatabaseSchema, { kind: "unrecognized
   );
 }
 
+function admitSchema(handle: Database.Database) {
+  const schema = classifyDatabaseSchema(handle, latestSchemaVersion());
+  if (schema.kind === "unrecognized") throw unsupportedSchema(schema);
+}
+
+/** Reject a foreign database before registering a service or creating its
+ * Keychain item. Writer admission repeats this check on its own handle. */
+export function preflightZerosDb(): void {
+  const file = zerosDbFile();
+  if (!existsSync(file)) return;
+  const handle = openSqlite(file, { readonly: true, fileMustExist: true });
+  try { admitSchema(handle); }
+  finally { handle.close(); }
+}
+
 export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}): Database.Database {
   if (runtimeHandoffSealed) throw new Error("SQLite is sealed for runtime handoff");
   if (unclosed) throw new Error("An earlier database handle could not be closed; no new handle is opened until it is.");
@@ -73,8 +88,7 @@ export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}):
   const handle = openSqlite(file);
   try {
     // Admission reads the schema before any persistent change such as WAL.
-    const schema = classifyDatabaseSchema(handle, latestSchemaVersion());
-    if (schema.kind === "unrecognized") throw unsupportedSchema(schema);
+    admitSchema(handle);
     // WAL lets readers coexist with the writer; NORMAL can lose recent commits on a power loss.
     handle.pragma("journal_mode = WAL");
     handle.pragma("synchronous = NORMAL");

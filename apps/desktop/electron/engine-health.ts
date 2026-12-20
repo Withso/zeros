@@ -178,6 +178,14 @@ export function zeroContactRespawnBackoffMs(
 
 /** Exit can arrive before the last control-pipe line. A clean attachment
  * exit means explicit retirement. Crashes still need watchdog recovery. */
-export function profileClientStopped(independent: boolean, exitCode: number | null): boolean {
-  return independent && exitCode === 0;
+export function retireStoppedProfile(
+  state: { port: number | null; instance: string | null; localToken: string | null; shuttingDown: boolean },
+  independent: boolean,
+  exitCode: number | null,
+): void {
+  if (!independent || exitCode !== 0) return;
+  state.shuttingDown = true;
+  state.port = null;
+  state.instance = null;
+  state.localToken = null;
 }

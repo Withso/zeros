@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import Database from "better-sqlite3";
 import { WebSocket } from "ws";
 
 if (process.platform !== "linux") throw new Error("Use a disposable Linux test profile.");
@@ -169,6 +170,14 @@ try {
   writeFileSync(join(repo, "file.txt"), "fixture-content");
   await command("start", 1, { ZEROS_LOCAL_DEVELOPMENT: "0" });
   check(!existsSync(lock) && !existsSync(dir("data/zeros.db")), "gate touched profile");
+  phase = "incompatible schema";
+  const newer = dir("incompatible");
+  mkdirSync(newer, { mode: 0o700 });
+  const db = new Database(join(newer, "zeros.db"));
+  db.exec("CREATE TABLE schema_migrations(version INTEGER); INSERT INTO schema_migrations VALUES(99999)");
+  db.close();
+  await command("start", 1, { ZEROS_DATA_DIR: newer });
+  check(!existsSync(join(newer, "engine-service")), "registration preceded schema admission");
 
   phase = "CLI-first race";
   const owners = [launch("start"), launch("start")];

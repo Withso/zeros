@@ -75,9 +75,12 @@ describe("ZerosEngine.stop", () => {
       clearBusy: () => calls.push("busy"),
     }, ZerosEngine.prototype);
 
-    const error = await ZerosEngine.prototype.stop
-      .call(engine as unknown as ZerosEngine)
+    // An EOF and a signal can arrive together. Both callers must wait for
+    // the same teardown, including its failure, before releasing a writer.
+    const stop = () => ZerosEngine.prototype.stop.call(engine as unknown as ZerosEngine)
       .catch((caught: unknown) => caught);
+    const [error, second] = await Promise.all([stop(), stop()]);
+    expect(second).toBe(error);
 
     expect(error).toBeInstanceOf(AggregateError);
     expect((error as AggregateError).errors).toHaveLength(3);
