@@ -145,8 +145,8 @@ export interface HostEnginePort {
    * chosen for that chat's agent here. Absent on a host that runs none of
    * the providers' own agents.
    */
-  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string): Promise<"saved" | "invalid" | "not-available">;
-  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null): Promise<"saved" | "invalid" | "not-available">;
+  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
+  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
@@ -729,7 +729,7 @@ export class HostAdapter {
       // The request is gone, so the turn could never be answered again: end
       // it, so the chat can answer, cancel or start the next turn.
       await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
-      this.forgetTurn(pending.turnId);
+      if (!this.deps.access) this.forgetTurn(pending.turnId);
       return hostFailed();
     }
     const target: RemoteResolvedTarget = {
@@ -749,7 +749,9 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    if (event.kind === "done") this.forgetTurn(turn.turnId);
+    // Completion can arrive during start. Drop any pending asks now, but
+    // release the chat only after the buffered transcript has been flushed.
+    if (event.kind === "done") this.forgetTurn(turn.turnId, !this.starting.has(turn.turnId));
     if (!this.turnBindingCurrent(turn)) return;
     const base = { workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId };
     const scope = (kind: RemoteEventScope["kind"]): RemoteEventScope => ({
@@ -1042,8 +1044,9 @@ export class HostAdapter {
     if (this.pending.get(pending.requestId) !== pending) return;
     this.pending.delete(pending.requestId);
     await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
-    // A provider that reported no `done` for the cancel leaves nothing behind either.
-    this.forgetTurn(pending.turnId);
+    // Acceptance of cancellation only starts the provider's abort. A queued
+    // successor must wait for its predecessor's actual completion.
+    if (!this.deps.access) this.forgetTurn(pending.turnId);
   }
 
   /**
@@ -1404,7 +1407,9 @@ export class HostAdapter {
 
   /** Ends a turn nothing can answer for, without waiting: its `done` arrives before it is forgotten. */
   private abandonTurn(turn: Pick<Turn, "turnId" | "chatId" | "nativeWorkspaceId">): void {
-    void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => this.forgetTurn(turn.turnId));
+    void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => {
+      if (!this.deps.access) this.forgetTurn(turn.turnId);
+    });
   }
 
   /** Only the first accepted operation can enter the provider. A receipt replay never joins the queue. */
@@ -1642,7 +1647,11 @@ export class HostAdapter {
       // first reported output, so a restart restores the whole conversation.
       // The receipt makes this operation run at most once.
       this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, { kind: "user", text: prompt });
-      for (const deliver of held) deliver();
+      try {
+        for (const deliver of held) deliver();
+      } finally {
+        if (!this.turns.has(turnId)) this.releaseSlot(operationId);
+      }
       return { turnId };
     }
     if (operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
@@ -1652,15 +1661,18 @@ export class HostAdapter {
       this.assertAccess(session, "terminal", target, workspaceId);
       const { chatId } = params as { chatId: string };
       await this.requireChatIn(chatId, native);
+      const authorize = () => this.terminalAllowed(session, target, workspaceId) &&
+        this.finalCheck(session, "run-agent", target, workspaceId).ok;
+      if (!authorize()) throw new HostFailure("access-changed");
       let saved: "saved" | "invalid" | "not-available" | undefined;
       let result: { modeId: string; appliesTo: "next-turn" } | { modelId: string | null; appliesTo: "next-turn" };
       if (operation === "AGENT_SET_MODE") {
         const { modeId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODE"]>;
-        saved = await this.deps.port.setChatMode?.(native, chatId, modeId);
+        saved = await this.deps.port.setChatMode?.(native, chatId, modeId, authorize);
         result = { modeId, appliesTo: "next-turn" };
       } else {
         const { modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
-        saved = await this.deps.port.setChatModel?.(native, chatId, modelId);
+        saved = await this.deps.port.setChatModel?.(native, chatId, modelId, authorize);
         result = { modelId, appliesTo: "next-turn" };
       }
       if (saved === "invalid") throw new HostFailure("agent-choice-invalid");

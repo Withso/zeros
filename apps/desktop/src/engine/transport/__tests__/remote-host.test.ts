@@ -467,6 +467,25 @@ describe("remote host transport: events", () => {
     expect(h.port.answers).toEqual([]);
   });
 
+  it("still accepts Stop when the ordinary request window is full", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const { client, principal } = await admit(h, a.controllerId, a.secret);
+    const { chatId, turnId, workspaceId } = await startTurn(client, principal, "web");
+    let release!: () => void;
+    h.port.holdGet = new Promise(resolve => { release = resolve; });
+    const destination = workspaceDestination(workspaceId);
+    const reads = Promise.allSettled(Array.from({ length: 32 }, () =>
+      client.call("read", { request: { principal, operation: "workspace.get", destination } })));
+    try {
+      expect(await client.call("operate", operation(principal, "AGENT_CANCEL", destination, { chatId, turnId })))
+        .toEqual({ ok: true, result: { cancelled: true } });
+    } finally {
+      release();
+      await reads;
+    }
+  });
+
   it("never buffers hidden events or replays a shared workspace after its owner makes it private", async () => {
     let visibility: "project" | "private" = "project";
     let owner = "";

@@ -78,6 +78,9 @@ export const REMOTE_REPLAY_LIMIT = 1024;
 /** Linux allows 108 bytes in sun_path and macOS 104, both with a terminating NUL. */
 const MAX_SOCKET_PATH_BYTES = 103;
 const MAX_IN_FLIGHT = 32;
+// Permission answers and Stop must still get through when queued turns
+// occupy every ordinary slot. Control traffic is bounded too.
+const CONTROL_RESERVE = 2;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
 /** How many times a snapshot is prepared again when membership moved before its capture. */
@@ -796,7 +799,9 @@ export class RemoteHostTransport {
     if (session.ended) return;
     const parsed = ControllerFrameSchema.safeParse(frame);
     // A frame outside the protocol, an administration request included, ends the connection.
-    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT) {
+    const urgent = parsed.success && (parsed.data.type === "answer" ||
+      (parsed.data.type === "operate" && (parsed.data.request as { operation?: string } | null)?.operation === "AGENT_CANCEL"));
+    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT + (urgent ? CONTROL_RESERVE : 0)) {
       session.socket.destroy();
       return;
     }
@@ -839,8 +844,6 @@ export class RemoteHostTransport {
       .then(result => {
         session.inFlight -= 1;
         // The work settles whatever became of the session; an ended one hears nothing after its last frame.
-        const urgent = request.type === "answer" ||
-          (request.type === "operate" && (request.request as { operation?: string } | null)?.operation === "AGENT_CANCEL");
         if (!session.ended) this.send(session, { type: "result", id: request.id, result }, urgent);
       })
       .finally(() => this.outstanding.delete(work));

@@ -681,6 +681,14 @@ describe("account-bound queued delivery", () => {
     const back = await connected(restarted);
     await back.read("workspace.list");
     const restored = createWorkspaceStorage(c.profile.root, c.sealing).queue;
+    if (point === "after") {
+      // Once a host has acknowledged a receipt, a later inconsistent status
+      // cannot turn it back into an unconfirmed prompt, even after restart.
+      s.replaceNext("status", () => ({ ok: true, result: { state: "unconfirmed", operationId: draft.operationId } }));
+      expect(await back.deliverQueuedPrompt(restored, scope, () => scope, draft.operationId))
+        .toMatchObject({ ok: false, reason: "not-unconfirmed" });
+      expect(s.sent.operate).toBe(count + 1);
+    }
     const result = await back.deliverQueuedPrompt(restored, scope, () => scope);
     expect(result, result.reason).toMatchObject({ ok: true, result: { state: point === "before" ? "unconfirmed" : "succeeded" } });
     expect(s.sent.operate).toBe(count + (point === "before" ? 0 : 1));

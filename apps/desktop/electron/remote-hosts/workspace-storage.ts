@@ -26,7 +26,8 @@ function promptFields() {
   throw unavailable();
 }
 const draft = z.strictObject(promptFields());
-const row = draft.extend({ state: z.enum(["unsent", "uncertain"]) });
+const row = draft.extend({ state: z.enum(["unsent", "uncertain"]), receiptHeld: z.literal(true).optional() })
+  .refine(item => !item.receiptHeld || item.state === "uncertain");
 type Row = z.infer<typeof row>;
 const rows = z.array(row).refine(items =>
   new Set(items.map(item => item.operationId)).size === items.length &&
@@ -90,8 +91,14 @@ async function serialize<T>(file: string, operation: () => Promise<T>) {
   }
 }
 
+/** Host receipt knowledge survives a controller restart and can only advance. */
+export interface StoredPromptQueue extends RemotePromptQueue {
+  noteReceipt(scope: Extract<WorkspaceScope, { placement: "remote" }>, operationId: string): Promise<void>;
+  canRetry(scope: Extract<WorkspaceScope, { placement: "remote" }>, operationId: string): Promise<boolean>;
+}
+
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): {
-  queue: RemotePromptQueue;
+  queue: StoredPromptQueue;
   cache: WorkspaceHistoryCache;
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
@@ -155,7 +162,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 
   // Only the head can leave. Its durable uncertain state blocks later
   // deliveries until the caller reconciles that exact operation ID.
-  const queue: RemotePromptQueue = {
+  const queue: StoredPromptQueue = {
     list: scope => protect(async () => {
       const entry = record(scope, "queue");
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -198,6 +205,14 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       if (!head || head.operationId !== id || head.state !== "unsent") return null;
       head.state = "uncertain";
       return Object.freeze({ operationId: head.operationId, text: head.text });
+    })),
+    noteReceipt: (scope, id) => protect(() => update(scope, items => {
+      const head = items[0];
+      if (head?.operationId === id && head.state === "uncertain") head.receiptHeld = true;
+    })),
+    canRetry: (scope, id) => protect(() => update(scope, items => {
+      const head = items[0];
+      return head?.operationId === id && head.state === "uncertain" && !head.receiptHeld;
     })),
     settle: (scope, id) => protect(() => update(scope, items => {
       if (items[0]?.operationId === id && items[0].state === "uncertain") items.shift();

@@ -1,4 +1,5 @@
-import { workspaceScopeKey, type RemotePromptQueue, type WorkspaceScope } from "@zeros/protocol/workspace-client";
+import type { StoredPromptQueue } from "./workspace-storage";
+import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
@@ -2085,7 +2086,7 @@ export class RemoteHostSession {
    * names that exact head and performs a fresh status check before sending.
    */
   async deliverQueuedPrompt(
-    queue: RemotePromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
+    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
   ): Promise<RemoteCallResult> {
     const key = workspaceScopeKey(scope);
     const operation = "AGENT_PROMPT";
@@ -2126,8 +2127,14 @@ export class RemoteHostSession {
         const status = statusSchema(operation).safeParse(reply.result);
         if (!status.success || (status.data.state === "unconfirmed" && status.data.operationId !== operationId))
           return this.malformed() ?? refuse("invalid-response");
-        if (status.data.state === "failed" || status.data.state === "succeeded") await queue.settle(scope, operationId);
-        if (status.data.state !== "unconfirmed" || retryId === undefined) return check() ?? reply;
+        if (status.data.state !== "unconfirmed") {
+          await queue.noteReceipt(scope, operationId);
+          if (status.data.state === "failed" || status.data.state === "succeeded") await queue.settle(scope, operationId);
+          return check() ?? reply;
+        }
+        if (!await queue.canRetry(scope, operationId)) return refuse("not-unconfirmed");
+        const revoked = check();
+        if (revoked || retryId === undefined) return revoked ?? reply;
       }
       const reply = await this.call("operate", { request, params });
       const stale = check();
@@ -2135,7 +2142,11 @@ export class RemoteHostSession {
       if (!reply) return refuse("uncertain");
       if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
         return this.malformed() ?? refuse("invalid-response");
-      if (reply.ok || (reply.reason === "failed" && reply.error)) await queue.settle(scope, operationId);
+      if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
+      if (reply.ok || (reply.reason === "failed" && reply.error)) {
+        await queue.noteReceipt(scope, operationId);
+        await queue.settle(scope, operationId);
+      }
       return check() ?? reply;
     } finally {
       this.delivering.delete(key);
