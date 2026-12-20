@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
-import { groupWriteIsPrivate } from "./private-group";
+import { groupWriteIsTrusted } from "./private-group";
 import { setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
@@ -54,7 +54,7 @@ export function windowsGitDirs(home: string, env: Readonly<Record<string, string
  * (sticky folders such as /tmp excepted). On Windows, a local file with the
  * expected name.
  */
-export async function trustedExecutable(filename: string, name: string, privateGroup: (file: { gid: number }) => boolean = groupWriteIsPrivate) {
+export async function trustedExecutable(filename: string, name: string, privateGroup: (file: { gid: number }) => boolean = groupWriteIsTrusted) {
   try {
     if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) return false;
     if (await realpath(filename) !== filename) return false;

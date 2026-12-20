@@ -12,7 +12,7 @@
 import { execFile } from "node:child_process";
 import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { groupWriteIsPrivate } from "./private-group";
+import { groupWriteIsTrusted } from "./private-group";
 
 const PREFIXES = ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"] as const;
 
@@ -43,7 +43,7 @@ export interface ServiceNodeDeps {
   /** This account's user ID. */
   uid?: number;
   fs?: { lstat(file: string): NodeLinkStat; readlink(file: string): string; realpath(file: string): string };
-  /** Whether group write on this account's folder gives no one else access; see groupWriteIsPrivate. */
+  /** Whether group write on this account's folder gives no one else access; see groupWriteIsTrusted. */
   privateGroup?: (file: { gid: number }) => boolean;
 }
 
@@ -62,8 +62,8 @@ const realFs = { lstat: lstatSync, readlink: (file: string) => readlinkSync(file
  * and each link on the way, as written and then as each link points, belongs to
  * this account or root and cannot be changed by anyone else. These are the
  * rules of trustedExecutable in agent-cli.ts: sticky folders are exempt, and
- * group write only counts for this account's private group. The file it ends at
- * is the running binary and is not checked again.
+ * group write only counts for a group groupWriteIsTrusted accepts. The file
+ * it ends at is the running binary and is not checked again.
  */
 function trustedLink(file: string, deps: Required<Pick<ServiceNodeDeps, "fs" | "uid" | "privateGroup">>): boolean {
   const owned = (info: NodeLinkStat) => info.uid === 0 || info.uid === deps.uid;
@@ -103,7 +103,8 @@ export function serviceNode(execPath: string, temps: readonly string[], deps: Se
   const platform = deps.platform ?? process.platform;
   if (platform === "win32") return execPath;
   const fs = deps.fs ?? realFs;
-  const walk = { fs, uid: deps.uid ?? process.getuid?.() ?? -1, privateGroup: deps.privateGroup ?? groupWriteIsPrivate };
+  const walk = { fs, uid: deps.uid ?? process.getuid?.() ?? -1,
+    privateGroup: deps.privateGroup ?? ((file: { gid: number }) => groupWriteIsTrusted(file, platform)) };
   const runtime = deps.runtime ?? process.env.XDG_RUNTIME_DIR;
   const roots = runtime && path.isAbsolute(runtime) ? [...temps, runtime] : temps;
   const inside = (candidate: string) => roots.some(root => candidate === root || candidate.startsWith(root + path.sep));

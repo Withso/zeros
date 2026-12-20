@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -122,6 +123,15 @@ describe.skipIf(process.platform === "win32")("a trusted CLI location", () => {
     // Other-writable is never accepted.
     chmodSync(file, 0o777);
     expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, own))).toBe(false);
+  });
+
+  // macOS only: the folders need the real admin group, as Homebrew leaves them. Run by an admin account.
+  it.runIf(process.platform === "darwin")("accepts folders writable by macOS admin, as Homebrew's are, and not by staff", async () => {
+    const file = installed(0o002), root = join(file, "..", "..", "..");
+    execFileSync("chgrp", ["-R", "staff", root]);
+    expect(await trustedExecutable(file, "claude")).toBe(false);
+    execFileSync("chgrp", ["-R", "admin", root]);
+    expect(await trustedExecutable(file, "claude")).toBe(true);
   });
 
   it("refuses group-writable folders when the group has another member", async () => {
