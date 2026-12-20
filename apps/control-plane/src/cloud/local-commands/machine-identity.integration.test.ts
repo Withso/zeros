@@ -33,28 +33,41 @@ database("paired machine identity", () => {
   afterAll(() => pool.end());
 
   /** Another login of the owner on the same machine (`zeros login` again): its own desktop-client session. */
+  const logins: AuthedUser[] = [];
   async function secondLogin(): Promise<AuthedUser> {
     const sessionId = `session_${randomUUID()}`;
     await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
       VALUES('workos',$1,$2,$3,'desktop','active',now()+interval '90 days')`, [sessionId, f.owner.identity.subject, f.owner.id]);
-    return { ...f.owner, authentication: { ...f.owner.authentication, sessionId } };
+    const login = { ...f.owner, authentication: { ...f.owner.authentication, sessionId } };
+    logins.push(login);
+    return login;
   }
   const as = (user: AuthedUser) => ({ "x-test-actor": user.id, "x-test-session": user.authentication.sessionId });
-  type Fields = { requestId?: string; name?: string; platform?: string; shell?: string; sessionId?: string; machine?: string };
-  /** A registration request; `sessionId` is the login the proof names, by default the sender's own. */
-  const bodyWith = (user: AuthedUser, signer: Key, fields: Fields = {}) => {
+  /** The machine's current registration challenge, asked by whichever of the owner's logins the machine is bound to. */
+  async function challenge(machine = machineId): Promise<string> {
+    for (const login of [f.owner, ...logins]) {
+      const reply = await f.call(`/v1/cloud-v2/machines/${machine}/challenge`, "POST", {}, as(login));
+      if (reply.status === 200) return (await reply.json() as { challenge: string }).challenge;
+    }
+    return "c".repeat(43);
+  }
+  type Fields = { requestId?: string; name?: string; platform?: string; shell?: string; sessionId?: string; machine?: string; challenge?: string };
+  /** A registration request over a fresh challenge unless one is given; `sessionId` is the login the proof names, by
+   * default the sender's own. */
+  const bodyWith = async (user: AuthedUser, signer: Key, fields: Fields = {}) => {
     const { requestId = randomUUID(), name = "Build box", platform = "linux", shell = "posix" } = fields;
+    const value = fields.challenge ?? await challenge(fields.machine ?? machineId);
     return { requestId, name, platform, shell, signature: signed(signer, { action: "register", userId: user.id, machineId: fields.machine ?? machineId,
-      sessionId: fields.sessionId ?? user.authentication.sessionId, requestId, name, platform, shell }) };
+      sessionId: fields.sessionId ?? user.authentication.sessionId, requestId, name, platform, shell, challenge: value }) };
   };
   const body = (user: AuthedUser, signer = key, requestId = randomUUID(), name = "Build box") => bodyWith(user, signer, { requestId, name });
-  const register = (user: AuthedUser, input: object = body(user), machine = machineId) =>
-    f.call(`/v1/cloud-v2/machines/${machine}/registration`, "PUT", input, as(user));
+  const register = async (user: AuthedUser, input: object | Promise<object> = body(user), machine = machineId) =>
+    f.call(`/v1/cloud-v2/machines/${machine}/registration`, "PUT", await input, as(user));
   const headers = (user: AuthedUser, device: { deviceId: string; registrationId: string; instanceId: string }) => ({ ...as(user),
     "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId });
 
   it("registers a paired machine for commands only with its own key, under one device id per machine", async () => {
-    const input = body(f.owner), first = await register(f.owner, input);
+    const input = await body(f.owner), first = await register(f.owner, input);
     expect(first.status).toBe(200);
     const reply = await first.json() as { machineId: string; device: { deviceId: string; registrationId: string; instanceId: string; name: string } };
     expect(reply).toMatchObject({ machineId, device: { deviceId: expectedDeviceId(f.owner.id, machineId), name: "Build box" } });
@@ -62,11 +75,12 @@ database("paired machine identity", () => {
     expect(await (await register(f.owner, input)).json()).toMatchObject({ device: reply.device });
     expect((await (await register(f.owner)).json() as typeof reply).device.registrationId).toBe(reply.device.registrationId);
     // A signed-in bearer without the key, or with another machine's key, proves nothing.
-    expect(await (await register(f.owner, { ...body(f.owner), signature: body(f.owner).signature.replace(/^./, c => c === "A" ? "B" : "A") })).json())
+    const tampered = await body(f.owner);
+    expect(await (await register(f.owner, { ...tampered, signature: tampered.signature.replace(/^./, c => c === "A" ? "B" : "A") })).json())
       .toMatchObject({ error: { code: "machine_proof_invalid" } });
     expect((await register(f.owner, body(f.owner, machineKey()))).status).toBe(403);
     // A proof names its fields: another name than the one signed is refused.
-    expect((await register(f.owner, { ...body(f.owner), name: "Renamed" })).status).toBe(403);
+    expect((await register(f.owner, { ...await body(f.owner), name: "Renamed" })).status).toBe(403);
     expect((await register(f.other, body(f.other))).status).toBe(404);
   });
 
@@ -135,12 +149,41 @@ database("paired machine identity", () => {
   });
 
   it("replays a registration request only with the fields it first named", async () => {
-    const requestId = randomUUID(), first = await (await register(f.owner, bodyWith(f.owner, key, { requestId }))).json() as { device: object };
-    expect(await (await register(f.owner, bodyWith(f.owner, key, { requestId }))).json()).toMatchObject({ device: first.device });
+    const requestId = randomUUID(), value = await challenge(), first = await (await register(f.owner, bodyWith(f.owner, key, { requestId, challenge: value })))
+      .json() as { device: object };
+    expect(await (await register(f.owner, bodyWith(f.owner, key, { requestId, challenge: value }))).json()).toMatchObject({ device: first.device });
     for (const changed of [{ name: "Renamed" }, { platform: "win32" }, { shell: "powershell" }]) {
-      const reply = await register(f.owner, bodyWith(f.owner, key, { requestId, ...changed }));
+      const reply = await register(f.owner, bodyWith(f.owner, key, { requestId, challenge: value, ...changed }));
       expect([changed, reply.status, await reply.json()]).toEqual([changed, 409, { error: expect.objectContaining({ code: "device_registration_conflict" }) }]);
     }
+  });
+
+  it("registers only over this server's current challenge, so a copied login cannot replay a registration to learn its binding", async () => {
+    // Nothing to sign before a challenge was issued.
+    const none = await register(f.owner, bodyWith(f.owner, key, { challenge: "c".repeat(43) }));
+    expect([none.status, await none.json()]).toEqual([409, { error: expect.objectContaining({ code: "machine_challenge_required" }) }]);
+    // A login without the key gets a challenge but cannot sign it.
+    expect((await register(f.owner, bodyWith(f.owner, machineKey()))).status).toBe(403);
+    const value = await challenge(), captured = await bodyWith(f.owner, key, { challenge: value });
+    expect((await register(f.owner, captured)).status).toBe(200);
+    // One challenge, one registration request.
+    const second = await register(f.owner, bodyWith(f.owner, key, { challenge: value }));
+    expect([second.status, await second.json()]).toEqual([409, { error: expect.objectContaining({ code: "machine_challenge_required" }) }]);
+    // The captured request replays only until the next challenge (a lost reply); after it, its proof names a challenge
+    // that is gone, and the binding is never returned again.
+    expect((await register(f.owner, captured)).status).toBe(200);
+    await challenge();
+    const replayed = await register(f.owner, captured);
+    expect([replayed.status, await replayed.json()]).toEqual([403, { error: expect.objectContaining({ code: "machine_proof_invalid" }) }]);
+    // An expired challenge signs nothing.
+    const late = await challenge();
+    await pool.query("UPDATE cloud_v2_device_machines SET registration_challenge_expires_at=now()-interval '1 second' WHERE id=$1", [machineId]);
+    expect((await register(f.owner, bodyWith(f.owner, key, { challenge: late }))).status).toBe(409);
+    // Only the login the machine is bound to is given a challenge.
+    const next = await secondLogin();
+    expect(await (await f.call(`/v1/cloud-v2/machines/${machineId}/challenge`, "POST", {}, as(next))).json())
+      .toMatchObject({ error: { code: "machine_session_changed" } });
+    expect((await f.call(`/v1/cloud-v2/machines/${machineId}/challenge`, "POST", {}, { "x-test-actor": f.other.id })).status).toBe(404);
   });
 
   it("counts a machine registration once toward the device cap, and refuses one at the cap", async () => {

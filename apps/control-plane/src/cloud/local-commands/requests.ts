@@ -16,6 +16,8 @@ import { CloudLocalDevices, DEVICE_REACHABLE, limited, localUserAuthority, notFo
 import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from "./envelope.js";
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
 import { commandLinkLive } from "./connection-window.js";
+import { machineLinkLive } from "./machine-links.js";
+import { proven } from "./machines.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { actorChanged } from "../execution/errors.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
@@ -34,9 +36,12 @@ const conflict = () => new HttpError(409, "local_command_conflict", "This reques
 const notPending = () => new HttpError(409, "local_command_not_pending", "This local command can no longer accept that decision");
 export const localUnavailable = () => new HttpError(503, "local_commands_unavailable", "Local commands are temporarily unavailable");
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
+const invalid = () => new HttpError(400, "invalid_request", "Invalid local command request");
+const machineProofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest();
 const summary = (result: LocalCommandResult): LocalCommandResult => ({ outcome: result.outcome,
   ...(result.outcome === "failed" && result.error !== undefined ? { error: result.error } : {}),
+  ...(result.mayHaveRun === undefined ? {} : { mayHaveRun: result.mayHaveRun }),
   ...(result.mac === undefined ? {} : { mac: result.mac }), ...(result.connectedMacs === undefined ? {} : { connectedMacs: result.connectedMacs }) });
 type Worker = { id: string; org_id: string; access_epoch: string; stop_generation: string; state: string;
   archived_at: Date | null; local_commands_allowed: boolean; execution_mode: string };
@@ -50,11 +55,15 @@ export type LocalRequestRow = {
   terminal_at: Date | null; device_ack_at: Date | null; output_ack_at: Date | null; updated_at: Date;
   checked_at: Date; fences_valid: boolean; enabled: boolean; reachable: boolean; instance_changed: boolean; reason_supported: boolean;
   workspace_name: string; workspace_title: string | null; chat_title: string; default_device_id: string | null;
+  /** 0344: 'mac' for every row an older server wrote; 'machine' for a paired machine's (CLOUD_V2_DEVICE_COMMANDS). */
+  target_kind: "mac" | "machine" | "workspace"; target_machine_id: string | null;
+  /** The target machine's key and current login, for a 'machine' row's claim proof. */
+  machine_key: string | null; machine_session_id: string | null;
 };
 
 // The projection is shared by passive reads and locked mutations. Triggers
 // bound N-1 writers, but this current snapshot is the execution authority.
-const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_allowed AS enabled,
+const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_allowed AS enabled,mm.public_key AS machine_key,mm.provider_session_id AS machine_session_id,
   w.name AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
   coalesce(${DEVICE_REACHABLE},false) AS reachable,
   d.instance_id IS DISTINCT FROM r.target_instance_id AS instance_changed,
@@ -72,7 +81,11 @@ const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_al
     AND u.auth_status='active' AND u.deleted_at IS NULL
     AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=r.sender_user_id
       AND (r.context_id IS NULL OR NOT ${memberOnHoldSql("m.org_id", "m.user_id")}))
-    AND ${commandLinkLive("cm", "r.target_registration_id")},false) AS fences_valid
+    -- A Mac's request needs its connection; a paired machine's, its own unrevoked machine under the registration's login
+    -- and a live workspace link (machine-links.ts), never a connected-Macs row.
+    AND CASE WHEN r.target_kind='machine' THEN d.machine_ref=r.target_machine_id AND mm.revoked_at IS NULL
+      AND mm.provider_session_id=d.provider_session_id AND ${machineLinkLive("ml")}
+      ELSE r.target_kind='mac' AND ${commandLinkLive("cm", "r.target_registration_id")} END,false) AS fences_valid
   FROM local_command_requests r JOIN cloud_v2_workspaces w ON w.id=r.workspace_id JOIN organizations o ON o.id=w.org_id
   LEFT JOIN cloud_v2_prompt_chats c ON c.workspace_id=r.workspace_id AND c.chat_id=r.chat_id
   LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=r.workspace_id AND p.user_message_id=r.message_id
@@ -81,7 +94,9 @@ const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_al
   LEFT JOIN local_command_devices d ON d.user_id=r.sender_user_id AND d.device_id=r.target_device_id
   LEFT JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
   LEFT JOIN users u ON u.id=r.sender_user_id
-  LEFT JOIN cloud_v2_connected_macs cm ON cm.workspace_id=r.workspace_id AND cm.user_id=r.sender_user_id AND cm.device_id=r.target_device_id`;
+  LEFT JOIN cloud_v2_connected_macs cm ON cm.workspace_id=r.workspace_id AND cm.user_id=r.sender_user_id AND cm.device_id=r.target_device_id
+  LEFT JOIN cloud_v2_device_machines mm ON mm.user_id=r.sender_user_id AND mm.id=r.target_machine_id
+  LEFT JOIN cloud_v2_machine_links ml ON ml.workspace_id=r.workspace_id AND ml.user_id=r.sender_user_id AND ml.machine_id=r.target_machine_id`;
 
 function terminalOutcome(row: LocalRequestRow): LocalCommandOutcome | null {
   if (row.phase === "terminal") return row.outcome;
@@ -102,6 +117,9 @@ const LOCAL_COMMAND_DUE_AT = [
 
 export class CloudLocalCommands {
   execution?: CloudExecutionContexts;
+  /** CLOUD_V2_DEVICE_COMMANDS (with CLOUD_V2_DEVICE_PAIRING, Dev previews only): a request may name a paired machine by
+   * `device`, and that machine's claims and results are accepted. Off, both are refused as they always were. */
+  machineTargets = false;
   constructor(readonly pool: pg.Pool, private readonly keys: CloudAgentCredentialKeys, readonly devices: CloudLocalDevices,
     private readonly limits = LOCAL_REQUEST_LIMITS) {}
 
@@ -233,7 +251,9 @@ export class CloudLocalCommands {
         if (!existing.input_hash.equals(hash)) throw conflict();
         return { receipt: await this.receipt(tx,await this.row(tx,workspace.id,input.requestId)), replay: true };
       }
-      if (!NewLocalCommandSchema.safeParse(input).success) throw new HttpError(400, "invalid_request", "Invalid local command request");
+      if (!NewLocalCommandSchema.safeParse(input).success) throw invalid();
+      // Off, `device` is refused exactly as an unknown field always was.
+      if (input.input.device !== undefined && !this.machineTargets) throw invalid();
       if (workspace.state !== "running" || workspace.archived_at) throw unauthorized();
       if (workspace.execution_mode === "active") {
         if (!authority || authority.context.chat_id !== input.chatId || authority.context.workspace_id !== workspace.id) throw actorChanged();
@@ -243,8 +263,21 @@ export class CloudLocalCommands {
       const userId = sender?.creator_user_id ?? null, defaultId = sender?.valid ? sender.sender_device_id : null;
       let outcome: LocalCommandOutcome | null = !workspace.local_commands_allowed ? "disabled" : !sender?.valid ? "no_target" : null;
       let reason: LocalTargetReason | undefined = outcome === "no_target" ? "sender_invalid" : undefined;
-      let target: { device_id: string; registration_id: string; instance_id: string; name: string } | undefined;
-      if (!outcome && userId) {
+      let target: { device_id: string; registration_id: string; instance_id: string; name: string; machine_id?: string } | undefined;
+      if (!outcome && userId && input.input.device !== undefined) {
+        // A paired machine of the sender with a live link to this workspace, by its registered name.
+        const { rows } = await tx.query<{ device_id: string; registration_id: string; instance_id: string; name: string; machine_id: string; reachable: boolean }>(
+          `SELECT d.device_id,d.registration_id,d.instance_id,d.name,mm.id AS machine_id,coalesce(${DEVICE_REACHABLE},false) AS reachable
+          FROM cloud_v2_machine_links ml JOIN cloud_v2_device_machines mm ON mm.user_id=ml.user_id AND mm.id=ml.machine_id
+          JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id
+          JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
+          WHERE ml.workspace_id=$1 AND ml.user_id=$2 AND ${machineLinkLive("ml")} AND mm.revoked_at IS NULL AND d.revoked_at IS NULL
+            AND s.status='active' AND s.revoked_at IS NULL AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+            AND d.name=$3 ORDER BY d.device_id LIMIT 4 FOR UPDATE OF d`, [workspace.id, userId, input.input.device]);
+        const matches = rows.filter(row => row.reachable);
+        if (matches.length === 1) target = matches[0];
+        else { outcome = "mac_not_connected"; reason = matches.length > 1 ? "ambiguous_name" : rows.length ? "not_reachable" : "not_connected"; }
+      } else if (!outcome && userId) {
         const candidates = (await this.devices.commandTargets(tx,userId,workspace.id))
           .filter(mac => input.input.mac === undefined ? mac.deviceId === defaultId : mac.name === input.input.mac);
         const matches = candidates.filter(mac => mac.connected && mac.reachable);
@@ -275,6 +308,7 @@ export class CloudLocalCommands {
           FROM local_command_requests WHERE sender_user_id=$1 AND target_device_id=$2`, [userId,target.device_id,target.registration_id])).rows[0];
         if (usage.rate >= this.limits.deviceRate || usage.pending >= this.limits.devicePending || usage.notices >= this.limits.notices || Number(usage.bytes)+OUTPUT_RESERVATION > this.limits.deviceBytes) throw limited();
       }
+      const kind = input.input.device === undefined ? "mac" : "machine";
       await this.worker(tx,token,bootId);
       const binding = { workspace_id: workspace.id,request_id: input.requestId,sender_user_id: userId };
       const terminal = outcome ? { outcome, ...(outcome === "no_target" || outcome === "mac_not_connected"
@@ -285,18 +319,20 @@ export class CloudLocalCommands {
       await tx.query(`WITH clock AS (SELECT clock_timestamp() AS at) INSERT INTO local_command_requests(
         workspace_id,request_id,chat_id,sender_user_id,target_device_id,target_registration_id,target_instance_id,target_name,default_mac_name,is_default_target,
         message_id,message_sequence,chat_epoch,binding_generation,access_epoch,stop_generation,worker_boot_id,execution_id,input_hash,input_envelope,input_bytes,
-        phase,outcome,timeout_ms,result_summary,reserved_output_bytes,created_at,delivery_deadline,approval_deadline,terminal_at,context_id)
+        phase,outcome,timeout_ms,result_summary,reserved_output_bytes,created_at,delivery_deadline,approval_deadline,terminal_at,context_id,
+        target_kind,target_machine_id)
         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
-          CASE WHEN $23::text IS NULL THEN 2097152 ELSE 0 END,at,at+interval '10 seconds',at+interval '120 seconds',CASE WHEN $23::text IS NOT NULL THEN at END,$26 FROM clock`,
+          CASE WHEN $23::text IS NULL THEN 2097152 ELSE 0 END,at,at+interval '10 seconds',at+interval '120 seconds',CASE WHEN $23::text IS NOT NULL THEN at END,$26,
+          $27,$28 FROM clock`,
       [workspace.id,input.requestId,input.chatId,userId,target?.device_id ?? null,target?.registration_id ?? null,target?.instance_id ?? null,target?.name ?? null,
         defaultId ? sender?.name ?? null : null,input.input.mac === undefined && target?.device_id === defaultId,sender?.user_message_id ?? null,sender?.sequence ?? null,
         sender?.epoch ?? null,sender?.local_command_generation ?? null,workspace.access_epoch,workspace.stop_generation,bootId,input.executionId,hash,
         envelope ? JSON.stringify(envelope) : null,envelope ? Buffer.byteLength(JSON.stringify(input.input)) : 0,outcome ? "terminal" : "pending",outcome,input.input.timeoutMs ?? 60_000,
-        terminal ? JSON.stringify(terminal) : null,input.contextId ?? null]);
+        terminal ? JSON.stringify(terminal) : null,input.contextId ?? null,kind,target?.machine_id ?? null]);
       await authority?.check(tx);
       if (!outcome) await tx.query("UPDATE cloud_v2_workspaces SET active_at=clock_timestamp() WHERE id=$1", [workspace.id]);
       diagnostic = { event: "request_created", workspaceId: workspace.id, requestId: input.requestId,
-        userId, deviceId: target?.device_id ?? (input.input.mac === undefined ? defaultId : null), outcome: outcome ?? "pending", ...(reason ? { reason } : {}) };
+        userId, deviceId: target?.device_id ?? (input.input.mac === undefined && input.input.device === undefined ? defaultId : null), outcome: outcome ?? "pending", ...(reason ? { reason } : {}) };
       return { receipt: await this.receipt(tx,await this.row(tx,workspace.id,input.requestId)), replay: false };
     });
       if (diagnostic) localCommandDiagnostic(diagnostic);
@@ -374,17 +410,26 @@ export class CloudLocalCommands {
     if (diagnostic) localCommandDiagnostic(diagnostic);
     return result;
   }
-  async claim(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, decision: "approve" | "deny") {
+  /** `signature`: a paired machine's key over this decision, required for a 'machine' request and refused for any other. */
+  async claim(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, decision: "approve" | "deny", signature?: string) {
     let diagnostic: LocalCommandDiagnostic | undefined;
     const result = await withSystemTx(this.pool, async tx => {
       const row = await this.settle(tx,await this.deviceRow(tx,user,binding,requestId,true));
+      if (row.target_kind === "machine") {
+        // Only the machine's own key decides: a copy of its login, even holding the binding, cannot claim its commands.
+        if (!signature || !row.machine_key || !row.target_machine_id || !proven(row.machine_key, { action: "claim", userId: user.id,
+          machineId: row.target_machine_id, sessionId: user.authentication.sessionId!, deviceId: binding.deviceId,
+          registrationId: binding.registrationId, instanceId: binding.instanceId, requestId, decision }, signature)) throw machineProofInvalid();
+      } else if (signature !== undefined) throw invalid();
       if (row.phase !== "pending" || !row.reachable || row.target_instance_id !== binding.instanceId) return null;
       diagnostic = { event: "claimed", workspaceId: row.workspace_id, requestId, userId: user.id, deviceId: binding.deviceId, decision };
       if (decision === "deny") return this.notice(await this.finish(tx,row,{ outcome: "denied", denied: true, mac: row.target_name! }));
       await tx.query(`UPDATE local_command_requests SET phase='claimed',delivered_at=coalesce(delivered_at,clock_timestamp()),claimed_at=clock_timestamp(),
         run_deadline=least(clock_timestamp()+timeout_ms*interval '1 millisecond',approval_deadline+timeout_ms*interval '1 millisecond'),updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND request_id=$2`, [row.workspace_id,requestId]);
-      await tx.query("UPDATE cloud_v2_connected_macs SET last_used_at=clock_timestamp() WHERE workspace_id=$1 AND user_id=$2 AND device_id=$3", [row.workspace_id,user.id,binding.deviceId]);
+      if (row.target_kind === "machine") await tx.query(`UPDATE cloud_v2_machine_links SET last_used_at=clock_timestamp()
+        WHERE workspace_id=$1 AND user_id=$2 AND machine_id=$3`, [row.workspace_id,user.id,row.target_machine_id]);
+      else await tx.query("UPDATE cloud_v2_connected_macs SET last_used_at=clock_timestamp() WHERE workspace_id=$1 AND user_id=$2 AND device_id=$3", [row.workspace_id,user.id,binding.deviceId]);
       return this.notice(await this.row(tx,row.workspace_id,requestId));
     });
     if (!result) throw notPending();
@@ -394,8 +439,19 @@ export class CloudLocalCommands {
   result(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, value: MacResult) {
     return withSystemTx(this.pool, async tx => {
       let row = await this.settle(tx,await this.deviceRow(tx,user,binding,requestId,true));
+      // mayHaveRun is a paired machine's word on its own restart; a Mac never sends it.
+      if (value.mayHaveRun !== undefined && row.target_kind !== "machine") throw invalid();
       if (row.phase === "terminal") {
         if (row.result_hash && !row.result_hash.equals(digest(value))) throw conflict();
+        // A machine's restart ends its claimed request as interrupted the moment it registers again (the device fence
+        // trigger), before it reads its journal. Its report then only adds whether the command may have started.
+        if (!row.result_hash && row.target_kind === "machine" && row.outcome === "interrupted" && value.outcome === "interrupted"
+          && value.mayHaveRun !== undefined && row.output_ack_at === null) {
+          const summarized: LocalCommandResult = { ...(row.result_summary ?? { outcome: "interrupted" }), outcome: "interrupted", mayHaveRun: value.mayHaveRun };
+          await tx.query(`UPDATE local_command_requests SET result_summary=$3,result_hash=$4,updated_at=clock_timestamp()
+            WHERE workspace_id=$1 AND request_id=$2 AND result_hash IS NULL AND outcome='interrupted'`,
+          [row.workspace_id,row.request_id,JSON.stringify(summary(summarized)),digest(value)]);
+        }
         return { outcome: row.outcome! };
       }
       if (row.target_instance_id !== binding.instanceId || (row.phase === "pending" && !["denied","approval_timed_out","interrupted"].includes(value.outcome))) throw notPending();

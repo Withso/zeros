@@ -51,8 +51,12 @@ export const LocalCommandInputSchema = z.object({
   extendedTimeoutReason: text(LOCAL_COMMAND_LIMITS.textChars).optional(),
   /** Another connected Mac of the same person, by its name. */
   mac: text(LOCAL_COMMAND_LIMITS.macChars).optional(),
+  /** A computer the person paired with this workspace (`zeros connect`), by its name; never with `mac`. A control plane
+   * accepts it only with device commands on (CLOUD_V2_DEVICE_COMMANDS), and only a worker so configured sends it. */
+  device: text(LOCAL_COMMAND_LIMITS.macChars).optional(),
 }).strict().refine(value => value.timeoutMs === undefined || value.timeoutMs <= LOCAL_COMMAND_LIMITS.timeoutMs || value.extendedTimeoutReason !== undefined,
-  { message: "A timeout above 120 s needs extendedTimeoutReason.", path: ["extendedTimeoutReason"] });
+  { message: "A timeout above 120 s needs extendedTimeoutReason.", path: ["extendedTimeoutReason"] })
+  .refine(value => value.mac === undefined || value.device === undefined, { message: "Name a Mac or a device, not both.", path: ["device"] });
 export type LocalCommandInput = z.infer<typeof LocalCommandInputSchema>;
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
@@ -69,7 +73,12 @@ const resultFields = {
   stdoutTruncated: z.boolean().optional(),
   stderrTruncated: z.boolean().optional(),
   error: z.string().max(LOCAL_COMMAND_LIMITS.textChars).optional(),
+  /** A paired machine's `interrupted` only: true when it may have started the command before it restarted (its journal
+   * said running), false when it never started it (approved). Never on a Mac's result. */
+  mayHaveRun: z.boolean().optional(),
 };
+const mayHaveRunRule = (value: { outcome: string; mayHaveRun?: boolean }) => value.mayHaveRun === undefined || value.outcome === "interrupted";
+const mayHaveRunMessage = { message: "mayHaveRun belongs to interrupted only.", path: ["mayHaveRun"] };
 const failedRule = (value: { outcome: string; error?: string; code?: number | null }) =>
   value.outcome !== "failed" || ((LOCAL_COMMAND_FAILURE_REASONS as readonly string[]).includes(value.error ?? "") && value.code === undefined);
 const failedMessage = { message: "A failed command carries a closed reason and no code.", path: ["error"] };
@@ -81,13 +90,14 @@ export const LocalCommandResultSchema = z.object({
   mac: z.string().max(LOCAL_COMMAND_LIMITS.macChars).optional(),
   /** Recovery hint: the latest sender's eligible Macs, by name only. */
   connectedMacs: z.array(z.object({ name: z.string().min(1).max(LOCAL_COMMAND_LIMITS.macChars), isDefault: z.boolean() }).strict()).max(20).optional(),
-}).strict().refine(failedRule, failedMessage)
+}).strict().refine(failedRule, failedMessage).refine(mayHaveRunRule, mayHaveRunMessage)
   .refine(value => value.connectedMacs === undefined || value.outcome === "no_target" || value.outcome === "mac_not_connected",
     { message: "connectedMacs belongs to no_target and mac_not_connected only.", path: ["connectedMacs"] });
 export type LocalCommandResult = z.infer<typeof LocalCommandResultSchema>;
 
 /** What a Mac reports for its own run: no Mac name, no hints, only its outcomes. */
-export const LocalCommandMacResultSchema = z.object({ outcome: z.enum(MAC_OUTCOMES), ...resultFields }).strict().refine(failedRule, failedMessage);
+export const LocalCommandMacResultSchema = z.object({ outcome: z.enum(MAC_OUTCOMES), ...resultFields }).strict().refine(failedRule, failedMessage)
+  .refine(mayHaveRunRule, mayHaveRunMessage);
 export type LocalCommandMacResult = z.infer<typeof LocalCommandMacResultSchema>;
 
 const uuid = z.string().uuid();

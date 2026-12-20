@@ -16,6 +16,10 @@ export function createCloudDeviceMachineRoutes(machines: CloudDeviceMachines): H
     if (c.res.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After", "60");
   }, bodyLimit({ maxSize: 16 * 1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) }));
   app.get(root, rateLimit("device-machines", 60, 60_000), async c => c.json(await machines.list(c.get("user"))));
+  app.post(`${path}/challenge`, rateLimit("device-machine-challenge", 30, 60_000), async c => {
+    await localBody(c, z.object({}).strict(), true);
+    return c.json(await machines.challenge(c.get("user"), localUuid(c.req.param("machineId"))));
+  });
   app.put(`${path}/registration`, rateLimit("device-machine-registration", 30, 60_000), async c =>
     c.json(await machines.register(c.get("user"), localUuid(c.req.param("machineId")), await localBody(c, DeviceMachineRegistrationRequestSchema))));
   app.post(`${path}/session`, rateLimit("device-machine-session", 10, 60_000), async c =>

@@ -21,11 +21,12 @@ import { CloudNotifyUser } from "../notify-user/store.js";
 
 /** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
 export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease;
-  tokenHandoff?: boolean; drain?: DeployDrain } = {}) {
+  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
   const requests = new CloudLocalCommands(pool,{ currentKeyVersion: 1, keys: { 1: Buffer.alloc(32,23).toString("base64url") } },devices);
+  if (options.deviceCommands) requests.machineTargets = true;
   const notifications = new CloudNotifyUser(pool,devices), machines = new CloudDeviceMachines(pool), pairings = new CloudDevicePairings(pool, devices);
   async function actor(): Promise<AuthedUser> {
     const id = randomUUID(), subject = `user_${id}`, sessionId = `session_${randomUUID()}`;

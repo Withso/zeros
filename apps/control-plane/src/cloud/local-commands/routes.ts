@@ -7,6 +7,7 @@ import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
 import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
+import { DeviceMachineClaimRequestSchema } from "./machine-contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
 import type { CloudLocalDevices } from "./devices.js";
 import type { CloudLocalCommandSignals } from "./signals.js";
@@ -139,12 +140,17 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
     app.post(`${requestPath}/received`, async c => {
       await localBody(c,empty,true); return c.json(await requests.received(c.get("user"),binding(c),localUuid(c.req.param("requestId"))));
     });
+    // A paired machine's claim carries its key's signature (CLOUD_V2_DEVICE_COMMANDS); without that flag both bodies
+    // are exactly what they always were.
+    const claimBody = requests.machineTargets ? z.union([DeviceMachineClaimRequestSchema, z.object({ decision: z.enum(["approve","deny"]) }).strict()])
+      : z.object({ decision: z.enum(["approve","deny"]) }).strict();
+    const resultBody = z.object({ result: requests.machineTargets ? LocalMacResultSchema : LocalMacResultSchema.refine(value => value.mayHaveRun === undefined) }).strict();
     app.post(`${requestPath}/claim`, async c => {
-      const input = await localBody(c,z.object({ decision: z.enum(["approve","deny"]) }).strict());
-      return c.json(await requests.claim(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.decision));
+      const input: { decision: "approve" | "deny"; signature?: string } = await localBody(c,claimBody);
+      return c.json(await requests.claim(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.decision,input.signature));
     });
     app.post(`${requestPath}/result`, async c => {
-      const input = await localBody(c,z.object({ result: LocalMacResultSchema }).strict());
+      const input = await localBody(c,resultBody);
       return c.json(await requests.result(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.result));
     });
     app.post(`${requestPath}/ack`, async c => {
