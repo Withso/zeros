@@ -7,6 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeHostSandboxStatus } from "../host-sandbox";
 import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
 
+/** A local path as Claude Code's permission rules name it. */
+const rulePath = (file: string) => process.platform === "win32"
+  ? `/${file.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`
+  : `/${file}`;
+
 let status: ClaudeHostSandboxStatus = { available: true };
 const checks = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../host-sandbox", async original => ({
@@ -80,7 +85,7 @@ describe("Claude on a remote host", () => {
     expect(built.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: true, autoAllowBashIfSandboxed: false,
       filesystem: { denyRead: [profile], allowRead: [checkout] } });
     expect(built.settings).not.toHaveProperty("pluginConfigs");
-    expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(/${path.join(profile, "unlock-key")})`);
+    expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
     expect(hookOf(built)?.matcher).toBe("^(Bash|PowerShell)$");
     expect(checks.count).toBe(1);
@@ -112,7 +117,7 @@ describe("Claude on a remote host", () => {
     const built = options();
     expect(built.sandbox).toBeUndefined();
     expect(built.hooks?.PreToolUse).toBeUndefined();
-    expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(/${path.join(profile, "unlock-key")})`);
+    expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");
   });

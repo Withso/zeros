@@ -7,6 +7,11 @@ import {
   INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeRunsOutsideSandbox, claudeSandboxStatusFromJson,
 } from "../host-sandbox";
 
+/** A local path as Claude Code's permission rules name it. */
+const rulePath = (file: string) => process.platform === "win32"
+  ? `/${file.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`
+  : `/${file}`;
+
 /** `claude sandbox status` from Claude Code 2.1.341 on macOS 26 (Mac 1), with the host's settings. */
 const MAC_STATUS = '{"statusVersion":3,"available":false,"installed":false,"policyLocked":false,"reasons":["Windows sandbox install is only available on native Windows."],"supported":true,"enabled":true,"enabledSource":"settings","unavailableReason":null,"strictMode":true,"strictModeSource":"settings","filesystemPolicy":"strict","autoAllowBashIfSandboxed":false,"autoAllowBashIfSandboxedSource":"default"}';
 /** The same on Linux without bubblewrap or socat. */
@@ -46,14 +51,15 @@ describe("a host's Claude sandbox", () => {
   });
 
   it("denies Claude's own file tools every hidden path, but never the checkout", () => {
-    const rules = claudeHostDenyRules([profile, "/home/p/sp ace(1)*.json"], checkout, "linux");
-    expect(rules).toContain(`Read(/${path.join(profile, "unlock-key")})`);
-    expect(rules).toContain(`Edit(/${path.join(profile, "workspaces", "b")}/**)`);
-    expect(rules).toContain("Read(//home/p/sp ace\\(1\\)\\*.json)");
-    expect(rules.some(rule => rule.includes(`/${profile})`) || rule.includes(`/${profile}/**)`))).toBe(false);
-    expect(rules.some(rule => rule.includes(checkout))).toBe(false);
-    expect(claudeHostDenyRules(["C:\\Users\\p\\.zeros-host"], "C:\\w", "win32")).toEqual([
+    const rules = claudeHostDenyRules([profile], checkout);
+    expect(rules).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
+    expect(rules).toContain(`Edit(${rulePath(path.join(profile, "workspaces", "b"))}/**)`);
+    expect(rules.some(rule => rule.includes(`${rulePath(profile)})`) || rule.includes(`${rulePath(profile)}/**)`))).toBe(false);
+    expect(rules.some(rule => rule.includes(rulePath(checkout)))).toBe(false);
+    expect(claudeHostDenyRules(["/home/p/sp ace(1)*.json"], "/w", "linux")).toContain("Read(//home/p/sp ace\\(1\\)\\*.json)");
+    expect(claudeHostDenyRules(["C:\\Users\\p\\.zeros-host", "D:\\Program Files (x86)\\x"], "C:\\w", "win32")).toEqual([
       "Read(//c/Users/p/.zeros-host)", "Read(//c/Users/p/.zeros-host/**)", "Edit(//c/Users/p/.zeros-host)", "Edit(//c/Users/p/.zeros-host/**)",
+      "Read(//d/Program Files \\(x86\\)/x)", "Read(//d/Program Files \\(x86\\)/x/**)", "Edit(//d/Program Files \\(x86\\)/x)", "Edit(//d/Program Files \\(x86\\)/x/**)",
     ]);
   });
 

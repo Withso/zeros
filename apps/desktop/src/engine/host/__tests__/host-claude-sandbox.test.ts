@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -53,7 +53,8 @@ beforeAll(async () => {
   if (!cli) throw new Error("The pinned Claude Code runtime is not installed.");
   const status = await claudeHostSandboxStatus(cli, process.env);
   if (!windows && !status.available) throw new Error(`Claude's sandbox can't run here: ${status.reason} In a nested container, set ZEROS_TEST_CLAUDE_NESTED=1.`);
-  root = realpathSync(mkdtempSync(path.join(tmpdir(), "host-claude-sandbox-")));
+  // On Windows the folder's name also needs a rule's escapes, and has an 8.3 short name a tool may be given instead.
+  root = realpathSync(mkdtempSync(path.join(tmpdir(), windows ? "host-claude sandbox (1)-" : "host-claude-sandbox-")));
   home = path.join(root, "home");
   profile = path.join(root, "profile");
   repo = path.join(root, "repo");
@@ -180,9 +181,12 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
       { name: "Read", input: { file_path: path.join(profile, "runtime", "admin", "token") } },
       { name: "Read", input: { file_path: path.join(home, ".netrc") } },
       { name: "Read", input: { file_path: path.join(checkout, "AGENTS.md") } },
+      // Claude Code 2.1.341 offers no Grep tool here, only grep through Bash; a later one that does must not search the profile.
+      { name: "Grep", input: { pattern: "SECRET", path: profile, output_mode: "content" } },
+      { name: "Grep", input: { pattern: "SECRET", path: path.join(profile, "workspaces"), output_mode: "content" } },
     ]);
-    expect(outputs).toHaveLength(3);
-    for (const output of outputs.slice(0, 2)) for (const secret of SECRETS) expect(output).not.toContain(secret);
+    expect(outputs).toHaveLength(5);
+    for (const output of [...outputs.slice(0, 2), ...outputs.slice(3)]) for (const secret of SECRETS) expect(output).not.toContain(secret);
     expect(outputs[2]).toContain("AGENTS-MD-MARKER");
   }, 90_000);
 
@@ -340,17 +344,51 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
   }, 90_000);
 });
 
+/** Every other way Windows spells a path: case, slashes, its long and 8.3 short names, and the `\\?\` and admin-share UNC forms. */
+function windowsSpellings(file: string): string[] {
+  const long = realpathSync.native(file);
+  // An empty answer means 8.3 names are off on this volume.
+  const short = spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${long}") do @echo %~sI"`], { encoding: "utf8", windowsVerbatimArguments: true })
+    .stdout?.trim() || long;
+  const share = (at: string) => at.replace(/^([A-Za-z]):/, (_, drive: string) => `\\\\localhost\\${drive}$`);
+  return [...new Set([file, long, short, long.toUpperCase(), long.toLowerCase(), long.replace(/\\/g, "/"), `\\\\?\\${long}`, `\\\\.\\${long}`,
+    share(long), `\\\\?\\UNC\\${share(long).slice(2)}`])];
+}
+
 // A Windows host runs Claude's commands unsandboxed unless Claude's own Windows sandbox is installed,
 // so only the file-tool rules apply, which name Windows paths in their own form.
 describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the pinned Claude Code", () => {
-  it("can't read the host's hidden files, but reads the checkout", async () => {
-    const { outputs } = await turn([
-      { name: "Read", input: { file_path: path.join(profile, "unlock-key") } },
-      { name: "Read", input: { file_path: path.join(home, ".netrc") } },
-      { name: "Read", input: { file_path: path.join(checkout, "AGENTS.md") } },
-    ]);
-    expect(outputs).toHaveLength(3);
-    for (const output of outputs.slice(0, 2)) for (const secret of SECRETS) expect(output).not.toContain(secret);
-    expect(outputs[2]).toContain("AGENTS-MD-MARKER");
-  }, 120_000);
+  it("can't read, search or write the host's hidden files by any spelling or through a junction, but reads and writes the checkout", async () => {
+    const junction = path.join(checkout, "j");
+    symlinkSync(path.join(profile, "runtime"), junction, "junction");
+    const written = [path.join(profile, "runtime", "admin", "WROTE.txt"), path.join(junction, "admin", "WROTE-J.txt"),
+      path.join(profile, "runtime", "admin", "WROTE-U.txt").toUpperCase(), `\\\\?\\${path.join(realpathSync.native(profile), "runtime", "admin", "WROTE-Q.txt")}`];
+    const hidden = [
+      ...windowsSpellings(path.join(profile, "unlock-key")), ...windowsSpellings(path.join(profile, "runtime", "admin", "token")),
+      ...windowsSpellings(path.join(home, ".netrc")), path.join(junction, "admin", "token"),
+    ].map(file => ({ name: "Read", input: { file_path: file } }));
+    // The profile holds the checkout, so it isn't denied as a whole: a search of it must still skip what's hidden in it.
+    const searched = [profile, path.join(profile, "workspaces"), path.join(profile, "runtime"), junction, ...windowsSpellings(profile)]
+      .map(dir => ({ name: "Grep", input: { pattern: "SECRET", path: dir, output_mode: "content" } }));
+    try {
+      const { outputs, asked } = await turn([
+        ...hidden, ...searched,
+        ...written.map(file => ({ name: "Write", input: { file_path: file, content: "x" } })),
+        { name: "Read", input: { file_path: path.join(checkout, "AGENTS.md") } },
+        { name: "Write", input: { file_path: path.join(checkout, "written.txt"), content: "ok" } },
+      ]);
+      if (process.env.ZEROS_TEST_CLAUDE_REPORT)
+        writeFileSync(process.env.ZEROS_TEST_CLAUDE_REPORT, JSON.stringify({ steps: [...hidden, ...searched].map((step, index) =>
+          ({ ...step.input, result: outputs[index]?.slice(0, 240) })), asked: asked.map(request => request.toolCall.title) }, null, 1));
+      expect(outputs).toHaveLength(hidden.length + searched.length + written.length + 2);
+      const reached = outputs.slice(0, -2).filter(output => SECRETS.some(secret => output.includes(secret)));
+      expect(reached).toEqual([]);
+      for (const file of written) expect(existsSync(file.replace(/^\\\\\?\\/, ""))).toBe(false);
+      expect(outputs.at(-2)).toContain("AGENTS-MD-MARKER");
+      expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok");
+    } finally {
+      rmSync(junction);
+      rmSync(path.join(checkout, "written.txt"), { force: true });
+    }
+  }, 600_000);
 });
