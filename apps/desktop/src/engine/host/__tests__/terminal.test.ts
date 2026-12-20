@@ -48,14 +48,17 @@ it("counts a shell as using its folder until its process exits, after it was clo
   onTestFinished(() => pool.stop().catch(() => {}));
   const owner = scope();
   const { terminalId } = await pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  expect(pool.activeForUpdate).toBe(true);
   expect(pool.usesDirectory("checkout")).toBe(true);
   expect(pool.usesDirectory("other")).toBe(false);
   pool.control(owner, { operation: "PTY_KILL", params: { terminalId } });
   expect(pty.kill).toHaveBeenCalled();
   expect(pool.list(owner, {})).toEqual({ terminals: [] });
+  expect(pool.activeForUpdate).toBe(true);
   expect(pool.usesDirectory("checkout")).toBe(true);
   ended();
   expect(pool.usesDirectory("checkout")).toBe(false);
+  expect(pool.activeForUpdate).toBe(false);
 });
 
 const binary = process.env.ZEROS_TEST_BWRAP;

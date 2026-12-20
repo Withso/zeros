@@ -424,6 +424,27 @@ posixOnly("workspace commands on the admin channel", () => {
     } finally { await channel.stop(); }
   });
 
+  it("confirms idle through the owner channel only when the running host can pause admission", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    let idle = false;
+    const channel = new HostAdminChannel({
+      profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin,
+      status: () => ({}) as HostStatus, prepareUpdate: () => idle,
+    });
+    await channel.start();
+    try {
+      for (const ready of [false, true]) {
+        idle = ready;
+        expect(await callHostAdmin(layout.root, { op: "prepare-update" }, 5_000, { prove: true }))
+          .toEqual({ ok: true, readyForUpdate: ready });
+      }
+    } finally {
+      await channel.stop();
+    }
+  });
+
   it("takes requests that prove the token, as on Windows, and refuses a reply without the proof", async () => {
     const profile = tempProfile();
     provision(profile);

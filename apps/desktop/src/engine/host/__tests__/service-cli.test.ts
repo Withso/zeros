@@ -161,6 +161,10 @@ it.skipIf(process.platform === "win32")("supervises one host per profile, stops 
 
   expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
   expect(p.lines.pop()).toBe(`Host service: enabled, running (supervisor process ${process.pid}).`);
+  // The automatic updater must not fall back to a forced stop.
+  expect(await manageHostService(["stop", "--if-idle", "--profile", p.root], deps)).toBe(1);
+  expect(serviceSupervisor(p.root)).toMatchObject({ pid: process.pid });
+  expect(existsSync(join(p.root, SERVICE_STOP_FILE))).toBe(false);
   // Even when the host does not answer, the request reaches the supervisor, which stops the host itself.
   expect(await manageHostService(["stop", "--profile", p.root], { ...deps, stopHost: async () => false })).toBe(0);
   expect(p.lines.pop()).toMatch(/^Host service stopped\./);

@@ -51,6 +51,15 @@ function machine(options: {
 }
 
 describe("updating with host services", () => {
+  it("defers the update when the host has active work or cannot check for it", () => {
+    const m = machine();
+    const cli = m.deps.cli!;
+    m.deps.cli = args => args.includes("--if-idle") ? { status: 1, output: "host busy" } : cli(args);
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/did not stop/);
+    expect(m.version()).toBe(1);
+    expect(m.running.has("/srv/a")).toBe(true);
+  });
+
   it("keeps a host running when its migration evidence cannot be read before an update", () => {
     const m = machine();
     m.deps.readDir = () => { throw new Error("EACCES"); };
@@ -91,7 +100,7 @@ describe("updating with host services", () => {
     const m = machine();
     expect(serviceAwareUpdate(root, m.publish, m.deps)).toBe(2);
     expect(m.calls.filter(call => !call.includes("service status"))).toEqual([
-      "host service stop --profile /srv/a", "host service start --profile /srv/a", "host status --profile /srv/a"]);
+      "host service stop --if-idle --profile /srv/a", "host service start --profile /srv/a", "host status --profile /srv/a"]);
     expect(m.log).toEqual(["Stopped the host service for /srv/a.", "Started the host service for /srv/a on version 2."]);
     expect([...m.running].sort()).toEqual(["/srv/a", "/srv/c"]);
   });
@@ -102,7 +111,7 @@ describe("updating with host services", () => {
       "Version 2 did not serve for the host service for /srv/a, so it was removed and the services run the previous version again. " +
       "A later update skips version 2 unless it is given --retry."));
     // The previous version must serve as well before the run reports it.
-    expect(m.calls.slice(-6)).toEqual(["host status --profile /srv/a", "host service status --profile /srv/a", "host service stop --profile /srv/a",
+    expect(m.calls.slice(-6)).toEqual(["host status --profile /srv/a", "host service status --profile /srv/a", "host service stop --if-idle --profile /srv/a",
       "reject 2", "host service start --profile /srv/a", "host status --profile /srv/a"]);
     expect(m.version()).toBe(1);
     expect(m.running.has("/srv/a")).toBe(true);
@@ -115,7 +124,7 @@ describe("updating with host services", () => {
     expect(refused).toBeInstanceOf(UpdateRefused);
     expect((refused as UpdateRefused).exit).toBe(8);
     expect((refused as UpdateRefused).message).toMatch(/^Version 2 did not serve for the host service for \/srv\/a and could not be removed\. The services stay stopped .*zeros\.cjs update --roll-back, then start each again: zeros host service start --profile \/srv\/a\.$/);
-    expect(m.calls.at(-1)).toBe("host service stop --profile /srv/a");
+    expect(m.calls.at(-1)).toBe("host service stop --if-idle --profile /srv/a");
     expect(m.running.has("/srv/a")).toBe(false);
   });
 
@@ -150,7 +159,7 @@ describe("updating with host services", () => {
     expect((refused as UpdateRefused).exit).toBe(8);
     expect((refused as UpdateRefused).message).toMatch(/host service for \/srv\/a did not serve on the previous version either.*zeros host service start --profile \/srv\/a/s);
     expect(m.calls.slice(-4)).toEqual(["host service start --profile /srv/a", "host status --profile /srv/a",
-      "host service status --profile /srv/a", "host service stop --profile /srv/a"]);
+      "host service status --profile /srv/a", "host service stop --if-idle --profile /srv/a"]);
     expect(m.running.has("/srv/a")).toBe(false);
   });
 

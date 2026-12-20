@@ -66,6 +66,7 @@ export function describeHost(input: {
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
+  | { ok: true; readyForUpdate: boolean }
   | { ok: true; grants: RemoteGrant[] }
   | { ok: true; grant: RemoteGrant | null }
   | { ok: true; pairings: PairingView[] }
@@ -101,6 +102,7 @@ const envelope = {
 };
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
+  z.object({ ...envelope, op: z.literal("prepare-update") }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
@@ -219,6 +221,7 @@ export class HostAdminChannel {
   private readonly answering = new Set<Promise<void>>();
 
   constructor(private readonly deps: {
+    prepareUpdate?: () => boolean;
     profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus; requestStop?: () => void; idleMs?: number;
   }) {}
 
@@ -352,6 +355,8 @@ export class HostAdminChannel {
       switch (request.op) {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
+        case "prepare-update":
+          return { ok: true, readyForUpdate: this.answering.size === 1 && this.deps.prepareUpdate?.() === true };
         case "status":
           return { ok: true, status: this.deps.status() };
         case "grants.list":

@@ -609,6 +609,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
   }
 
+  busyForUpdate(): boolean {
+    return !!this.terminals?.activeForUpdate || !!this.signIns?.activeForUpdate;
+  }
+
   async stopTurns(): Promise<void> {
     await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop(), this.signIns?.stop()]);
   }

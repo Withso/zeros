@@ -88,18 +88,19 @@ export function hostServiceChildArgs(root: string, config: Config): string[] {
 
 function parse(args: readonly string[]) {
   const [verb, ...rest] = args;
-  let root: string | undefined, relay: string | undefined, terminal = false, detached = false;
+  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false;
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (flag === "--profile" && root === undefined && rest[i + 1]) root = rest[++i];
     else if (flag === "--relay" && verb === "enable" && relay === undefined && rest[i + 1]) relay = rest[++i];
     else if (flag === "--terminal" && verb === "enable" && !terminal) terminal = true;
+    else if (flag === "--if-idle" && verb === "stop" && !ifIdle) ifIdle = true;
     else if (flag === "--detached" && verb === "run" && !detached) detached = true;
     else return null;
   }
   if (!root || !path.isAbsolute(root)) return null;
   if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
-  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached };
+  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle };
 }
 
 /** A path that a cleaned temporary folder or a replaced version could make disappear. */
@@ -219,6 +220,16 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       return 0;
     }
     if (verb === "stop") {
+      if (command.ifIdle) {
+        const owner = serviceSupervisor(root);
+        const started = performance.now();
+        const ready = await callHostAdmin(root, { op: "prepare-update" }).catch(() => null);
+        if (!owner || !ready?.ok || !("readyForUpdate" in ready) || !ready.readyForUpdate ||
+          owner.token !== serviceSupervisor(root)?.token || performance.now() - started > 10_000) {
+          err("Update deferred. The host is busy or could not confirm it is idle.");
+          return 1;
+        }
+      }
       // The supervisor exits normally, so no manager restarts it; the next sign-in starts it again.
       out(await stopSupervisor(root, deps) ? "Host service stopped. It starts again when you next sign in, or with host service start."
         : "The host service is not running.");

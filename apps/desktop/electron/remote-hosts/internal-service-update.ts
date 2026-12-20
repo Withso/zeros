@@ -88,7 +88,7 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
     if (!target || target.launcher !== launcher) return [];
     const { selector } = target;
     return [{ name: `${kind.noun} for ${selector.filter((_, i) => i % 2).join(" ")}`,
-      command: (verb: string) => [...kind.scope, "service", verb, ...selector], serves: kind.serves(selector), host: kind.scope[0] === "host", data: kind.data(selector),
+      command: (verb: string) => [...kind.scope, "service", verb, ...(verb === "stop" && kind.scope[0] === "host" ? ["--if-idle"] : []), ...selector], serves: kind.serves(selector), host: kind.scope[0] === "host", data: kind.data(selector),
       ...(kind.says ? { says: kind.says } : {}) }];
   }));
 }

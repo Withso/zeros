@@ -467,6 +467,27 @@ describe("remote host transport: events", () => {
     expect(h.port.answers).toEqual([]);
   });
 
+  it("defers update while a turn or read is active and fences new work once idle", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const { client, principal } = await admit(h, a.controllerId, a.secret);
+    const turn = await startTurn(client, principal, "web");
+    const prepare = () => h.transport.prepareUpdate(() => h.adapter.idleForUpdate());
+    expect(prepare()).toBe(false);
+    h.port.finish(turn.turnId, "cancelled");
+    const { entered, release } = h.port.holdGets();
+    const read = client.call("read", { request: { principal, operation: "workspace.get", destination: workspaceDestination(turn.workspaceId) } });
+    await entered;
+    const ready = prepare();
+    release();
+    expect(ready).toBe(false);
+    expect(await read).toMatchObject({ ok: true });
+    expect(prepare()).toBe(true);
+    expect(await client.call("operate", operation(principal, "AGENT_PROMPT", workspaceDestination(turn.workspaceId),
+      { chatId: turn.chatId, prompt: "defer" }))).toMatchObject({ ok: false, reason: "not-available" });
+    expect(h.port.starts).toBe(1);
+  });
+
   it("revalidates repository approval and the workspace binding at delivery and at replay", async () => {
     const h = await host();
     const a = h.controllers.issue({ repositories: { web: FULL } });
