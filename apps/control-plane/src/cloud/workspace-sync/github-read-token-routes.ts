@@ -4,10 +4,12 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "../local-commands/routes.js";
-import { SYNC_HEADER, SYNC_WANTED_HEADER } from "./contract.js";
+import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncGrantRequestSchema } from "./contract.js";
 import type { CloudWorkspaceGithubReadTokens } from "./github-read-token.js";
 
-export function createCloudWorkspaceGithubReadTokenRoutes(tokens: Pick<CloudWorkspaceGithubReadTokens, "issue">): Hono {
+/** `repositories` (CLOUD_V2_SYNC_REPOSITORIES_ENABLED): the body may name one repository of a workspace of several, as a
+ * sync grant request does; otherwise it is empty. Either way it shares this route's limits. */
+export function createCloudWorkspaceGithubReadTokenRoutes(tokens: Pick<CloudWorkspaceGithubReadTokens, "issue">, repositories = false): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id/github-read-token";
   app.onError(localRouteError);
   app.use(path, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
@@ -17,8 +19,8 @@ export function createCloudWorkspaceGithubReadTokenRoutes(tokens: Pick<CloudWork
     async c => {
       if (c.req.header(SYNC_HEADER) !== "1" || c.req.header(SYNC_WANTED_HEADER) !== "1")
         throw new HttpError(400, "invalid_request", "Both sync opt-ins are required");
-      await localBody(c, z.object({}).strict());
-      return c.json(await tokens.issue(localUuid(c.req.param("id")), c.get("user"), localDeviceHeaders(c)!));
+      const { repository } = await localBody(c, repositories ? SyncGrantRequestSchema : z.object({}).strict());
+      return c.json(await tokens.issue(localUuid(c.req.param("id")), c.get("user"), localDeviceHeaders(c)!, ...(repository ? [repository] : [])));
     });
   return app;
 }

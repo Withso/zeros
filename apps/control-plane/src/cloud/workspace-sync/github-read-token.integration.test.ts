@@ -19,7 +19,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function fixture(pool: pg.Pool) {
+async function fixture(pool: pg.Pool, options: { syncRepositories?: boolean } = {}) {
   const f = await localCommandsFixture(pool), signing = generateKeyPairSync("ed25519");
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 7).toString("base64url") } };
   const issued: Array<{ repository_ids: number[]; permissions: Record<string, string> }> = [], revoked: string[] = [];
@@ -33,11 +33,14 @@ async function fixture(pool: pg.Pool) {
     if (url.pathname === "/user") return Response.json({ id: personB ? 13 : 12, login: personB ? "member-b" : "member-a" });
     if (url.pathname === "/repositories/42") return Response.json({ id: 42, name: "project", owner: { login: "example" },
       default_branch: "main", private: true, archived: false, permissions: { pull: true, push: true } });
+    if (url.pathname === "/repositories/43") return Response.json({ id: 43, name: "api", owner: { login: "example" },
+      default_branch: "main", private: true, archived: false, permissions: { pull: true, push: true } });
     if (url.pathname.endsWith("/branches")) return Response.json([]);
     if (url.pathname === "/user/installations") return Response.json({ installations: [
       { id: 7, app_id: 5, account: { login: "example" }, suspended_at: null },
     ] });
     if (url.pathname === "/repos/example/project") return Response.json({ id: 42, full_name: "example/project" });
+    if (url.pathname === "/repos/example/api") return Response.json({ id: 43, full_name: "example/api" });
     if (url.pathname.endsWith("/permission")) {
       const memberB = url.pathname.includes("/member-b/");
       return Response.json({ permission: memberB && denyB ? "none" : "write", user: { id: memberB ? 13 : 12, login: memberB ? "member-b" : "member-a" } });
@@ -57,6 +60,7 @@ async function fixture(pool: pg.Pool) {
   const config = { github, deploymentChannel: "development", inviteLinkBase: "https://app.example.test/invite",
     cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] },
     cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: true,
+      ...(options.syncRepositories ? { syncRepositories: true } : {}),
       workerSigningKey: signing.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
   } as Config;
@@ -69,6 +73,13 @@ async function fixture(pool: pg.Pool) {
         expiresAt: expiry, refreshExpiresAt: Date.now() + 86_400_000 });
   }
   await pool.query("INSERT INTO cloud_v2_github_sources(workspace_id,source_repository,repository_id) VALUES($1,'example/project',42)", [f.workspaceId]);
+  /** A workspace of several repositories: example/project in folder "project", then example/api in "api". */
+  const several = async () => {
+    await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/project', folder='zeros-app' WHERE id=$1", [f.workspaceId]);
+    await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='project' WHERE workspace_id=$1 AND position=0", [f.workspaceId]);
+    await pool.query(`INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, repository_id, folder, branch, base_branch)
+      VALUES ($1, 1, 'example/api', 43, 'api', 'main', 'main')`, [f.workspaceId]);
+  };
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", c.req.header("x-test-actor") === f.other.id ? f.other : f.owner); await next(); });
   app.onError((error, c) => {
@@ -94,7 +105,7 @@ async function fixture(pool: pg.Pool) {
     await cp.promptChanges?.stop(); await cp.receiptChanges?.stop(); await cp.localCommandSignals.close(); await f.signals.close(); await cp.stopLiveRecovery();
   };
   await cp.loginChanges.start();
-  return { ...f, cp, call, path, tokenPath, connected, active, issue, close, fetcher, issued, revoked, expiry, denyB: () => { denyB = true; } };
+  return { ...f, cp, call, path, tokenPath, connected, active, issue, close, fetcher, issued, revoked, expiry, several, denyB: () => { denyB = true; } };
 }
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -262,5 +273,92 @@ suite("passive GitHub read tokens through the production router and PostgreSQL",
     const body = await response.json(); expect(body.error.code).toBe("github_unavailable");
     const output = JSON.stringify([body, error.mock.calls, log.mock.calls, warn.mock.calls]);
     expect(output).not.toMatch(/fixture-person|fixture-installation|private-provider-diagnostic/);
+  });
+});
+
+// sync-repositories-v1: with its flag on, a Mac syncing a workspace of several repositories asks for each repository's
+// read token by its identity (position, repository id, folder), checked as its sync grant is.
+suite("per-repository GitHub read tokens (sync-repositories-v1)", () => {
+  let pool: pg.Pool, f: Awaited<ReturnType<typeof fixture>>;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 10, statement_timeout: 5000 }); });
+  afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  afterAll(() => pool.end());
+  const api = { position: 1, repositoryId: "43", folder: "api" }, project = { position: 0, repositoryId: "42", folder: "project" };
+  const mints = () => f.issued.filter(body => body.permissions.contents === "read");
+
+  it("mints a contents-read token for exactly the repository named, and nothing in the log", async () => {
+    f = await fixture(pool, { syncRepositories: true });
+    await f.several();
+    const mac = await f.connected();
+    const output = [vi.spyOn(console, "error").mockImplementation(() => {}), vi.spyOn(console, "log").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}), vi.spyOn(console, "info").mockImplementation(() => {})];
+    const first = await f.issue(mac.headers, { repository: api });
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const reply = await first.json() as { token: string; repository: string };
+    expect(reply).toEqual({ token: expect.stringMatching(/^fixture-installation-/), expiresAt: new Date(f.expiry).toISOString(), repository: "example/api" });
+    expect(mints().at(-1)).toEqual({ repository_ids: [43], permissions: { metadata: "read", contents: "read" } });
+    const second = await f.issue(mac.headers, { repository: project });
+    expect(second.status).toBe(200);
+    expect((await second.json() as { repository: string }).repository).toBe("example/project");
+    expect(mints().at(-1)).toEqual({ repository_ids: [42], permissions: { metadata: "read", contents: "read" } });
+    expect(JSON.stringify(output.map(spy => spy.mock.calls))).not.toContain(reply.token);
+    // Today's empty request still mints the first repository's token.
+    expect((await f.issue(mac.headers)).status).toBe(200);
+    expect(mints().at(-1)).toEqual({ repository_ids: [42], permissions: { metadata: "read", contents: "read" } });
+  });
+
+  it("refuses an identity that is not one of the workspace's repositories, minting nothing", async () => {
+    f = await fixture(pool, { syncRepositories: true });
+    await f.several();
+    const mac = await f.connected(), before = mints().length;
+    for (const repository of [{ ...api, repositoryId: "44" }, { ...api, folder: "API" }, { ...api, position: 2 }, { ...project, folder: "api" }, { ...api, position: 9 }]) {
+      const response = await f.issue(mac.headers, { repository });
+      expect([repository, response.status, (await response.json()).error.code]).toEqual([repository, 409, "sync_repository_changed"]);
+    }
+    expect(mints()).toHaveLength(before);
+  });
+
+  it("names a repository only on a workspace of several, and only with exact keys", async () => {
+    f = await fixture(pool, { syncRepositories: true });
+    const mac = await f.connected(), before = mints().length;
+    const single = await f.issue(mac.headers, { repository: project });
+    expect([single.status, (await single.json()).error.code]).toEqual([409, "sync_repository_changed"]);
+    await f.several();
+    for (const body of [{ repository: { ...api, extra: 1 } }, { repository: api, extra: 1 }, { repository: "example/api" }, { repository: { ...api, position: 10 } }])
+      expect([body, (await f.issue(mac.headers, body)).status]).toEqual([body, 400]);
+    expect(mints()).toHaveLength(before);
+  });
+
+  it("answers another person's workspace the same whether or not the repository is one of its own", async () => {
+    f = await fixture(pool, { syncRepositories: true });
+    await f.several();
+    const outsider = await f.register(randomUUID(), f.other), headers = { ...outsider.headers, ...optIn };
+    const answers = [];
+    for (const repository of [api, { ...api, repositoryId: "44" }]) {
+      const response = await f.issue(headers, { repository });
+      answers.push([response.status, (await response.json()).error.code]);
+    }
+    expect(answers[0]).toEqual(answers[1]);
+    expect(answers[0]![0]).toBeGreaterThanOrEqual(400);
+    expect(answers[0]![1]).not.toBe("sync_repository_changed");
+  });
+
+  it("shares the same per-device allowance whether or not a request names a repository", async () => {
+    f = await fixture(pool, { syncRepositories: true });
+    await f.several();
+    const mac = await f.connected();
+    const statuses = [];
+    for (let index = 0; index < 13; index++) statuses.push((await f.issue(mac.headers, index % 2 ? { repository: api } : {})).status);
+    expect(statuses.slice(0, 12)).toEqual(Array(12).fill(200));
+    expect(statuses[12]).toBe(429);
+  });
+
+  it("keeps today's strict empty body with the flag off, even for one of the workspace's repositories", async () => {
+    f = await fixture(pool);
+    await f.several();
+    const mac = await f.connected(), before = mints().length;
+    expect((await f.issue(mac.headers, { repository: api })).status).toBe(400);
+    expect(mints()).toHaveLength(before);
   });
 });
