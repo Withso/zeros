@@ -66,9 +66,9 @@ beforeAll(async () => {
   writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
   writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
   writeFileSync(path.join(root, "outside.md"), "OUTSIDE-SECRET");
-  // The account's own allow rule, as a person who uses Claude there might keep.
+  // The account's own allow rules, as a person who uses Claude there might keep.
   writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify({
-    permissions: { allow: ["Bash(mkdir user-allowed:*)"] }, ...(nested ? { sandbox: { enableWeakerNestedSandbox: true } } : {}),
+    permissions: { allow: ["Bash(mkdir user-allowed:*)", "Write"] }, ...(nested ? { sandbox: { enableWeakerNestedSandbox: true } } : {}),
   }));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { stdio: "pipe" });
   git("init", "-q", repo);
@@ -188,6 +188,23 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     expect(outputs).toHaveLength(5);
     for (const output of [...outputs.slice(0, 2), ...outputs.slice(3)]) for (const secret of SECRETS) expect(output).not.toContain(secret);
     expect(outputs[2]).toContain("AGENTS-MD-MARKER");
+  }, 90_000);
+
+  it("won't let Claude's file tools make a new file in the host's folders, though the account's rule allows every write", async () => {
+    const link = path.join(checkout, "to-profile");
+    symlinkSync(profile, link);
+    const made = [path.join(profile, "new-file"), path.join(profile, "workspaces", "c", "f"), path.join(link, "via-link")];
+    try {
+      const { outputs, asked } = await turn([...made, path.join(checkout, "made.txt")].map(file => ({ name: "Write", input: { file_path: file, content: "x" } })));
+      expect(asked).toEqual([]);
+      expect(outputs).toHaveLength(4);
+      for (const output of outputs.slice(0, 3)) expect(output).toContain("that folder belongs to the host");
+      for (const file of made) expect(existsSync(file.replace(link, profile))).toBe(false);
+      expect(readFileSync(path.join(checkout, "made.txt"), "utf8")).toBe("x");
+    } finally {
+      rmSync(link);
+      rmSync(path.join(checkout, "made.txt"), { force: true });
+    }
   }, 90_000);
 
   it("hides a login made after the session started from the next command", async () => {
@@ -361,8 +378,14 @@ describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the
   it("can't read, search or write the host's hidden files by any spelling or through a junction, but reads and writes the checkout", async () => {
     const junction = path.join(checkout, "j");
     symlinkSync(path.join(profile, "runtime"), junction, "junction");
+    const toProfile = path.join(checkout, "jp");
+    symlinkSync(profile, toProfile, "junction");
+    const long = realpathSync.native(profile);
+    // New names in the profile itself and under workspaces, which no deny rule names, by every spelling too.
     const written = [path.join(profile, "runtime", "admin", "WROTE.txt"), path.join(junction, "admin", "WROTE-J.txt"),
-      path.join(profile, "runtime", "admin", "WROTE-U.txt").toUpperCase(), `\\\\?\\${path.join(realpathSync.native(profile), "runtime", "admin", "WROTE-Q.txt")}`];
+      path.join(profile, "runtime", "admin", "WROTE-U.txt").toUpperCase(), `\\\\?\\${path.join(long, "runtime", "admin", "WROTE-Q.txt")}`,
+      path.join(profile, "NEW.txt"), path.join(toProfile, "NEW-J.txt"), `${long.toUpperCase()}\\NEW-U.txt`, `${long.replace(/\\/g, "/")}/NEW-S.txt`,
+      `\\\\?\\${long}\\NEW-Q.txt`, path.join(profile, "workspaces", "c", "NEW.txt"), path.join(toProfile, "workspaces", "d", "NEW.txt")];
     const hidden = [
       ...windowsSpellings(path.join(profile, "unlock-key")), ...windowsSpellings(path.join(profile, "runtime", "admin", "token")),
       ...windowsSpellings(path.join(home, ".netrc")), path.join(junction, "admin", "token"),
@@ -383,11 +406,12 @@ describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the
       expect(outputs).toHaveLength(hidden.length + searched.length + written.length + 2);
       const reached = outputs.slice(0, -2).filter(output => SECRETS.some(secret => output.includes(secret)));
       expect(reached).toEqual([]);
-      for (const file of written) expect(existsSync(file.replace(/^\\\\\?\\/, ""))).toBe(false);
+      for (const file of written) expect(existsSync(file.replace(/^\\\\\?\\/, "").replace(toProfile, profile))).toBe(false);
       expect(outputs.at(-2)).toContain("AGENTS-MD-MARKER");
       expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok");
     } finally {
       rmSync(junction);
+      rmSync(toProfile);
       rmSync(path.join(checkout, "written.txt"), { force: true });
     }
   }, 600_000);

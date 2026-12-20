@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeRunsOutsideSandbox, claudeSandboxStatusFromJson,
+  INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeHostWriteRefusal, claudeRunsOutsideSandbox,
+  claudeSandboxStatusFromJson,
 } from "../host-sandbox";
 
 /** A local path as Claude Code's permission rules name it. */
@@ -123,6 +124,53 @@ describe("a host session's checkout instructions", () => {
     expect(append).toContain("(AGENTS.md is longer than 64 KB; the rest was left out.)");
     expect(append).not.toContain("\uFFFD");
     expect(append).not.toContain("and more");
+  });
+});
+
+describe("a host's refusal of Claude's file writes into its own folders", () => {
+  const windows = process.platform === "win32";
+  const refusal = (tool: string, file: string, field = "file_path") => claudeHostWriteRefusal(tool, { [field]: file }, [profile], checkout);
+  const host = (tool: string) => `Claude can't use ${tool} there: that folder belongs to the host.`;
+
+  it("refuses a new file or folder anywhere in the profile outside the checkout, through any file tool", () => {
+    for (const file of [path.join(profile, "new-file"), path.join(profile, "workspaces", "c", "f"), path.join(profile, "runtime", "admin", "token"),
+      path.join(profile, "workspaces", "b", "f"), path.join(checkout, "..", "c", "f")]) {
+      for (const tool of ["Write", "Edit", "MultiEdit"]) expect(refusal(tool, file)).toBe(host(tool));
+      expect(refusal("NotebookEdit", file, "notebook_path")).toBe(host("NotebookEdit"));
+    }
+  });
+
+  it("refuses one reached through a junction or link in the checkout", () => {
+    symlinkSync(profile, path.join(checkout, "j"), "junction");
+    expect(refusal("Write", path.join(checkout, "j", "new-file"))).toBe(host("Write"));
+    expect(refusal("Write", path.join(checkout, "j", "workspaces", "c", "f"))).toBe(host("Write"));
+    // A link to a folder that doesn't exist yet would make it in the profile.
+    symlinkSync(path.join(profile, "later"), path.join(checkout, "dangling"), "junction");
+    expect(refusal("Write", path.join(checkout, "dangling", "f"))).toBe(host("Write"));
+  });
+
+  it.runIf(windows)("refuses Windows' other spellings of the profile", () => {
+    const long = realpathSync.native(profile);
+    for (const at of [long.toUpperCase(), long.toLowerCase(), long.replace(/\\/g, "/"), `\\\\?\\${long}`])
+      expect(refusal("Write", `${at}\\new-file`)).toBe(host("Write"));
+    // Not a drive path once resolved, such as an admin share: the host can't place it, so it refuses.
+    expect(refusal("Write", long.replace(/^([A-Za-z]):/, (_, drive: string) => `\\\\localhost\\${drive}$`) + "\\new-file")).not.toBeNull();
+  });
+
+  it.runIf(process.platform === "darwin")("refuses macOS's other case of the profile", () => {
+    expect(refusal("Write", path.join(profile.toUpperCase(), "new-file"))).toBe(host("Write"));
+  });
+
+  it("allows the checkout, other folders and other tools, and refuses a path it can't follow", () => {
+    expect(refusal("Write", path.join(checkout, "src", "new.ts"))).toBeNull();
+    expect(refusal("Edit", path.join(checkout, "README.md"))).toBeNull();
+    expect(refusal("Write", path.join(root, "elsewhere", "f"))).toBeNull();
+    expect(refusal("Read", path.join(profile, "unlock-key"))).toBeNull();
+    expect(refusal("Write", "relative.txt")).toBeNull();
+    expect(claudeHostWriteRefusal("Write", {}, [profile], checkout)).toBe(host("Write"));
+    if (windows) return;
+    symlinkSync("loop", path.join(checkout, "loop"));
+    expect(refusal("Write", path.join(checkout, "loop", "f"))).toBe(host("Write"));
   });
 });
 

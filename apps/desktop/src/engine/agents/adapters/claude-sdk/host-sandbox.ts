@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
@@ -71,6 +71,66 @@ function rulePath(entry: string, platform: NodeJS.Platform): string {
     ? entry.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)
     : entry;
   return `/${posix.replace(/[\\*?[\]{}()]/g, "\\$&")}`;
+}
+
+/** Claude's file tools that write the path they're given, and the field that names it. */
+const WRITE_TOOLS: Readonly<Record<string, string>> = { Write: "file_path", Edit: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path" };
+
+/** The `PreToolUse` matcher for those tools. */
+export const CLAUDE_WRITE_TOOLS_MATCHER = `^(${Object.keys(WRITE_TOOLS).join("|")})$`;
+
+/**
+ * Why a host refuses one of Claude's file writes, or null. Deny rules name
+ * only entries that exist when the session starts, and a hidden folder that
+ * holds the checkout can't be denied as a whole, so a write could otherwise
+ * make a new file there. The target is followed through links, junctions and
+ * 8.3 names to where it would land; a path the host can't follow, or one that
+ * isn't on a Windows drive once followed, such as an admin share, is refused.
+ */
+export function claudeHostWriteRefusal(toolName: string, input: Record<string, unknown>, denied: readonly string[], cwd: string): string | null {
+  const field = WRITE_TOOLS[toolName];
+  if (!field) return null;
+  const refusal = `Claude can't use ${toolName} there: that folder belongs to the host.`;
+  const named = input[field];
+  if (typeof named !== "string" || !named) return refusal;
+  const target = landing(path.resolve(cwd, named));
+  if (target === null || (process.platform === "win32" && !/^[A-Za-z]:\\/.test(target))) return refusal;
+  const checkouts = [...new Set([path.resolve(cwd), landing(path.resolve(cwd)) ?? path.resolve(cwd)])];
+  for (const entry of denied) {
+    for (const hidden of new Set([path.resolve(entry), landing(path.resolve(entry)) ?? path.resolve(entry)])) {
+      if (!within(target, hidden)) continue;
+      if (!checkouts.some(checkout => within(checkout, hidden) && within(target, checkout))) return refusal;
+    }
+  }
+  return null;
+}
+
+/** Where a path lands once its existing part is followed; null when a link on the way can't be followed. */
+function landing(at: string): string | null {
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(at), ...rest);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
+    try {
+      // It exists but leads nowhere: a link to something that doesn't exist yet.
+      lstatSync(at);
+      return null;
+    } catch { /* missing: follow its parent */ }
+    const parent = path.dirname(at);
+    if (parent === at) return null;
+    rest.unshift(path.basename(at));
+    at = parent;
+  }
+}
+
+/** Windows and macOS compare names without case. */
+function within(child: string, parent: string): boolean {
+  const fold = process.platform === "win32" || process.platform === "darwin";
+  const relative = fold ? path.relative(parent.toLowerCase(), child.toLowerCase()) : path.relative(parent, child);
+  return relative === "" || (relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative));
 }
 
 function splitAroundCheckout(denied: readonly string[], cwd: string) {

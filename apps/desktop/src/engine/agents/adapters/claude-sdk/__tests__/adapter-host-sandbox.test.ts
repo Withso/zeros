@@ -72,7 +72,8 @@ async function session(host: boolean) {
   return { asked, stderr, state, options: () => internals.buildOptions(state), canUseTool: internals.canUseTool(state, false) };
 }
 
-const hookOf = (options: Options) => options.hooks?.PreToolUse?.[0];
+const WRITES = "^(Write|Edit|MultiEdit|NotebookEdit)$";
+const hookOf = (options: Options, matcher = "^(Bash|PowerShell)$") => options.hooks?.PreToolUse?.find(hook => hook.matcher === matcher);
 
 describe("Claude on a remote host", () => {
   it("runs commands in Claude's sandbox, with only the account's settings and the checkout's own instructions", async () => {
@@ -87,7 +88,7 @@ describe("Claude on a remote host", () => {
     expect(built.settings).not.toHaveProperty("pluginConfigs");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
-    expect(hookOf(built)?.matcher).toBe("^(Bash|PowerShell)$");
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([WRITES, "^(Bash|PowerShell)$"]);
     expect(checks.count).toBe(1);
     expect(claudeSdkOptionProblems(built)).toEqual([]);
     expect(claudeFlagSettingsProblems(built.settings as Record<string, unknown>)).toEqual([]);
@@ -116,10 +117,26 @@ describe("Claude on a remote host", () => {
     const { options, stderr } = await session(true);
     const built = options();
     expect(built.sandbox).toBeUndefined();
-    expect(built.hooks?.PreToolUse).toBeUndefined();
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([WRITES]);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");
+  });
+
+  // A hook runs before Claude's rules, so an allow rule for the chat or the account can't let a write through.
+  it("refuses a file write into the host's folders outside the checkout, with or without the sandbox", async () => {
+    for (const available of [true, false]) {
+      status = available ? { available: true } : { available: false, reason: "no sandbox" };
+      const { options } = await session(true);
+      const hook = hookOf(options(), WRITES)!.hooks[0]!;
+      const write = (tool: string, input: Record<string, unknown>) => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input,
+        tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+      expect(await write("Write", { file_path: path.join(profile, "new-file"), content: "x" })).toEqual({ hookSpecificOutput: {
+        hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Claude can't use Write there: that folder belongs to the host." } });
+      expect(await write("NotebookEdit", { notebook_path: path.join(profile, "workspaces", "c", "n.ipynb") })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await write("Write", { file_path: path.join(checkout, "new-file"), content: "x" })).toEqual({});
+    }
   });
 
   it("leaves Local sessions as they were", async () => {
