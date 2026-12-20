@@ -33,6 +33,8 @@ function setup() {
   const calls: string[] = [];
   const reveals: Array<{ machineKey: string; machineNonce: string }> = [];
   let afterReveal: (() => void) | undefined;
+  /** Reveals whose reply is lost: the server may or may not have kept the nonce. */
+  let failReveals = 0, keepLost = false, hideReveal = false;
   const view = () => ({ pairingId, state: server.machineKey ? "redeemed" : "pending", chatId, expiresAt: new Date(Date.now() + 600_000).toISOString(),
     machine: server.machineKey && { key: server.machineKey, name: "build-box", platform: "linux", shell: "posix", hardwareHash: null },
     machineNonce: server.machineNonce, approverNonce: server.approverNonce, deviceConfirmed: false, appConfirmed: server.appSignature !== null, machineId: null });
@@ -50,8 +52,17 @@ function setup() {
       server.approverKey = body.approverKey; server.commitment = body.approverCommitment;
       return Response.json({ pairingId, code: "zc-abcde-fghij-kmnpq-rstuv-wxyz23", expiresAt: new Date().toISOString() }, { status: 201 });
     }
-    if (method === "GET" && target.pathname === `${base}/${pairingId}`) return Response.json(view());
+    if (method === "GET" && target.pathname === `${base}/${pairingId}`) {
+      if (!hideReveal) return Response.json(view());
+      hideReveal = false;
+      return Response.json({ ...view(), approverNonce: null });
+    }
     if (method === "POST" && target.pathname === `${base}/${pairingId}/nonce`) {
+      if (failReveals > 0) {
+        failReveals--;
+        if (keepLost) { server.approverNonce = body.nonce; reveals.push({ machineKey: server.machineKey!, machineNonce: server.machineNonce! }); }
+        return new Response(null, { status: 502 });
+      }
       if (!server.machineNonce || server.approverNonce) return Response.json({ error: { code: "pairing_nonce_set" } }, { status: 409 });
       if (createHash("sha256").update(devicePairingCommitmentMessage(server.approverKey, body.nonce)).digest("hex") !== server.commitment)
         return Response.json({ error: { code: "approver_commitment_invalid" } }, { status: 403 });
@@ -77,7 +88,10 @@ function setup() {
   const opened = vi.fn(() => keys);
   const pairing = new AppDevicePairing({ control, keys: opened, session: () => session, device: () => device });
   return { userData, sealing, keys, opened, control, server, calls, reveals, pairing, signOut: () => { session = null; },
-    onReveal: (change: () => void) => { afterReveal = change; } };
+    onReveal: (change: () => void) => { afterReveal = change; },
+    loseReveal: (kept: boolean) => { failReveals = 1; keepLost = kept; },
+    /** The next read lags behind a reveal the server already took. */
+    hideRevealOnce: () => { hideReveal = true; } };
 }
 
 describe("pairing a device from a Cloud chat, as its approver", () => {
@@ -112,6 +126,41 @@ describe("pairing a device from a Cloud chat, as its approver", () => {
     expect(t.reveals).toHaveLength(1);
     expect(await t.pairing.confirm(workspaceId, pairingId, shown.comparisonCode!)).toMatchObject({ appConfirmed: true });
     expect(t.server.appSignature).not.toBeNull();
+  });
+
+  it("sends the same reveal again after its reply was lost, whether or not the server kept it", async () => {
+    for (const kept of [false, true]) {
+      const t = setup();
+      await t.pairing.issue(workspaceId, chatId);
+      t.server.machineKey = rawOf(); t.server.machineNonce = randomBytes(32).toString("base64url");
+      t.loseReveal(kept);
+      await expect(t.pairing.read(workspaceId, pairingId)).rejects.toThrow();
+      const shown = await t.pairing.read(workspaceId, pairingId);
+      expect(shown.comparisonCode).toBe(devicePairingComparisonCode({ sha256 }, { pairingId, approverKey: t.server.approverKey,
+        machineKey: t.server.machineKey, approverNonce: t.server.approverNonce!, machineNonce: t.server.machineNonce }));
+      expect(t.reveals).toHaveLength(1);
+      expect(await t.pairing.confirm(workspaceId, pairingId, shown.comparisonCode!)).toMatchObject({ appConfirmed: true });
+    }
+    // The server took the first reveal, but this app saw it fail and reads before the server's view shows it: the resend
+    // is refused as a second nonce, and the app continues with the value the server holds only because it is its own.
+    const raced = setup();
+    await raced.pairing.issue(workspaceId, chatId);
+    raced.server.machineKey = rawOf(); raced.server.machineNonce = randomBytes(32).toString("base64url");
+    raced.loseReveal(true);
+    raced.hideRevealOnce();
+    await expect(raced.pairing.read(workspaceId, pairingId)).rejects.toThrow();
+    expect((await raced.pairing.read(workspaceId, pairingId)).comparisonCode).toMatch(/^[0-9A-Z]{6}$/);
+    // A lost reveal never covers a change: other values afterwards are refused, and the nonce is not sent for them.
+    const t = setup();
+    await t.pairing.issue(workspaceId, chatId);
+    t.server.machineKey = rawOf(); t.server.machineNonce = randomBytes(32).toString("base64url");
+    t.loseReveal(false);
+    await expect(t.pairing.read(workspaceId, pairingId)).rejects.toThrow();
+    t.server.machineKey = rawOf();
+    const before = t.calls.length;
+    await expect(t.pairing.read(workspaceId, pairingId)).rejects.toMatchObject({ code: "changed" });
+    expect(t.calls.slice(before).filter(call => call.endsWith("/nonce"))).toEqual([]);
+    expect(t.server.approverNonce).toBeNull();
   });
 
   it("refuses what a relay changes after it learned the app's nonce", async () => {
