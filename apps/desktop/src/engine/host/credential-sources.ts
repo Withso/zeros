@@ -51,11 +51,27 @@ function jsonSecrets(document: unknown, wanted: (key: string) => boolean): strin
 }
 
 /**
+ * A watched file, opened without waiting: anything but a regular file (a FIFO
+ * would block the open, a device the reads) is refused as unreadable now.
+ * Throws as `openSync` does (ENOENT when absent).
+ */
+function openRegularFile(path: string): number {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (!fstatSync(fd).isFile()) throw Object.assign(new Error("Not a regular file."), { code: "EINVAL" });
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+/**
  * A login file's text, checked and read through one descriptor; `TOO_LARGE`
  * past `MAX_FILE_BYTES`. Throws as `openSync` does (ENOENT when absent).
  */
 function smallFileText(path: string): string | typeof TOO_LARGE {
-  const fd = openSync(path, "r");
+  const fd = openRegularFile(path);
   try {
     if (fstatSync(fd).size > MAX_FILE_BYTES) return TOO_LARGE;
     return readFileSync(fd, "utf8");
@@ -82,14 +98,15 @@ const openCodeSecret = (key: string) => key === "key" || key === "access" || key
 export type ReadOnlySqlite = (path: string) => Database.Database;
 const readOnlySqlite: ReadOnlySqlite = path => new BetterSqlite3(path, { readonly: true, fileMustExist: true, timeout: 250 });
 
-const exists = (path: string) => {
+/** "other" is anything but a regular file, or a file that can't be checked now. */
+function fileKind(path: string): "absent" | "file" | "other" {
   try {
-    statSync(path);
-    return true;
-  } catch {
-    return false;
+    return statSync(path).isFile() ? "file" : "other";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "other";
   }
-};
+}
 
 function credentialRows(db: Database.Database): string[] {
   const rows = db.prepare("SELECT value FROM credential").pluck().all() as unknown[];
@@ -149,8 +166,12 @@ function removeLeftoverCopies(scratch: string): void {
  * in it.
  */
 function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: string): SourceValues | Promise<SourceValues> {
-  if (!exists(path)) return [];
-  if (exists(`${path}-wal`) && exists(`${path}-shm`)) {
+  const [main, wal, shm] = [path, `${path}-wal`, `${path}-shm`].map(fileKind);
+  if (main === "absent") return [];
+  // SQLite and copyFile open these by name, and would wait on a FIFO for good: on the event loop, or holding a
+  // threadpool thread with the read never settling.
+  if (main === "other" || wal === "other" || shm === "other") return null;
+  if (wal === "file" && shm === "file") {
     let db: Database.Database | undefined;
     try {
       db = open(path);
@@ -242,7 +263,7 @@ function stamp(path: string): string {
 function contentDigest(path: string): string | null {
   let fd: number;
   try {
-    fd = openSync(path, "r");
+    fd = openRegularFile(path);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : null;
   }
