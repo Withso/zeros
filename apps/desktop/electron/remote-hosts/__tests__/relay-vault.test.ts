@@ -181,3 +181,56 @@ describe("carrier-independent credentials", () => {
     expect(files()).toEqual([]);
   });
 });
+
+describe("recovery pass", () => {
+  it("keeps one sealed recovery pass across welcomes, apart from the pair, and removes it with the Relay route or the pairing", async () => {
+    const { files, store, sealing, file } = profile();
+    const f = fixture();
+    const { pairingAlias, hostId } = f.ssh;
+    const book = new PassBook(generateDeviceKey().signer, f.both.carriers.relay!.roomId, 1);
+    store.add(f.ssh);
+    await store.saveRelay(f.both, f.secrets, sealing, now, yes);
+    expect(await store.recoveryPass(f.both, sealing, now, yes)).toBeNull();
+    const first = book.issue("recovery", now);
+    await store.saveRecovery(f.both, first, sealing, now, yes);
+    const sealed = files().filter(name => path.basename(name).startsWith("recovery-"));
+    expect(sealed).toHaveLength(1);
+    expect(fs.statSync(sealed[0]!).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(sealed[0]!, "utf8")).not.toContain(first.signature);
+    expect(await store.recoveryPass(f.both, sealing, now, yes)).toEqual(first);
+    // The pair's own credentials read exactly as before, as an app that predates recovery passes reads them.
+    expect(await store.relayCredentials(f.both, sealing, yes)).toEqual(f.secrets);
+
+    // A welcome replaces the pair and keeps the recovery pass; a new pass replaces the old one.
+    const next = f.refresh();
+    await store.saveRelay(next.both, next.secrets, sealing, now, yes);
+    expect(await store.recoveryPass(next.both, sealing, now, yes)).toEqual(first);
+    const second = book.issue("recovery", now);
+    await store.saveRecovery(next.both, second, sealing, now, yes);
+    expect(await store.recoveryPass(next.both, sealing, now, yes)).toEqual(second);
+    expect(files().filter(name => path.basename(name).startsWith("recovery-"))).toHaveLength(1);
+
+    // Read as none once it ended, for a stale record, or when sealing is unavailable; never another room's or scope's.
+    expect(await store.recoveryPass(next.both, sealing, second.exp, yes)).toBeNull();
+    expect(await store.recoveryPass(f.both, sealing, now, yes)).toBeNull();
+    expect(await store.recoveryPass(next.both, sealing, now, () => false)).toBeNull();
+    sealing.setAvailable(false);
+    expect(await store.recoveryPass(next.both, sealing, now, yes)).toBeNull();
+    sealing.setAvailable(true);
+    const elsewhere = new PassBook(generateDeviceKey().signer, randomToken(16), 1).issue("recovery", now);
+    await expect(store.saveRecovery(next.both, elsewhere, sealing, now, yes)).rejects.toThrow();
+    await expect(store.saveRecovery(next.both, book.issue("reentry", now), sealing, now, yes)).rejects.toThrow();
+    await expect(store.saveRecovery(f.both, book.issue("recovery", now), sealing, now, yes)).rejects.toThrow("The pairing changed.");
+    await expect(store.saveRecovery(next.both, book.issue("recovery", now), sealing, now, () => false)).rejects.toThrow();
+    expect(await store.recoveryPass(next.both, sealing, now, yes)).toEqual(second);
+
+    // Removing the Relay route removes it; so does forgetting the pairing.
+    store.removeRelay(hostId, pairingAlias);
+    expect(files()).toEqual([]);
+    await store.saveRelay(next.both, next.secrets, sealing, now, yes);
+    await store.saveRecovery(next.both, second, sealing, now, yes);
+    expect(files()).toHaveLength(2);
+    new PairedHostStore(file).forget(hostId);
+    expect(files()).toEqual([]);
+  });
+});

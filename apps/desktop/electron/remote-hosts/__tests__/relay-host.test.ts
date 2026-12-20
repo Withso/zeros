@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -18,7 +18,11 @@ import { SERVICE_EXIT } from "../../../src/engine/host/service-exit";
 import { manageUnlockKey } from "../../../src/engine/host/unlock-cli";
 import { HOST_UNLOCK_FILE, type HostUnlockStoreDeps } from "../../../src/engine/host/unlock-store";
 import type { CliAccountDependencies } from "../../../src/cli-account";
+import { accountControllerProfile, sealedPairingKeys } from "../controller-identity";
+import { DevControllerRelay } from "../controller-relay";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { internalController } from "../internal-controller";
+import { PairedHostStore } from "../paired-hosts";
 import type { TestRelayTarget } from "../relay-target";
 import { fixtureSealing } from "./controller-fixtures";
 
@@ -486,6 +490,96 @@ it("lets a paired device back in with a re-entry invitation once the room is reg
   expect(listed.ok && "grants" in listed ? listed.grants.map(g => g.revokedAt !== undefined) : []).toEqual([true]);
   expect(await again.stop()).toBe(0);
 }, 180_000);
+
+it("lets a paired device back in through its recovery pass once the room is registered again, never a copy of it or a revoked device", async () => {
+  const w = await setup();
+  const pairing = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
+  const online = () => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length;
+  const first = w.run(pairing);
+  onTestFinished(async () => { await first.stop(); });
+  await expect.poll(online, { timeout: 30_000 }).toBe(1);
+  const invited = await callHostAdmin(w.root, { op: "relay.invite" });
+  if (!invited.ok || !("invitation" in invited)) throw new Error("no invitation");
+  const { roomId } = invited.invitation as { roomId: string };
+  const sealing = fixtureSealing();
+  const controller = internalController(join(w.dir, "peer"), "peer", sealing, w.target);
+  onTestFinished(() => controller.shutdown());
+  let code = "";
+  const paired = controller.pairRelay({ invitation: invited.invitation, label: "Host", source: "copied-text", controllerName: "Peer",
+    confirmCode: async view => { code = view.code; return true; } });
+  const offer = async () => {
+    const reviewed = await callHostAdmin(w.root, { op: "relay.review" });
+    return reviewed.ok && "offer" in reviewed && reviewed.offer?.state === "connected" && reviewed.offer.confirmed ? reviewed.offer : null;
+  };
+  await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
+  expect(await callHostAdmin(w.root, { op: "relay.approve", pairingId: (await offer())!.pairingId, code,
+    repositories: { web: ["read"] } })).toMatchObject({ ok: true });
+  const result = await paired;
+  if (!result.ok) throw new Error(result.reason);
+  const { hostId, controllerId } = result.host;
+  const profile = accountControllerProfile(join(w.dir, "peer"), "peer");
+  const held = () => readdirSync(profile.root).filter(name => /^recovery-zeros-.+\.sealed$/.test(name));
+  const readable = async () => {
+    const session = await controller.connect(hostId, { announce: ["relay-recovery"] });
+    return session.ok ? (await session.session.read("workspace.list")).ok : false;
+  };
+  // A session that negotiates it keeps a recovery pass, sealed beside the pair; the next session keeps the same one.
+  expect(held()).toEqual([]);
+  expect(await readable()).toBe(true);
+  await expect.poll(() => held().length, { timeout: 15_000 }).toBe(1);
+  const sealed = readFileSync(join(profile.root, held()[0]!));
+  // What a copy of this profile's sealed files would hold now.
+  const stolen = { dir: mkdtempSync(join(w.dir, "stolen-")), pair: readFileSync(profile.hosts, "utf8") };
+  for (const name of readdirSync(profile.root).filter(name => name === "hosts.json" || name.endsWith(".sealed"))) {
+    copyFileSync(join(profile.root, name), join(stolen.dir, name));
+    chmodSync(join(stolen.dir, name), 0o600);
+  }
+  expect(await first.stop()).toBe(0);
+
+  // Relay forgets the room, and the host registers the same room again with a new epoch.
+  const registerAgain = async () => {
+    const room = await mf.getDurableObjectNamespace("ROOMS");
+    await (room.get(room.idFromName(roomId)) as unknown as { expireRun(): Promise<void> }).expireRun();
+    const probe = Buffer.from(JSON.stringify({ roomId })).toString("base64url");
+    await expect.poll(async () => (await fetch(w.origin + "/certificate", { headers: { Authorization: "Bearer " + probe } })).status,
+      { timeout: 15_000 }).toBe(410);
+    expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
+    const before = online();
+    const run = w.run([...w.base, "--preview", LEASE]);
+    onTestFinished(async () => { await run.stop(); });
+    await expect.poll(online, { timeout: 30_000 }).toBe(before + 1);
+    return run;
+  };
+  const again = await registerAgain();
+
+  // The device itself is let back in through its recovery pass once the host restored it, and keeps that pass.
+  await expect.poll(readable, { timeout: 30_000, interval: 1000 }).toBe(true);
+  expect(held()).toHaveLength(1);
+  expect(readFileSync(join(profile.root, held()[0]!))).toEqual(sealed);
+  expect(readFileSync(profile.hosts, "utf8")).not.toBe(stolen.pair);
+
+  // A copy of every sealed pass it held before, presented with another device key, reaches the host through
+  // the restored recovery pass and gets no welcome.
+  const thief = new PairedHostStore(join(stolen.dir, "hosts.json"));
+  const recoveryPass = thief.recoveryPass.bind(thief);
+  let tried = 0;
+  thief.recoveryPass = async (...args) => { tried++; return recoveryPass(...args); };
+  const relay = new DevControllerRelay({ ...w.target, enabled: true, keys: sealedPairingKeys(profile, sealing), store: thief, sealing });
+  const attempt = await relay.admit({ host: thief.get(hostId)!, signer: generateDeviceKey().signer, signal: new AbortController().signal,
+    mayAct: () => true });
+  expect(attempt.ok).toBe(false);
+  expect(tried).toBe(1);
+  expect(readFileSync(join(stolen.dir, "hosts.json"), "utf8")).toBe(stolen.pair);
+
+  // A revoked device's recovery pass is not restored into the next registration: the room refuses it, so the
+  // device never reaches the host to be told its access ended.
+  expect(await callHostAdmin(w.root, { op: "grants.revoke", controllerId })).toMatchObject({ ok: true });
+  expect(await again.stop()).toBe(0);
+  const last = await registerAgain();
+  expect(await controller.connect(hostId, { announce: ["relay-recovery"] }))
+    .toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-pass-revoked" } });
+  expect(await last.stop()).toBe(0);
+}, 240_000);
 
 it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
   const w = await setup();

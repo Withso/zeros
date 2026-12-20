@@ -2,6 +2,7 @@
 import { relayEndpoint, relayTarget } from "./relay-target";
 import { introduce, answerChallenge, transcriptIdentity } from "@zeros/protocol/relay/admission";
 import { randomToken } from "@zeros/protocol/relay/credentials";
+import { RelayRecoveryPassResultSchema, type Pass } from "@zeros/protocol/relay/passes";
 import { requestRelay, verifyRelayOffer, verifyReply } from "@zeros/protocol/relay/replies";
 import { decodeRelayFrame, requestLane } from "../../src/engine/transport/relay-wire";
 import { remoteHostStateOf, type RemoteHostEvidence } from "./connection-state";
@@ -11,6 +12,9 @@ import { latestRelayCertificate, openDevRelay, RelayOpenError, relaySend, type R
 import { DevRelayInvitations, relayRecord, type Options } from "./controller-invitations";
 
 type Admission = Parameters<ControllerRelay["admit"]>[0];
+
+/** A held recovery pass this close to its end is replaced at the next session that can. */
+export const RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
 function check(condition: unknown): asserts condition {
   if (!condition) throw new Error("relay-unavailable");
 }
@@ -131,6 +135,38 @@ export class DevControllerRelay implements ControllerRelay {
     }
   }
 
+  /**
+   * Keeps this pairing's recovery pass, on a session whose host accepted
+   * `relay-recovery`: asks once for a new one when none is held, or when the
+   * held one ends within RELAY_RECOVERY_RENEW_MS and the grant would let a new
+   * one last longer. A pass for another room, already ended or past the grant
+   * is not kept. Never fails the session.
+   */
+  async recover({ host, grant, read, current }: Parameters<NonNullable<ControllerRelay["recover"]>>[0]) {
+    const { enabled, store, sealing } = this.options;
+    try {
+      if (enabled !== true || !current()) return false;
+      // Read again: the admission may have replaced the pair since the session's record was read.
+      const record = store.get(host.hostId);
+      const route = record?.carriers.relay;
+      if (!record || !route || record.pairingAlias !== host.pairingAlias || record.controllerId !== host.controllerId) return false;
+      const now = Date.now();
+      const held = await store.recoveryPass(record, sealing, now, current);
+      if (held && (held.exp - now > RELAY_RECOVERY_RENEW_MS || (grant.expiresAt !== undefined && grant.expiresAt <= held.exp))) return false;
+      check(current());
+      const answer = await read();
+      if (!answer?.ok || !current()) return false;
+      const parsed = RelayRecoveryPassResultSchema.safeParse(answer.result);
+      if (!parsed.success) return false;
+      const { pass } = parsed.data;
+      if (pass.roomId !== route.roomId || pass.exp <= Date.now() || (grant.expiresAt !== undefined && pass.exp > grant.expiresAt)) return false;
+      await store.saveRecovery(record, pass, sealing, Date.now(), current);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async admit({ host, signer, mayAct, signal }: Admission) {
     const { enabled, store, sealing } = this.options;
     const current = () => !signal.aborted && mayAct();
@@ -142,14 +178,26 @@ export class DevControllerRelay implements ControllerRelay {
       let record = host;
       let displaced = false;
       let refreshed = false;
-      // At most one refresh. Re-entry obtains credentials but is never an
-      // application channel and cannot carry a snapshot or a mutation.
-      for (let attempt = 0; attempt < 3; attempt++) {
+      // Tried at most once, after the pair was refused or ended: the room was registered again, or the device was away too long.
+      let recovery: Pass | null | undefined;
+      const recover = async () => {
+        if (recovery !== undefined) return null;
+        recovery = await store.recoveryPass(record, sealing, Date.now(), current);
+        return recovery;
+      };
+      // At most one refresh. Re-entry and recovery obtain credentials but are
+      // never an application channel and cannot carry a snapshot or a mutation.
+      for (let attempt = 0; attempt < 4; attempt++) {
         const secrets = await store.relayCredentials(record, sealing, current);
         check("session" in secrets && current());
-        const pass = !displaced && Date.now() < secrets.session.exp ? secrets.session : secrets.reentry;
-        if (pass.exp <= Date.now()) return failed({ kind: "relay-notice", code: "pass-expired" });
-        check(!refreshed || pass.scope === "session");
+        let pass: Pass = !displaced && Date.now() < secrets.session.exp ? secrets.session : secrets.reentry;
+        if (recovery && !refreshed) pass = recovery;
+        else if (pass.exp <= Date.now()) {
+          const held = refreshed ? null : await recover();
+          if (!held) return failed({ kind: "relay-notice", code: "pass-expired" });
+          pass = held;
+        }
+        check(current() && (!refreshed || pass.scope === "session"));
         const { roomId, certificate } = record.carriers.relay!;
         const opts = { enabled, ...relayTarget(this.options), roomId, certificate, pin: host, pass, mayAct: current, signal };
         const reader = new SessionReader(host);
@@ -160,11 +208,13 @@ export class DevControllerRelay implements ControllerRelay {
         } catch (error) {
           // The room can disable a displaced pass, never the device grant.
           // Only a verified host response can replace the current pair.
-          if (attempt === 0 && pass.scope === "session" && error instanceof RelayOpenError &&
-              error.evidence.kind === "relay-notice" && error.evidence.code === "pass-revoked") {
+          const refused = error instanceof RelayOpenError && error.evidence.kind === "relay-notice" && error.evidence.code === "pass-revoked";
+          if (attempt === 0 && pass.scope === "session" && refused) {
             displaced = true;
             continue;
           }
+          // Both passes of the pair refused: the room may have been registered again, which only a recovery pass outlives.
+          if (pass.scope === "reentry" && refused && !refreshed && await recover()) continue;
           throw error;
         }
         let keep = false;
@@ -189,7 +239,7 @@ export class DevControllerRelay implements ControllerRelay {
           await store.saveRelay(updated, { session, reentry }, sealing, Date.now(), canSave);
           check(canSave());
           record = updated;
-          if (pass.scope === "reentry") {
+          if (pass.scope !== "session") {
             displaced = false;
             refreshed = true;
             continue;

@@ -8,7 +8,8 @@ import { RemoteDeviceKeySchema, RemoteGrantSummarySchema } from "@zeros/protocol
 import {
   type DeviceKeySealing, CONTROLLER_FILE_LIMIT, DirectorySyncError, PAIRING_ALIAS, changeDirectory, readPrivateFile, writeNewPrivateFile,
 } from "./controller-identity";
-import { RelayVault, type RelayCredentials } from "./relay-vault";
+import type { Pass } from "@zeros/protocol/relay/passes";
+import { RecoveryVault, RelayVault, type RelayCredentials } from "./relay-vault";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "./ssh-carrier";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
@@ -276,6 +277,29 @@ export class PairedHostStore {
     });
   }
 
+  /**
+   * Keeps a recovery pass the authenticated host just gave this pairing, in
+   * place of the one before. Only while the pairing is still exactly `input`.
+   */
+  async saveRecovery(input: PairedHost, pass: Pass, sealing: DeviceKeySealing, now: number, mayCommit: () => boolean): Promise<void> {
+    const record = PairedHostSchema.parse(input);
+    const publish = await new RecoveryVault(path.dirname(this.file), sealing).prepare(record, pass, now);
+    if (!isDeepStrictEqual(record, this.get(record.hostId)) || !mayCommit()) throw new PairedHostStoreError("The pairing changed.");
+    try {
+      publish();
+    } catch (error) {
+      if (error instanceof DirectorySyncError) throw new PairedHostStoreError(error.message, true);
+      throw error;
+    }
+  }
+
+  /** This pairing's recovery pass, or null when it holds none it can use. */
+  async recoveryPass(input: PairedHost, sealing: DeviceKeySealing, now: number, mayUse: () => boolean): Promise<Pass | null> {
+    const record = PairedHostSchema.parse(input);
+    return new RecoveryVault(path.dirname(this.file), sealing).read(record, now, () =>
+      isDeepStrictEqual(record, this.get(record.hostId)) && mayUse());
+  }
+
   /** Switch explicitly. Do not silently move to the other route on failure. */
   selectCarrier(hostId: string, alias: string, carrier: PairedHost["carrier"]) {
     const store = this.read();
@@ -298,6 +322,7 @@ export class PairedHostStore {
   private prune(alias: string, keep?: PairedHost | PendingPairing) {
     try {
       RelayVault.prune(path.dirname(this.file), alias, keep);
+      RecoveryVault.prune(path.dirname(this.file), alias, keep);
     } catch {
       throw new PairedHostStoreError("The pairing changed but old relay credentials could not be removed.", true);
     }
