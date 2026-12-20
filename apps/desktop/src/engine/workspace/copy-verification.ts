@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, read, realpathSync, statfsSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, fsync, linkSync, lstatSync, openSync, read, realpathSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { z } from "zod";
@@ -22,6 +22,7 @@ export type CopyEndpoint = z.infer<typeof endpoint>;
 type Resolve = () => CopyEndpoint | undefined;
 const unavailable = () => new Error("Workspace copy cannot be verified.");
 const readChunk = promisify(read);
+const flush = promisify(fsync);
 
 function bind(servingMachineId: string, resolve: Resolve) {
   const parsed = endpoint.safeParse(resolve());
@@ -29,12 +30,19 @@ function bind(servingMachineId: string, resolve: Resolve) {
   const scope = parsed.data;
   if (new Set(scope.repositories.map(repo => repo.id)).size !== scope.repositories.length ||
       new Set(scope.repositories.map(repo => repo.root)).size !== scope.repositories.length) throw unavailable();
+  const ancestors = new Set<string>();
   const physical = scope.repositories.map(repo => {
-    const dir = lstatSync(realpathSync.native(repo.root), { bigint: true });
+    let path = realpathSync.native(repo.root);
+    const dir = lstatSync(path, { bigint: true });
+    while (dirname(path) !== path) {
+      path = dirname(path);
+      const parent = lstatSync(path, { bigint: true });
+      ancestors.add(`${parent.dev}:${parent.ino}`);
+    }
     if (!dir.isDirectory() || !dir.ino) throw unavailable();
     return `${dir.dev}:${dir.ino}`;
   });
-  if (new Set(physical).size !== physical.length) throw unavailable();
+  if (new Set(physical).size !== physical.length || physical.some(key => ancestors.has(key))) throw unavailable();
   let lost = false;
   const current = () => {
     try { if (!lost && isDeepStrictEqual(scope, resolve())) return true; }
@@ -42,7 +50,7 @@ function bind(servingMachineId: string, resolve: Resolve) {
     lost = true;
     return false;
   };
-  return { scope, current, physical };
+  return { scope, current, physical, ancestors };
 }
 
 type Binding = ReturnType<typeof bind>;
@@ -145,7 +153,9 @@ export interface MoveAuthority {
 
 function checkEndpoints(binding: Binding, target: Binding) {
   const a = binding.scope, b = target.scope;
-  if (binding.physical.some(key => target.physical.includes(key)) || a.operationId !== b.operationId || a.accountId !== b.accountId || a.workspaceId === b.workspaceId ||
+  if (binding.physical.some(key => target.physical.includes(key) || target.ancestors.has(key)) ||
+      target.physical.some(key => binding.ancestors.has(key)) || a.projectId !== b.projectId ||
+      a.operationId !== b.operationId || a.accountId !== b.accountId || a.workspaceId === b.workspaceId ||
       ((a.owner !== b.owner || a.ownerId !== b.ownerId) && !(a.allowCrossOwner && b.allowCrossOwner)) || a.historyDigest !== b.historyDigest ||
       a.repositories.length !== b.repositories.length) throw unavailable();
   for (const repo of b.repositories) {
@@ -179,19 +189,23 @@ export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: 
       if (!move || !archiveAvailable || confirmation !== token || state.attempted || !binding.current() || !target.current())
         throw unavailable();
       state.attempted = true;
-      let dispatched = false;
-      await move.withExclusiveAccess(a.operationId, async () => {
-        if (dispatched || !unchanged(copied, await inspect(target)) || !unchanged(snapshot, await inspect(binding)) ||
-            !target.current() || !binding.current() || dispatched) throw unavailable();
-        // A lost acknowledgement requires reconciliation in the lifecycle ledger.
-        dispatched = true;
-        await move.archiveIfCurrent({ operationId: a.operationId, workspaceId: a.workspaceId,
-          expectedWorkspaceRevision: a.workspaceRevision, expectedAccessRevision: a.accessRevision,
-          expectedSources: [...snapshot].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })),
-          destinationWorkspaceId: b.workspaceId, expectedDestinationRevision: b.workspaceRevision,
-          expectedDestinations: [...copied].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })) });
-      });
-      if (!dispatched) throw unavailable();
+      let entered = false, closed = false, completed = false;
+      try {
+        await move.withExclusiveAccess(a.operationId, async () => {
+          if (entered || closed) throw unavailable();
+          entered = true;
+          if (!unchanged(copied, await inspect(target)) || !unchanged(snapshot, await inspect(binding)) ||
+              !target.current() || !binding.current() || closed) throw unavailable();
+          // A lost acknowledgement requires reconciliation in the lifecycle ledger.
+          await move.archiveIfCurrent({ operationId: a.operationId, workspaceId: a.workspaceId,
+            expectedWorkspaceRevision: a.workspaceRevision, expectedAccessRevision: a.accessRevision,
+            expectedSources: [...snapshot].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })),
+            destinationWorkspaceId: b.workspaceId, expectedDestinationRevision: b.workspaceRevision,
+            expectedDestinations: [...copied].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })) });
+          completed = true;
+        });
+      } finally { closed = true; }
+      if (!completed) throw unavailable();
     },
   };
 }
@@ -206,7 +220,7 @@ export interface CopyStagingLease {
 
 type StagedFile = CopyManifest["files"][number];
 
-function publishFile(root: string, file: StagedFile, bytes: Buffer, guard: () => void) {
+async function publishFile(root: string, file: StagedFile, bytes: Buffer, guard: () => void) {
   if (bytes.length !== file.bytes || createHash("sha256").update(bytes).digest("hex") !== file.sha256) throw unavailable();
   guard();
   const parent = openBoundedDirectorySync(dirname(join(root, file.path)), true);
@@ -221,19 +235,41 @@ function publishFile(root: string, file: StagedFile, bytes: Buffer, guard: () =>
         if (!count) throw unavailable();
         offset += count;
       }
-      fsyncSync(fd);
+      await flush(fd);
       guard();
       // Publishing with a link refuses any occupied name, even after preflight.
       linkSync(temporary, join(parent.path, basename(file.path)));
     } finally {
       try { closeSync(fd); } finally { unlinkSync(temporary); }
     }
-    fsyncSync(parent.fd);
   } finally { parent.close(); }
 }
 
+// Also flush retained files on resume. A previous process could have exited
+// after linking the complete file but before the directory was durable.
+async function flushStaging(root: string, manifest: CopyManifest, guard: () => void) {
+  const directories = new Set([root]);
+  for (const file of manifest.files) {
+    guard();
+    const path = join(root, file.path);
+    const fd = openBoundedFileSync(path);
+    try { await flush(fd); } finally { closeSync(fd); }
+    for (let dir = dirname(path); !directories.has(dir); dir = dirname(dir)) {
+      if (dir === dirname(dir)) throw unavailable();
+      directories.add(dir);
+    }
+  }
+  for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
+    guard();
+    const held = openBoundedDirectorySync(dir);
+    try { await flush(held.fd); } finally { held.close(); }
+  }
+}
+
 /** Fill missing files only. The host has already prepared independent Git
- * checkouts and authorized the exact transfer. No publication or archive. */
+ * checkouts and authorized the exact transfer. No publication or archive.
+ * A leftover temporary file or hard link requires fresh staging. Never
+ * reclaim a file by name alone. */
 export async function stageWorkspaceCopy(
   source: CopySource, servingMachineId: string, destination: Resolve, lease: CopyStagingLease,
 ) {
@@ -248,7 +284,6 @@ export async function stageWorkspaceCopy(
       entered = true;
       const target = bind(servingMachineId, destination);
       checkEndpoints(binding, target);
-      if (binding.scope.projectId !== target.scope.projectId) throw unavailable();
       const guard = () => {
         if (closed || !lease.current() || !target.current() || !binding.current()) throw unavailable();
       };
@@ -289,7 +324,7 @@ export async function stageWorkspaceCopy(
       for (const { index, root, id, file } of pending) {
         guard();
         const bytes = await source.read(id, file.path);
-        publishFile(root, file, bytes, () => checkRoot(index));
+        await publishFile(root, file, bytes, () => checkRoot(index));
       }
       guard();
       const copied = await inspect(target);
@@ -297,6 +332,8 @@ export async function stageWorkspaceCopy(
         const actual = copied.get(id)!;
         if (actual.staged || actual.excluded.length || !isDeepStrictEqual(manifest.files, actual.files)) throw unavailable();
       }
+      for (const [index, repo] of target.scope.repositories.entries())
+        await flushStaging(repo.root, copied.get(repo.id)!, () => checkRoot(index));
       if (!unchanged(snapshot, await inspect(binding))) throw unavailable();
       target.scope.repositories.forEach((_, index) => checkRoot(index));
       result = { written: pending.length, retained, omissions };

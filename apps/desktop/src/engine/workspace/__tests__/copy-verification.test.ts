@@ -183,10 +183,11 @@ it.skipIf(process.platform === "win32")("stops on lost staging rights, then resu
   expect(await stageWorkspaceCopy(opened, target.machineId, () => target, lease)).toMatchObject({ written: 1, retained: 1 });
 });
 
-it.each(["different file", "revoked", "another account", "swapped source", "no lease", "same checkout"])(
+it.each(["noncanonical root", "different file", "revoked", "another account", "swapped source", "no lease", "same checkout"])(
   "stages no file on %s", async scenario => {
     const { source, target, first, lease, put } = stagedFixture();
     const opened = await openCopySource(source.machineId, () => source);
+    if (scenario === "noncanonical root") target.repositories[0]!.root += "/";
     if (scenario === "different file") put(target, 1, "asset.bin", "local change");
     if (scenario === "another account") target.accountId = "other";
     if (scenario === "swapped source") put(source, 1, "asset.bin", "changed");
@@ -232,5 +233,43 @@ it.skipIf(process.platform === "win32")("does not start a delayed callback after
     ...lease, withExclusiveStaging: async (_id, body) => { late = body; },
   })).rejects.toThrow();
   await expect(late()).rejects.toThrow();
+  expect(existsSync(first)).toBe(false);
+});
+
+it("cannot dispatch an archive callback after leaving exclusive access", async () => {
+  const { source, target, archive } = fixture();
+  let saved!: () => Promise<void>;
+  const opened = await openCopySource(source.machineId, () => source);
+  const receipt = await verifyWorkspaceCopy(opened, target.machineId, () => target, {
+    archiveIfCurrent: archive, withExclusiveAccess: async (_id, body) => { saved = body; },
+  });
+  await expect(receipt.confirmArchive(receipt.confirmation)).rejects.toThrow();
+  await expect(saved()).rejects.toThrow();
+  expect(archive).not.toHaveBeenCalled();
+});
+
+it("rejects the same repository names in a different project before offering archive", async () => {
+  const { source, target, move } = fixture();
+  target.projectId = "another";
+  const opened = await openCopySource(source.machineId, () => source);
+  await expect(verifyWorkspaceCopy(opened, target.machineId, () => target, move)).rejects.toThrow();
+});
+
+it("refuses an apparently independent checkout inside the source's Git directory", async () => {
+  const { source, target, move } = fixture();
+  const nested = join(source.repositories[0]!.root, ".git", "nested");
+  renameSync(target.repositories[0]!.root, nested);
+  target.repositories[0]!.root = nested;
+  const opened = await openCopySource(source.machineId, () => source);
+  await expect(verifyWorkspaceCopy(opened, target.machineId, () => target, move)).rejects.toThrow();
+});
+
+it.skipIf(process.platform === "win32")("requires fresh staging for an orphaned private temporary file and never removes it", async () => {
+  const { source, target, first, lease } = stagedFixture();
+  const path = join(target.repositories[0]!.root, ".zeros-copy-" + randomUUID());
+  writeFileSync(path, "owned by someone else");
+  const opened = await openCopySource(source.machineId, () => source);
+  await expect(stageWorkspaceCopy(opened, target.machineId, () => target, lease)).rejects.toThrow();
+  expect(readFileSync(path, "utf8")).toBe("owned by someone else");
   expect(existsSync(first)).toBe(false);
 });
