@@ -9,6 +9,7 @@ import { localCommandsFixture, type LocalCommandsFixture } from "./test-fixture.
 
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 type Key = { privateKey: KeyObject; publicKey: string };
+const keyId = (key: Key) => createHash("sha256").update(Buffer.from(key.publicKey, "base64url")).digest("hex");
 function newKey(): Key {
   const pair = generateKeyPairSync("ed25519");
   return { privateKey: pair.privateKey, publicKey: pair.publicKey.export({ format: "der", type: "spki" }).subarray(SPKI_PREFIX.length).toString("base64url") };
@@ -90,6 +91,7 @@ database("pairing a device from a Cloud chat", () => {
   const appView = async (pairingId: string) => (await f.call(`${pairings()}/${pairingId}`, "GET", undefined, as(f.owner))).json() as Promise<any>;
   const deviceView = async (pairingId: string, user = cli) => (await f.call(`/v1/cloud-v2/device-pairings/${pairingId}`, "GET", undefined, as(user))).json() as Promise<any>;
   const links = async () => (await pool.query("SELECT machine_id,disconnected_at FROM cloud_v2_machine_links WHERE workspace_id=$1", [f.workspaceId])).rows;
+  const pins = async () => (await pool.query("SELECT machine_id,key_id FROM cloud_v2_machine_approver_pins WHERE user_id=$1 ORDER BY pinned_at", [f.owner.id])).rows;
 
   it("issues a one-time code that only its own person can redeem, once", async () => {
     const pairing = await issued();
@@ -172,6 +174,8 @@ database("pairing a device from a Cloud chat", () => {
     const view = wire("DevicePairingAppViewSchema", await appView(pairing.pairingId));
     expect(view).toMatchObject({ state: "confirmed", deviceConfirmed: true, appConfirmed: true, machineId: expect.any(String) });
     expect(await links()).toEqual([{ machine_id: view.machineId, disconnected_at: null }]);
+    // The machine pinned the approver key, recorded so its revocations can be listed for this machine.
+    expect(await pins()).toEqual([{ machine_id: view.machineId, key_id: keyId(approver) }]);
     // The device reads the app's signature to verify before it pins the approver key, and its machine id.
     const device = wire("DevicePairingDeviceViewSchema", await deviceView(pairing.pairingId));
     expect(device).toMatchObject({ state: "confirmed", machineId: view.machineId, appSignature: expect.any(String) });
@@ -199,6 +203,10 @@ database("pairing a device from a Cloud chat", () => {
     await exchange(second.pairingId); await deviceConfirm(second.pairingId); await appConfirm(second.pairingId, approver, machine.publicKey, "chat-2");
     expect(await appView(second.pairingId)).toMatchObject({ state: "confirmed", machineId });
     expect((await pool.query("SELECT count(*)::int AS count FROM cloud_v2_device_machines WHERE user_id=$1", [f.owner.id])).rows[0].count).toBe(1);
+    // One pin for the one key, and it outlives the pairings, which are erased a day after they end.
+    await pool.query("UPDATE cloud_v2_device_pairings SET ended_at=ended_at-interval '25 hours' WHERE user_id=$1", [f.owner.id]);
+    expect(await f.pairings.sweep()).toBe(2);
+    expect(await pins()).toEqual([{ machine_id: machineId, key_id: keyId(approver) }]);
   });
 
   it("needs both confirmations within the 10 minutes, and either side can cancel", async () => {

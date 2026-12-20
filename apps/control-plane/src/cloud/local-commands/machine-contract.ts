@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LocalCommandInputSchema } from "./contract.js";
 
 // The control plane deploys without @zeros/protocol. machine-contract.test.ts keeps this mirror of
 // packages/protocol/src/device-commands.ts aligned.
@@ -28,8 +29,11 @@ export type DeviceMachineSessionRequest = z.infer<typeof DeviceMachineSessionReq
  * registration to learn the binding that receives this machine's commands. */
 export const DeviceMachineChallengeReplySchema = z.object({ challenge: b64url(32), expiresAt: z.string().datetime() }).strict();
 export type DeviceMachineChallengeReply = z.infer<typeof DeviceMachineChallengeReplySchema>;
-/** A machine's decision on a command addressed to it, signed by its key over the request and its current binding. */
-export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["approve", "deny"]), signature: DeviceMachineSignatureSchema }).strict();
+export const DEVICE_APPROVAL_VIAS = ["terminal", "app", "always"] as const;
+/** A machine's decision on a command addressed to it, signed by its key over the request and its current binding.
+ * `approvedVia` is unsigned and only shown. */
+export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["approve", "deny"]), signature: DeviceMachineSignatureSchema,
+  approvedVia: z.enum(DEVICE_APPROVAL_VIAS).optional() }).strict();
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
 export type DeviceMachine = { machineId: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
@@ -86,6 +90,40 @@ export function deviceApproverProofMessage(proof: DeviceApproverProof): Uint8Arr
     : [proof.userId, proof.pairingId, proof.workspaceId, proof.chatId, proof.machineKey, proof.approverNonce, proof.machineNonce];
   return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVER_PROOF_CONTEXT, proof.action, ...fields]));
 }
+
+/** An approver's decision on one command for a paired machine (device-commands.ts). This server relays and pre-checks
+ * it, and holds no approver key, so it can never make one; the machine verifies it against its own request. */
+export const DEVICE_APPROVAL_CONTEXT = "zeros-device-command-approval-v1";
+export const DEVICE_APPROVAL_INPUT_CONTEXT = "zeros-device-command-input-v1";
+export const DEVICE_APPROVAL_DECISIONS = ["approve", "approve_always", "deny"] as const;
+export const DEVICE_APPROVAL_LIMITS = { skewMs: 300_000, listed: 20, revocations: 64, defaultTimeoutMs: 60_000 } as const;
+export const DeviceApprovalChallengeSchema = b64url(32);
+export const DeviceApproverKeyIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
+export type DeviceApprovalInput = { command: string; cwd: string | null; timeoutMs: number; description: string | null; reason: string | null;
+  extendedTimeoutReason: string | null; platform: string; shell: string };
+export function deviceApprovalInput(input: { command: string; cwd?: string | undefined; timeoutMs?: number | undefined; description?: string | undefined;
+  reason?: string | undefined; extendedTimeoutReason?: string | undefined }, machine: { platform: string; shell: string }): DeviceApprovalInput {
+  return { command: input.command, cwd: input.cwd ?? null, timeoutMs: input.timeoutMs ?? DEVICE_APPROVAL_LIMITS.defaultTimeoutMs,
+    description: input.description ?? null, reason: input.reason ?? null, extendedTimeoutReason: input.extendedTimeoutReason ?? null,
+    platform: machine.platform, shell: machine.shell };
+}
+export function deviceApprovalInputMessage(input: DeviceApprovalInput): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVAL_INPUT_CONTEXT, input.command, input.cwd, input.timeoutMs, input.description,
+    input.reason, input.extendedTimeoutReason, input.platform, input.shell]));
+}
+export type DeviceApproval = { decision: typeof DEVICE_APPROVAL_DECISIONS[number]; userId: string; machineId: string; requestId: string;
+  workspaceId: string; chatId: string; inputDigest: string; challenge: string; issuedAt: string };
+export function deviceApprovalMessage(approval: DeviceApproval): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVAL_CONTEXT, approval.decision, approval.userId, approval.machineId,
+    approval.requestId, approval.workspaceId, approval.chatId, approval.inputDigest, approval.challenge, approval.issuedAt]));
+}
+export const DeviceApprovalStatementSchema = z.object({ decision: z.enum(DEVICE_APPROVAL_DECISIONS), issuedAt: z.string().datetime(),
+  approverKeyId: DeviceApproverKeyIdSchema, signature: DeviceMachineSignatureSchema }).strict();
+export type DeviceApprovalStatement = z.infer<typeof DeviceApprovalStatementSchema>;
+export const DeviceCommandReceivedRequestSchema = z.object({ challenge: DeviceApprovalChallengeSchema }).strict();
+export type DeviceApprovalView = { requestId: string; workspace: { id: string; name: string; title: string | null }; chat: { id: string; title: string };
+  input: z.infer<typeof LocalCommandInputSchema>; machine: { id: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
+    shell: typeof DEVICE_MACHINE_SHELLS[number] }; challenge: string; createdAt: string; approvalDeadline: string };
 
 /** Pairing from a Cloud chat (`zeros connect zc-…`): a one-time code, valid for 10 minutes, then a review on both sides. */
 export const DEVICE_PAIRING_LIMITS = { ttlSeconds: 600, pendingPerPerson: 3, failedRedeems: 5, codeChars: 26 } as const;

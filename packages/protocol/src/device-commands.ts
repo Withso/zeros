@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LocalCommandApprovalStatementSchema, LocalCommandInputSchema } from "./local-commands";
 import { remoteComparisonCode, type RemoteCryptoSuite } from "./remote-pairing";
 
 // A paired machine (a CLI on Linux, Windows or a Mac) and the proofs its key gives the control plane. The control plane
@@ -36,8 +37,12 @@ export type DeviceMachineSessionRequest = z.infer<typeof DeviceMachineSessionReq
  * registration to learn the binding that receives this machine's commands. */
 export const DeviceMachineChallengeReplySchema = z.object({ challenge: b64url(32), expiresAt: z.string().datetime() }).strict();
 export type DeviceMachineChallengeReply = z.infer<typeof DeviceMachineChallengeReplySchema>;
-/** A machine's decision on a command addressed to it, signed by its key over the request and its current binding. */
-export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["approve", "deny"]), signature: DeviceMachineSignatureSchema }).strict();
+/** Who decided a paired machine's command: its terminal, an approver's signed statement, or its Always allow. Display only. */
+export const DEVICE_APPROVAL_VIAS = ["terminal", "app", "always"] as const;
+/** A machine's decision on a command addressed to it, signed by its key over the request and its current binding.
+ * `approvedVia` is unsigned and only shown. */
+export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["approve", "deny"]), signature: DeviceMachineSignatureSchema,
+  approvedVia: z.enum(DEVICE_APPROVAL_VIAS).optional() }).strict();
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
 export const DeviceMachineSchema = z.object({
@@ -102,6 +107,62 @@ export function deviceApproverProofMessage(proof: DeviceApproverProof): Uint8Arr
     : [proof.userId, proof.pairingId, proof.workspaceId, proof.chatId, proof.machineKey, proof.approverNonce, proof.machineNonce];
   return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVER_PROOF_CONTEXT, proof.action, ...fields]));
 }
+
+/**
+ * An approver's decision on one command for a paired machine (the Zeros app, or the Dev-only CLI approver), signed by
+ * an approver key the machine pinned at pairing. The control plane relays and pre-checks it but can never make one: it
+ * holds no approver key, and the statement names the machine's own fresh challenge for that request and a digest of
+ * the exact input the approver showed. The machine rebuilds both messages from the request it holds and will run.
+ */
+export const DEVICE_APPROVAL_CONTEXT = "zeros-device-command-approval-v1";
+/** The input digest's own context, so an input digest is never a valid message of another kind. */
+export const DEVICE_APPROVAL_INPUT_CONTEXT = "zeros-device-command-input-v1";
+export const DEVICE_APPROVAL_DECISIONS = ["approve", "approve_always", "deny"] as const;
+/** `skewMs`: how far `issuedAt` may sit before the request's creation or after its approval deadline. */
+export const DEVICE_APPROVAL_LIMITS = { skewMs: 300_000, listed: 20, revocations: 64, defaultTimeoutMs: 60_000 } as const;
+/** 32 random bytes the machine makes for one request when it first sees it, journaled with it. */
+export const DeviceApprovalChallengeSchema = b64url(32);
+/** SHA-256 (hex) of an approver's raw public key. */
+export const DeviceApproverKeyIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** Every field the digest covers. An approver shows each of them in full; a machine takes each from what it will run. */
+export type DeviceApprovalInput = { command: string; cwd: string | null; timeoutMs: number; description: string | null; reason: string | null;
+  extendedTimeoutReason: string | null; platform: string; shell: string };
+export function deviceApprovalInput(input: { command: string; cwd?: string | undefined; timeoutMs?: number | undefined; description?: string | undefined;
+  reason?: string | undefined; extendedTimeoutReason?: string | undefined }, machine: { platform: string; shell: string }): DeviceApprovalInput {
+  return { command: input.command, cwd: input.cwd ?? null, timeoutMs: input.timeoutMs ?? DEVICE_APPROVAL_LIMITS.defaultTimeoutMs,
+    description: input.description ?? null, reason: input.reason ?? null, extendedTimeoutReason: input.extendedTimeoutReason ?? null,
+    platform: machine.platform, shell: machine.shell };
+}
+/** The bytes whose SHA-256 (hex) is a statement's `inputDigest`. */
+export function deviceApprovalInputMessage(input: DeviceApprovalInput): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVAL_INPUT_CONTEXT, input.command, input.cwd, input.timeoutMs, input.description,
+    input.reason, input.extendedTimeoutReason, input.platform, input.shell]));
+}
+export type DeviceApproval = { decision: typeof DEVICE_APPROVAL_DECISIONS[number]; userId: string; machineId: string; requestId: string;
+  workspaceId: string; chatId: string; inputDigest: string; challenge: string; issuedAt: string };
+/** The exact bytes an approver key signs: a JSON array in a fixed order, rebuilt by each side from its own fields. */
+export function deviceApprovalMessage(approval: DeviceApproval): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVAL_CONTEXT, approval.decision, approval.userId, approval.machineId,
+    approval.requestId, approval.workspaceId, approval.chatId, approval.inputDigest, approval.challenge, approval.issuedAt]));
+}
+/** What an approver sends and the machine receives on its notice: never the digest or the challenge, which each side
+ * computes or holds itself. */
+export const DeviceApprovalStatementSchema = LocalCommandApprovalStatementSchema;
+export type DeviceApprovalStatement = z.infer<typeof DeviceApprovalStatementSchema>;
+/** A paired machine's `received`: its challenge for the request, set once. */
+export const DeviceCommandReceivedRequestSchema = z.object({ challenge: DeviceApprovalChallengeSchema }).strict();
+/** One request an approver may decide: what it shows in full and signs over. */
+export const DeviceApprovalViewSchema = z.object({
+  requestId: uuid, workspace: z.object({ id: uuid, name: z.string().max(120), title: z.string().max(120).nullable() }).strict(),
+  chat: z.object({ id: z.string().min(1).max(256), title: z.string().max(4096) }).strict(), input: LocalCommandInputSchema,
+  machine: z.object({ id: uuid, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS), shell: z.enum(DEVICE_MACHINE_SHELLS) }).strict(),
+  challenge: DeviceApprovalChallengeSchema, createdAt: iso, approvalDeadline: iso,
+}).strict();
+export type DeviceApprovalView = z.infer<typeof DeviceApprovalViewSchema>;
+export const DeviceApprovalsReplySchema = z.object({ approvals: z.array(DeviceApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed) }).strict();
+/** The person's approver keys that were revoked. A machine only removes these pins; nothing here can add one. */
+export const DeviceApproverRevocationsReplySchema = z.object({ revoked: z.array(DeviceApproverKeyIdSchema).max(DEVICE_APPROVAL_LIMITS.revocations) }).strict();
 
 /** Pairing from a Cloud chat (`zeros connect zc-…`): a one-time code, valid for 10 minutes, then a review on both sides. */
 export const DEVICE_PAIRING_LIMITS = { ttlSeconds: 600, pendingPerPerson: 3, failedRedeems: 5, codeChars: 26 } as const;

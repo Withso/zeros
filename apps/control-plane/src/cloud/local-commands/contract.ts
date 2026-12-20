@@ -76,5 +76,7 @@ export type LocalCommandNotice = { requestId: string; state: "terminal"; outcome
   requestId: string; state: "pending" | "claimed"; workspace: { id: string; name: string; title: string | null };
   chat: { id: string; title: string }; input: LocalCommandInput; mac: string; defaultMac: string | null; isDefaultTarget: boolean;
   createdAt: string; approvalDeadline: string; runDeadline: string | null;
+  /** A paired machine's request, once an approver decided it (machine-contract.ts DeviceApprovalStatementSchema). */
+  approval?: { decision: "approve" | "approve_always" | "deny"; issuedAt: string; approverKeyId: string; signature: string };
 };
 export const LOCAL_DEVICE_HEADERS = ["x-zeros-device-id", "x-zeros-device-registration", "x-zeros-device-instance"] as const;

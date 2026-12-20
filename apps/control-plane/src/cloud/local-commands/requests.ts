@@ -17,7 +17,9 @@ import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
 import { commandLinkLive } from "./connection-window.js";
 import { machineLinkLive } from "./machine-links.js";
-import { proven } from "./machines.js";
+import { ed25519Verified, proven } from "./machines.js";
+import { DEVICE_APPROVAL_LIMITS, deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalStatement,
+  type DeviceApprovalView } from "./machine-contract.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { actorChanged } from "../execution/errors.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
@@ -38,6 +40,8 @@ export const localUnavailable = () => new HttpError(503, "local_commands_unavail
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 const invalid = () => new HttpError(400, "invalid_request", "Invalid local command request");
 const machineProofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
+const notAnApp = () => new HttpError(409, "approver_not_an_app", "Approve device commands from the Zeros app");
+const approverProofInvalid = () => new HttpError(403, "approver_proof_invalid", "This app's approver key did not sign the approval");
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest();
 const summary = (result: LocalCommandResult): LocalCommandResult => ({ outcome: result.outcome,
   ...(result.outcome === "failed" && result.error !== undefined ? { error: result.error } : {}),
@@ -57,13 +61,18 @@ export type LocalRequestRow = {
   workspace_name: string; workspace_title: string | null; chat_title: string; default_device_id: string | null;
   /** 0344: 'mac' for every row an older server wrote; 'machine' for a paired machine's (CLOUD_V2_DEVICE_COMMANDS). */
   target_kind: "mac" | "machine" | "workspace"; target_machine_id: string | null;
-  /** The target machine's key and current login, for a 'machine' row's claim proof. */
-  machine_key: string | null; machine_session_id: string | null;
+  /** The target machine's key and current login, for a 'machine' row's claim proof; its platform and shell, which an
+   * approval's input digest covers. */
+  machine_key: string | null; machine_session_id: string | null; machine_platform: "darwin" | "linux" | "win32" | null; machine_shell: "posix" | "powershell" | null;
+  /** 0345, 'machine' rows only: the machine's challenge for this request and the first approver statement stored. */
+  device_challenge: string | null; approval_decision: DeviceApprovalStatement["decision"] | null; approval_key_id: string | null;
+  approval_issued_at: string | null; approval_signature: string | null; approved_via: "terminal" | "app" | "always" | null;
 };
 
 // The projection is shared by passive reads and locked mutations. Triggers
 // bound N-1 writers, but this current snapshot is the execution authority.
 const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_allowed AS enabled,mm.public_key AS machine_key,mm.provider_session_id AS machine_session_id,
+  mm.platform AS machine_platform,mm.shell AS machine_shell,
   w.name AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
   coalesce(${DEVICE_REACHABLE},false) AS reachable,
   d.instance_id IS DISTINCT FROM r.target_instance_id AS instance_changed,
@@ -218,7 +227,9 @@ export class CloudLocalCommands {
     return { requestId: row.request_id, state: row.phase as "pending" | "claimed", workspace: { id: row.workspace_id,
       name: row.workspace_name.slice(0,120), title: row.workspace_title?.slice(0,120) ?? null }, chat: { id: row.chat_id, title: row.chat_title.slice(0,4096) },
       input, mac: row.target_name!, defaultMac: row.default_mac_name, isDefaultTarget: row.is_default_target,
-      createdAt: row.created_at.toISOString(), approvalDeadline: row.approval_deadline.toISOString(), runDeadline: row.run_deadline?.toISOString() ?? null };
+      createdAt: row.created_at.toISOString(), approvalDeadline: row.approval_deadline.toISOString(), runDeadline: row.run_deadline?.toISOString() ?? null,
+      ...(row.target_kind === "machine" && row.approval_decision ? { approval: { decision: row.approval_decision, issuedAt: row.approval_issued_at!,
+        approverKeyId: row.approval_key_id!, signature: row.approval_signature! } } : {}) };
   }
 
   private async finish(tx: Tx, row: LocalRequestRow, result: LocalCommandResult, macResult?: MacResult): Promise<LocalRequestRow> {
@@ -396,10 +407,22 @@ export class CloudLocalCommands {
       return rows.map(row => this.notice(row));
     }, { consistentRead: true });
   }
-  async received(user: AuthedUser, binding: LocalDeviceBinding, requestId: string) {
+  /** `challenge`: a paired machine's fresh value for this request, which an approver's statement must name. Set once; a
+   * different one later is refused. Never on a Mac's request. */
+  async received(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, challenge?: string) {
     let diagnostic: LocalCommandDiagnostic | undefined;
     const result = await withSystemTx(this.pool, async tx => {
       let row = await this.settle(tx,await this.deviceRow(tx,user,binding,requestId,true));
+      if (challenge !== undefined) {
+        if (row.target_kind !== "machine") throw invalid();
+        if (row.device_challenge !== null && row.device_challenge !== challenge)
+          throw new HttpError(409, "device_challenge_set", "This request already has this machine's challenge");
+        if (row.device_challenge === null && row.phase === "pending") {
+          await tx.query("UPDATE local_command_requests SET device_challenge=$3,updated_at=clock_timestamp() WHERE workspace_id=$1 AND request_id=$2 AND device_challenge IS NULL",
+            [row.workspace_id,requestId,challenge]);
+          row = await this.row(tx,row.workspace_id,requestId);
+        }
+      }
       if (row.phase === "pending" && !row.delivered_at) {
         await tx.query("UPDATE local_command_requests SET delivered_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND request_id=$2", [row.workspace_id,requestId]);
         row = await this.row(tx,row.workspace_id,requestId);
@@ -410,8 +433,10 @@ export class CloudLocalCommands {
     if (diagnostic) localCommandDiagnostic(diagnostic);
     return result;
   }
-  /** `signature`: a paired machine's key over this decision, required for a 'machine' request and refused for any other. */
-  async claim(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, decision: "approve" | "deny", signature?: string) {
+  /** `signature`: a paired machine's key over this decision, required for a 'machine' request and refused for any other.
+   * `approvedVia`: who decided on that machine, unsigned and only shown. */
+  async claim(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, decision: "approve" | "deny", signature?: string,
+    approvedVia?: "terminal" | "app" | "always") {
     let diagnostic: LocalCommandDiagnostic | undefined;
     const result = await withSystemTx(this.pool, async tx => {
       const row = await this.settle(tx,await this.deviceRow(tx,user,binding,requestId,true));
@@ -420,15 +445,18 @@ export class CloudLocalCommands {
         if (!signature || !row.machine_key || !row.target_machine_id || !proven(row.machine_key, { action: "claim", userId: user.id,
           machineId: row.target_machine_id, sessionId: user.authentication.sessionId!, deviceId: binding.deviceId,
           registrationId: binding.registrationId, instanceId: binding.instanceId, requestId, decision }, signature)) throw machineProofInvalid();
-      } else if (signature !== undefined) throw invalid();
+      } else if (signature !== undefined || approvedVia !== undefined) throw invalid();
       if (row.phase !== "pending" || !row.reachable || row.target_instance_id !== binding.instanceId) return null;
       diagnostic = { event: "claimed", workspaceId: row.workspace_id, requestId, userId: user.id, deviceId: binding.deviceId, decision };
       if (decision === "deny") return this.notice(await this.finish(tx,row,{ outcome: "denied", denied: true, mac: row.target_name! }));
       await tx.query(`UPDATE local_command_requests SET phase='claimed',delivered_at=coalesce(delivered_at,clock_timestamp()),claimed_at=clock_timestamp(),
         run_deadline=least(clock_timestamp()+timeout_ms*interval '1 millisecond',approval_deadline+timeout_ms*interval '1 millisecond'),updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND request_id=$2`, [row.workspace_id,requestId]);
-      if (row.target_kind === "machine") await tx.query(`UPDATE cloud_v2_machine_links SET last_used_at=clock_timestamp()
-        WHERE workspace_id=$1 AND user_id=$2 AND machine_id=$3`, [row.workspace_id,user.id,row.target_machine_id]);
+      if (row.target_kind === "machine") {
+        await tx.query(`UPDATE cloud_v2_machine_links SET last_used_at=clock_timestamp()
+          WHERE workspace_id=$1 AND user_id=$2 AND machine_id=$3`, [row.workspace_id,user.id,row.target_machine_id]);
+        if (approvedVia) await tx.query("UPDATE local_command_requests SET approved_via=$3 WHERE workspace_id=$1 AND request_id=$2", [row.workspace_id,requestId,approvedVia]);
+      }
       else await tx.query("UPDATE cloud_v2_connected_macs SET last_used_at=clock_timestamp() WHERE workspace_id=$1 AND user_id=$2 AND device_id=$3", [row.workspace_id,user.id,binding.deviceId]);
       return this.notice(await this.row(tx,row.workspace_id,requestId));
     });
@@ -471,6 +499,67 @@ export class CloudLocalCommands {
       return true;
     });
     if (!completed) throw notPending();
+  }
+
+  /** An approver app's list (or the Dev approver's): the person's own paired-machine requests waiting for a decision, each
+   * with the machine's challenge and its input in full, exactly as the machine's notice has it. Only from an app's own
+   * command registration, never a machine's. */
+  approvals(user: AuthedUser, binding: LocalDeviceBinding): Promise<{ approvals: DeviceApprovalView[] }> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx,user,true);
+      if ((await this.devices.verify(tx,user,binding)).machine_ref) throw notAnApp();
+      const { rows } = await tx.query<LocalRequestRow>(`${snapshot} WHERE r.sender_user_id=$1 AND r.target_kind='machine' AND r.phase='pending'
+        AND r.device_challenge IS NOT NULL AND r.approval_decision IS NULL ORDER BY r.created_at,r.request_id LIMIT $2`, [user.id,DEVICE_APPROVAL_LIMITS.listed]);
+      const approvals: DeviceApprovalView[] = [];
+      for (const row of rows) {
+        if (terminalOutcome(row) || !row.target_machine_id || !row.machine_platform || !row.machine_shell) continue;
+        const notice = this.notice(row);
+        if (notice.state === "terminal") continue;
+        approvals.push({ requestId: row.request_id, workspace: notice.workspace, chat: notice.chat, input: notice.input,
+          machine: { id: row.target_machine_id, name: row.target_name!, platform: row.machine_platform, shell: row.machine_shell },
+          challenge: row.device_challenge!, createdAt: notice.createdAt, approvalDeadline: notice.approvalDeadline });
+      }
+      return { approvals };
+    }, { consistentRead: true });
+  }
+
+  /** One approver statement on a paired machine's request, from the app registration whose key signed it. It is checked
+   * here so a malformed or foreign one never reaches the machine, and the first is stored; storing it grants nothing,
+   * since this server holds no approver key and the machine verifies it again against the request it holds. */
+  approve(user: AuthedUser, binding: LocalDeviceBinding, workspaceId: string, requestId: string, statement: DeviceApprovalStatement) {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx,user,true);
+      if ((await this.devices.verify(tx,user,binding,true)).machine_ref) throw notAnApp();
+      await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+      const found = (await tx.query<LocalRequestRow>(`${snapshot} WHERE r.workspace_id=$1 AND r.request_id=$2 FOR UPDATE OF r`, [workspaceId,requestId])).rows[0];
+      if (!found || found.sender_user_id !== user.id || found.target_kind !== "machine") throw notFound();
+      const row = await this.settle(tx,found);
+      if (row.approval_decision !== null) {
+        if (row.approval_decision === statement.decision && row.approval_key_id === statement.approverKeyId
+          && row.approval_issued_at === statement.issuedAt && row.approval_signature === statement.signature) return { requestId, decision: statement.decision };
+        throw new HttpError(409, "approval_decided", "This request already has an approver's decision");
+      }
+      if (row.phase !== "pending") throw notPending();
+      if (!row.device_challenge || !row.target_machine_id || !row.machine_platform || !row.machine_shell)
+        throw new HttpError(409, "approval_not_ready", "The machine hasn't received this request yet");
+      const key = (await tx.query<{ public_key: string }>(`SELECT public_key FROM cloud_v2_approver_keys WHERE user_id=$1 AND key_id=$2
+        AND device_id=$3 AND revoked_at IS NULL`, [user.id,statement.approverKeyId,binding.deviceId])).rows[0];
+      if (!key) throw approverProofInvalid();
+      const issued = Date.parse(statement.issuedAt), skew = DEVICE_APPROVAL_LIMITS.skewMs;
+      if (!(issued >= row.created_at.getTime()-skew && issued <= row.approval_deadline.getTime()+skew && issued <= row.checked_at.getTime()+skew))
+        throw new HttpError(403, "approval_out_of_time", "This approval was signed outside the request's time");
+      const notice = this.notice(row);
+      if (notice.state === "terminal") throw notPending();
+      const inputDigest = createHash("sha256").update(deviceApprovalInputMessage(deviceApprovalInput(notice.input,
+        { platform: row.machine_platform, shell: row.machine_shell }))).digest("hex");
+      if (!ed25519Verified(key.public_key, deviceApprovalMessage({ decision: statement.decision, userId: user.id, machineId: row.target_machine_id,
+        requestId, workspaceId, chatId: row.chat_id, inputDigest, challenge: row.device_challenge, issuedAt: statement.issuedAt }), statement.signature))
+        throw approverProofInvalid();
+      await tx.query(`UPDATE local_command_requests SET approval_decision=$3,approval_key_id=$4,approval_issued_at=$5,approval_signature=$6,
+        approval_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND request_id=$2 AND approval_decision IS NULL`,
+      [workspaceId,requestId,statement.decision,statement.approverKeyId,statement.issuedAt,statement.signature]);
+      return { requestId, decision: statement.decision };
+    });
   }
 
   async sweep(): Promise<number> {

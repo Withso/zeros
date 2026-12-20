@@ -1834,6 +1834,34 @@ it("reaches a paired machine's device routes only for the registration they name
   expect(routes.at(-1)!.headers).toEqual({ ...bound, accept: "text/event-stream" });
 });
 
+it("lets a paired machine read the approver keys revoked for it at exactly that path, and nothing near it", async () => {
+  const { run, deps, account } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const machine = randomUUID(), path = `/v1/cloud-v2/machines/${machine}/approver-revocations`, sent: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const parsed = new URL(url);
+    sent.push(`${init.method ?? "GET"} ${parsed.pathname.replace(/^\/p\/[^/]+\/[^/]+/, "")}${parsed.search}`);
+    return Response.json({ revoked: [] });
+  });
+  const refused: string[] = [];
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    expect(await verified.deviceRequest("GET", path)).toMatchObject({ status: 200, data: { revoked: [] } });
+    for (const attempt of [`${path}/`, `${path}/all`, `/v1/cloud-v2/machines/${machine}/../${machine}/approver-revocations`,
+      `/v1/cloud-v2/machines/${machine}%2Fapprover-revocations`, `${path}?all=1`, `/v1/cloud-v2/machines/${machine.toUpperCase()}/approver-revocations`,
+      `/v1/cloud-v2/machines/x/approver-revocations`])
+      await verified.deviceRequest("GET", attempt).then(() => refused.push(attempt), () => {});
+    // Only a GET, and never with a command registration.
+    await verified.deviceRequest("POST", path, {}).then(() => refused.push("POST"), () => {});
+    await verified.deviceRequest("GET", path, undefined, { deviceId: machine, registrationId: randomUUID(), instanceId: randomUUID() })
+      .then(() => refused.push("bound"), () => {});
+    return 0;
+  })).toBe(0);
+  expect(refused).toEqual([]);
+  expect(sent.filter(entry => !entry.endsWith("/v1/me"))).toEqual([`GET ${path}`]);
+});
+
 it("ends a device event stream that went silent, not one that keeps beating", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {

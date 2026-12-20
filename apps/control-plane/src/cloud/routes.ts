@@ -48,7 +48,9 @@ import type { RuntimeCapabilities } from "./runtime-capabilities.js";
 import { createCloudLocalDeviceRoutes, type CloudLocalDeviceRoutes } from "./local-commands/routes.js";
 import { createCloudDeviceMachineRoutes } from "./local-commands/machine-routes.js";
 import type { CloudDeviceMachines } from "./local-commands/machines.js";
+import type { CloudLocalCommands } from "./local-commands/requests.js";
 import { createCloudDevicePairingRoutes } from "./local-commands/pairing-routes.js";
+import { createCloudDeviceApprovalRoutes } from "./local-commands/approval-routes.js";
 import type { CloudDevicePairings } from "./local-commands/pairings.js";
 import { createCloudTeamRoutes } from "./team-sharing/routes.js";
 import type { CloudTeamSharing } from "./team-sharing/store.js";
@@ -115,6 +117,8 @@ export type CloudV2RouteDeps = {
   deviceMachines?: CloudDeviceMachines;
   /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: pairing a machine from a Cloud chat (local-commands/pairings.ts). */
   devicePairings?: CloudDevicePairings;
+  /** CLOUD_V2_DEVICE_COMMANDS with pairing, Dev previews only: approving a paired machine's commands (local-commands/approval-routes.ts). */
+  deviceApprovals?: { requests: CloudLocalCommands; machines: CloudDeviceMachines };
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
@@ -253,6 +257,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.deviceMachines) app.route("/", createCloudDeviceMachineRoutes(deps.deviceMachines));
   if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings));
+  if (deps.deviceApprovals) app.route("/", createCloudDeviceApprovalRoutes(deps.deviceApprovals.requests, deps.deviceApprovals.machines));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync, deps.cliMirrors ? deps.localDevices?.devices : undefined));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens,
     deps.workspaceGithubReadTokens.repositories));

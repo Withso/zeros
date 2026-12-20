@@ -140,9 +140,17 @@ export const WorkspaceSyncFlagReplySchema = z.object({ mac: LocalCommandMacSchem
 
 const workspaceLabel = z.object({ id: uuid, name: z.string().max(120), title: z.string().max(120).nullable() }).strict();
 const chatLabel = z.object({ id, title: z.string().max(4096) }).strict();
+/** A paired machine's request only: an approver's signed decision as the control plane stored it (device-commands.ts says
+ * what is signed). The machine verifies it against the request it holds and its own challenge; the control plane's own
+ * check of it grants nothing. */
+export const LocalCommandApprovalStatementSchema = z.object({ decision: z.enum(["approve", "approve_always", "deny"]), issuedAt: iso,
+  approverKeyId: z.string().regex(/^[0-9a-f]{64}$/), signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/) }).strict();
+export type LocalCommandApprovalStatement = z.infer<typeof LocalCommandApprovalStatementSchema>;
 export const LocalCommandPendingNoticeSchema = z.object({
   requestId: uuid, state: z.enum(["pending", "claimed"]), workspace: workspaceLabel, chat: chatLabel, input: LocalCommandInputSchema,
   mac: deviceName, defaultMac: deviceName.nullable(), isDefaultTarget: z.boolean(), createdAt: iso, approvalDeadline: iso, runDeadline: iso.nullable(),
+  /** A paired machine's request, once an approver decided it; never on a Mac's. */
+  approval: LocalCommandApprovalStatementSchema.optional(),
 }).strict();
 export type LocalCommandPendingNotice = z.infer<typeof LocalCommandPendingNoticeSchema>;
 export const LocalCommandTerminalNoticeSchema = z.object({ requestId: uuid, state: z.literal("terminal"), outcome: z.enum(LOCAL_COMMAND_OUTCOMES) }).strict();

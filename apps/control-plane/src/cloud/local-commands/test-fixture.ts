@@ -68,7 +68,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
-      deviceMachines: machines, devicePairings: pairings, bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines } } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };
   const app = routes();

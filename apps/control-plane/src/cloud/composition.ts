@@ -230,6 +230,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
   // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
   localCommands.machineTargets = devicePairings !== undefined && v2.deviceCommands === true;
+  const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;
@@ -738,7 +739,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workspaceSync,
     ...(config.previewWorkOS ? { cliMirrors: true } : {}),
     // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
-    ...(devicePairings ? { deviceMachines: new CloudDeviceMachines(pool), devicePairings } : {}),
+    ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings } : {}),
+    // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
+    ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines } } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };

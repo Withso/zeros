@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeAll, expect, it } from "vitest";
 import { DEVICE_APPROVER_PROOF_CONTEXT, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, DevicePairingCodeSchema, DevicePairingConfirmRequestSchema,
   DEVICE_PAIRING_COMMIT_CONTEXT, DevicePairingIssueRequestSchema, DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema, DevicePairingStates,
@@ -6,6 +9,9 @@ import { DEVICE_COMMANDS_FEATURE, DEVICE_MACHINE_LIMITS, DEVICE_MACHINE_PLATFORM
   DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema,
   DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema, DeviceMachineSignatureSchema, deviceMachineProofMessage,
   type DeviceMachineProof } from "./machine-contract.js";
+import { DEVICE_APPROVAL_CONTEXT, DEVICE_APPROVAL_DECISIONS, DEVICE_APPROVAL_INPUT_CONTEXT, DEVICE_APPROVAL_LIMITS, DEVICE_APPROVAL_VIAS,
+  DeviceApprovalStatementSchema, DeviceCommandReceivedRequestSchema, deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage,
+  type DeviceApproval } from "./machine-contract.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 let protocol: Record<string, any>;
@@ -14,7 +20,7 @@ beforeAll(async () => {
   protocol = await import(new URL("device-commands.ts", root).href);
 });
 function parity(name: string, value: unknown, valid: boolean) {
-  const local = ({ DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema,
+  const local = ({ DeviceCommandReceivedRequestSchema, DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema,
     DeviceMachineSignatureSchema, DevicePairingCodeSchema, DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema,
     DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema } as Record<string, Schema>)[name]!;
   const a = local.safeParse(value), b = (protocol[name] as Schema).safeParse(value);
@@ -119,4 +125,47 @@ it("builds byte-identical pairing proofs under separate machine and approver con
   expect(Buffer.from(deviceMachineProofMessage(machine[1]!)).toString()).toMatch(/^\["zeros-device-machine-v1","confirm"/);
   expect(Buffer.from(deviceApproverProofMessage(approver[1]!)).toString()).toMatch(/^\["zeros-device-approver-v1","confirm"/);
   expect(Buffer.from(deviceMachineProofMessage(machine[0]!)).toString()).toContain(",null,null]");
+});
+
+it("matches the approval context, decisions, limits, statements and the input digest's exact bytes", () => {
+  expect([DEVICE_APPROVAL_CONTEXT, DEVICE_APPROVAL_INPUT_CONTEXT, DEVICE_APPROVAL_DECISIONS, DEVICE_APPROVAL_LIMITS, DEVICE_APPROVAL_VIAS])
+    .toEqual([protocol.DEVICE_APPROVAL_CONTEXT, protocol.DEVICE_APPROVAL_INPUT_CONTEXT, protocol.DEVICE_APPROVAL_DECISIONS, protocol.DEVICE_APPROVAL_LIMITS,
+      protocol.DEVICE_APPROVAL_VIAS]);
+  const statement = { decision: "approve", issuedAt: "2026-12-20T10:00:00.000Z", approverKeyId: "a".repeat(64), signature };
+  for (const [value, valid] of [[statement, true], [{ ...statement, decision: "approve_always" }, true], [{ ...statement, decision: "always" }, false],
+    [{ ...statement, approverKeyId: "A".repeat(64) }, false], [{ ...statement, issuedAt: "yesterday" }, false], [{ ...statement, inputDigest: "a".repeat(64) }, false],
+    [{ ...statement, signature: "B".repeat(85) }, false]] as const) {
+    const a = DeviceApprovalStatementSchema.safeParse(value), b = protocol.DeviceApprovalStatementSchema.safeParse(value);
+    expect([a.success, b.success]).toEqual([valid, valid]);
+  }
+  parity("DeviceCommandReceivedRequestSchema", { challenge: key }, true);
+  parity("DeviceCommandReceivedRequestSchema", { challenge: key.slice(1) }, false);
+  parity("DeviceCommandReceivedRequestSchema", {}, false);
+  parity("DeviceMachineClaimRequestSchema", { decision: "approve", signature, approvedVia: "app" }, true);
+  parity("DeviceMachineClaimRequestSchema", { decision: "approve", signature, approvedVia: "server" }, false);
+  const input = { command: "printf \"é\"\n", cwd: "/tmp", timeoutMs: 300_000, description: "d", reason: "r", extendedTimeoutReason: "slow" };
+  for (const value of [input, { command: "ls" }]) {
+    expect(deviceApprovalInput(value, { platform: "linux", shell: "posix" })).toEqual(protocol.deviceApprovalInput(value, { platform: "linux", shell: "posix" }));
+    const shaped = deviceApprovalInput(value, { platform: "win32", shell: "powershell" });
+    expect(Buffer.from(deviceApprovalInputMessage(shaped))).toEqual(Buffer.from(protocol.deviceApprovalInputMessage(shaped)));
+  }
+  // An absent cwd, reason or timeout is its own value: the default timeout is what runs, so it is what is signed.
+  expect(Buffer.from(deviceApprovalInputMessage(deviceApprovalInput({ command: "ls" }, { platform: "linux", shell: "posix" }))).toString())
+    .toBe(JSON.stringify(["zeros-device-command-input-v1", "ls", null, 60_000, null, null, null, "linux", "posix"]));
+  const approval: DeviceApproval = { decision: "approve_always", userId: "u", machineId: "m", requestId, workspaceId: "w", chatId: "c",
+    inputDigest: "d".repeat(64), challenge: key, issuedAt: "2026-12-20T10:00:00.000Z" };
+  expect(Buffer.from(deviceApprovalMessage(approval))).toEqual(Buffer.from(protocol.deviceApprovalMessage(approval)));
+  expect(Buffer.from(deviceApprovalMessage(approval)).toString()).toMatch(/^\["zeros-device-command-approval-v1","approve_always","u","m",/);
+});
+
+it("never signs an approval: no control-plane source that builds approval bytes can sign", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const sources = (directory: string): string[] => readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
+    ? sources(join(directory, entry.name)) : entry.name.endsWith(".ts") && !entry.name.includes(".test.") ? [join(directory, entry.name)] : []);
+  const building = sources(root).filter(file => readFileSync(file, "utf8").includes("deviceApprovalMessage"));
+  expect(building.map(file => file.slice(root.length)).sort()).toEqual(["cloud/local-commands/machine-contract.ts", "cloud/local-commands/requests.ts"]);
+  for (const file of building) {
+    const text = readFileSync(file, "utf8");
+    expect([file, /\bsign\s*\(|\bcreateSign\b|\.sign\(|import[^;]*\bsign\b[^;]*from "node:crypto"/.test(text)]).toEqual([file, false]);
+  }
 });

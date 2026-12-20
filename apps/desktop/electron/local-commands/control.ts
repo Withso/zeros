@@ -9,7 +9,8 @@ import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRAN
   SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import {
-  DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest,
+  DeviceApprovalsReplySchema, DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DeviceApprovalStatement, type DevicePairingConfirmRequest,
+  type DevicePairingIssueRequest, type DevicePairingNonceRequest,
 } from "@zeros/protocol/device-commands";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 import type { CloudControlRoute } from "../../shared/cloud-request-census";
@@ -136,9 +137,24 @@ export class DeviceControl {
     return this.send<void>("DELETE", this.pairing(workspaceId, pairingId), { route: "device_pairing", device });
   }
 
+  /** A paired machine's commands this app may decide as its approver (device-approvals.ts). */
+  deviceApprovals(device: LocalCommandDevice) {
+    return this.send("GET", "/v1/cloud-v2/device-approvals", { route: "device_approval", device, schema: DeviceApprovalsReplySchema });
+  }
+  deviceApprove(device: LocalCommandDevice, workspaceId: string, requestId: string, statement: DeviceApprovalStatement) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/device-approvals/${encodeURIComponent(requestId)}`,
+      { route: "device_approval", device, body: statement, schema: z.object({ requestId: z.string().uuid(), decision: z.string() }).strict() });
+  }
+  deviceApproverRevoke(device: LocalCommandDevice, keyId: string) {
+    return this.send<void>("DELETE", `/v1/cloud-v2/device-approvers/${encodeURIComponent(keyId)}`, { route: "device_approval", device });
+  }
+
   get(device: LocalCommandDevice, requestId: string) { return this.send("GET", this.request(device, requestId), { route: "command_get", device, schema: LocalCommandNoticeSchema }); }
-  received(device: LocalCommandDevice, requestId: string) { return this.send("POST", this.request(device, requestId, "received"), { route: "command_received", device, body: {}, schema: LocalCommandNoticeSchema }); }
-  claim(device: LocalCommandDevice, requestId: string, decision: "approve" | "deny") {
+  /** `challenge` and `approvedVia` are a paired machine's (its CLI sends them); this app never does. */
+  received(device: LocalCommandDevice, requestId: string, challenge?: string) {
+    return this.send("POST", this.request(device, requestId, "received"), { route: "command_received", device, body: challenge === undefined ? {} : { challenge }, schema: LocalCommandNoticeSchema });
+  }
+  claim(device: LocalCommandDevice, requestId: string, decision: "approve" | "deny", _approvedVia?: "terminal" | "app" | "always") {
     return this.send("POST", this.request(device, requestId, "claim"), { route: "command_claim", device, body: { decision }, schema: LocalCommandNoticeSchema });
   }
   result(device: LocalCommandDevice, requestId: string, result: LocalCommandMacResult) {
