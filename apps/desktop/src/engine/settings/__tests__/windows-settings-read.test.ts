@@ -12,6 +12,8 @@ import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
 setupFreshSettingsDb();
 
+const realPlatform = process.platform;
+
 let root: string;
 let repo: string;
 let workspace: string;
@@ -61,9 +63,16 @@ it("reads a Windows settings file and refuses one reached through a link", () =>
   const elsewhere = path.join(root, "elsewhere");
   mkdirSync(elsewhere);
   writeFileSync(path.join(elsewhere, "settings.toml"), "[design]\ndirectory = \"Other\"\n");
-  symlinkSync(path.join(elsewhere, "settings.toml"), path.join(user, "linked.toml"));
-  symlinkSync(elsewhere, path.join(root, "linked-folder"));
-  for (const linked of [path.join(user, "linked.toml"), path.join(root, "linked-folder", "settings.toml")]) {
+  symlinkSync(elsewhere, path.join(root, "linked-folder"), "junction");
+  const links = [path.join(root, "linked-folder", "settings.toml")];
+  // Windows creates a file symlink only for an administrator or in Developer Mode; a junction needs neither.
+  try {
+    symlinkSync(path.join(elsewhere, "settings.toml"), path.join(user, "linked.toml"), "file");
+    links.push(path.join(user, "linked.toml"));
+  } catch (error) {
+    if (realPlatform !== "win32") throw error;
+  }
+  for (const linked of links) {
     expect(() => readBoundedUtf8FileSync(linked, 1024, { noFollow: true })).toThrow(expect.objectContaining({ code: "ELOOP" }));
     expect(readSettingsFile(linked)).toMatchObject({ exists: true, doc: {} });
     expect(readSettingsFile(linked).error).toBeTruthy();
