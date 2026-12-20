@@ -225,20 +225,22 @@ it("pins nothing when the app confirmed a different machine key than this one", 
   expect(read.record).toMatchObject({ machineId: null, boundSessionId: null, approvers: [] });
 });
 
-it("never shows matching codes to a relay that substitutes keys and a pairing id, however it grinds within its budget", async () => {
-  for (let trial = 0; trial < 8; trial++) {
-    const t = setup({ mitm: { budget: 4096 }, personCompares: true });
-    expect(await t.run("connect", code, "--preview", preview)).toBe(1);
-    // Both screens showed a code; they differ, so the person refused, and nothing was pinned.
-    expect(t.printed()).toMatch(/^[0-9A-Z]{6}$/);
-    expect(t.shown).toHaveLength(1);
-    expect(t.printed()).not.toBe(t.shown[0]);
-    expect(t.pairing().state).toBe("cancelled");
-    const read = await t.record();
-    if (read.kind !== "ready") throw new Error(read.kind);
-    expect(read.record.approvers).toEqual([]);
-  }
-  // The same person, honestly relayed, sees the same code on both screens and pairs.
+// Each case creates a private home and verifies its ACLs in PowerShell on Windows.
+// Give each independent vault its own test lifetime and teardown.
+it.each(Array.from({ length: 8 }, (_, i) => i + 1))("refuses a substituted pairing in a fresh vault (case %i)", async () => {
+  const t = setup({ mitm: { budget: 4096 }, personCompares: true });
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  // Both screens showed a code; they differ, so the person refused, and nothing was pinned.
+  expect(t.printed()).toMatch(/^[0-9A-Z]{6}$/);
+  expect(t.shown).toHaveLength(1);
+  expect(t.printed()).not.toBe(t.shown[0]);
+  expect(t.pairing().state).toBe("cancelled");
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  expect(read.record.approvers).toEqual([]);
+});
+
+it("pairs when both screens show the same code", async () => {
   const honest = setup({ personCompares: true });
   expect(await honest.run("connect", code, "--preview", preview)).toBe(0);
   expect(honest.printed()).toBe(honest.shown[0]);
