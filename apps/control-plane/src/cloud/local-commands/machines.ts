@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
@@ -6,17 +6,19 @@ import { withSystemTx, type Tx } from "../../db.js";
 import { DEVICE_CAP, DEVICE_HEARTBEAT_MS, OTHER_LIVE_DEVICES, limited, localDeviceView, localPresenceView, localUserAuthority, notFound, presenceSql,
   type DeviceRow } from "./devices.js";
 import { localCommandDiagnostic } from "./diagnostics.js";
-import { DEVICE_MACHINE_LIMITS, deviceMachineProofMessage, type DeviceMachine, type DeviceMachineProof, type DeviceMachineRegistrationRequest,
-  type DeviceMachineSessionRequest } from "./machine-contract.js";
+import { DEVICE_MACHINE_LIMITS, deviceMachineProofMessage, type DeviceMachine, type DeviceMachineChallengeReply, type DeviceMachineProof,
+  type DeviceMachineRegistrationRequest, type DeviceMachineSessionRequest } from "./machine-contract.js";
 
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 const proofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
 const sessionChanged = () => new HttpError(409, "machine_session_changed", "This machine is signed in with another login");
 const registrationChanged = () => new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
+const challengeNeeded = () => new HttpError(409, "machine_challenge_required", "Ask for a new registration challenge, then register again");
 
 type MachineRow = { id: string; user_id: string; public_key: string; hardware_hash: string | null; name: string;
   platform: DeviceMachine["platform"]; shell: DeviceMachine["shell"]; provider_session_id: string; created_at: Date;
-  last_seen_at: Date | null; revoked_at: Date | null; session_expires_at?: Date | null };
+  last_seen_at: Date | null; revoked_at: Date | null; session_expires_at?: Date | null; registration_challenge: string | null;
+  registration_challenge_used_by: string | null };
 export type DeviceMachineInput = { publicKey: string; name: string; platform: DeviceMachine["platform"]; shell: DeviceMachine["shell"];
   hardwareHash: string | null };
 
@@ -83,8 +85,25 @@ export class CloudDeviceMachines {
     return row;
   }
 
-  /** The machine's command registration under its current login. A replay of the same request returns it unchanged; a
-   * new request keeps the registration and starts a new instance, as a Mac's restart does. */
+  /** A one-time value for the machine's next registration, for its current login only. It replaces any earlier one, so
+   * an earlier registration can no longer be replayed. */
+  challenge(user: AuthedUser, machineId: string): Promise<DeviceMachineChallengeReply> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const machine = await this.locked(tx, user, machineId);
+      if (machine.provider_session_id !== user.authentication!.sessionId) throw sessionChanged();
+      const challenge = randomBytes(32).toString("base64url");
+      const { rows } = await tx.query<{ expires_at: Date }>(`UPDATE cloud_v2_device_machines SET registration_challenge=$3,
+          registration_challenge_expires_at=clock_timestamp()+$4*interval '1 second',registration_challenge_used_by=NULL,updated_at=clock_timestamp()
+        WHERE user_id=$1 AND id=$2 RETURNING registration_challenge_expires_at AS expires_at`,
+      [user.id, machineId, challenge, DEVICE_MACHINE_LIMITS.challengeSeconds]);
+      return { challenge, expiresAt: rows[0]!.expires_at.toISOString() };
+    });
+  }
+
+  /** The machine's command registration under its current login, proven by its key over this server's current
+   * challenge. Only the request that used the challenge may replay, and only until the challenge expires; a new request
+   * keeps the registration and starts a new instance, as a Mac's restart does. */
   async register(user: AuthedUser, machineId: string, input: DeviceMachineRegistrationRequest) {
     const deviceId = machineDeviceId(user.id, machineId);
     let replayed = false;
@@ -93,9 +112,14 @@ export class CloudDeviceMachines {
       // The account row orders this against other registrations at the device cap and against a move or revoke.
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const machine = await this.locked(tx, user, machineId), sessionId = user.authentication!.sessionId!;
+      const live = (await tx.query<{ live: boolean }>(`SELECT coalesce(registration_challenge_expires_at>clock_timestamp(),false) AS live
+        FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2`, [user.id, machineId])).rows[0]!.live;
+      if (!live || !machine.registration_challenge) throw challengeNeeded();
       if (!proven(machine.public_key, { action: "register", userId: user.id, machineId, sessionId, requestId: input.requestId,
-        name: input.name, platform: input.platform, shell: input.shell }, input.signature)) throw proofInvalid();
+        name: input.name, platform: input.platform, shell: input.shell, challenge: machine.registration_challenge }, input.signature)) throw proofInvalid();
       if (machine.provider_session_id !== sessionId) throw sessionChanged();
+      // One registration per challenge: another request id needs a new one.
+      if (machine.registration_challenge_used_by !== null && machine.registration_challenge_used_by !== input.requestId) throw challengeNeeded();
       const old = (await tx.query<DeviceRow & { machine_ref: string | null }>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE",
         [user.id, deviceId])).rows[0];
       await localUserAuthority(tx, user, true);
@@ -104,6 +128,7 @@ export class CloudDeviceMachines {
       if (old?.registration_request_id === input.requestId) {
         if (old.revoked_at || old.provider_session_id !== sessionId) throw registrationChanged();
         if (!old.registration_hash.equals(hash)) throw new HttpError(409, "device_registration_conflict", "This registration request was already used");
+        if (machine.registration_challenge_used_by !== input.requestId) throw challengeNeeded();
         replayed = true;
       } else {
         if (Number((await tx.query(`SELECT (${OTHER_LIVE_DEVICES}) AS count`, [user.id, deviceId])).rows[0].count) >= DEVICE_CAP) throw limited();
@@ -118,8 +143,9 @@ export class CloudDeviceMachines {
             liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,revoked_at=NULL,reachable_until=NULL,online_until=NULL,
             presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp()`,
         [user.id, deviceId, sessionId, registrationId, instanceId, input.requestId, hash, input.name, machineId]);
-        await tx.query(`UPDATE cloud_v2_device_machines SET name=$3,platform=$4,shell=$5,last_seen_at=clock_timestamp(),updated_at=clock_timestamp()
-          WHERE user_id=$1 AND id=$2`, [user.id, machineId, input.name, input.platform, input.shell]);
+        await tx.query(`UPDATE cloud_v2_device_machines SET name=$3,platform=$4,shell=$5,registration_challenge_used_by=$6,
+            last_seen_at=clock_timestamp(),updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2`,
+        [user.id, machineId, input.name, input.platform, input.shell, input.requestId]);
       }
       const row = (await tx.query<DeviceRow>(`SELECT d.*,${presenceSql} AS presence_required FROM local_command_devices d WHERE user_id=$1 AND device_id=$2`,
         [user.id, deviceId])).rows[0]!;

@@ -177,9 +177,10 @@ database("pairing a device from a Cloud chat", () => {
     expect(device).toMatchObject({ state: "confirmed", machineId: view.machineId, appSignature: expect.any(String) });
     // The machine is bound to the login that redeemed, and registers for commands under it.
     const requestId = randomUUID();
+    const { challenge } = await (await f.call(`/v1/cloud-v2/machines/${view.machineId}/challenge`, "POST", {}, as(cli))).json() as { challenge: string };
     const registration = await f.call(`/v1/cloud-v2/machines/${view.machineId}/registration`, "PUT", { requestId, name: "Build box", platform: "linux", shell: "posix",
       signature: machineSigned(machine, { action: "register", userId: cli.id, machineId: view.machineId, sessionId: cli.authentication.sessionId, requestId,
-        name: "Build box", platform: "linux", shell: "posix" }) }, as(cli));
+        name: "Build box", platform: "linux", shell: "posix", challenge }) }, as(cli));
     expect(registration.status).toBe(200);
     // Confirming again changes nothing; revoking the machine closes its link.
     expect((await appConfirm(pairing.pairingId)).status).toBe(200);

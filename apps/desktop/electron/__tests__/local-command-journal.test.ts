@@ -20,13 +20,13 @@ describe("local command journal", () => {
     await journal.mark("r-running", "approved"); await journal.mark("r-running", "running");
     await journal.mark("r-done", "approved"); await journal.mark("r-done", "running"); await journal.finish("r-done", "completed");
     const reopened = await LocalCommandJournal.open(root, A);
-    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted" }, { requestId: "r-running", outcome: "interrupted" }]);
+    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted", state: "approved" }, { requestId: "r-running", outcome: "interrupted", state: "running" }]);
     expect(reopened.state("r-prompted")).toBe("prompted");
     expect(reopened.state("r-done")).toEqual("done");
     expect(reopened.outcome("r-done")).toBe("completed");
     expect(await reopened.begin("r-running")).toBe(false);
     expect(await reopened.begin("r-done")).toBe(false);
-    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted" }, { requestId: "r-running", outcome: "interrupted" }]);
+    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted", state: "approved" }, { requestId: "r-running", outcome: "interrupted", state: "running" }]);
   });
 
   it("keeps each signed-in account's requests apart, holds no command or output, and stays private", async () => {

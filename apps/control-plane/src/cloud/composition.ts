@@ -228,6 +228,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const notifications = new CloudNotifyUser(pool,localDevices);
   // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
   const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
+  // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
+  localCommands.machineTargets = devicePairings !== undefined && v2.deviceCommands === true;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;

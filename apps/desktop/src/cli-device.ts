@@ -16,6 +16,7 @@ import {
   DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, devicePairingCommitmentMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
 import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+import { serveMachineCommands, shownText, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
 import { MachineBusyError, openMachineStore, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 
@@ -23,12 +24,14 @@ const PREVIEW = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const MACHINE_USAGE = [
   "Usage: zeros connect zc-<code> --preview zd-<id>/<lease> [--name <name>]",
+  "       zeros connect --preview zd-<id>/<lease> [--name <name>]   (serve commands on this paired computer)",
   "       zeros machine status --preview zd-<id>/<lease>",
   "       zeros machine forget --preview zd-<id>/<lease> [--local-only]",
 ].join("\n");
 
 /** The login's paired-machine access (cli-account.ts). */
-export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest">;
+export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest">
+  & Partial<Pick<VerifiedCliAccount, "deviceEvents" | "serverNow">>;
 export type DeviceCliDeps = CliAccountDependencies & {
   /** Asks the person at this terminal; absent without one. */
   prompt?: (question: string) => Promise<string>;
@@ -39,17 +42,14 @@ export type DeviceCliDeps = CliAccountDependencies & {
   platform?: NodeJS.Platform;
   computerName?: () => string;
   pollMs?: number;
+  /** Serving commands: the approval terminal, when to stop, and the runner and journal; tests pass fakes. */
+  serve?: Partial<Pick<ServeDeps, "terminal" | "stopped" | "interrupt" | "run" | "journal" | "sleep" | "clock">>;
 };
 
 const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
 const keyId = (publicKey: string) => createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex");
-/** Bidirectional controls, which could reorder the line a name is shown in. */
-const BIDI = new Set([0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]);
 /** Names shown verbatim from the server, with control and bidirectional characters made visible and nothing else changed. */
-const shown = (text: string) => [...text].map(character => {
-  const code = character.charCodeAt(0);
-  return code < 32 || (code >= 0x7f && code <= 0x9f) || BIDI.has(code) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
-}).join("");
+const shown = shownText;
 const fingerprint = (publicKey: string) => keyId(publicKey).slice(0, 16).replace(/(.{4})(?!$)/g, "$1 ");
 
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
@@ -108,6 +108,12 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
     }
   };
   try {
+    // Without a code, a paired computer serves its commands.
+    if (command === "connect" && (rest.length === 0 || rest.length === 2 && rest[0] === "--name")) {
+      const name = take("--name");
+      if (name === "") { out(MACHINE_USAGE); return 2; }
+      return await serve(deps, preview, lease, name, open, account, out);
+    }
     if (command === "connect") {
       const name = take("--name");
       const code = rest.length === 1 ? normalizeDevicePairingCode(rest[0]!) : null;
@@ -185,6 +191,62 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
   }
   out(MACHINE_USAGE);
   return 2;
+}
+
+/** The raw-key terminal approvals are typed at; restores the terminal on close. */
+function rawTerminal(): ApprovalTerminal {
+  return {
+    write: text => { process.stdout.write(text); },
+    keys(listener) {
+      process.stdin.setRawMode(true); process.stdin.setEncoding("utf8"); process.stdin.resume();
+      process.stdin.on("data", listener);
+      return () => { process.stdin.off("data", listener); process.stdin.setRawMode(false); process.stdin.pause(); };
+    },
+  };
+}
+
+/** `zeros connect --preview …` on a paired computer: serve its commands in the foreground until Ctrl-C. */
+async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: string | undefined, open: () => MachineStore | null,
+  account: NonNullable<DeviceCliDeps["account"]>, out: (line: string) => void): Promise<number> {
+  const platform = deps.platform ?? process.platform;
+  if (platform === "win32") { out("Serving commands on Windows comes in a later release. This computer's pairing is kept."); return 1; }
+  if (platform !== "darwin" && platform !== "linux") { out("Serving commands needs macOS or Linux."); return 1; }
+  const terminal = deps.serve?.terminal ?? (process.stdin.isTTY && process.stdout.isTTY ? rawTerminal() : undefined);
+  if (!terminal) {
+    out("Serving commands needs a person at this terminal to approve each one. Run zeros connect in an interactive terminal.");
+    return 2;
+  }
+  return account(preview, async login => {
+    const store = open();
+    if (!store) return 1;
+    try {
+      const state = await store.read();
+      if (state.kind === "none" || state.kind === "ready" && !state.record.machineId) {
+        out("This computer isn't paired in this preview. Pair it from a Cloud chat with zeros connect zc-<code> first.");
+        return 1;
+      }
+      if (state.kind !== "ready") { out(state.message); return 1; }
+      const identity: { record: MachineRecord; signer: MachineSigner } = state;
+      if (identity.record.boundSessionId !== login.sessionId) {
+        const moved = await rebind(login, identity, out);
+        if (moved === "gone") { out("This computer's pairing was removed in Zeros. Pair it again from a Cloud chat with a new code."); return 1; }
+        if (moved !== "moved") return 1;
+        store.save(identity.record);
+      }
+      if (!login.deviceEvents) { out("This CLI can't serve commands. Update Zeros and retry."); return 1; }
+      let interrupt!: () => void;
+      const stopped = deps.serve?.stopped ?? new Promise<void>(resolve => { interrupt = resolve; });
+      const stop = deps.serve?.interrupt ?? (() => interrupt());
+      const onSignal = () => stop();
+      process.once("SIGINT", onSignal); process.once("SIGTERM", onSignal);
+      try {
+        return await serveMachineCommands(login as CommandAccount, identity, { out, terminal, platform, vault: store.root, lease, stopped, interrupt: stop,
+          ...(name === undefined ? { name: machineName((deps.computerName ?? hostname)(), platform) } : { name: machineName(name, platform) }),
+          ...(deps.serve?.run ? { run: deps.serve.run } : {}), ...(deps.serve?.journal ? { journal: deps.serve.journal } : {}),
+          ...(deps.serve?.sleep ? { sleep: deps.serve.sleep } : {}), ...(deps.serve?.clock ? { clock: deps.serve.clock } : {}) });
+      } finally { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal); }
+    } finally { store.release(); }
+  });
 }
 
 async function pair(login: MachineAccount, store: MachineStore, typed: string, name: string, platform: "darwin" | "linux" | "win32",

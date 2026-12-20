@@ -505,6 +505,9 @@ export type CloudV2Config = {
   deviceHeldHeartbeat?: boolean;
   /** CLOUD_V2_DEVICE_PAIRING: paired machines (cloud/local-commands/machines.ts), in Dev previews only. Default off. */
   devicePairing?: boolean;
+  /** CLOUD_V2_DEVICE_COMMANDS: with devicePairing, a local command may name a paired machine (`device`), whose own key
+   * claims it (cloud/local-commands/requests.ts). Dev previews only. Default off. */
+  deviceCommands?: boolean;
   /** CLOUD_V2_RELAY_CLIENT_LEASE: a relay app client's runtime admission is held by this process's lease
    * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. Default off. */
   relayClientLease?: boolean;
@@ -664,6 +667,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceHeldHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_HELD_HEARTBEAT must be off or on");
   const devicePairing = env.CLOUD_V2_DEVICE_PAIRING?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(devicePairing)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PAIRING must be off or on");
+  const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(relayClientLease)) throw new Error("Invalid environment: CLOUD_V2_RELAY_CLIENT_LEASE must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
@@ -765,6 +770,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceSyncHints: deviceSyncHints === "on",
     deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
     devicePairing: devicePairing === "on",
+    deviceCommands: deviceCommands === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     runtimeLiveUpdates: runtimeLiveUpdates === "on",

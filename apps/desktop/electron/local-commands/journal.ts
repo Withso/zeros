@@ -63,9 +63,11 @@ export class LocalCommandJournal {
     await this.save();
   }
 
-  /** Requests a previous run of the app approved or started without finishing. */
-  recover(): Array<{ requestId: string; outcome: "interrupted" }> {
-    return [...this.entries].filter(([, entry]) => entry.state === "approved" || entry.state === "running").map(([requestId]) => ({ requestId, outcome: "interrupted" as const }));
+  /** Requests a previous run of the app approved or started without finishing. `state` says how far each got: `running`
+   * was marked before the spawn, so it may have run; `approved` never spawned. */
+  recover(): Array<{ requestId: string; outcome: "interrupted"; state: "approved" | "running" }> {
+    return [...this.entries].flatMap(([requestId, entry]) => entry.state === "approved" || entry.state === "running"
+      ? [{ requestId, outcome: "interrupted" as const, state: entry.state }] : []);
   }
 
   private async save(): Promise<void> {

@@ -10,7 +10,7 @@ export const DEVICE_COMMANDS_FEATURE = "device-commands-v1";
 export const DEVICE_MACHINE_PROOF_CONTEXT = "zeros-device-machine-v1";
 export const DEVICE_MACHINE_PLATFORMS = ["darwin", "linux", "win32"] as const;
 export const DEVICE_MACHINE_SHELLS = ["posix", "powershell"] as const;
-export const DEVICE_MACHINE_LIMITS = { nameChars: 128, listed: 50 } as const;
+export const DEVICE_MACHINE_LIMITS = { nameChars: 128, listed: 50, challengeSeconds: 120 } as const;
 
 const b64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil(bytes * 4 / 3)}}$`));
 /** Raw Ed25519 public key, unpadded base64url. */
@@ -31,6 +31,14 @@ export type DeviceMachineRegistrationRequest = z.infer<typeof DeviceMachineRegis
 /** Moves the machine to the caller's login (`zeros login` again), proving the key; `from` is the login it is bound to now. */
 export const DeviceMachineSessionRequestSchema = z.object({ requestId: uuid, from: z.string().min(1).max(512), signature: DeviceMachineSignatureSchema }).strict();
 export type DeviceMachineSessionRequest = z.infer<typeof DeviceMachineSessionRequestSchema>;
+/** A one-time value the control plane chose for the machine's next registration (DEVICE_MACHINE_LIMITS.challengeSeconds).
+ * The registration proof signs it, so a copied login without the machine key can neither register nor replay an old
+ * registration to learn the binding that receives this machine's commands. */
+export const DeviceMachineChallengeReplySchema = z.object({ challenge: b64url(32), expiresAt: z.string().datetime() }).strict();
+export type DeviceMachineChallengeReply = z.infer<typeof DeviceMachineChallengeReplySchema>;
+/** A machine's decision on a command addressed to it, signed by its key over the request and its current binding. */
+export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["approve", "deny"]), signature: DeviceMachineSignatureSchema }).strict();
+export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
 export const DeviceMachineSchema = z.object({
   machineId: uuid, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS), shell: z.enum(DEVICE_MACHINE_SHELLS),
@@ -45,14 +53,19 @@ export const DeviceMachinesReplySchema = z.object({ machines: z.array(DeviceMach
 export const DeviceMachineSessionReplySchema = z.object({ machine: DeviceMachineSchema }).strict();
 
 export type DeviceMachineProof =
-  | { action: "register"; userId: string; machineId: string; sessionId: string; requestId: string; name: string; platform: string; shell: string }
+  /** `challenge`: the control plane's current one for this machine (DeviceMachineChallengeReplySchema). */
+  | { action: "register"; userId: string; machineId: string; sessionId: string; requestId: string; name: string; platform: string; shell: string;
+      challenge: string }
   | { action: "session"; userId: string; machineId: string; from: string; sessionId: string; requestId: string }
   /** Redeeming a pairing code: proves the key it brings, under the redeeming login. `code` is the normalized body. */
   | { action: "redeem"; userId: string; sessionId: string; code: string; requestId: string; machineKey: string; name: string; platform: string;
       shell: string; hardwareHash: string | null; machineId: string | null }
   /** The person accepted the pairing on the device after comparing codes; names the approver key it was shown and both
    * nonces the code was computed over. */
-  | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string; approverNonce: string; machineNonce: string };
+  | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string; approverNonce: string; machineNonce: string }
+  /** This machine's decision on one command, under the registration and instance that received it. */
+  | { action: "claim"; userId: string; machineId: string; sessionId: string; deviceId: string; registrationId: string; instanceId: string;
+      requestId: string; decision: "approve" | "deny" };
 
 /**
  * The exact bytes a machine key signs. Both sides rebuild them from the fields they hold, never from bytes the other
@@ -62,10 +75,12 @@ export type DeviceMachineProof =
  */
 export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array {
   const fields = proof.action === "register"
-    ? [proof.userId, proof.machineId, proof.sessionId, proof.requestId, proof.name, proof.platform, proof.shell]
+    ? [proof.userId, proof.machineId, proof.sessionId, proof.requestId, proof.name, proof.platform, proof.shell, proof.challenge]
     : proof.action === "session" ? [proof.userId, proof.machineId, proof.from, proof.sessionId, proof.requestId]
     : proof.action === "redeem" ? [proof.userId, proof.sessionId, proof.code, proof.requestId, proof.machineKey, proof.name, proof.platform,
       proof.shell, proof.hardwareHash, proof.machineId]
+    : proof.action === "claim" ? [proof.userId, proof.machineId, proof.sessionId, proof.deviceId, proof.registrationId, proof.instanceId,
+      proof.requestId, proof.decision]
     : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce];
   return new TextEncoder().encode(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, proof.action, ...fields]));
 }
