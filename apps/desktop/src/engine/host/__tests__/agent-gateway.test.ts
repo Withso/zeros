@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,14 +27,24 @@ function reply(events: HostAgentEvent[], turnId?: string): string {
 let root: string;
 const stops: Array<() => Promise<void>> = [];
 
+const windows = process.platform === "win32";
+/** The host account's own PATH, as a Windows host reads it before the session's is filtered from it. */
+let accountPath: string[];
+
 beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-host-gateway-")));
-  // The host account's login shell reports a PATH that includes the checkout and the profile.
-  const shell = path.join(root, "shell");
-  await writeFile(shell, '#!/bin/sh\n/bin/cat "$0.path"\n');
-  await chmod(shell, 0o755);
-  await writeFile(`${shell}.path`, `${root}/checkout/node_modules/.bin:${root}/profile/bin:/usr/bin:/bin\n`);
-  vi.stubEnv("SHELL", shell);
+  // The host account's PATH includes the checkout and the profile: from its login shell, or on Windows its own.
+  const planted = [path.join(root, "checkout", "node_modules", ".bin"), path.join(root, "profile", "bin")];
+  if (windows) {
+    accountPath = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+    vi.stubEnv("PATH", [...planted, ...accountPath].join(path.delimiter));
+  } else {
+    const shell = path.join(root, "shell");
+    await writeFile(shell, '#!/bin/sh\n/bin/cat "$0.path"\n');
+    await chmod(shell, 0o755);
+    await writeFile(`${shell}.path`, `${planted.join(":")}:/usr/bin:/bin\n`);
+    vi.stubEnv("SHELL", shell);
+  }
   vi.stubEnv("ZEROS_USER_SETTINGS_DIR", path.join(root, "settings"));
   vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
   setStateRootForTesting(path.join(root, "state"));
@@ -56,7 +67,7 @@ async function writable(dir: string): Promise<void> {
     if (entry.isDirectory()) await writable(path.join(dir, entry.name));
 }
 
-async function checkoutAndRuntime(name: string, script: string) {
+async function checkoutAndRuntime(name: string, script: string | null) {
   const checkout = path.join(root, "checkout");
   await mkdir(path.join(checkout, "node_modules", ".bin"), { recursive: true });
   await mkdir(path.join(root, "profile", "bin"), { recursive: true });
@@ -65,8 +76,9 @@ async function checkoutAndRuntime(name: string, script: string) {
     path: checkout, status: "in-progress", createdAt: Date.now(), lastActiveAt: Date.now(), archivedAt: null, stashRef: null,
     prNumber: null, prState: null, prUrl: null, agentId: "fixture",
   });
-  const executable = path.join(root, name);
-  await writeFile(executable, script, { mode: 0o755 });
+  // No script: the runtime is this Node itself, which Windows runs as it runs any native CLI.
+  const executable = script === null ? realpathSync.native(process.execPath) : path.join(root, name);
+  if (script !== null) await writeFile(executable, script, { mode: 0o755 });
   const runtime = {
     provider: "opencode", source: "installed", executable, version: "2.4.4",
     sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
@@ -142,17 +154,26 @@ describe("host sessions through the Local agent gateway", () => {
     const turnId = randomUUID();
     expect(sessions.start({ chatId: "chat-1", turnId, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt: "edit", authorize: () => true }))
       .toBe(true);
-    await vi.waitFor(() => expect(published.some(event => event.kind === "permission")).toBe(true));
+    // A turn that ends instead shows how it ended.
+    await vi.waitFor(() => expect(published.some(event => event.kind === "permission" || event.kind === "done")).toBe(true), { timeout: 15_000 });
+    expect(published.filter(event => event.kind !== "update")).toEqual([expect.objectContaining({ kind: "permission" })]);
     expect(options).toEqual({ personAnswersPermissions: true, hostPolicy: expect.objectContaining({ privateRoots: expect.any(Function) }) });
     expect(fake.starts).toHaveLength(1);
     expect(fake.starts[0]).toMatchObject({ cwd: checkout, cliBinary: executable });
     // Neither the checkout's nor the profile's executables are on the session's PATH.
-    expect(fake.starts[0]!.env.PATH).toBe("/usr/bin:/bin");
+    if (windows) {
+      const entries = fake.starts[0]!.env.PATH!.split(path.delimiter);
+      expect(entries.filter(entry => entry.toLowerCase().startsWith(root.toLowerCase()))).toEqual([]);
+      expect(entries.length).toBeGreaterThan(0);
+      expect(accountPath.map(entry => entry.toLowerCase())).toEqual(expect.arrayContaining(entries.map(entry => entry.toLowerCase())));
+    } else {
+      expect(fake.starts[0]!.env.PATH).toBe("/usr/bin:/bin");
+    }
 
     const permission = published.find(event => event.kind === "permission")!;
-    // The path the provider will change, relative to the checkout; the provider's own title after it, labeled.
+    // The path the provider will change, relative to the checkout with the host's own separator; the provider's own title after it, labeled.
     expect(permission).toEqual({
-      kind: "permission", turnId, providerRequestId: "permission-1", title: "Edit: ./notes.md\nAgent's description: Edit notes.md",
+      kind: "permission", turnId, providerRequestId: "permission-1", title: `Edit: .${path.sep}notes.md\nAgent's description: Edit notes.md`,
     });
     expect(sessions.answer("permission-1", "permission", { decision: "allow" })).toBe(true);
     await vi.waitFor(() => expect(published.at(-1)).toEqual({ kind: "done", turnId, stopReason: "end_turn" }));
@@ -168,11 +189,15 @@ describe("host sessions through the Local agent gateway", () => {
     expect(fake.starts).toHaveLength(1);
   });
 
-  it("runs the real OpenCode adapter on the pinned runtime, against a local ACP agent", async () => {
+  // A native runtime, as every Windows CLI is: this Node, which the adapter starts as `<runtime> acp` in the
+  // checkout, so Node runs the checkout's `acp` file. A script runtime runs under its `#!` interpreter, which
+  // Windows hosts never run.
+  it.each(windows ? ["native"] as const : ["native", "script"] as const)("runs the real OpenCode adapter on a pinned %s runtime, against a local ACP agent", async kind => {
     vi.stubEnv("FIXTURE_AUDIT", "1");
-    const agent = fileURLToPath(new URL("../../agents/adapters/acp/__tests__/fake-agent.mjs", import.meta.url));
-    const { checkout, runtime } = await checkoutAndRuntime("opencode",
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.4; exit 0; fi\nexec "${process.execPath}" "${agent}"\n`);
+    const agent = new URL("../../agents/adapters/acp/__tests__/fake-agent.mjs", import.meta.url);
+    const { checkout, runtime } = await checkoutAndRuntime("opencode", kind === "native" ? null
+      : `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.4; exit 0; fi\nexec "${process.execPath}" "${fileURLToPath(agent)}"\n`);
+    if (kind === "native") await writeFile(path.join(checkout, "acp"), `import(${JSON.stringify(agent.href)});\n`);
     const published: HostAgentEvent[] = [];
     const sessions = new HostAgentSessions(events => hostSessionGateway({
       profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events,

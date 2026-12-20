@@ -11,7 +11,7 @@ import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
 import { RUNTIME_HANDOFF_SESSION } from "../runtime-handoff-store.js";
 import { cloudChatSender } from "../prompt-sender.js";
 import { LocalCommandIdSchema, LocalCommandInputSchema, LocalCommandReasonSchema, StoredLocalCommandInputSchema, LocalMacResultSchema, type LocalCommandInput, type LocalCommandNotice,
-  type LocalCommandOutcome, type LocalCommandReceipt, type LocalCommandResult, type LocalDeviceBinding } from "./contract.js";
+  type LocalCommandOutcome, type LocalCommandReceipt, type LocalCommandResult, type LocalCommandTarget, type LocalDeviceBinding } from "./contract.js";
 import { CloudLocalDevices, DEVICE_REACHABLE, limited, localUserAuthority, notFound } from "./devices.js";
 import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from "./envelope.js";
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
@@ -379,6 +379,37 @@ export class CloudLocalCommands {
           AND (input_envelope IS NOT NULL OR result_envelope IS NOT NULL OR output_ack_at IS NULL)`, [workspace.id,requestId]);
     });
   }
+  /** ListCommandTargets: the Macs and paired computers this chat's latest sender could run a command on now, by the
+   * names the person gave them. None for an invalid sender, or while the organization has local commands off. Paired
+   * computers appear only while machine targets are on. At most 20. */
+  async targets(token: string, bootId: string, chatId: string, contextId?: string): Promise<{ targets: LocalCommandTarget[] }> {
+    const authority = contextId && this.execution ? await this.execution.authorizedContext({ token, bootId }, contextId, ["turn"]) : undefined;
+    return withSystemTx(this.pool, async tx => {
+      const workspace = await this.worker(tx,token,bootId);
+      if (workspace.state !== "running" || workspace.archived_at) throw unauthorized();
+      if (workspace.execution_mode === "active") {
+        if (!authority || authority.context.chat_id !== chatId || authority.context.workspace_id !== workspace.id) throw actorChanged();
+        await authority.check(tx);
+      } else if (contextId) throw actorChanged();
+      if (!workspace.local_commands_allowed) return { targets: [] };
+      const sender = await cloudChatSender(tx,workspace,chatId,contextId);
+      if (!sender?.valid || !sender.creator_user_id) return { targets: [] };
+      const userId = sender.creator_user_id;
+      const macs: LocalCommandTarget[] = (await this.devices.commandTargets(tx,userId,workspace.id)).filter(mac => mac.connected)
+        .map(mac => ({ kind: "mac", name: mac.name, platform: "darwin", shell: "posix", reachable: mac.reachable, isDefault: mac.deviceId === sender.sender_device_id }));
+      // The same live-link rule a `device` request resolves by, without its name.
+      const machines: LocalCommandTarget[] = this.machineTargets ? (await tx.query<{ name: string; platform: "darwin" | "linux" | "win32"; shell: "posix" | "powershell"; reachable: boolean }>(
+        `SELECT d.name,mm.platform,mm.shell,coalesce(${DEVICE_REACHABLE},false) AS reachable
+        FROM cloud_v2_machine_links ml JOIN cloud_v2_device_machines mm ON mm.user_id=ml.user_id AND mm.id=ml.machine_id
+        JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id
+        JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
+        WHERE ml.workspace_id=$1 AND ml.user_id=$2 AND ${machineLinkLive("ml")} AND mm.revoked_at IS NULL AND d.revoked_at IS NULL
+          AND s.status='active' AND s.revoked_at IS NULL AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+        ORDER BY d.name,d.device_id LIMIT 20`, [workspace.id,userId])).rows.map(row => ({ kind: "device", ...row, isDefault: false })) : [];
+      return { targets: [...macs, ...machines].slice(0, 20) };
+    });
+  }
+
   retireSender(token: string, bootId: string, chatId: string) {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx,token,bootId,true);

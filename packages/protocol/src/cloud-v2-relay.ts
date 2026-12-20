@@ -405,6 +405,9 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     localCommands: z.literal(1).optional(),
     /** Wire v1.3: RunLocalCommand offers and sends `reason`. */
     localCommandReason: z.literal(1).optional(),
+    /** device-commands-v1 workers with local commands, while paired-computer commands are on: RunLocalCommand offers
+     * `device` and ListCommandTargets joins it. */
+    deviceCommands: z.literal(1).optional(),
     /** notify-user-v1: NotifyUser on zeros_workspace (batch B1). */
     notifyUser: z.literal(1).optional(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),

@@ -177,6 +177,9 @@ export const REMOTE_AGENT_SIGN_IN_OUTCOME_TEXT: Readonly<Record<RemoteAgentSignI
  * Each provider's link is pinned here, one entry per provider, so neither side
  * shows an address its provider doesn't use. Codex 0.175.0's app-server
  * `account/login/start` (`chatgptDeviceCode`) answers this address and code.
+ * The Cursor SDK 1.5.6 login (`Cursor.auth.login`) gives one address with no
+ * code: its challenge and id are what sign the host in, so that address is as
+ * secret as a code and is never logged or kept.
  *
  * A device code signs the host in to whichever account enters it, and hands
  * that host's login to whoever started the code. A controller that shows a
@@ -189,10 +192,16 @@ export const RemoteAgentSignInLinkSchema = z.discriminatedUnion('provider', [
     url: z.literal('https://auth.openai.com/codex/device'),
     code: z.string().regex(/^[A-Z0-9-]{4,32}$/),
   }).strict(),
+  z.object({
+    provider: z.literal('cursor'),
+    url: z.string().regex(
+      /^https:\/\/cursor\.com\/loginDeepControl\?challenge=[A-Za-z0-9_-]{43}&uuid=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}&mode=login&redirectTarget=sdk$/,
+    ),
+  }).strict(),
 ]);
 export type RemoteAgentSignInLink = z.infer<typeof RemoteAgentSignInLinkSchema>;
 export const RemoteAgentLinkProviderSchema = z.enum(
-  RemoteAgentSignInLinkSchema.options.map(option => option.shape.provider.value) as ['codex'],
+  RemoteAgentSignInLinkSchema.options.map(option => option.shape.provider.value) as ['codex', 'cursor'],
 );
 export type RemoteAgentLinkProvider = z.infer<typeof RemoteAgentLinkProviderSchema>;
 

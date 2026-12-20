@@ -120,6 +120,10 @@ jobs:
           INSTALL="${INSTALL//__V__/$VERSION}"
           FOOTER=$'\n\n---\n'"📝 Curated highlights & media: https://zeros.build/changelog"
           BODY="${INSTALL}"$'\n\n'"${GENERATED}${FOOTER}"
+          # A release with a thousand changes writes more notes than a GitHub
+          # release holds, or than one argument can carry: fit them into a file.
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          printf '%s\n' "$BODY" | pnpm exec tsx scripts/release/release-notes-cli.ts "$NOTES_FILE"
 
           # Idempotent: a retried promotion replaces its own partial release.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -139,7 +143,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Zeros v${VERSION}" \
             --latest \
-            --notes "$BODY" \
+            --notes-file "$NOTES_FILE" \
             "release/Zeros-${VERSION}-arm64.dmg" \
             "release/Zeros-arm64.dmg" \
             "release/Zeros-${VERSION}-arm64-mac.zip" \

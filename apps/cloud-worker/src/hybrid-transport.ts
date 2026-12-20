@@ -5,8 +5,8 @@ import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import type { LocalCommandInput } from "@zeros/protocol/local-commands";
-import { requestLocalCommand } from "./local-commands/client";
+import type { LocalCommandInput, LocalCommandTarget } from "@zeros/protocol/local-commands";
+import { requestLocalCommand, requestLocalCommandTargets } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
@@ -310,6 +310,10 @@ export class HybridTransport implements Transport {
       return await requestLocalCommand((method, path, body, timeoutMs, callSignal) =>
         this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
     } finally { this.localCommandsInFlight--; }
+  }
+  localCommandTargets(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]> {
+    return requestLocalCommandTargets((method, path, body, timeoutMs, callSignal) =>
+      this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
   }
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);

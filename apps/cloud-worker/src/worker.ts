@@ -264,6 +264,7 @@ export class CloudWorker {
   private promptDeliveryEnabled = false;
   private localCommandsEnabled = false;
   private localCommandReason = false;
+  private deviceCommands = false;
   private notifyUserEnabled = false;
   private notifyUserService?: NotifyUserService;
   private readonly github: GithubBroker;
@@ -1018,6 +1019,7 @@ export class CloudWorker {
     this.promptDeliveryEnabled = config.promptOutbox === 1;
     this.localCommandsEnabled = config.localCommands === 1;
     this.localCommandReason = config.localCommandReason === 1;
+    this.deviceCommands = config.deviceCommands === 1;
     this.notifyUserEnabled = config.notifyUser === 1;
     const planReviewChanged = this.planReviewAvailable !== (config.agentInteractions === 1);
     this.planReviewAvailable = config.agentInteractions === 1;
@@ -1295,7 +1297,11 @@ export class CloudWorker {
               // Activated: the active turn's context names whose Mac this may reach.
               const contextId = agents!.activeTurn(input.nativeExecutionId)?.contextId;
               return this.options.transport.localCommand!({ chatId: input.conversationId, executionId: input.nativeExecutionId, input: command, ...(contextId ? { contextId } : {}) }, signal);
-            } } } : {}),
+            },
+            ...(this.deviceCommands && this.options.transport.localCommandTargets ? { targets: (signal: AbortSignal) => {
+              const contextId = agents!.activeTurn(input.nativeExecutionId)?.contextId;
+              return this.options.transport.localCommandTargets!({ chatId: input.conversationId, ...(contextId ? { contextId } : {}) }, signal);
+            } } : {}) } } : {}),
           ...(this.notifyUserEnabled && this.notifyUserService ? { notifyUser: { notify: (request, signal) => this.notifyUserService!.notify(input.executionId, request, signal) } } : {}),
           ...(reviews!.enabled ? { review: reviews!.tools(input) } : {}) })), application, !!this.options.runtimeResume, workspaceApi,
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,

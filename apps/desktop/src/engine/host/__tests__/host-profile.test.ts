@@ -13,7 +13,7 @@ import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { groupWriteIsPrivate } from "../private-group";
 import { openHostProfile } from "../start";
-import { onWindows, posixOnly, profileRoot as privateRoot, windowsOnly } from "./profile-fixtures";
+import { onWindows, posixOnly, profileRoot as privateRoot, windowsOnly, windowsTimeout } from "./profile-fixtures";
 
 vi.mock("../private-group", async load => {
   const real = await load<typeof import("../private-group")>();
@@ -425,7 +425,7 @@ describe("opening a host profile", () => {
     expect([bytes(db(a)), bytes(db(b))]).toEqual(before);
     expect(isZerosDbOpen()).toBe(false);
     acquireHostProfileLock(hostProfileLayout(a)).release();
-  });
+  }, windowsTimeout(90_000));
 
   it("refuses a ledger marker that names no ledger", () => {
     const root = profileRoot();

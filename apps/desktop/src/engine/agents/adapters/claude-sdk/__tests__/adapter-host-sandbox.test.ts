@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
@@ -72,7 +72,10 @@ async function session(host: boolean) {
   return { asked, stderr, state, options: () => internals.buildOptions(state), canUseTool: internals.canUseTool(state, false) };
 }
 
-const hookOf = (options: Options) => options.hooks?.PreToolUse?.[0];
+const CHECKOUT = "^(EnterWorktree|ExitWorktree|Agent)$";
+const READS = "^(Read|Grep|Glob)$";
+const WRITES = "^(Write|Edit|MultiEdit|NotebookEdit)$";
+const hookOf = (options: Options, matcher = "^(Bash|PowerShell)$") => options.hooks?.PreToolUse?.find(hook => hook.matcher === matcher);
 
 describe("Claude on a remote host", () => {
   it("runs commands in Claude's sandbox, with only the account's settings and the checkout's own instructions", async () => {
@@ -87,7 +90,8 @@ describe("Claude on a remote host", () => {
     expect(built.settings).not.toHaveProperty("pluginConfigs");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
-    expect(hookOf(built)?.matcher).toBe("^(Bash|PowerShell)$");
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, "^(Bash|PowerShell)$"]);
+    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
     expect(checks.count).toBe(1);
     expect(claudeSdkOptionProblems(built)).toEqual([]);
     expect(claudeFlagSettingsProblems(built.settings as Record<string, unknown>)).toEqual([]);
@@ -116,10 +120,66 @@ describe("Claude on a remote host", () => {
     const { options, stderr } = await session(true);
     const built = options();
     expect(built.sandbox).toBeUndefined();
-    expect(built.hooks?.PreToolUse).toBeUndefined();
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES]);
+    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");
+  });
+
+  // A hook runs before Claude's rules, so an allow rule for the chat or the account can't let a write through.
+  it("refuses a file write into the host's folders outside the checkout, with or without the sandbox", async () => {
+    for (const available of [true, false]) {
+      status = available ? { available: true } : { available: false, reason: "no sandbox" };
+      const { options } = await session(true);
+      const hook = hookOf(options(), WRITES)!.hooks[0]!;
+      const write = (tool: string, input: Record<string, unknown>) => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input,
+        tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+      expect(await write("Write", { file_path: path.join(profile, "new-file"), content: "x" })).toEqual({ hookSpecificOutput: {
+        hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Claude can't use Write there: that folder belongs to the host." } });
+      expect(await write("NotebookEdit", { notebook_path: path.join(profile, "workspaces", "c", "n.ipynb") })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await write("Write", { file_path: path.join(checkout, "new-file"), content: "x" })).toEqual({});
+    }
+  });
+
+  it("names a read tool's path where it leads, with or without the sandbox", async () => {
+    symlinkSync(profile, path.join(checkout, "to-profile"), "junction");
+    for (const available of [true, false]) {
+      status = available ? { available: true } : { available: false, reason: "no sandbox" };
+      const { options } = await session(true);
+      const hook = hookOf(options(), READS)!.hooks[0]!;
+      const read = (tool: string, input: Record<string, unknown>) => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input,
+        tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+      expect(await read("Read", { file_path: path.join(checkout, "to-profile", "unlock-key") })).toEqual({ hookSpecificOutput: {
+        hookEventName: "PreToolUse", updatedInput: { file_path: path.join(realpathSync.native(profile), "unlock-key") } } });
+      expect(await read("Read", { file_path: path.join(realpathSync.native(checkout), "AGENTS.md") })).toEqual({});
+    }
+  });
+
+  // Claude would run `git worktree add` itself, unsandboxed and unasked, or move the session into another checkout.
+  it("refuses a worktree or an isolated subagent, with or without the sandbox", async () => {
+    for (const available of [true, false]) {
+      status = available ? { available: true } : { available: false, reason: "no sandbox" };
+      const { options } = await session(true);
+      const hook = hookOf(options(), CHECKOUT)!.hooks[0]!;
+      const call = (tool: string, input: Record<string, unknown>) => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input,
+        tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+      const denied = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      const own = "a host session works only in its own checkout.";
+      expect(await call("EnterWorktree", { name: "x" })).toEqual(denied(`Claude can't use EnterWorktree on a host: ${own}`));
+      expect(await call("EnterWorktree", { path: path.join(profile, "workspaces", "b") })).toEqual(denied(`Claude can't use EnterWorktree on a host: ${own}`));
+      expect(await call("EnterWorktree", {})).toEqual(denied(`Claude can't use EnterWorktree on a host: ${own}`));
+      expect(await call("ExitWorktree", { action: "remove" })).toEqual(denied(`Claude can't use ExitWorktree on a host: ${own}`));
+      expect(await call("Agent", { prompt: "p", isolation: "worktree" })).toEqual(denied(`Claude can't start a subagent with worktree isolation on a host: ${own}`));
+      expect(await call("Agent", { prompt: "p", isolation: "remote" })).toEqual(denied(`Claude can't start a subagent with remote isolation on a host: ${own}`));
+      // A later value, or one that isn't a plain name, is refused too, without repeating it.
+      expect(await call("Agent", { prompt: "p", isolation: "sandbox-vm" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await call("Agent", { prompt: "p", isolation: { kind: "x" } })).toEqual(denied(`Claude can't start a subagent with that isolation on a host: ${own}`));
+      expect(await call("Agent", { prompt: "p", isolation: null })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await call("Agent", { prompt: "p" })).toEqual({});
+      expect(await call("Agent", { prompt: "p", isolation: undefined })).toEqual({});
+    }
   });
 
   it("leaves Local sessions as they were", async () => {
@@ -132,6 +192,7 @@ describe("Claude on a remote host", () => {
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
     expect((built.systemPrompt as { append?: string }).append ?? "").not.toContain("AGENTS-TEXT");
     expect(built.hooks?.PreToolUse).toBeUndefined();
+    expect(built).not.toHaveProperty("disallowedTools");
     expect(checks.count).toBe(0);
   });
 });

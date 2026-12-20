@@ -79,6 +79,8 @@ export const CloudWorkspaceDocumentSchema = z.object({
     /** gh.prAutoMerge is available. */
     githubAutoMerge: z.literal(1).optional(),
     designPreview: z.literal(1).optional(),
+    /** sync-repositories-v1: this Mac may sync each repository of a workspace of several into its own subfolder. */
+    syncRepositories: z.literal(1).optional(),
     /** Chat rename and archive go to the control plane route. */
     chatEdits: z.literal(1).optional(),
     canWrite: z.boolean(),

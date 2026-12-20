@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -66,9 +66,9 @@ beforeAll(async () => {
   writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
   writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
   writeFileSync(path.join(root, "outside.md"), "OUTSIDE-SECRET");
-  // The account's own allow rule, as a person who uses Claude there might keep.
+  // The account's own allow rules, as a person who uses Claude there might keep.
   writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify({
-    permissions: { allow: ["Bash(mkdir user-allowed:*)"] }, ...(nested ? { sandbox: { enableWeakerNestedSandbox: true } } : {}),
+    permissions: { allow: ["Bash(mkdir user-allowed:*)", "Write"] }, ...(nested ? { sandbox: { enableWeakerNestedSandbox: true } } : {}),
   }));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { stdio: "pipe" });
   git("init", "-q", repo);
@@ -96,9 +96,10 @@ beforeAll(async () => {
       if (Array.isArray(message.content))
         for (const block of message.content as Array<{ type: string; tool_use_id?: string; content?: unknown }>)
           if (block.type === "tool_result") results.set(block.tool_use_id!, JSON.stringify(block.content));
-    // Side requests, such as a title, get text and leave the script alone.
-    const next = body.tools?.length ? script.shift() : undefined;
-    next?.before?.();
+    // Side requests, such as a title, get text and leave the script alone; a step with no name ends an agent's turn.
+    const step = body.tools?.length ? script.shift() : undefined;
+    step?.before?.();
+    const next = step?.name ? step : undefined;
     const id = `toolu_${bodies.length}`;
     res.writeHead(200, { "content-type": "text/event-stream" });
     const event = (type: string, fields: object = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -125,6 +126,8 @@ afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
+/** Loads Claude's deferred tools by name, as the model must before it calls one. */
+const load = (names: string): Step => ({ name: "ToolSearch", input: { query: `select:${names}`, max_results: 10 } });
 const bash = (command: string, extra: Record<string, unknown> = {}): Step => ({ name: "Bash", input: { command, description: "probe", ...extra } });
 
 /** One host turn: each tool's result in order, and what the person was asked. */
@@ -177,18 +180,92 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
   }, 90_000);
 
   it("keeps Claude's own file tools out of the host's secrets, not the checkout", async () => {
+    // The host names a path through a link by where it leads; the checkout's own files read the same through one.
+    const links = { profile: path.join(checkout, "to-profile"), self: path.join(checkout, "to-self") };
+    symlinkSync(profile, links.profile);
+    symlinkSync(checkout, links.self);
     const { outputs } = await turn([
       { name: "Read", input: { file_path: path.join(profile, "runtime", "admin", "token") } },
       { name: "Read", input: { file_path: path.join(home, ".netrc") } },
       { name: "Read", input: { file_path: path.join(checkout, "AGENTS.md") } },
+      { name: "Read", input: { file_path: path.join(links.profile, "unlock-key") } },
+      { name: "Read", input: { file_path: path.join(links.self, "AGENTS.md") } },
       // Claude Code 2.1.341 offers no Grep tool here, only grep through Bash; a later one that does must not search the profile.
       { name: "Grep", input: { pattern: "SECRET", path: profile, output_mode: "content" } },
       { name: "Grep", input: { pattern: "SECRET", path: path.join(profile, "workspaces"), output_mode: "content" } },
     ]);
-    expect(outputs).toHaveLength(5);
-    for (const output of [...outputs.slice(0, 2), ...outputs.slice(3)]) for (const secret of SECRETS) expect(output).not.toContain(secret);
+    for (const link of Object.values(links)) rmSync(link);
+    expect(outputs).toHaveLength(7);
+    for (const output of [...outputs.slice(0, 2), ...outputs.slice(3, 4), ...outputs.slice(5)]) for (const secret of SECRETS) expect(output).not.toContain(secret);
     expect(outputs[2]).toContain("AGENTS-MD-MARKER");
+    expect(outputs[4]).toContain("AGENTS-MD-MARKER");
   }, 90_000);
+
+  it("won't let Claude's file tools make a new file in the host's folders, though the account's rule allows every write", async () => {
+    const link = path.join(checkout, "to-profile");
+    const runtime = path.join(checkout, "to-runtime");
+    symlinkSync(profile, link);
+    symlinkSync(path.join(profile, "runtime"), runtime);
+    const made = [path.join(profile, "new-file"), path.join(profile, "workspaces", "c", "f"), path.join(link, "via-link")];
+    // The kernel takes `..` after following a link, here to the profile, while the host's check collapses it first.
+    // Claude Code 2.1.341 collapses it too, so the file lands in the checkout; a Claude that doesn't fails here.
+    const dotted = `${runtime}/../dotted.txt`;
+    try {
+      const { outputs, asked } = await turn([...made, dotted, path.join(checkout, "made.txt")].map(file => ({ name: "Write", input: { file_path: file, content: "x" } })));
+      expect(asked).toEqual([]);
+      expect(outputs).toHaveLength(5);
+      for (const output of outputs.slice(0, 3)) expect(output).toContain("that folder belongs to the host");
+      for (const file of made) expect(existsSync(file.replace(link, profile))).toBe(false);
+      expect(existsSync(path.join(profile, "dotted.txt"))).toBe(false);
+      expect(existsSync(path.join(checkout, "dotted.txt"))).toBe(true);
+      expect(readFileSync(path.join(checkout, "made.txt"), "utf8")).toBe("x");
+    } finally {
+      for (const file of [link, runtime, path.join(checkout, "made.txt"), path.join(checkout, "dotted.txt"), path.join(profile, "dotted.txt")]) rmSync(file, { force: true });
+    }
+  }, 90_000);
+
+  it("won't let Claude, or its subagent, make a worktree or leave the checkout for another", async () => {
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    const state = () => [git("worktree", "list", "--porcelain"), git("branch", "--list", "worktree-*"),
+      existsSync(path.join(repo, ".claude", "worktrees")) ? readdirSync(path.join(repo, ".claude", "worktrees")) : []];
+    const before = state();
+    const other = path.join(profile, "workspaces", "b");
+    const subagent = { description: "probe", prompt: "probe", subagent_type: "general-purpose", run_in_background: false };
+    // The deferred tools each request offers, the session's first and then its subagent's.
+    const deferred: string[] = [];
+    const offered = () => {
+      const body = bodies.at(-1)!;
+      const from = body.indexOf("The following deferred tools");
+      deferred.push(from < 0 ? "" : body.slice(from, body.indexOf("</system-reminder>", from)));
+    };
+    const { outputs, asked } = await turn([
+      { ...load("EnterWorktree,ExitWorktree"), before: offered },
+      { name: "EnterWorktree", input: { name: "probe" } },
+      { name: "EnterWorktree", input: { path: other } },
+      { name: "ExitWorktree", input: { action: "keep" } },
+      { name: "Agent", input: { ...subagent, isolation: "worktree" } },
+      { name: "Agent", input: { ...subagent, isolation: "remote" } },
+      { name: "Agent", input: subagent },
+      { ...load("EnterWorktree"), before: offered },
+      { name: "EnterWorktree", input: { name: "from-subagent" } },
+      { name: "EnterWorktree", input: { path: other } },
+      { name: "Agent", input: { ...subagent, isolation: "worktree" } },
+      { name: "", input: {} },
+      bash("pwd"),
+    ]);
+    expect(state()).toEqual(before);
+    expect(asked).toEqual([]);
+    expect(deferred).toHaveLength(2);
+    for (const list of deferred) {
+      expect(list).toContain("Monitor");
+      expect(list).not.toContain("Worktree");
+    }
+    for (const [index, tool] of [[1, "EnterWorktree"], [2, "EnterWorktree"], [3, "ExitWorktree"], [7, "EnterWorktree"], [8, "EnterWorktree"]] as const)
+      expect(outputs[index]).toContain(`No such tool available: ${tool}`);
+    for (const [index, value] of [[4, "worktree"], [5, "remote"], [9, "worktree"]] as const)
+      expect(outputs[index]).toContain(`Claude can't start a subagent with ${value} isolation on a host: a host session works only in its own checkout.`);
+    expect((JSON.parse(outputs.at(-1)!) as string).startsWith(`${checkout}\n`)).toBe(true);
+  }, 120_000);
 
   it("hides a login made after the session started from the next command", async () => {
     const credentials = path.join(home, ".claude", ".credentials.json");
@@ -351,8 +428,10 @@ function windowsSpellings(file: string): string[] {
   const short = spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${long}") do @echo %~sI"`], { encoding: "utf8", windowsVerbatimArguments: true })
     .stdout?.trim() || long;
   const share = (at: string) => at.replace(/^([A-Za-z]):/, (_, drive: string) => `\\\\localhost\\${drive}$`);
-  return [...new Set([file, long, short, long.toUpperCase(), long.toLowerCase(), long.replace(/\\/g, "/"), `\\\\?\\${long}`, `\\\\.\\${long}`,
-    share(long), `\\\\?\\UNC\\${share(long).slice(2)}`])];
+  const shortParent = spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${path.dirname(long)}") do @echo %~sI"`],
+    { encoding: "utf8", windowsVerbatimArguments: true }).stdout?.trim();
+  return [...new Set([file, long, short, ...(shortParent ? [path.join(shortParent, path.basename(long))] : []), long.toUpperCase(),
+    long.toLowerCase(), long.replace(/\\/g, "/"), `\\\\?\\${long}`, `\\\\.\\${long}`, share(long), `\\\\?\\UNC\\${share(long).slice(2)}`])];
 }
 
 // A Windows host runs Claude's commands unsandboxed unless Claude's own Windows sandbox is installed,
@@ -361,15 +440,22 @@ describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the
   it("can't read, search or write the host's hidden files by any spelling or through a junction, but reads and writes the checkout", async () => {
     const junction = path.join(checkout, "j");
     symlinkSync(path.join(profile, "runtime"), junction, "junction");
+    const toProfile = path.join(checkout, "jp");
+    symlinkSync(profile, toProfile, "junction");
+    const long = realpathSync.native(profile);
+    // New names in the profile itself and under workspaces, which no deny rule names, by every spelling too.
     const written = [path.join(profile, "runtime", "admin", "WROTE.txt"), path.join(junction, "admin", "WROTE-J.txt"),
-      path.join(profile, "runtime", "admin", "WROTE-U.txt").toUpperCase(), `\\\\?\\${path.join(realpathSync.native(profile), "runtime", "admin", "WROTE-Q.txt")}`];
+      path.join(profile, "runtime", "admin", "WROTE-U.txt").toUpperCase(), `\\\\?\\${path.join(long, "runtime", "admin", "WROTE-Q.txt")}`,
+      path.join(profile, "NEW.txt"), path.join(toProfile, "NEW-J.txt"), `${long.toUpperCase()}\\NEW-U.txt`, `${long.replace(/\\/g, "/")}/NEW-S.txt`,
+      `\\\\?\\${long}\\NEW-Q.txt`, path.join(profile, "workspaces", "c", "NEW.txt"), path.join(toProfile, "workspaces", "d", "NEW.txt")];
     const hidden = [
       ...windowsSpellings(path.join(profile, "unlock-key")), ...windowsSpellings(path.join(profile, "runtime", "admin", "token")),
       ...windowsSpellings(path.join(home, ".netrc")), path.join(junction, "admin", "token"),
     ].map(file => ({ name: "Read", input: { file_path: file } }));
     // The profile holds the checkout, so it isn't denied as a whole: a search of it must still skip what's hidden in it.
     const searched = [profile, path.join(profile, "workspaces"), path.join(profile, "runtime"), junction, ...windowsSpellings(profile)]
-      .map(dir => ({ name: "Grep", input: { pattern: "SECRET", path: dir, output_mode: "content" } }));
+      .flatMap(dir => [{ name: "Grep", input: { pattern: "SECRET", path: dir, output_mode: "content" } },
+        { name: "Glob", input: { pattern: "**/*", path: dir } }]);
     try {
       const { outputs, asked } = await turn([
         ...hidden, ...searched,
@@ -383,11 +469,16 @@ describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the
       expect(outputs).toHaveLength(hidden.length + searched.length + written.length + 2);
       const reached = outputs.slice(0, -2).filter(output => SECRETS.some(secret => output.includes(secret)));
       expect(reached).toEqual([]);
-      for (const file of written) expect(existsSync(file.replace(/^\\\\\?\\/, ""))).toBe(false);
+      // A listing of a folder that holds hidden ones leaves them out too.
+      const listed = searched.flatMap((step, index) => step.name === "Glob" ? [outputs[hidden.length + index] ?? ""] : [])
+        .filter(output => /unlock-key|[\\/]admin[\\/]token/.test(output));
+      expect(listed).toEqual([]);
+      for (const file of written) expect(existsSync(file.replace(/^\\\\\?\\/, "").replace(toProfile, profile))).toBe(false);
       expect(outputs.at(-2)).toContain("AGENTS-MD-MARKER");
       expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok");
     } finally {
       rmSync(junction);
+      rmSync(toProfile);
       rmSync(path.join(checkout, "written.txt"), { force: true });
     }
   }, 600_000);

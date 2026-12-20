@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
+import { closeSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { z } from "zod";
-import type { SdkCredentialStore } from "@cursor/sdk";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
 import { parseAntigravityUsage, USAGE_MAX_STDOUT_BYTES, USAGE_TIMEOUT_MS } from "../agents/adapters/antigravity/usage";
+import { openBoundedFileSync, readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
@@ -115,23 +116,50 @@ export async function discoverHostCliLogin(
   }
 }
 
-/** Check only an explicitly selected SDK store. A saved key says nothing about live quota or model access. */
-export async function discoverHostCursorLogin(store: SdkCredentialStore, signal?: AbortSignal): Promise<{
-  provider: "cursor"; status: "configured" | "not-configured" | "unverified";
-}> {
-  const unknown = { provider: "cursor", status: "unverified" } as const;
-  if (!store || signal?.aborted) return unknown;
-  const stop = AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]);
-  const probe = async () => {
-    const { Cursor } = await import("@cursor/sdk");
-    stop.throwIfAborted();
-    const result = await Cursor.auth.status({ store });
-    if (stop.aborted) return unknown;
-    return { provider: "cursor", status: result.status === "logged-in" ? "configured" : "not-configured" } as const;
-  };
-  return new Promise(resolve => {
-    const cancel = () => resolve(unknown);
-    stop.addEventListener("abort", cancel, { once: true });
-    void probe().then(resolve, cancel).finally(() => stop.removeEventListener("abort", cancel));
-  });
+/** The backend a host's Cursor sessions use, which a saved login must be for. */
+export const CURSOR_SDK_BACKEND = "https://api2.cursor.sh";
+/** A saved Cursor login is far smaller than this. */
+const CURSOR_LOGIN_MAX_BYTES = 64 * 1024;
+const cursorLogin = z.object({
+  version: z.literal(1), backendUrl: z.string(), apiKey: z.string().min(1), createdAtMs: z.number(),
+  apiKeyExpiresAtMs: z.number().optional(), email: z.string().optional(),
+});
+/** As the Cursor SDK 1.5.6 compares backends: trimmed, without trailing slashes, its old API name as its current one. */
+const cursorBackend = (url: string) => {
+  const trimmed = url.trim().replace(/\/+$/, "");
+  return trimmed === "https://api.cursor.com" ? CURSOR_SDK_BACKEND : trimmed;
+};
+
+/**
+ * Whether the Cursor SDK's own login store under `home` (`.cursor/sdk/auth.json`,
+ * where `Cursor.auth.login` saves it) holds a login a session would use, as
+ * the SDK 1.5.6 reads it: a regular file of its shape, unexpired, for this
+ * backend. Read here without loading the SDK; nothing of it is returned.
+ * "unverified" when the file is there but can't be read now. A saved key says
+ * nothing about live quota or model access.
+ */
+export async function cursorSdkLoginStatus(home: string, now: number = Date.now(), backend: string = CURSOR_SDK_BACKEND):
+  Promise<"configured" | "not-configured" | "unverified"> {
+  let text: string;
+  try {
+    // One descriptor, opened without following a link anywhere below `home`, is both checked and read.
+    const fd = openBoundedFileSync(join(home, ".cursor", "sdk", "auth.json"), home);
+    try {
+      text = readBoundedUtf8DescriptorSync(fd, CURSOR_LOGIN_MAX_BYTES);
+    } finally { closeSync(fd); }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "EISDIR" || code === "EINVAL"
+      ? "not-configured" : "unverified";
+  }
+  let saved: z.infer<typeof cursorLogin>;
+  try {
+    const parsed = cursorLogin.safeParse(JSON.parse(text));
+    if (!parsed.success) return "not-configured";
+    saved = parsed.data;
+  } catch {
+    return "not-configured";
+  }
+  if (saved.apiKeyExpiresAtMs !== undefined && saved.apiKeyExpiresAtMs <= now) return "not-configured";
+  return cursorBackend(saved.backendUrl) === cursorBackend(backend) ? "configured" : "not-configured";
 }

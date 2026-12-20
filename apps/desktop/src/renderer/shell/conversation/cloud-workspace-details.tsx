@@ -160,8 +160,12 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
 export const cloudStartOperation = (workspace: CloudWorkspaceDocument): "wake" | "recover" =>
   workspace.status === "failed" && workspace.capabilities.recoverable === true ? "recover" : "wake";
 
-/** The control plane refuses a sync grant for several repositories (sync_unsupported); the person reads why where they would turn it on. */
+/** A control plane without sync-repositories-v1 refuses a sync grant for several repositories (sync_unsupported); the
+ * person reads why where they would turn it on. */
 export const SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE = "Syncing to this Mac is not available for projects with several repositories yet.";
+/** Why this workspace cannot sync to a Mac, if it cannot: several repositories on a control plane that does not sync each. */
+export const workspaceSyncUnavailable = (workspace: { repositories?: readonly unknown[]; capabilities: { syncRepositories?: 1 } }): string | undefined =>
+  (workspace.repositories?.length ?? 0) > 1 && workspace.capabilities.syncRepositories !== 1 ? SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE : undefined;
 
 /** A cloud workspace's name and cloud in its header, opening its details.
  * Everything else is the Local workspace UI. The header owns the document's
@@ -236,7 +240,7 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
             resources={running ? resources : null} changing={changing} onChange={change} />
         ) : <p className="text-fg2 text-xs">Loading workspace details…</p>}
         {workspace && !reader && macs.macs && <ConnectedMacs macs={macs.macs} now={Date.now()} busyDeviceId={macs.busyDeviceId} onConnect={macs.connect} onDisconnect={macs.disconnect} sync={macs.sync} onSetWanted={macs.setWanted}
-          {...((workspace.repositories?.length ?? 0) > 1 ? { syncUnavailable: SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE } : {})} />}
+          {...(workspaceSyncUnavailable(workspace) ? { syncUnavailable: workspaceSyncUnavailable(workspace) } : {})} />}
       </PopoverContent>
     </Popover>
   );

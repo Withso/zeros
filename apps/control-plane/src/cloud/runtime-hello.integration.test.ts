@@ -189,6 +189,29 @@ suite("runtime hello through the production composition", () => {
     expect((await (await configure(true,true)).json()).config).not.toHaveProperty("localCommandReason");
   });
 
+  it("offers paired-computer targets only to a device-commands-v1 worker with local commands, while machine targets are on", async () => {
+    const f = await fixture(false,false,false,false,true);
+    const base = "runtime-update-v1,prompt-outbox-v1,workspace-environment-v1,repository-setup-v1,mcp-v1,github-pr-v1,git-identity-v1";
+    const config = async (features: string, route: "config" | "hello" = "config") => {
+      const reply = await f.app.request(`/v2/cloud/worker/${route}`, { method: route === "hello" ? "POST" : "GET", headers: { authorization: `Bearer ${f.token}`,
+        "content-type": "application/json", "x-zeros-worker-boot": f.boot, "x-zeros-worker-features": `${base},${features}` },
+        ...(route === "hello" ? { body: JSON.stringify({ protocol: 2, bootId: f.boot, runtimeSha256: "b".repeat(64) }) } : {}) });
+      expect(reply.status).toBe(200);
+      return (await reply.json()).config;
+    };
+    const requests = f.cp.workers.localCommands!.requests;
+    expect(requests.machineTargets).toBe(false);
+    expect(await config("local-commands-v1,device-commands-v1")).not.toHaveProperty("deviceCommands");
+    requests.machineTargets = true;
+    for (const route of ["config", "hello"] as const)
+      expect(await config("local-commands-v1,device-commands-v1", route)).toMatchObject({ localCommands: 1, deviceCommands: 1 });
+    expect(await config("local-commands-v1,device-commands-v10")).not.toHaveProperty("deviceCommands");
+    expect(await config("local-commands-v1")).not.toHaveProperty("deviceCommands");
+    expect(await config("device-commands-v1")).not.toHaveProperty("deviceCommands");
+    await pool.query("UPDATE organizations SET local_commands_allowed=false WHERE id=$1",[f.org]);
+    expect(await config("local-commands-v1,device-commands-v1")).not.toHaveProperty("deviceCommands");
+  });
+
   it("negotiates NotifyUser only for capable workers with the durable outbox, independently of local commands", async () => {
     const f = await fixture(false);
     const legacy = await f.ordinary("hello",false,f.h.previous_sha256);
