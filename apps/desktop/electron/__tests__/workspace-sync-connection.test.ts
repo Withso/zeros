@@ -118,7 +118,7 @@ describe("sync grant refusals", () => {
     expect(refused(409, "sync_repository_changed")).toBe("repository_changed");
   });
 
-  it("settles a folder of one repository only on a 404 or sync_repositories_single from the list", async () => {
+  it("settles a folder of one repository only on a control plane without the list or sync_repositories_single", async () => {
     const { listedRepositories } = await import("../workspace-sync/connection");
     const { DeviceControlError } = await import("../local-commands/control");
     const listed = (error: unknown) => listedRepositories(async () => { throw error; });
@@ -132,6 +132,9 @@ describe("sync grant refusals", () => {
     await expect(listed(new DeviceControlError(403, "mac_not_connected"))).rejects.toMatchObject({ kind: "not_connected" });
     await expect(listed(new DeviceControlError(403, "member_access_revoked"))).rejects.toMatchObject({ kind: "access_revoked" });
     await expect(listed(new TypeError("fetch failed"))).rejects.toMatchObject({ kind: "unavailable" });
+    // A workspace hidden from this person right now is not one of one repository.
+    await expect(listed(new DeviceControlError(404, "sync_workspace_unavailable"))).rejects.toMatchObject({ kind: "access_revoked" });
+    await expect(listed(new DeviceControlError(404, "unavailable"))).rejects.toMatchObject({ kind: "access_revoked" });
     const repositories = [{ position: 0, repository: "example/web", repositoryId: "41", folder: "web" }];
     await expect(listedRepositories(async () => ({ repositories }))).resolves.toEqual(repositories);
   });

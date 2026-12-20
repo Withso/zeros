@@ -470,7 +470,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (!list) throw unavailable();
       const response = await call(deviceHeaders => list(path + "repositories", deviceHeaders));
       if (response.status === 409 && response.code === "sync_repositories_single") return undefined;
-      if (response.status === 404) throw unavailable();
+      // Only a control plane without the route; a workspace hidden from this person ends the mirror like a grant's 404.
+      if (response.status === 404 && response.code === "not_found") throw unavailable();
       if (response.status !== 200) throw refusedBy("Cloud sync access unavailable. Check workspace status and access.", response.status, response.code);
       return SyncRepositoryListSchema.parse(response.data).repositories;
     };

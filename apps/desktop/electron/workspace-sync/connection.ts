@@ -32,15 +32,16 @@ export function syncGrantRefusal(error: unknown): SyncConnectError {
 }
 
 /**
- * sync-repositories-v1: the workspace's repositories, or null when it syncs as one folder. Only a 404 (a control plane
- * without the list) or 409 `sync_repositories_single` says so: any other refusal or failure is thrown as the grant's
- * would be, so a passing error never settles a folder's layout.
+ * sync-repositories-v1: the workspace's repositories, or null when it syncs as one folder. Only a 404 `not_found` (a
+ * control plane without the list) or 409 `sync_repositories_single` says so: any other refusal or failure, a workspace
+ * hidden from this person (404 `sync_workspace_unavailable`) too, is thrown as the grant's would be, so it never settles
+ * a folder's layout.
  */
 export async function listedRepositories(list: () => Promise<SyncRepositoryList>): Promise<SyncRepositoryList["repositories"] | null> {
   try { return (await list()).repositories; }
   catch (error) {
     const refusal = error as { status?: unknown; code?: unknown } | null;
-    if (refusal && typeof refusal.code === "string" && (refusal.status === 404 || refusal.status === 409 && refusal.code === "sync_repositories_single")) return null;
+    if (refusal && (refusal.status === 404 && refusal.code === "not_found" || refusal.status === 409 && refusal.code === "sync_repositories_single")) return null;
     throw syncGrantRefusal(error);
   }
 }

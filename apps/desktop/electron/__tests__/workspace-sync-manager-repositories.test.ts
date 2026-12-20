@@ -100,6 +100,18 @@ describe("SyncManager for a workspace of several repositories (sync-repositories
     await f.manager.stop();
   });
 
+  it("a workspace hidden from this person leaves the folder empty and reports lost access", async () => {
+    const folder = emptyFolder();
+    const f = fixture([new DeviceControlError(404, "sync_workspace_unavailable")]);
+    await f.manager.enable(WS, folder);
+    await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "error", reason: "access_revoked", problems: 0 }]));
+    await settle();
+    expect(readdirSync(folder)).toEqual([]);
+    expect(f.opened).toEqual([]);
+    expect(f.repositories).toHaveBeenCalledTimes(1);
+    await f.manager.stop();
+  });
+
   it.each([
     ["a control plane without the list", new DeviceControlError(404, "not_found")],
     ["a workspace of one", new DeviceControlError(409, "sync_repositories_single")],

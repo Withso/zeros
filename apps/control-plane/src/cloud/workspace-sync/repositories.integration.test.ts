@@ -111,7 +111,9 @@ suite("sync of a workspace of several repositories (sync-repositories-v1) throug
     expect((await fixture.hello(OLD_WORKER)).status).toBe(200);
     expect(await repositoryBoots(fixture)).toEqual([]);
     const theirs = await fixture.register(randomUUID(), fixture.other);
-    expect((await list(fixture, theirs.headers)).status).toBe(404);
+    // Its own code: a client tells a workspace it cannot see from a control plane without the list (not_found).
+    expect(await refusal(await list(fixture, theirs.headers))).toEqual({ status: 404,
+      body: { error: { code: "sync_workspace_unavailable", message: "This workspace is not available to this device" } } });
     expect((await fixture.grant(theirs.headers, { repository: api })).status).toBe(404);
     expect((await list(fixture, {})).status).toBe(400);
     await fixture.call(`${fixture.path}/macs/${mac.device.deviceId}/disconnect`, "POST", {}, mac.headers);
