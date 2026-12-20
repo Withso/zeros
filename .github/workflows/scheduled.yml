@@ -118,7 +118,8 @@ jobs:
         run: |
           pnpm build:sidecar
           pnpm electron:compile
-          pnpm build:ui
+          # Chunk compression can exceed Node 22's default heap on the arm64 runner.
+          NODE_OPTIONS=--max-old-space-size=6144 pnpm build:ui
       - name: Smoke-test packaged engine (health + workspace lifecycle)
         # Boot the bun-compiled engine and drive it from an independent Node
         # process. This catches a bound-but-dead event loop as well as native

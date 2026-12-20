@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,8 +45,12 @@ try {
   writeFileSync(file, body);
   run("update", b);
   assert.match(run("build-version"), /version 2/);
+  // Exercise a long temporary root like a macOS user's private temp folder.
+  // The host fixture still needs a profile short enough for its Unix sockets.
+  const smokeRoot = process.platform === "win32" ? dir : join(dir, "installed host with a deliberately long temporary folder");
+  if (smokeRoot !== dir) mkdirSync(smokeRoot, { mode: 0o700 });
   const smoke = spawnSync(process.execPath, ["scripts/check-internal-host.mjs", root, "--managed"], {
-    timeout: 300_000, env: clean, stdio: "pipe",
+    timeout: 300_000, env: { ...clean, TMPDIR: smokeRoot }, stdio: "pipe",
   });
   assert.equal(smoke.status, 0, "Installed host lifecycle");
   invoke(installed, ["update", a], false);

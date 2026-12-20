@@ -51,7 +51,12 @@ async function cursorHostReaches(dir) {
 }
 const pkg = resolve(process.argv[2]);
 // Windows TEMP can be an 8.3 alias, which host init refuses; the native realpath expands it.
-const temp = mkdtempSync(join(realpathSync.native(tmpdir()), "ih-"));
+// The controller socket is the longer host endpoint. Count the six random
+// characters mkdtemp adds and keep the same 103-byte bound as preparePrivateSocket.
+const parent = realpathSync.native(tmpdir());
+const needsShortRoot = process.platform !== "win32" &&
+  Buffer.byteLength(join(parent, "ih-XXXXXX", "h", "runtime", "remote", "controller.sock")) > 103;
+const temp = mkdtempSync(join(needsShortRoot ? realpathSync.native("/tmp") : parent, "ih-"));
 const home = join(temp, "home");
 mkdirSync(home);
 const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: temp, TEMP: temp, TMP: temp,
