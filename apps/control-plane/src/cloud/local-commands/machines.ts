@@ -6,7 +6,7 @@ import { withSystemTx, type Tx } from "../../db.js";
 import { DEVICE_CAP, DEVICE_HEARTBEAT_MS, OTHER_LIVE_DEVICES, limited, localDeviceView, localPresenceView, localUserAuthority, notFound, presenceSql,
   type DeviceRow } from "./devices.js";
 import { localCommandDiagnostic } from "./diagnostics.js";
-import { DEVICE_MACHINE_LIMITS, deviceMachineProofMessage, type DeviceMachine, type DeviceMachineChallengeReply, type DeviceMachineProof,
+import { DEVICE_APPROVAL_LIMITS, DEVICE_MACHINE_LIMITS, deviceMachineProofMessage, type DeviceMachine, type DeviceMachineChallengeReply, type DeviceMachineProof,
   type DeviceMachineRegistrationRequest, type DeviceMachineSessionRequest } from "./machine-contract.js";
 
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
@@ -188,6 +188,31 @@ export class CloudDeviceMachines {
   }
 
   /** The owner removes a machine from any signed-in client. Its registrations end at once and their streams are told. */
+  /** The person's revoked approver keys, read by the machine under its own login. The machine only removes these pins:
+   * nothing in this list can add or replace one. */
+  revocations(user: AuthedUser, machineId: string): Promise<{ revoked: string[] }> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const machine = (await tx.query<MachineRow>("SELECT * FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2", [user.id, machineId])).rows[0];
+      if (!machine || machine.revoked_at) throw notFound();
+      if (machine.provider_session_id !== user.authentication!.sessionId) throw sessionChanged();
+      const { rows } = await tx.query<{ key_id: string }>(`SELECT key_id FROM cloud_v2_approver_keys WHERE user_id=$1 AND revoked_at IS NOT NULL
+        ORDER BY revoked_at DESC,key_id LIMIT $2`, [user.id, DEVICE_APPROVAL_LIMITS.revocations]);
+      return { revoked: rows.map(row => row.key_id) };
+    }, { consistentRead: true });
+  }
+
+  /** Revokes one of the person's approver keys (an app install's, or the Dev approver's). This server then refuses its
+   * statements, and each paired machine removes the pin when it next reads its revocations. Revoking twice is a no-op. */
+  revokeApprover(user: AuthedUser, keyId: string): Promise<void> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const { rowCount } = await tx.query(`UPDATE cloud_v2_approver_keys SET revoked_at=coalesce(revoked_at,clock_timestamp())
+        WHERE user_id=$1 AND key_id=$2`, [user.id, keyId]);
+      if (!rowCount) throw notFound();
+    });
+  }
+
   revoke(user: AuthedUser, machineId: string): Promise<void> {
     return withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user);
