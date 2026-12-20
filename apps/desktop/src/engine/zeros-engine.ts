@@ -724,6 +724,7 @@ function dbChangedWorkspaceIds(
 export interface EngineOptions {
   root?: string;
   independent?: boolean;
+  ownerBootId?: string;
   /** Base of this runtime's full engine + MCP gateway port footprint. */
   port?: number;
   /** First bridge candidate to bind, while gateway ports stay at `port + 8/9`. */
@@ -920,6 +921,7 @@ export class ZerosEngine {
   /** Per-launch secret the local renderer presents on the /ws upgrade. */
   private localToken: string;
   private readonly independent: boolean;
+  private readonly ownerBootId?: string;
   private desktopWrite?: (line: string) => void;
   private desktopAdmission?: AbortController;
   private transports: Transport[] = [];
@@ -1122,6 +1124,7 @@ export class ZerosEngine {
   private startupMaintenance?: ReturnType<typeof startStartupMaintenance>;
   constructor(options?: EngineOptions) {
     this.independent = options?.independent === true;
+    this.ownerBootId = options?.ownerBootId;
     this.root = options?.root
       ? path.resolve(options.root)
       : findProjectRoot(process.cwd());
@@ -10529,6 +10532,7 @@ export class ZerosEngine {
       // `pid` lets a reader spot a dead engine; `root` is for reverse-lookup.
       const manifest = {
         pid: process.pid,
+        ownerBootId: this.ownerBootId,
         port,
         // Bind the host's readiness/watchdog probes to THIS exact engine boot,
         // not merely to any process that returns `{status:"ok"}` on the port.

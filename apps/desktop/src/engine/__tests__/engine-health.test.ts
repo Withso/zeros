@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  profileClientStopped,
   engineStartupWaitDecision,
   isExpectedEngineHealth,
   parseOwnedEngineManifest,
   selectEnginePort,
   zeroContactRespawnBackoffMs,
 } from "../../../electron/engine-health";
+
+it("keeps a requested stop final even when the proxy exits before control-pipe delivery", () => {
+  expect(profileClientStopped(true, 0)).toBe(true);
+  expect(profileClientStopped(true, null)).toBe(false);
+  expect(profileClientStopped(true, 1)).toBe(false);
+  expect(profileClientStopped(false, 0)).toBe(false);
+});
 
 describe("owned engine manifest", () => {
   const manifest = {

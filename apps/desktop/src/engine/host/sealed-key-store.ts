@@ -51,6 +51,8 @@ const systemRun: CommandRunner = (file, args, input) => {
 };
 
 export interface SealedKeyStoreDeps extends PrivateFileDeps {
+  /** A caller requiring OS protection must reject the fallback at write time. */
+  allowUserFile?: boolean;
   security?: SecurityRunner;
   dpapi?: typeof dpapi;
   run?: CommandRunner;
@@ -190,6 +192,8 @@ export function sealedKeyStore(spec: SealedKeySpec) {
     const kind = storage(deps);
     const base = { version: 1 as const, [spec.field]: binding };
     if (kind === "user-file") {
+      if (deps.allowUserFile === false)
+        throw new SealedKeyStoreError("unavailable", "Private file storage requires explicit consent.");
       writeEntry(root, { ...base, kind, key: key.toString("hex") } as Entry, deps);
       return kind;
     }

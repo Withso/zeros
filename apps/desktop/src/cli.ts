@@ -59,7 +59,7 @@ async function runServe(
   const { zerosDataDir } = await import("./engine/db/paths");
   const owner = claimProfile(zerosDataDir(), "sidecar");
   const { ZerosEngine } = await import("./engine/zeros-engine");
-  const engine = new ZerosEngine({ root, port, portStart, portSpan });
+  const engine = new ZerosEngine({ root, port, portStart, portSpan, ownerBootId: owner.bootId });
 
   let stopping = false;
   const shutdown = async () => {

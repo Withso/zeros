@@ -53,7 +53,7 @@ export function inspectProfileOwner(data: string) {
 
 /** Pre-service builds publish per-project discovery files but hold no
  * profile lock. Require positive evidence of exit before first adoption. */
-function checkLegacyOwners(data: string): void {
+function checkLegacyOwners(data: string, retired?: OwnerRecord): void {
   const engines = path.join(data, "engines");
   const dir = lstatSync(engines, { throwIfNoEntry: false });
   if (!dir) return;
@@ -63,7 +63,10 @@ function checkLegacyOwners(data: string): void {
     if (!item.isDirectory()) continue;
     const raw = readRegularFile(path.join(engines, item.name, "engine.json"));
     if (raw === null) continue;
-    const manifest = z.object({ pid: z.int().positive() }).parse(JSON.parse(raw));
+    const manifest = z.object({ pid: z.int().positive(), ownerBootId: z.uuid().optional() }).parse(JSON.parse(raw));
+    // The profile lock can prove a recycled PID, but only for the exact
+    // generation that wrote this manifest. Older manifests stay fail-closed.
+    if (retired && retired.pid === manifest.pid && retired.bootId === manifest.ownerBootId) continue;
     if (pidAlive(manifest.pid)) throw new ProfileOwnerError("busy");
   }
 }
@@ -82,11 +85,17 @@ export function claimProfile(data: string, mode: OwnerRecord["mode"]): ProfileOw
   const initial = identity(directory);
   const bootId = randomUUID();
   let release: () => void;
+  let retired: OwnerRecord | undefined;
   try {
     release = acquireExclusiveLock({
       file: path.join(directory, ownerFile),
       record: { kind: "zeros.engine.owner.v1", mode, bootId, ...initial },
-      classify: ({ owner }) => ownerAlive(checkedRecord(directory, owner)) ? "live" : "stale",
+      classify: ({ owner }) => {
+        const prior = checkedRecord(directory, owner);
+        if (ownerAlive(prior)) return "live";
+        retired = prior;
+        return "stale";
+      },
     });
   } catch (error) {
     if (error instanceof ProfileOwnerError) throw error;
@@ -99,7 +108,7 @@ export function claimProfile(data: string, mode: OwnerRecord["mode"]): ProfileOw
   };
   try {
     verify();
-    checkLegacyOwners(directory);
+    checkLegacyOwners(directory, retired);
     for (const name of mode === "host" ? ["zeros.db", "host.db"] : ["zeros.db"]) {
       const file = path.join(directory, name);
       const main = lstatSync(file, { throwIfNoEntry: false });

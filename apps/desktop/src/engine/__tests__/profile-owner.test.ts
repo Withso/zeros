@@ -49,6 +49,20 @@ describe("one writer per physical data directory", () => {
     expect(inspectProfileOwner(data)).toBeNull();
   });
 
+  it("uses the previous boot proof when a crashed writer's PID has been recycled", () => {
+    const data = fixture();
+    const dir = join(data, "engines", "previous");
+    mkdirSync(dir, { recursive: true });
+    const previous = claimProfile(data, "service");
+    const record = readFileSync(join(data, "engine-owner.lock"));
+    previous.release();
+    writeFileSync(join(data, "engine-owner.lock"), record);
+    writeFileSync(join(dir, "engine.json"), JSON.stringify({ pid: process.pid, ownerBootId: previous.bootId }));
+    const next = claimProfile(data, "sidecar");
+    try { expect(next.bootId).not.toBe(previous.bootId); }
+    finally { next.release(); }
+  });
+
   it.each(["wal", "shm", "journal"])("does not rebuild a missing database beside a surviving %s", suffix => {
     const data = fixture();
     const file = join(data, "zeros.db-" + suffix);

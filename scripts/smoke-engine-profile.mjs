@@ -64,7 +64,7 @@ function launch(command, extra = {}, project = repo) {
       if (running && (!pipe || token)) resolve({ token, instance, pid });
     };
     lines.on("line", line => {
-      if (command !== "attach" && line.includes("Engine ready on port")) running = true;
+      if (legacy ? line.includes("Engine ready on port") : line === "Local profile service ready") running = true;
       publish();
     });
     if (pipe) createInterface({ input: child.stdio[3] }).on("line", line => {

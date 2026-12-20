@@ -52,7 +52,7 @@ async function serve(options: Launch) {
   const { ZerosEngine } = await import("./zeros-engine");
   owner.verify();
   openZerosDb({ requireMigrationBackup: true });
-  const engine = new ZerosEngine({ ...options, independent: true });
+  const engine = new ZerosEngine({ ...options, independent: true, ownerBootId: owner.bootId });
   await engine.start();
   owner.verify();
   const server = await listenForDesktop(endpoint, owner, {
@@ -77,6 +77,7 @@ async function serve(options: Launch) {
   process.on("SIGINT", server.shutdown);
   process.on("SIGTERM", server.shutdown);
   process.on("SIGHUP", server.shutdown);
+  console.log("Local profile service ready");
 }
 
 function launch(options: Launch) {

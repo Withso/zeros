@@ -113,7 +113,7 @@ export function shouldReapRangeListener(opts: {
     command.includes("zeros-engine") ||
     (command.includes("bun") && command.includes("apps/desktop/src/cli.ts"));
   // Independent owners deliberately outlive the attaching process.
-  if (looksLikeEngine && /(?:^|[\/\s])(?:cli\.ts|zeros-engine(?:-[\w-]+)?)"?\s+engine\s+start(?:\s|$)/.test(command)) return false;
+  if (looksLikeEngine && /(?:^|[/\s])(?:cli\.ts|zeros-engine(?:-[\w-]+)?)"?\s+engine\s+start(?:\s|$)/.test(command)) return false;
   if (looksLikeEngine) return ppid === 1;
   const looksLikeEngineHost =
     command.includes("pty-host.cjs") ||

@@ -63,6 +63,7 @@ import {
   createEngineHealthActivityTracker,
   engineStartupWaitDecision,
   parseOwnedEngineManifest,
+  profileClientStopped,
   selectEnginePort,
 } from "./engine-health";
 import { createSharedBackpressureGate } from "./stream-backpressure";
@@ -1586,6 +1587,11 @@ async function doSpawnEngine(
     // Clearing either on exit would make the
     // watchdog treat a dead engine as "nothing to monitor" and skip respawn.
     if (state.child === child) {
+      if (profileClientStopped(independentEngine, code)) {
+        state.port = null;
+        state.instance = null;
+        state.localToken = null;
+      }
       state.child = null;
     }
     console.log(`[Zeros] engine exited code=${code} signal=${signal ?? ""}`);
@@ -2305,6 +2311,9 @@ export function isSystemDir(dir: string): boolean {
 }
 
 export function defaultProjectRoot(): string {
+  // The CLI binds this exact trusted checkout even on an external volume.
+  // A Finder launch with an untrusted cwd still uses the normal sentinel.
+  if (independentEngine) return path.resolve(__dirname, "..");
   const cwd = process.cwd();
 
   // Legacy dev-tree tolerance (harmless to keep).

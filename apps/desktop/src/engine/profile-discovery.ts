@@ -70,9 +70,9 @@ export async function discoverProfile(
     return { ...binding, key: existing.key };
   }
   if (!ownership || existing.reason !== "none") throw new Error("The engine attachment key is unavailable.");
-  if (!allowUserFile && keys.storage() === "user-file") throw new Error("No secure system storage is available.");
   ownership.verify();
   const key = randomBytes(32);
-  await keys.store(dir, profile, key);
+  try { await keys.store(dir, profile, key, { allowUserFile }); }
+  catch (error) { key.fill(0); throw error; }
   return { ...binding, key };
 }
