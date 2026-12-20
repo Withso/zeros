@@ -63,7 +63,9 @@ import type {
   CursorLocalSendCallbacks,
   CursorMcpElicitation,
   CursorMcpElicitationAction,
+  CursorToolApprovalRequest,
 } from "../adapter";
+import { CURSOR_TOOL_APPROVAL_UNANSWERED, type CursorToolApprovalDecision } from "@zeros/protocol/cursor-tool-approval";
 
 /** A reconstructed SDK error carrying the fields the adapter's classifier
  *  keys on (status / name / code), rebuilt from the host's JSON serialization
@@ -241,6 +243,9 @@ export class CursorHostClient {
   /** Callback-shaped local send options, keyed by run. Delivered outside the
    *  stream queue: an elicitation blocks the SDK until it is answered. */
   private readonly runCallbacks = new Map<string, CursorLocalSendCallbacks>();
+  /** Tool approvals the person has not answered yet; the host withdraws one
+   *  when its run is cancelled or ends. */
+  private readonly toolApprovals = new Map<string, { runId: string; controller: AbortController }>();
   /** Captured from a `fatal` line so the rejection that follows host death can
    *  explain WHY (e.g. @cursor/sdk couldn't load) instead of "host exited". */
   private fatalMessage: string | null = null;
@@ -344,7 +349,7 @@ export class CursorHostClient {
       }
       case "ev": {
         const runId = typeof m.runId === "string" ? m.runId : String(m.runId);
-        if (m.ev === "run.connection" || m.ev === "run.elicitation") {
+        if (m.ev === "run.connection" || m.ev === "run.elicitation" || m.ev === "run.toolApproval" || m.ev === "run.toolApprovalSettled") {
           this.runCallback(runId, m);
           return;
         }
@@ -381,6 +386,10 @@ export class CursorHostClient {
       }
       return;
     }
+    if (m.ev === "run.toolApproval" || m.ev === "run.toolApprovalSettled") {
+      this.toolApproval(runId, m, callbacks);
+      return;
+    }
     const elicitationId = typeof m.elicitationId === "string" ? m.elicitationId : null;
     if (!elicitationId) return;
     const answer = (action: CursorMcpElicitationAction) =>
@@ -405,6 +414,47 @@ export class CursorHostClient {
         (response) => answer(response?.action ?? "decline"),
         () => answer("decline"),
       );
+  }
+
+  private toolApproval(runId: string, m: Record<string, unknown>, callbacks: CursorLocalSendCallbacks | undefined): void {
+    const approvalId = typeof m.approvalId === "string" ? m.approvalId : null;
+    if (!approvalId) return;
+    if (m.ev === "run.toolApprovalSettled") {
+      this.toolApprovals.get(approvalId)?.controller.abort();
+      this.toolApprovals.delete(approvalId);
+      return;
+    }
+    const answer = (decision: CursorToolApprovalDecision) => {
+      this.toolApprovals.delete(approvalId);
+      void this.request("approval.respond", { approvalId, decision }).catch(() => {});
+    };
+    const rejected: CursorToolApprovalDecision = { kind: "rejected", reason: CURSOR_TOOL_APPROVAL_UNANSWERED };
+    const handler = callbacks?.onToolApproval;
+    const request = m.request;
+    if (!handler || !request || typeof request !== "object" || Array.isArray(request)) {
+      answer(rejected);
+      return;
+    }
+    const controller = new AbortController();
+    this.toolApprovals.set(approvalId, { runId, controller });
+    void Promise.resolve()
+      .then(() => handler(request as CursorToolApprovalRequest, { signal: controller.signal }))
+      .then(
+        (decision) => answer(
+          decision?.kind === "approved" ? { kind: "approved" }
+            : decision?.kind === "rejected" && typeof decision.reason === "string" && decision.reason ? { kind: "rejected", reason: decision.reason }
+              : rejected,
+        ),
+        () => answer(rejected),
+      );
+  }
+
+  private withdrawToolApprovals(runId?: string): void {
+    for (const [approvalId, pending] of this.toolApprovals) {
+      if (runId !== undefined && pending.runId !== runId) continue;
+      this.toolApprovals.delete(approvalId);
+      pending.controller.abort();
+    }
   }
 
   /** The host vanished: reject every in-flight request and fail every live run
@@ -463,6 +513,7 @@ export class CursorHostClient {
     for (const q of this.queues.values()) q.fail(err);
     this.queues.clear();
     this.runCallbacks.clear();
+    this.withdrawToolApprovals();
   }
 
   request<T = unknown>(
@@ -557,6 +608,7 @@ export class CursorHostClient {
     for (const q of this.queues.values()) q.end();
     this.queues.clear();
     this.runCallbacks.clear();
+    this.withdrawToolApprovals();
     if (t) await t.dispose();
   }
 
@@ -586,12 +638,16 @@ export class CursorHostClient {
           "run.wait",
           { runId },
           0,
-        ).then((r) => r ?? undefined).finally(() => this.runCallbacks.delete(runId)),
+        ).then((r) => r ?? undefined).finally(() => {
+          this.runCallbacks.delete(runId);
+          this.withdrawToolApprovals(runId);
+        }),
       steer: (text) => this.request<"complete_delivered" | "revert_to_followup" | "queued">(
         "run.steer", { runId, text }, 0,
       ),
       cancel: async () => {
         this.runCallbacks.delete(runId);
+        this.withdrawToolApprovals(runId);
         try {
           await this.request<void>("run.cancel", { runId });
         } finally {
@@ -653,10 +709,10 @@ export class CursorHostClient {
       const queue = new AsyncMsgQueue<HostRunQueueItem>();
       this.queues.set(runId, queue);
       const { onDelta, onStep, onNativePromptStage, local, ...rest } = options ?? {};
-      const { onConnectionStateChange, onMcpElicitation, ...wireLocal } = local ?? {};
+      const { onConnectionStateChange, onMcpElicitation, onToolApproval, ...wireLocal } = local ?? {};
       const wireOptions = local ? { ...rest, local: wireLocal } : rest;
-      if (onConnectionStateChange || onMcpElicitation)
-        this.runCallbacks.set(runId, { onConnectionStateChange, onMcpElicitation });
+      if (onConnectionStateChange || onMcpElicitation || onToolApproval)
+        this.runCallbacks.set(runId, { onConnectionStateChange, onMcpElicitation, onToolApproval });
       const observe = (stage: "native_write" | "sdk_run_created") => {
         try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
       };
@@ -674,6 +730,7 @@ export class CursorHostClient {
               step: typeof onStep === "function",
               ...(typeof onConnectionStateChange === "function" ? { connection: true } : {}),
               ...(typeof onMcpElicitation === "function" ? { elicitation: true } : {}),
+              ...(typeof onToolApproval === "function" ? { toolApproval: true } : {}),
             },
           },
           CONTROL_REQUEST_TIMEOUT_MS,

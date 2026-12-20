@@ -52,6 +52,46 @@ describe("Cursor host send observers", () => {
     await expect(f.agent.send({ text: "Synthetic" }, { onNativePromptStage: observer } satisfies CursorSdkSendOptions)).rejects.toThrow("Synthetic transport failure");
     expect(observer).not.toHaveBeenCalled();
   });
+  it("routes a tool approval to the run's handler, answers the host and withdraws it when the host does", async () => {
+    const f = await setup();
+    const signals: AbortSignal[] = [];
+    let approve!: () => void;
+    const onToolApproval = vi.fn((_request: Record<string, unknown>, context: { signal: AbortSignal }) => {
+      signals.push(context.signal);
+      return signals.length === 1
+        ? new Promise<{ kind: "approved" }>((resolve) => { approve = () => resolve({ kind: "approved" }); })
+        : new Promise<never>(() => {});
+    });
+    const pending = f.agent.send({ text: "Synthetic" }, { local: { force: true, onToolApproval } } satisfies CursorSdkSendOptions);
+    const sent = f.transport.requests.at(-1)!;
+    expect(sent.args.options).toEqual({ local: { force: true } });
+    expect(sent.args.observers).toMatchObject({ toolApproval: true });
+    const runId = sent.args.runId;
+    const request = { kind: "shell", command: "rm -rf build", workingDirectory: "/repo" };
+    f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApproval", runId, approvalId: "a1", request }) + "\n");
+    await vi.waitFor(() => expect(onToolApproval).toHaveBeenCalledWith(request, expect.anything()));
+    approve();
+    await vi.waitFor(() => expect(f.transport.requests.at(-1)).toMatchObject({
+      op: "approval.respond", args: { approvalId: "a1", decision: { kind: "approved" } },
+    }));
+    f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApproval", runId, approvalId: "a2", request }) + "\n");
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApprovalSettled", runId, approvalId: "a2" }) + "\n");
+    expect(signals[1]!.aborted).toBe(true);
+    expect(signals[0]!.aborted).toBe(false);
+    f.transport.line?.(JSON.stringify({ k: "res", id: sent.id, ok: true, result: { sdkRunId: "native-run" } }) + "\n");
+    await pending;
+  });
+  it("rejects a tool approval for a run without a handler", async () => {
+    const f = await setup(), pending = f.agent.send({ text: "Synthetic" }, { model: "explicit-model" });
+    const sent = f.transport.requests.at(-1)!, runId = sent.args.runId;
+    f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApproval", runId, approvalId: "a3", request: { kind: "delete", path: "/x" } }) + "\n");
+    expect(f.transport.requests.at(-1)).toMatchObject({
+      op: "approval.respond", args: { approvalId: "a3", decision: { kind: "rejected", reason: "This action needs approval and no one approved it." } },
+    });
+    f.transport.line?.(JSON.stringify({ k: "res", id: sent.id, ok: true, result: { sdkRunId: "native-run" } }) + "\n");
+    await pending;
+  });
   it("sends plain options unchanged", async () => {
     const f = await setup(), pending = f.agent.send({ text: "Synthetic" }, { model: "explicit-model" });
     expect(f.transport.requests.at(-1)!.args.options).toEqual({ model: "explicit-model" });

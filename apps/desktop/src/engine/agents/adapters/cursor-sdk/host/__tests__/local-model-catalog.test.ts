@@ -7,7 +7,9 @@
 // CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON for that call only.
 //
 // Drives the REAL cursor-host.cjs and the REAL @cursor/sdk against a loopback
-// backend, so an SDK upgrade that drops or renames the hook fails here.
+// backend, so an SDK upgrade that drops or renames the hook fails here. Since
+// @cursor/sdk 1.6 the check is the session RPC AiService/AvailableModels (after
+// the API key exchange) rather than GET /v1/models; the backend holds both.
 
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -23,6 +25,24 @@ const MODEL = { id: "composer-2.5", displayName: "Composer 2.5" };
 
 interface Reply { ok: boolean; result?: { agentId?: string; handleId?: string }; error?: { message?: string } }
 
+const SESSION_CATALOG = "/aiserver.v1.AiService/AvailableModels";
+const varint = (value: number): number[] => {
+  const bytes: number[] = [];
+  for (; value > 127; value >>>= 7) bytes.push((value & 127) | 128);
+  return [...bytes, value];
+};
+const field = (number: number, bytes: Buffer) =>
+  Buffer.concat([Buffer.from(varint((number << 3) | 2)), Buffer.from(varint(bytes.length)), bytes]);
+/** aiserver.v1.AvailableModelsResponse: models[{ name: 1, client_display_name: 17,
+ *  gateway_published_model_id: 49 }], use_model_parameters: 11. The SDK skips the
+ *  check for a catalog with no parameters, variants or gateway id. */
+const SESSION_MODELS = Buffer.concat([
+  field(2, Buffer.concat([
+    field(1, Buffer.from(MODEL.id)), field(17, Buffer.from(MODEL.displayName)), field(49, Buffer.from(MODEL.id)),
+  ])),
+  Buffer.from([11 << 3, 1]),
+]);
+
 /** A loopback Cursor backend that holds every catalog read until released. */
 class Backend {
   readonly catalogReads: Array<() => void> = [];
@@ -33,9 +53,20 @@ class Backend {
   constructor() {
     this.server = createServer((request: IncomingMessage, response: ServerResponse) => {
       response.setHeader("content-type", "application/json");
+      if (request.method === "POST" && request.url === "/auth/exchange_user_api_key") {
+        response.end(JSON.stringify({ accessToken: "loopback-access-token" }));
+        return;
+      }
+      if (request.method === "POST" && request.url === SESSION_CATALOG) {
+        request.resume();
+        this.hold(() => {
+          response.setHeader("content-type", "application/proto");
+          response.end(SESSION_MODELS);
+        });
+        return;
+      }
       if (request.method === "GET" && request.url === "/v1/models") {
-        this.catalogReads.push(() => response.end(JSON.stringify({ items: [MODEL] })));
-        for (const notify of this.arrived.splice(0)) notify();
+        this.hold(() => response.end(JSON.stringify({ items: [MODEL] })));
         return;
       }
       response.writeHead(401);
@@ -46,6 +77,11 @@ class Backend {
   async start(): Promise<void> {
     await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
     this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
+
+  private hold(answer: () => void): void {
+    this.catalogReads.push(answer);
+    for (const notify of this.arrived.splice(0)) notify();
   }
 
   nextCatalogRead(): Promise<void> {
@@ -172,7 +208,7 @@ describe("Cursor host model validation", () => {
   }, 30_000);
 
   // Regression (Mac, 2026-11-07): the first send of every new Cursor chat read
-  // GET /v1/models for 1.6 s. send() validates its model on the agent's own
+  // the catalog for 1.6 s. send() validates its model on the agent's own
   // platform, whose catalog cache create() left empty.
   it("sends with the engine's confirmed record while the catalog endpoint is held", async () => {
     const { backend, host, cwd } = await start();
@@ -214,5 +250,16 @@ describe("Cursor host model validation", () => {
     backend.releaseAll();
     const reply = await pending;
     expect(reply.ok, reply.error?.message).toBe(true);
+  }, 30_000);
+
+  it("rejects a model Cursor's own catalog lacks", async () => {
+    const { backend, host, cwd } = await start();
+    const read = backend.nextCatalogRead();
+    const pending = host.call("agent.create", { ...createOptions(cwd), model: { id: "not-in-catalog" } });
+    await read;
+    backend.releaseAll();
+    const reply = await pending;
+    expect(reply.ok).toBe(false);
+    expect(reply.error?.message).toContain("Cannot use this model: not-in-catalog");
   }, 30_000);
 });

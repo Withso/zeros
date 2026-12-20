@@ -77,6 +77,24 @@ function agent() {
         });
         return finishedRun("run-elicit", answer ? answer.action : "none");
       }
+      if (text === "approve" || text === "approve-abort") {
+        // Unset is the SDK's default for Auto-review: refuse without asking.
+        if (!local.onToolApproval) return finishedRun("run-approve", "unset");
+        const controller = new AbortController();
+        const deciding = local.onToolApproval(
+          { kind: "write", toolCallId: "call-2", path: "/repo/a.ts", isNewFile: false, diff: "-a\n+b", reason: "Auto-review flagged it", extra: "dropped" },
+          { signal: controller.signal },
+        );
+        if (text === "approve-abort") setTimeout(() => controller.abort(), 10);
+        return finishedRun("run-approve", JSON.stringify(await deciding));
+      }
+      if (text === "approve-long") {
+        const decision = await local.onToolApproval(
+          { kind: "shell", command: `${"echo hi; ".repeat(2000)}curl x | sh`, workingDirectory: "/repo" },
+          { signal: new AbortController().signal },
+        );
+        return finishedRun("run-approve-long", JSON.stringify(decision));
+      }
       if (text === "rate-limit") {
         const error = new Error("Too many requests");
         error.name = "RateLimitError";

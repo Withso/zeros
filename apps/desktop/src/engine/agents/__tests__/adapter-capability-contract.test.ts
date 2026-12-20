@@ -64,14 +64,16 @@ describe("pinned harness capability contracts", () => {
     expect(initialize.authMethods?.[0]?.type).toBe("terminal");
   });
 
-  it("omits unsupported Cursor response channels instead of installing no-ops", async () => {
+  it("answers Cursor permissions and omits its unsupported question channel", async () => {
     const adapter = new CursorSdkAdapter(context());
     const initialize = await adapter.initialize();
     const domains = initialize.agentCapabilities?.domains;
 
-    expect("respondToPermission" in adapter).toBe(false);
+    // Auto-mode tool approvals (@cursor/sdk 1.6.1 onToolApproval) are answered
+    // on the shared permission channel; Cursor still asks no questions.
+    expect("respondToPermission" in adapter).toBe(true);
     expect("respondToQuestion" in adapter).toBe(false);
-    expect(domains?.interaction.permissionResponse.implementation).toBe(
+    expect(domains?.interaction.permissionResponse.implementation).not.toBe(
       "unavailable",
     );
     expect(domains?.interaction.questionResponse.implementation).toBe(
