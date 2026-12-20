@@ -31,7 +31,7 @@ const session = { ...header, protocol: WORKSPACE_CLIENT_PROTOCOL, version: 1 as 
 const frame = { ...header, requestId: uuid(9) };
 const operationId = uuid(10);
 const cursor = { scope: remote, streamId: "boot", sequence: 3 };
-const ask = { permissionId: "permission", turnId: "turn", expiresAt: 500 };
+const ask = { permissionId: "permission", turnId: "turn", resolverEpoch: 1, expiresAt: 500 };
 const message = { id: "m", role: "user", text: "hello" };
 const error = (code: string) => ({ ok: false, code });
 
@@ -112,6 +112,22 @@ describe("bounded client operations", () => {
     for (const change of [{ turnId: "new" }, { expiresAt: 490 }, { scope: local }])
       expect(checkWorkspaceRequest(session, answer, 480, { ...live, ...change })).toEqual(error("stale-request"));
     expect(checkWorkspaceRequest(session, { ...answer, decision: "allow-all" }, 100)).toEqual(error("invalid-frame"));
+  });
+
+  it("rejects a reissued permission even when its turn and deadline are unchanged", () => {
+    const answer = { ...frame, method: "answer", operationId, permission: ask, decision: "allow-once" };
+    const reissued = { ...ask, scope: remote, resolverEpoch: 2 };
+    expect(checkWorkspaceRequest(session, answer, 499, reissued)).toEqual(error("stale-request"));
+  });
+
+  it("rejects a history continuation without forward progress", () => {
+    const request = { ...frame, method: "history", before: "page2", limit: 10 };
+    for (const messages of [[], [message]]) {
+      const result = { method: "history", messages, before: request.before };
+      expect(acceptWorkspaceReply(session, request, { ...frame, result })).toEqual(error("invalid-frame"));
+    }
+    const end = { method: "history", messages: [], before: null };
+    expect(acceptWorkspaceReply(session, request, { ...frame, result: end })).toEqual({ ok: true, value: end });
   });
 
   it("reports provider setup separately from credentials and account authority", () => {

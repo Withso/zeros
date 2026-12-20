@@ -13,7 +13,7 @@ const remote = {
 } as const;
 const capabilities: WorkspaceCapability[] = ["view", "history", "pending", "answer", "replay", "snapshot", "prompt", "status"];
 const cursor = { scope: remote, streamId: "before", sequence: 8 };
-const ask = { permissionId: "edit", turnId: "first", expiresAt: 500 };
+const ask = { permissionId: "edit", turnId: "first", resolverEpoch: 1, expiresAt: 500 };
 
 type Result = WorkspaceReply["result"];
 

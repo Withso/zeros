@@ -107,7 +107,7 @@ export function acceptWorkspaceSession(offer: WorkspaceHello | null, input: unkn
 const pageSize = z.int().min(1).max(100);
 const cursor = z.strictObject({ scope: WorkspaceScopeSchema, streamId: id, sequence: z.int().nonnegative() });
 export type WorkspaceCursor = z.infer<typeof cursor>;
-const permission = z.strictObject({ permissionId: id, turnId: id, expiresAt: time });
+const permission = z.strictObject({ permissionId: id, turnId: id, resolverEpoch: z.int().positive(), expiresAt: time });
 export type WorkspacePermission = z.infer<typeof permission>;
 const pending = z.array(permission).max(64).refine(rows => distinct(rows.map(row => row.permissionId)));
 const prompt = z.strictObject({ operationId: uuid, text: z.string().min(1).max(16_384).regex(/\S/) });
@@ -216,7 +216,7 @@ export function checkWorkspaceRequest(
   if (mismatch) return mismatch;
   if (request.method === "answer") {
     const ask = request.permission;
-    if (!live || live.permissionId !== ask.permissionId || live.turnId !== ask.turnId ||
+    if (!live || live.permissionId !== ask.permissionId || live.turnId !== ask.turnId || live.resolverEpoch !== ask.resolverEpoch ||
         live.expiresAt !== ask.expiresAt || workspaceScopeKey(live.scope) !== workspaceScopeKey(session.scope))
       return fail("stale-request");
     if (!time.safeParse(now).success || now >= live.expiresAt) return fail("expired");
@@ -240,7 +240,9 @@ export function acceptWorkspaceReply(
   if (body.method !== req.method) return fail("invalid-frame");
   if ("operationId" in body && "operationId" in req && body.operationId !== req.operationId)
     return fail("stale-request");
-  if (body.method === "history" && req.method === "history" && body.messages.length > req.limit)
+  if ("messages" in body && !body.messages.length && body.before !== null) return fail("invalid-frame");
+  if (body.method === "history" && req.method === "history" &&
+      (body.messages.length > req.limit || body.before === req.before))
     return fail("invalid-frame");
   if (body.method === "snapshot" && workspaceScopeKey(body.cursor.scope) !== workspaceScopeKey(current.scope))
     return fail("scope-changed");
