@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { commandLinkLive, syncCheckInDue, syncLinkLive } from "../local-commands/connection-window.js";
 import { beforeAll, expect, it } from "vitest";
 import { DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncGrantReplySchema, SyncWantedFlagSchema,
   DeviceSyncConnectionSchema, DeviceSyncConnectionsReplySchema } from "./contract.js";
@@ -99,4 +101,33 @@ it("mirrors the repository identity, the grant request and both replies of sync-
       expect(a.success, JSON.stringify(value)).toBe(b.success);
       if (a.success) expect(a.data).toEqual(b.data);
     }
+});
+
+it("keeps a checked-in sync link through a 13-hour gap without extending commands or a replaced registration", () => {
+  // Run the production predicates with a local clock, expressing PostgreSQL intervals in seconds.
+  const db = new DatabaseSync(":memory:");
+  try {
+    const hour = 3600;
+    let now = 0;
+    db.function("clock_timestamp", () => now);
+    db.function("greatest", (a, b) => Math.max(Number(a), Number(b)));
+    const query = db.prepare(`WITH c(workspace_id, user_id, device_id, registration_id, connected_at, last_used_at,
+        is_latest_sender, disconnected_at) AS (VALUES (1, 2, 3, 4, 0, 0, 0, NULL)),
+      cloud_v2_sync_check_ins(workspace_id, user_id, device_id, registration_id, checked_at) AS (VALUES (1, 2, 3, 4, ?))
+      SELECT ${commandLinkLive("c", "?")} AS commands, ${syncLinkLive("c", "?")} AS sync, ${syncCheckInDue("c")} AS due FROM c`
+      .replaceAll(/interval '([^']+)'/g, "unixepoch('1970-01-01', '+$1')"));
+    const live = (checkedAt: number | null, registration = 4) => query.get(checkedAt, registration, registration);
+    expect(live(0)).toEqual({ commands: 1, sync: 1, due: 0 });
+    now = 12 * hour - 1;
+    expect(live(0)).toMatchObject({ commands: 1, sync: 1 });
+    now++;
+    expect(live(0)).toMatchObject({ commands: 0, sync: 1 });
+    now = 13 * hour;
+    expect(live(null)).toMatchObject({ commands: 0, sync: 0 });
+    expect(live(0)).toEqual({ commands: 0, sync: 1, due: 1 });
+    expect(live(now)).toEqual({ commands: 0, sync: 1, due: 0 });
+    expect(live(now, 5)).toMatchObject({ commands: 0, sync: 0 });
+    now += 7 * 24 * hour;
+    expect(live(13 * hour)).toMatchObject({ commands: 0, sync: 0 });
+  } finally { db.close(); }
 });

@@ -59,6 +59,39 @@ describe("the direct sync socket", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("renews through 13 hours and drops a pending renewal and snapshot when the session rolls over", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const old = socket(), next = socket();
+      let release!: (value: ReturnType<typeof grant>) => void;
+      const pending = new Promise<ReturnType<typeof grant>>(resolve => { release = resolve; });
+      let issued = 0;
+      const issue = vi.fn(async () => grant(++issued));
+      const handlers = { hint: vi.fn(), closed: vi.fn() };
+      const first = await DirectSyncConnection.connect({ grant: issue, dial: () => old.ws }, handlers);
+      await vi.advanceTimersByTimeAsync(13 * 60 * 60_000);
+      expect(old.sent.filter(frame => frame.t === "renew")).toHaveLength(97);
+      issue.mockReturnValueOnce(pending);
+      await vi.advanceTimersToNextTimerAsync();
+      expect(issue).toHaveBeenCalledTimes(99);
+      const stale = first.snapshot({});
+      const staleId = old.sent.at(-1)!.id;
+      first.close();
+      await expect(stale).rejects.toBeInstanceOf(SyncConnectError);
+      const second = await DirectSyncConnection.connect({ grant: async () => grant(issued + 2), dial: () => next.ws }, handlers);
+      try {
+        const current = second.snapshot({ epoch: EPOCH, seq: 2 });
+        release(grant(issued + 1));
+        old.ws.emitMessage({ type: "WORKSPACE_RESPONSE", requestId: staleId, result: { epoch: EPOCH, seq: 1, full: [] } });
+        next.ws.emitMessage({ type: "WORKSPACE_RESPONSE", requestId: next.sent[0]!.id, result: { epoch: EPOCH, seq: 3, changes: [], deletes: [] } });
+        await expect(current).resolves.toMatchObject({ epoch: EPOCH, seq: 3 });
+        expect(old.sent.at(-1)!.id).toBe(staleId);
+        expect(next.sent).toHaveLength(1);
+        expect(handlers.closed).toHaveBeenCalledOnce();
+      } finally { second.close(); }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("passes hints on, fails pending requests when the worker closes the socket, and surfaces a refused grant", async () => {
     const s = socket();
     let hints = 0, closed = 0;
