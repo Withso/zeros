@@ -195,8 +195,12 @@ describe("recovery pass", () => {
     await store.saveRecovery(f.both, first, sealing, now, yes);
     const sealed = files().filter(name => path.basename(name).startsWith("recovery-"));
     expect(sealed).toHaveLength(1);
-    expect(fs.statSync(sealed[0]!).mode & 0o777).toBe(0o600);
-    expect(fs.readFileSync(sealed[0]!, "utf8")).not.toContain(first.signature);
+    // One descriptor for both checks, so the mode and the contents are of the same file.
+    const fd = fs.openSync(sealed[0]!, "r");
+    try {
+      expect(fs.fstatSync(fd).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(fd, "utf8")).not.toContain(first.signature);
+    } finally { fs.closeSync(fd); }
     expect(await store.recoveryPass(f.both, sealing, now, yes)).toEqual(first);
     // The pair's own credentials read exactly as before, as an app that predates recovery passes reads them.
     expect(await store.relayCredentials(f.both, sealing, yes)).toEqual(f.secrets);
