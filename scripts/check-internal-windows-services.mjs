@@ -1,7 +1,9 @@
 // Drives real Windows logon tasks for a host service and, when given a Cloud
 // workspace, a Cloud mirror service: enable, status, stop, start, a run of
-// the task as at sign-in, and disable. Run on Windows as the signed-in user,
-// after building the host package into a folder outside the temporary folder:
+// the task as at sign-in, and disable. Run on Windows as the signed-in user, from
+// a checkout installed with `pnpm install` (its install scripts need the Visual
+// Studio Build Tools even where a prebuilt binary exists), after building the
+// host package into a folder outside the temporary folder:
 // node scripts/check-internal-windows-services.mjs <package-directory> --relay <origin>
 //   [--preview <slot>/<lease>] [--cloud <workspace-id> --folder <new-absolute-folder>]
 // With --preview (signed in with `zeros login --preview …`), the host first
@@ -124,7 +126,12 @@ async function until(what, check, status, ms = 120_000) {
 function assertTask(label) {
   const xml = tool(schtasks, "/Query", "/TN", label, "/XML").text;
   assert.match(xml, /<LogonTrigger>/, xml);
-  assert.match(xml, /<RunLevel>LeastPrivilege<\/RunLevel>/, xml);
+  // LeastPrivilege is the schema default, and Task Scheduler can export it as no RunLevel at all. The effective
+  // level comes from the task's principal; the export may only say LeastPrivilege or nothing.
+  const level = ps(`(Get-ScheduledTask -TaskPath '\\' -TaskName ${quoted(label)}).Principal.RunLevel`);
+  assert.equal(level.status, 0, level.text);
+  assert.equal(level.text.trim(), "Limited", `Task ${label} runs with ${level.text.trim() || "no"} run level`);
+  assert.doesNotMatch(xml, /<RunLevel>(?!LeastPrivilege<\/RunLevel>)/, xml);
   assert.match(xml, /<LogonType>InteractiveToken<\/LogonType>/, xml);
   assert.doesNotMatch(xml, /<LogonType>Password<\/LogonType>/, xml);
 }
