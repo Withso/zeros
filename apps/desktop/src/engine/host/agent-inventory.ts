@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import {
   REMOTE_AGENT_PROVIDERS, RemoteAgentsListResultSchema, RemoteAgentVersionSchema,
   type RemoteAgentProvider, type RemoteAgentRow, type RemoteAgentSignIn, type RemoteAgentSignInOutcome, type RemoteAgentsList,
@@ -185,14 +185,15 @@ export class HostAgentInventory {
   private readonly repinnedAt = new Map<Provider, number>();
   private readonly untrusted = new Set<Provider>();
   private readonly installedAt = new Map<Provider, string>();
-  private readonly runtimes = new Map<Provider, HostAgentRuntime>();
+  private runtimes = new Map<Provider, HostAgentRuntime>();
   /** Providers whose runtime is pinned, trusted, supported and allowed, signed in or not. */
-  private readonly signable = new Set<Provider>();
+  private signable = new Set<Provider>();
   private cached: RemoteAgentsList | null = null;
   /** Set after a sign-in: the next list checks again. */
   private stale = false;
   /** The PATH the last check searched, which a sign-in runs with. */
   private searched = "";
+  private checkedHomes?: Record<string, string>;
   private readonly lastSignIn = new Map<Provider, { outcome: RemoteAgentSignInOutcome; at: number }>();
   /** The packaged Cursor SDK entry as last hashed, by its file's identity. */
   private cursorPin: { path: string; identity: string; sha256: string } | null = null;
@@ -204,7 +205,14 @@ export class HostAgentInventory {
   }
 
   /** The current list. `refresh` checks again unless it last did within the refresh interval. */
-  async list(params: { refresh?: boolean } = {}): Promise<RemoteAgentsList> {
+  async list(params: { refresh?: boolean; forLaunch?: boolean } = {}): Promise<RemoteAgentsList> {
+    if (params.forLaunch) {
+      // A different provider may finish signing in while this launch waits.
+      // Join the replacement check once. Further changes fail closed.
+      await this.list({ refresh: params.refresh });
+      return this.cached ?? this.list();
+    }
+    if (this.cached) this.checkHomes();
     // A check that started before a sign-in changed a login doesn't answer for after it.
     for (let run = this.inflight; run; run = this.inflight) {
       if (!this.stale) return run;
@@ -214,13 +222,17 @@ export class HostAgentInventory {
     const age = this.cached ? this.now() - this.cached.checkedAt : Infinity;
     if (this.cached && !this.stale && age >= 0 && age < (params.refresh ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
     this.stale = false;
-    const run = this.detect().finally(() => { if (this.inflight === run) this.inflight = null; });
+    const run = this.detect().catch(error => {
+      this.invalidate();
+      throw error;
+    }).finally(() => { if (this.inflight === run) this.inflight = null; });
     this.inflight = run;
     return run;
   }
 
   /** The runtime a session for `provider` would start, as last pinned, when the provider may start one. */
   runtime(provider: Provider): HostAgentRuntime | undefined {
+    this.checkHomes();
     const row = this.cached?.agents.find(agent => agent.provider === provider);
     return row && row.unavailable.length === 0 ? this.runtimes.get(provider) : undefined;
   }
@@ -231,13 +243,18 @@ export class HostAgentInventory {
    * and the provider homes it read.
    */
   signInTarget(provider: Provider): HostSignInTarget | undefined {
+    this.checkHomes();
     const runtime = this.signable.has(provider) ? this.runtimes.get(provider) : undefined;
-    return runtime && { runtime, path: probePath(this.searched), homes: this.homes() };
+    return runtime && { runtime, path: probePath(this.searched), homes: { ...this.checkedHomes } };
   }
 
   /** A sign-in changed a login: the next list checks every provider again. */
   invalidate(): void {
     this.stale = true;
+    this.cached = null;
+    this.checkedHomes = undefined;
+    this.runtimes.clear();
+    this.signable.clear();
   }
 
   /** How a sign-in to `provider` ended, reported on its row until the next one. */
@@ -251,6 +268,13 @@ export class HostAgentInventory {
     return { ...(this.options.homes ?? hostProviderHomes)(), HOME: this.options.home };
   }
 
+  private checkHomes(): void {
+    if (!this.checkedHomes) return;
+    try { if (isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
+    catch { /* The login location can no longer be verified. */ }
+    this.invalidate();
+  }
+
   private async searchPath() {
     const { options } = this;
     try {
@@ -262,19 +286,37 @@ export class HostAgentInventory {
   private async detect(): Promise<RemoteAgentsList> {
     const checkedAt = this.now();
     const searchPath = await this.searchPath();
-    this.searched = searchPath;
+    // Keep paths and launch authority private to this probe until every
+    // login has settled. Never pair a new binary with a previous login.
+    const runtimes = new Map<Provider, HostAgentRuntime>();
+    const signable = new Set<Provider>();
     let settings: HostAgentSettings | null;
     try { settings = await (this.options.settings ?? (() => readHostAgentSettings(this.options.home)))(); } catch {
       settings = null;
       this.options.log?.("Host agent settings are not private or not readable; no provider can start until they are fixed");
     }
-    const agents = await Promise.all(REMOTE_AGENT_PROVIDERS.map(provider => this.row(provider, searchPath, settings)));
+    const homes = this.homes();
+    const results = await Promise.allSettled(REMOTE_AGENT_PROVIDERS.map(provider =>
+      this.row(provider, searchPath, settings, runtimes, signable, homes)));
+    const agents = results.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     const list = RemoteAgentsListResultSchema.parse({ agents, checkedAt });
-    this.cached = list;
+    if (!this.stale) {
+      this.checkedHomes = homes;
+      this.searched = searchPath;
+      this.runtimes = runtimes;
+      this.signable = signable;
+      this.cached = list;
+    }
     return list;
   }
 
-  private async row(provider: Provider, searchPath: string, settings: HostAgentSettings | null): Promise<RemoteAgentRow> {
+  private async row(
+    provider: Provider, searchPath: string, settings: HostAgentSettings | null,
+    runtimes: Map<Provider, HostAgentRuntime>, signable: Set<Provider>, homes: Record<string, string>,
+  ): Promise<RemoteAgentRow> {
     const { options } = this;
     const policy = options.policy?.() ?? {};
     const allowed = policy.allowed?.[provider] ?? true;
@@ -296,6 +338,10 @@ export class HostAgentInventory {
     if (located) this.installedAt.set(provider, located);
     const installed = installedPath ? await this.observe(provider, installedPath, dirs, searchPath) : null;
 
+    // The selected path can also be on PATH. A second observation would
+    // see the pin we just wrote and lose the change notice.
+    const observe = (file: string) => file === installedPath && installed ? installed : this.observe(provider, file, dirs, searchPath);
+
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
     const chosen = settings?.executables[provider];
     if (provider === "cursor") {
@@ -303,14 +349,14 @@ export class HostAgentInventory {
       const packaged = options.packaged?.cursor;
       if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
     } else if (chosen) {
-      runtime = { source: "override", path: chosen, observed: await this.observe(provider, chosen, dirs, searchPath) ?? { refused: "not-installed" } };
+      runtime = { source: "override", path: chosen, observed: await observe(chosen) ?? { refused: "not-installed" } };
     } else {
       const candidates: [Source, string | undefined][] = [
         ["packaged", options.packaged?.[provider]], ["managed", (options.managed ?? defaultManaged)(provider)],
       ];
       for (const [source, path] of candidates) {
         if (!path) continue;
-        const observed = await this.observe(provider, path, dirs, searchPath);
+        const observed = await observe(path);
         if (!observed || "refused" in observed) continue;
         runtime = { source, path, observed };
         break;
@@ -339,18 +385,17 @@ export class HostAgentInventory {
 
     // The packaged Cursor SDK entry runs under the host's own Node: it is pinned alone, with no version of its own.
     const cursorSha256 = provider === "cursor" && runtime ? await this.packagedDigest(runtime.path) : null;
-    if (usable(observed)) this.runtimes.set(provider, {
+    if (usable(observed)) runtimes.set(provider, {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
     });
-    else if (cursorSha256) this.runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
-    else this.runtimes.delete(provider);
+    else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
 
     const present = provider === "cursor" ? !!cursorSha256 : usable(observed);
     const startable = present && !platformRefused && supported(version);
     const signIn: RemoteAgentSignIn = !present ? "unavailable" : !startable ? "unverified"
-      : await (options.signIn ?? signInStatus(provider, options.home, searchPath, this.homes()))(provider, usable(observed) ? observed.launch.executable : runtime!.path, version)
+      : await (options.signIn ?? signInStatus(provider, options.home, searchPath, homes))(provider, usable(observed) ? observed.launch.executable : runtime!.path, version)
         .catch(() => "unverified" as const);
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
@@ -363,8 +408,7 @@ export class HostAgentInventory {
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
     if (!allowed) unavailable.push("not-allowed");
-    if (settings !== null && (usable(observed) || !!cursorSha256) && !changed && !refused && !platformRefused && supported(version) && allowed) this.signable.add(provider);
-    else this.signable.delete(provider);
+    if (settings !== null && (usable(observed) || !!cursorSha256) && !changed && !refused && !platformRefused && supported(version) && allowed) signable.add(provider);
     const actsWithoutAsking = provider === "cursor" ? policy.cursorActsWithoutAsking === true : undefined;
     if (actsWithoutAsking === false) unavailable.push("needs-opt-in");
     const repinnedAt = this.repinnedAt.get(provider);

@@ -220,7 +220,7 @@ export function signInOutcome(provider: HostSignInProvider, signIn: RemoteAgentS
 
 /** The inventory a sign-in runs from and reports to. */
 export interface SignInInventory {
-  list(params?: { refresh?: boolean }): Promise<RemoteAgentsList>;
+  list(params?: { refresh?: boolean; forLaunch?: boolean }): Promise<RemoteAgentsList>;
   signInTarget(provider: HostSignInProvider | HostLinkSignInProvider): HostSignInTarget | undefined;
   invalidate(): void;
   recordSignIn(provider: HostSignInProvider | HostLinkSignInProvider, outcome: RemoteAgentSignInOutcome): void;
@@ -283,7 +283,7 @@ export class HostSignIns {
     const release = () => { if (this.running.get(provider) === entry) this.running.delete(provider); };
     let prepared: Awaited<ReturnType<typeof prepareHostSignIn>> = null;
     try {
-      await this.inventory.list().catch(() => undefined);
+      await this.inventory.list({ forLaunch: true });
       const target = this.inventory.signInTarget(provider);
       if (target && authorized()) prepared = await prepareHostSignIn(provider, target, this.options);
     } catch {
@@ -344,7 +344,7 @@ export class HostSignIns {
     let folder: Awaited<ReturnType<typeof signInFolder>> = null;
     let ceremony: LinkCeremony | null = null;
     try {
-      await this.inventory.list().catch(() => undefined);
+      await this.inventory.list({ forLaunch: true });
       const found = this.inventory.signInTarget(provider);
       const target = found?.runtime.provider === provider ? found : undefined;
       if (target && authorized() && !this.stopped) folder = await signInFolder(target, this.platform, this.options.exists);

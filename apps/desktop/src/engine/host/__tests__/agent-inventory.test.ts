@@ -138,6 +138,23 @@ describe("host agent inventory", () => {
     expect(calls()).toHaveLength(4);
   });
 
+  it.runIf(posix)("checks a shared installed and configured path once and keeps its repin notice", async () => {
+    let chosen = "";
+    const trust = vi.fn(async (_path: string) => true);
+    const { inventory, clock, write, bin } = harness({ claude }, {
+      settings: async () => ({ version: 1, executables: { claude: chosen } }),
+      trusted: trust,
+    });
+    chosen = join(bin, "claude");
+    await inventory.list();
+    trust.mockClear();
+    write("claude", claude.replace("2.1.341", "2.1.342") + " ");
+    clock.now += AGENT_INVENTORY_REFRESH_MS;
+    const row = (await inventory.list({ refresh: true })).agents[0];
+    expect(row).toMatchObject({ runtime: { source: "override", version: "2.1.342" }, repinnedAt: clock.now });
+    expect(trust.mock.calls.filter(args => args[0] === chosen)).toHaveLength(1);
+  });
+
   it.runIf(posix)("pins a changed runtime again only while it is still private and reports a version", async () => {
     const { inventory, clock, log, write, bin } = harness({ claude });
     await inventory.list();
@@ -253,6 +270,114 @@ describe.runIf(posix)("after a sign-in", () => {
     const listed = await inventory.list();
     expect(row(listed).lastSignIn).toEqual({ outcome: "signed-in", at: expect.any(Number) });
     expect(RemoteAgentsListResultSchema.safeParse(listed).success).toBe(true);
+  });
+
+  it("never launches with a stale login or offers its sign-in target after invalidation", async () => {
+    let signedIn = true;
+    let release!: () => void;
+    let waiting = false;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { inventory } = harness({ claude }, {
+      signIn: async () => {
+        if (!signedIn) { waiting = true; await gate; return "signed-out"; }
+        return "signed-in";
+      },
+    });
+    await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+    signedIn = false;
+    inventory.invalidate();
+    expect(inventory.runtime("claude")).toBeUndefined();
+    expect(inventory.signInTarget("claude")).toBeUndefined();
+    const refreshed = inventory.list();
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    expect(inventory.runtime("claude")).toBeUndefined();
+    release();
+    await refreshed;
+    expect(inventory.runtime("claude")).toBeUndefined();
+    expect(inventory.signInTarget("claude")).toBeDefined();
+  });
+
+  it("never combines a new executable with the old login during refresh", async () => {
+    let waiting = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { inventory, clock, write } = harness({ claude }, {
+      signIn: async (_provider, _path, version) => {
+        if (version === "2.1.342") { waiting = true; await gate; return "signed-out"; }
+        return "signed-in";
+      },
+    });
+    await inventory.list();
+    write("claude", claude.replace("2.1.341", "2.1.342") + "  ");
+    clock.now += AGENT_INVENTORY_REFRESH_MS;
+    const refreshed = inventory.list({ refresh: true });
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    const during = inventory.runtime("claude");
+    release();
+    await refreshed;
+    expect(during?.version).not.toBe("2.1.342");
+    expect(inventory.runtime("claude")).toBeUndefined();
+  });
+
+  it("withdraws an earlier launch and sign-in target after a failed refresh", async () => {
+    let failed = false;
+    const { inventory, clock } = harness({ claude }, {
+      policy: () => { if (failed) throw new Error("temporary policy failure"); return {}; },
+    });
+    await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+    failed = true;
+    clock.now += AGENT_INVENTORY_REFRESH_MS;
+    await expect(inventory.list({ refresh: true })).rejects.toThrow();
+    expect(inventory.runtime("claude")).toBeUndefined();
+    expect(inventory.signInTarget("claude")).toBeUndefined();
+    failed = false;
+    await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+  });
+
+  it("waits for a fresh launch snapshot if another provider changes login during a check", async () => {
+    let waiting = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { inventory } = harness({ claude }, {
+      signIn: async () => { waiting = true; await gate; return "signed-in"; },
+    });
+    const ready = inventory.list({ forLaunch: true });
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    inventory.invalidate();
+    release();
+    await ready;
+    expect(inventory.runtime("claude")).toBeDefined();
+  });
+
+  it("does not use a different login directory with a previous check", async () => {
+    let login = "/original";
+    const { inventory } = harness({ codex }, {
+      homes: () => ({ CODEX_HOME: login }), signIn: async () => "signed-in",
+    });
+    await inventory.list();
+    login = "/replacement";
+    expect(inventory.signInTarget("codex")).toBeUndefined();
+    expect(inventory.runtime("codex")).toBeUndefined();
+    await inventory.list();
+    expect(inventory.signInTarget("codex")?.homes.CODEX_HOME).toBe(login);
+  });
+
+  it("rechecks a configured CLI replaced during the installed version probe", async () => {
+    let changed = false;
+    const { inventory, write, bin } = harness({ claude }, {
+      settings: async () => ({ version: 1, executables: { claude: join(bin, "claude") } }),
+      version: async () => {
+        if (changed) return "2.1.342";
+        changed = true;
+        write("claude", claude.replace("2.1.341", "2.1.342") + " ");
+        return "2.1.341";
+      },
+    });
+    await inventory.list();
+    expect(inventory.runtime("claude")?.version).toBe("2.1.342");
   });
 
   it("can sign in to a provider that isn't signed in yet", async () => {

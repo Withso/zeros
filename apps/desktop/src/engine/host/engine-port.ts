@@ -596,7 +596,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const authorize = () => input.authorize() && mayRunCommand() && this.stillInPlace(proof);
     // A cache miss probes installed providers before the session starts.
     if (!authorize()) return false;
-    await this.agents?.list().catch(() => undefined);
+    try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
