@@ -1,4 +1,4 @@
-import type { ModelUsage, SDKPermissionDenial } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelUsage, SDKPermissionDenial, TerminalReason } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentOutput, BashInput, ProjectsOutput, ReadMcpResourceDirOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import type { SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage, type AgentToolMessage } from "@zeros/protocol/agent-messages";
@@ -144,7 +144,7 @@ export function claudeRuntimeUpgradeContract(create: (emit: (event: SessionNotif
       translator.beginTurn();
       return { translator, messages: () => messages };
     };
-    const denial = (command: string, reason: "no_check_in_session" | "no_verdict" = "no_verdict") => ({
+    const denial = (command: string, reason: NonNullable<SDKPermissionDenial["auto_mode_unchecked"]> = "no_verdict") => ({
       tool_name: "Bash", tool_use_id: `tool-${command}`, tool_input: { command }, auto_mode_unchecked: reason,
     }) satisfies SDKPermissionDenial;
     const notices = (messages: AgentMessage[]) => messages.filter(message => message.kind === "error_notice");
@@ -162,6 +162,27 @@ export function claudeRuntimeUpgradeContract(create: (emit: (event: SessionNotif
         message: "Auto mode couldn't check rm -rf build, so Claude didn't run it.",
       })]);
       expect(JSON.stringify(messages())).toContain("Build cleaned up.");
+    });
+
+    it("says nobody could approve a call outside Auto mode, without Switch to Manual", () => {
+      const { translator, messages } = setupMessages();
+      translator.feed({ type: "result", subtype: "success", uuid: "result-1", is_error: true, result: "Done.",
+        permission_denials: [denial("rm -rf build", "nobody_to_ask")] });
+      expect(translator.terminalFailure).toBeNull();
+      expect(notices(messages())).toEqual([expect.objectContaining({
+        code: "claude-approval-unavailable", severity: "warning", recoverable: true,
+        message: "rm -rf build needed approval and nobody could be asked, so Claude didn't run it.",
+      })]);
+    });
+
+    it.each([
+      { reason: "five_hour_line_reached", stop: "blocking_limit" },
+      { reason: "conversation_ended", stop: "refusal" },
+    ] as const)("never treats SDK 0.3.353's $reason ending as a finished turn", ({ reason, stop }) => {
+      const { translator } = setupMessages();
+      translator.feed({ type: "result", subtype: "success", uuid: `result-${reason}`, is_error: false, result: "",
+        terminal_reason: reason satisfies TerminalReason });
+      expect(translator.stopReason).toBe(stop);
     });
 
     it("shows one notice per turn and counts several actions", () => {

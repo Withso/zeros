@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { claudeRequiresExplicitApproval } from "../agent-modes";
-import { claudeAutoUncheckedGate, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "../claude-auto-mode";
+import { CLAUDE_APPROVAL_UNAVAILABLE_CODE, CLAUDE_AUTO_UNCHECKED_CODE, claudeAutoUncheckedGate, claudeUncheckedAutoCode, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "../claude-auto-mode";
 
 describe("Claude unchecked Auto mode actions", () => {
   it("keeps only denials Auto mode could not check", () => {
@@ -17,6 +17,16 @@ describe("Claude unchecked Auto mode actions", () => {
     expect(claudeUncheckedAutoMessage([denial({ command: "x".repeat(200) })])).toMatch(/^Auto mode couldn't check x{79}…, so/);
     expect(claudeUncheckedAutoMessage([denial({ command: "a" }), denial({ command: "b" })])).toBe("Auto mode couldn't check 2 actions, so Claude didn't run them.");
     expect(claudeUncheckedAutoMessage([])).toBeUndefined();
+  });
+
+  it("says a call nobody could approve was not an Auto mode check", () => {
+    const nobody = (command: string) => ({ tool_name: "Bash", tool_input: { command }, auto_mode_unchecked: "nobody_to_ask" });
+    const auto = { tool_name: "Bash", tool_input: { command: "b" }, auto_mode_unchecked: "no_verdict" };
+    expect(claudeUncheckedAutoMessage([nobody("rm -rf build")])).toBe("rm -rf build needed approval and nobody could be asked, so Claude didn't run it.");
+    expect(claudeUncheckedAutoMessage([nobody("a"), nobody("b")])).toBe("2 actions needed approval and nobody could be asked, so Claude didn't run them.");
+    expect(claudeUncheckedAutoCode([nobody("a")])).toBe(CLAUDE_APPROVAL_UNAVAILABLE_CODE);
+    expect(claudeUncheckedAutoMessage([nobody("a"), auto])).toBe("Auto mode couldn't check 2 actions, so Claude didn't run them.");
+    expect(claudeUncheckedAutoCode([nobody("a"), auto])).toBe(CLAUDE_AUTO_UNCHECKED_CODE);
   });
 
   it("redacts credentials in the named command", () => {

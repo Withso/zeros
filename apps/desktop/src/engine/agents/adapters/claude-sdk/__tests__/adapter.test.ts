@@ -2976,13 +2976,14 @@ describe("ClaudeSdkAdapter", () => {
   it.each([
     { name: "the pinned runtime", cliBinary: undefined, delivery: "initialize" },
     { name: "a configured executable of unknown version", cliBinary: process.execPath, delivery: "argv" },
-  ])("delivers MCP servers in the way $name supports", async ({ cliBinary, delivery }) => {
+  ])("delivers MCP servers and inline settings in the way $name supports", async ({ cliBinary, delivery }) => {
     const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-mcp-delivery"), resultOk("sdk-mcp-delivery")]]);
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
     try {
       const { session } = await adapter.newSession({ cwd: "/tmp", ...(cliBinary ? { cliBinary } : {}) } as never);
       await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
       expect(captured[0]?.mcpServersDelivery).toBe(delivery);
+      expect(captured[0]?.settingsDelivery).toBe(delivery);
     } finally { await adapter.dispose(); }
   });
 
