@@ -105,6 +105,32 @@ export function claudeHostWriteRefusal(toolName: string, input: Record<string, u
   return null;
 }
 
+/** Claude's file tools that read the path they're given, and the field that names it. */
+const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Grep: "path", Glob: "path" };
+
+/** The `PreToolUse` matcher for those tools. */
+export const CLAUDE_READ_TOOLS_MATCHER = `^(${Object.keys(READ_TOOLS).join("|")})$`;
+
+/**
+ * A read tool's input with its path named where it leads, or why the host
+ * refuses it; null when it already does or names none. Claude Code 2.1.341
+ * matches its deny rules against the spelling it's given, which on Windows
+ * can be an 8.3 short name no rule names; rules apply to a rewritten input
+ * again. A path the host can't follow is refused.
+ */
+export function claudeHostReadPath(toolName: string, input: Record<string, unknown>, cwd: string):
+  { input: Record<string, unknown> } | { refusal: string } | null {
+  const field = READ_TOOLS[toolName];
+  if (!field || input[field] === undefined) return null;
+  const named = input[field];
+  const refusal = { refusal: `Claude can't use ${toolName} there: the host couldn't tell where that path leads.` };
+  if (typeof named !== "string" || !named) return refusal;
+  const resolved = path.resolve(cwd, named);
+  const target = landing(resolved);
+  if (target === null) return refusal;
+  return target === resolved ? null : { input: { ...input, [field]: target } };
+}
+
 /** Where a path lands once its existing part is followed; null when a link on the way can't be followed. */
 function landing(at: string): string | null {
   const rest: string[] = [];

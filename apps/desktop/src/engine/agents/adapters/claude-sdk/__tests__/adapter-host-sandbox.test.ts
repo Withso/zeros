@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
@@ -72,6 +72,7 @@ async function session(host: boolean) {
   return { asked, stderr, state, options: () => internals.buildOptions(state), canUseTool: internals.canUseTool(state, false) };
 }
 
+const READS = "^(Read|Grep|Glob)$";
 const WRITES = "^(Write|Edit|MultiEdit|NotebookEdit)$";
 const hookOf = (options: Options, matcher = "^(Bash|PowerShell)$") => options.hooks?.PreToolUse?.find(hook => hook.matcher === matcher);
 
@@ -88,7 +89,7 @@ describe("Claude on a remote host", () => {
     expect(built.settings).not.toHaveProperty("pluginConfigs");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
-    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([WRITES, "^(Bash|PowerShell)$"]);
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([READS, WRITES, "^(Bash|PowerShell)$"]);
     expect(checks.count).toBe(1);
     expect(claudeSdkOptionProblems(built)).toEqual([]);
     expect(claudeFlagSettingsProblems(built.settings as Record<string, unknown>)).toEqual([]);
@@ -117,7 +118,7 @@ describe("Claude on a remote host", () => {
     const { options, stderr } = await session(true);
     const built = options();
     expect(built.sandbox).toBeUndefined();
-    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([WRITES]);
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([READS, WRITES]);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");
@@ -136,6 +137,20 @@ describe("Claude on a remote host", () => {
       expect(await write("NotebookEdit", { notebook_path: path.join(profile, "workspaces", "c", "n.ipynb") })).toMatchObject({
         hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await write("Write", { file_path: path.join(checkout, "new-file"), content: "x" })).toEqual({});
+    }
+  });
+
+  it("names a read tool's path where it leads, with or without the sandbox", async () => {
+    symlinkSync(profile, path.join(checkout, "to-profile"), "junction");
+    for (const available of [true, false]) {
+      status = available ? { available: true } : { available: false, reason: "no sandbox" };
+      const { options } = await session(true);
+      const hook = hookOf(options(), READS)!.hooks[0]!;
+      const read = (tool: string, input: Record<string, unknown>) => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input,
+        tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+      expect(await read("Read", { file_path: path.join(checkout, "to-profile", "unlock-key") })).toEqual({ hookSpecificOutput: {
+        hookEventName: "PreToolUse", updatedInput: { file_path: path.join(realpathSync.native(profile), "unlock-key") } } });
+      expect(await read("Read", { file_path: path.join(realpathSync.native(checkout), "AGENTS.md") })).toEqual({});
     }
   });
 

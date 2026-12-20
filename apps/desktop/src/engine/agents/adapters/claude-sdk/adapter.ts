@@ -181,7 +181,8 @@ import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-a
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import {
-  CLAUDE_WRITE_TOOLS_MATCHER, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeHostSandboxStatus, claudeHostWriteRefusal,
+  CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  claudeHostSandboxStatus, claudeHostWriteRefusal,
   claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
 } from "./host-sandbox";
 
@@ -239,6 +240,25 @@ function claudeHostWriteHook(denied: () => readonly string[], cwd: string): NonN
       if (input.hook_event_name !== "PreToolUse") return {};
       const reason = claudeHostWriteRefusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, denied(), cwd);
       return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+    }],
+  };
+}
+
+/**
+ * Names a read tool's path where it leads, so Claude's own deny rules, which
+ * it checks again on the rewritten input, see the real path; refuses one the
+ * host can't follow.
+ */
+function claudeHostReadHook(cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    matcher: CLAUDE_READ_TOOLS_MATCHER,
+    hooks: [async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const read = claudeHostReadPath(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd);
+      if (!read) return {};
+      return "refusal" in read
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: read.refusal } }
+        : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: read.input } };
     }],
   };
 }
@@ -4658,7 +4678,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
       sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
-      hooks: [claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
+      hooks: [claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
     } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
