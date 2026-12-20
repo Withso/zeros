@@ -40,7 +40,7 @@ vi.mock("../../git/default-branch", async importOriginal => {
 });
 
 import { createHash, randomUUID } from "node:crypto";
-import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
+import { deleteChat, upsertChat as upsertEngineChat, getChat, updateChatProviderIdentity } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
 import type { Workspace } from "../../git/types";
@@ -49,7 +49,8 @@ import { runFile, runGitProbeSync } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
-import { RealHostEnginePort, HostEnginePortError, hostRepositorySlug } from "../engine-port";
+import { RealHostEnginePort, HostEnginePortError, hostChatBindings, hostRepositorySlug } from "../engine-port";
+import type { ProviderBinding } from "@zeros/protocol/identities";
 import { HostControllers } from "../controllers";
 import { devAgentLogin } from "../dev-agent-login";
 import { generateDeviceKey } from "../device-keys";
@@ -1790,15 +1791,20 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
   function fakeGateway() {
     const state = {
       events: null as HostSessionEvents | null,
-      opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string> }>,
+      opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>; loaded?: ProviderBinding }>,
+      binding: undefined as ProviderBinding | undefined,
       answers: [] as unknown[],
       cancels: 0,
       finish: new Map<string, (reason: "end_turn" | "cancelled") => void>(),
     };
     const gateway: HostSessionGateway = {
-      async newSession(agentId, opts) {
-        state.opened.push({ agentId, ...opts });
-        return { sessionId: `session-${state.opened.length}` };
+      async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env });
+        return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}) };
+      },
+      async loadSession(agentId, binding, { cwd, workspaceId, cliBinary, env }) {
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env, loaded: binding });
+        return { executionId: `session-${state.opened.length}`, providerBinding: binding };
       },
       prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
       async cancel(_agentId, sessionId) { state.cancels += 1; state.finish.get(sessionId)?.("cancelled"); },
@@ -1811,10 +1817,9 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     return { state, factory };
   }
 
-  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {})) {
-    host!.release();
+  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway()) {
+    host?.release();
     host = null;
-    const fake = fakeGateway();
     // The pinned runtime: checked against its digest before each session opens.
     const executable = path.join(w.t, "agent-cli");
     fs.writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
@@ -1830,7 +1835,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
         createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
       }),
     });
-    running.services.admin.approveRepository("repo-1", w.repo);
+    // A restarted host keeps the approval it had.
+    if (!running.services.admin.listRepositories().some(row => row.repositoryId === "repo-1")) running.services.admin.approveRepository("repo-1", w.repo);
     return { running, fake, runtime };
   }
 
@@ -1889,6 +1895,74 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     } finally {
       await running.stop();
     }
+  });
+
+  it("resumes a chat's provider session after the host restarts, keeping its binding through a rename", async () => {
+    const w = world();
+    const fake = fakeGateway();
+    fake.state.binding = { version: 1, providerId: "claude", kind: "native", resumeId: "claude-native-1" };
+    const first = await served(w, undefined, fake);
+    let chatId = "";
+    let workspaceId = "";
+    const issued = first.running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+    const turn = async (running: typeof first.running) => {
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      if (!workspaceId) {
+        ({ workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string });
+        chatId = randomUUID();
+        await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "claude" } });
+      }
+      const opened = fake.state.opened.length;
+      const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go on" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.opened.length).toBe(opened + 1));
+      fake.state.finish.get(`session-${opened + 1}`)!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === turnId);
+      return a;
+    };
+    try {
+      const a = await turn(first.running);
+      expect(fake.state.opened[0]).not.toHaveProperty("loaded");
+      expect(getChat(chatId)?.providerBinding).toEqual(fake.state.binding);
+      // Renaming the chat keeps the binding the host's session wrote.
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "Renamed" } });
+      expect(getChat(chatId)?.providerBinding).toEqual(fake.state.binding);
+      await a.client.close();
+    } finally {
+      await first.running.stop();
+    }
+    const second = await served(w, undefined, fake);
+    try {
+      const a = await turn(second.running);
+      const native = new HostWorkspaceBindings(hostDbOf(second.running)).get(workspaceId)!.nativeWorkspaceId;
+      expect(fake.state.opened[1]).toEqual({
+        agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: second.runtime.executable,
+        env: { ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
+      });
+      // Only the host's sentence would say a resume failed; this one didn't.
+      expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
+      await a.client.close();
+    } finally {
+      await second.running.stop();
+    }
+  });
+
+  it("drops a chat's binding of another provider or another checkout before it could be loaded", () => {
+    const w = world();
+    const chatId = randomUUID();
+    const stored = { version: 1, providerId: "claude", kind: "native", resumeId: "native-1" } as const;
+    upsertEngineChat({
+      id: chatId, folder: w.repo, agentId: "claude", agentName: "Claude", model: null, effort: "", permissionMode: "default", lastModeId: null,
+      prePlanModeId: null, fast: false, additionalDirectories: [], title: "", createdAt: 1, updatedAt: 1, sessionId: null,
+      providerBinding: stored, providerMetadata: null, pinned: false, archived: false, sourceChatId: null, kind: null,
+    });
+    expect(hostChatBindings.get(chatId, "claude", w.repo)).toEqual(stored);
+    expect(hostChatBindings.get(chatId, "claude", path.join(w.repo, "elsewhere"))).toBeNull();
+    expect(getChat(chatId)?.providerBinding ?? null).toBeNull();
+    updateChatProviderIdentity(chatId, "claude", stored);
+    expect(hostChatBindings.get(chatId, "codex", w.repo)).toBeNull();
+    expect(getChat(chatId)?.providerBinding ?? null).toBeNull();
   });
 
   it("starts no provider for an owner without Edit and Terminal, and cancels a turn whose checkout moved", async () => {

@@ -4,11 +4,13 @@ import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
+import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentEvent } from "../adapter";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSIONS, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
-  questionAnswer, type HostSessionEvents, type HostSessionGateway, type HostSessionProvider, type HostSessionTripwire,
+  questionAnswer, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
+  type HostSessionTripwire,
 } from "../agent-sessions";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
 
@@ -22,7 +24,7 @@ const ONCE: PermissionOption[] = [
 /** A gateway whose prompts finish when the test says so, and which records everything the host asked of it. */
 class FakeGateway implements HostSessionGateway {
   events!: HostSessionEvents;
-  sessions: Array<{ agentId: string; sessionId: string; opts: unknown }> = [];
+  sessions: Array<{ agentId: string; sessionId: string; opts: HostSessionOpen; loaded?: ProviderBinding }> = [];
   calls: string[] = [];
   permissionAnswers: Array<[string, unknown]> = [];
   questionAnswers: Array<[string, unknown, string | undefined]> = [];
@@ -30,12 +32,27 @@ class FakeGateway implements HostSessionGateway {
   /** Whether a cancel makes the provider stop. */
   stopsOnCancel = true;
   failNewSession = false;
+  /** The binding a new session reports in its response, if any. */
+  newBinding?: (sessionId: string) => ProviderBinding;
+  /** Fails a load with this error; otherwise runs `onLoad` (the provider replaying) before the load settles. */
+  failLoad?: Error;
+  onLoad?: (sessionId: string) => void;
 
-  async newSession(agentId: string, opts: unknown) {
+  async newSession(agentId: string, opts: HostSessionOpen) {
     if (this.failNewSession) throw new Error("spawn failed");
     const sessionId = randomUUID();
+    opts.onExecutionCreated?.(sessionId);
     this.sessions.push({ agentId, sessionId, opts });
-    return { sessionId };
+    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}) };
+  }
+  async loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen) {
+    this.calls.push(`load:${binding.resumeId}`);
+    const executionId = randomUUID();
+    opts.onExecutionCreated?.(executionId);
+    if (this.failLoad) throw this.failLoad;
+    this.onLoad?.(executionId);
+    this.sessions.push({ agentId, sessionId: executionId, opts, loaded: binding });
+    return { executionId, providerBinding: binding };
   }
   prompt(_agentId: string, sessionId: string, _prompt: unknown, turnId?: string) {
     this.calls.push(`prompt:${sessionId}:${turnId}`);
@@ -88,9 +105,31 @@ class FakeGateway implements HostSessionGateway {
   }
 }
 
-function harness(options: { runtime?: boolean; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string }; tripwire?: HostSessionTripwire } = {}) {
-  const gateway = new FakeGateway();
+const binding = (resumeId: string, providerId = "claude"): ProviderBinding => ({ version: 1, providerId, kind: "native", resumeId });
+
+/** Chats' bindings as the host profile keeps them: by chat, with the provider and checkout each was made in. */
+function bindingStore() {
+  const rows = new Map<string, { provider: string; cwd: string; binding: ProviderBinding }>();
+  const store: HostSessionBindings & { rows: typeof rows; cwd: string } = {
+    rows, cwd: "/checkout",
+    get: (chatId, provider, cwd) => {
+      const row = rows.get(chatId);
+      if (!row) return null;
+      if (row.provider === provider && row.binding.providerId === provider && row.cwd === cwd) return row.binding;
+      rows.delete(chatId);
+      return null;
+    },
+    set: (chatId, provider, value) => { rows.set(chatId, { provider, cwd: store.cwd, binding: value }); },
+    clear: (chatId, _provider, value) => { if (rows.get(chatId)?.binding.resumeId === value.resumeId) rows.delete(chatId); },
+  };
+  return store;
+}
+
+function harness(options: { runtime?: boolean; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
+  tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway } = {}) {
+  const gateway = options.gateway ?? new FakeGateway();
   const events: HostAgentEvent[] = [];
+  const log: string[] = [];
   let allowed = true;
   const created = vi.fn();
   const sessions = new HostAgentSessions(
@@ -100,6 +139,8 @@ function harness(options: { runtime?: boolean; verify?: (file: { executable: str
     options.verify ?? (() => {}),
     "/home/ada",
     options.tripwire,
+    options.bindings,
+    line => log.push(line),
   );
   const start = (patch: Partial<Parameters<HostAgentSessions["start"]>[0]> = {}) => {
     const turnId = patch.turnId ?? randomUUID();
@@ -124,7 +165,7 @@ function harness(options: { runtime?: boolean; verify?: (file: { executable: str
     : e.kind === "text" ? [e.text]
     : e.kind === "update" && e.update.sessionUpdate === "agent_message_chunk" && !e.update.parentToolId ? [e.update.text] : []);
   const updates = (turnId: string) => events.flatMap(e => e.kind === "update" && e.turnId === turnId ? [e.update] : []);
-  return { gateway, events, sessions, start, session, done, texts, updates, created, revoke: () => { allowed = false; } };
+  return { gateway, events, sessions, start, session, done, texts, updates, created, log, revoke: () => { allowed = false; } };
 }
 
 afterEach(() => {
@@ -462,6 +503,179 @@ describe("host agent sessions", () => {
     const { turnId } = h.start();
     await h.done(turnId);
     expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
+  });
+});
+
+describe("host sessions resumed from a chat's binding", () => {
+  /** Runs one turn of the chat to its end and gives its session. */
+  async function turn(h: ReturnType<typeof harness>, chatId = "chat-1") {
+    const before = h.gateway.sessions.length;
+    const { turnId, started } = h.start({ chatId });
+    expect(started).toBe(true);
+    await vi.waitFor(() => expect(h.gateway.calls.some(call => call.endsWith(`:${turnId}`))).toBe(true));
+    const sessionId = h.gateway.calls.find(call => call.endsWith(`:${turnId}`))!.split(":")[1]!;
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    return { turnId, sessionId, opened: h.gateway.sessions.length > before ? h.gateway.sessions.at(-1)! : undefined };
+  }
+
+  it("keeps the binding a session reports, and a restarted host resumes it under the host's ask mode", async () => {
+    const bindings = bindingStore();
+    const first = harness({ bindings });
+    first.gateway.newBinding = () => binding("native-1");
+    const one = await turn(first);
+    expect(bindings.rows.get("chat-1")?.binding).toEqual(binding("native-1"));
+    // A later report, such as Claude's once its init frame names the session, replaces it.
+    first.gateway.update(one.sessionId, { sessionUpdate: "provider_binding_update", providerBinding: binding("native-2") } as SessionUpdate);
+    expect(bindings.rows.get("chat-1")?.binding).toEqual(binding("native-2"));
+    // Another provider's binding is never taken for this chat's.
+    first.gateway.update(one.sessionId, { sessionUpdate: "provider_binding_update", providerBinding: binding("x", "codex") } as SessionUpdate);
+    expect(bindings.rows.get("chat-1")?.binding).toEqual(binding("native-2"));
+    // Nothing of it reaches a controller.
+    expect(first.events.filter(event => event.kind === "update")).toEqual([]);
+    await first.sessions.stop();
+
+    // A binding made under another permission posture (full access in Local, say) resumes under Ask all the same.
+    const second = harness({ bindings });
+    const two = await turn(second);
+    expect(second.gateway.calls).toContain("load:native-2");
+    expect(two.opened?.loaded).toEqual(binding("native-2"));
+    expect(two.opened?.opts).toMatchObject({ cwd: "/checkout", workspaceId: "ws-1", cliBinary: RUNTIME.executable, env: { ZEROS_PERMISSION_MODE: "default" } });
+    expect(second.texts(two.turnId)).toEqual([]);
+    // Its turns run in the resumed session, which asks as any session does.
+    const { turnId } = second.start();
+    await vi.waitFor(() => expect(second.gateway.calls).toContain(`prompt:${two.sessionId}:${turnId}`));
+    second.gateway.permission(two.sessionId);
+    await vi.waitFor(() => expect(second.events.some(event => event.kind === "permission" && event.turnId === turnId)).toBe(true));
+    expect(second.gateway.permissionAnswers).toEqual([]);
+  });
+
+  it("shows nothing the provider replays while it loads, and declines a prompt it left open", async () => {
+    const bindings = bindingStore();
+    bindings.set("chat-1", "claude", binding("native-1"));
+    const h = harness({ bindings });
+    const replayed: string[] = [];
+    h.gateway.onLoad = sessionId => {
+      h.gateway.text(sessionId, "Earlier reply, replayed.");
+      h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "old", title: "Bash", kind: "execute", status: "pending" } as SessionUpdate);
+      replayed.push(h.gateway.permission(sessionId), h.gateway.question(sessionId));
+    };
+    const one = await turn(h);
+    expect(h.events.filter(event => event.turnId === one.turnId)).toEqual([{ kind: "done", turnId: one.turnId, stopReason: "end_turn" }]);
+    // Declined, never approved: no option is selected for it.
+    expect(h.gateway.permissionAnswers).toEqual([[replayed[0], { outcome: { outcome: "cancelled" } }]]);
+    expect(h.gateway.questionAnswers.map(([id, response]) => [id, response])).toEqual([[replayed[1], { outcome: { outcome: "dismissed" } }]]);
+  });
+
+  it("says so once when a binding fails to load, never for a chat's first session, and logs only the failure's name", async () => {
+    const bindings = bindingStore();
+    const h = harness({ bindings });
+    h.gateway.newBinding = sessionId => binding(`native-${sessionId}`);
+    const first = await turn(h, "chat-new");
+    expect(h.texts(first.turnId)).toEqual([]);
+
+    bindings.set("chat-1", "claude", binding("gone"));
+    class ProviderSessionMissing extends Error {}
+    h.gateway.failLoad = Object.assign(new ProviderSessionMissing("no conversation found for /home/ada/secret path"), { name: "ProviderSessionMissing" });
+    const resumed = await turn(h);
+    expect(h.gateway.calls).toContain("load:gone");
+    expect(resumed.opened?.loaded).toBeUndefined();
+    expect(h.texts(resumed.turnId)).toEqual([HOST_RESUME_FAILED_TEXT]);
+    expect(h.events.find(event => event.turnId === resumed.turnId)).toEqual({ kind: "text", turnId: resumed.turnId, text: HOST_RESUME_FAILED_TEXT });
+    expect(h.log).toEqual(["Host session not resumed: claude, ProviderSessionMissing"]);
+    expect(h.log.join("\n")).not.toContain("/home/ada");
+    // The new session's binding replaced the one that failed; the next turn reuses the open session quietly.
+    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe(`native-${resumed.sessionId}`);
+    // One that reports none leaves the chat with none, so a restart doesn't try the failed one again.
+    bindings.set("chat-3", "claude", binding("gone-too"));
+    h.gateway.newBinding = undefined;
+    const third = await turn(h, "chat-3");
+    expect(h.texts(third.turnId)).toEqual([HOST_RESUME_FAILED_TEXT]);
+    expect(bindings.rows.has("chat-3")).toBe(false);
+    h.gateway.newBinding = sessionId => binding(`native-${sessionId}`);
+    const again = await turn(h);
+    expect(again.sessionId).toBe(resumed.sessionId);
+    expect(h.texts(again.turnId)).toEqual([]);
+  });
+
+  it("starts new for a binding of another provider or checkout", async () => {
+    const bindings = bindingStore();
+    bindings.rows.set("chat-1", { provider: "claude", cwd: "/elsewhere", binding: binding("moved") });
+    bindings.rows.set("chat-2", { provider: "codex", cwd: "/checkout", binding: binding("other", "codex") });
+    const h = harness({ bindings });
+    const one = await turn(h, "chat-1");
+    const two = await turn(h, "chat-2");
+    expect(h.gateway.calls.filter(call => call.startsWith("load:"))).toEqual([]);
+    expect([one, two].map(run => h.texts(run.turnId))).toEqual([[], []]);
+    expect(bindings.rows.has("chat-1") || bindings.rows.has("chat-2")).toBe(false);
+  });
+
+  it("forgets the binding of a session the tripwire ended, so a restarted host never loads it", async () => {
+    const bindings = bindingStore();
+    const tripwire = new CredentialTripwire(() => {});
+    const secret = `sk-test-${randomUUID().replaceAll("-", "")}`;
+    tripwire.add("Codex auth.json", secret);
+    const first = harness({ bindings, tripwire });
+    first.gateway.newBinding = () => binding("tainted");
+    const { turnId } = first.start();
+    const sessionId = await first.session();
+    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("tainted");
+    first.gateway.stopsOnCancel = false;
+    first.gateway.text(sessionId, `here: ${secret}`);
+    first.gateway.finish(sessionId);
+    // A binding the tripped session reports while its turn is still ending isn't kept.
+    await vi.waitFor(() => expect(first.gateway.calls).toContain(`cancel:${sessionId}`));
+    first.gateway.update(sessionId, { sessionUpdate: "provider_binding_update", providerBinding: binding("during") } as SessionUpdate);
+    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("tainted");
+    await first.done(turnId);
+    expect(bindings.rows.has("chat-1")).toBe(false);
+    // A binding it reports afterwards isn't kept either.
+    first.gateway.update(sessionId, { sessionUpdate: "provider_binding_update", providerBinding: binding("late") } as SessionUpdate);
+    expect(bindings.rows.has("chat-1")).toBe(false);
+    await first.sessions.stop();
+
+    const second = harness({ bindings, tripwire });
+    await turn(second);
+    expect(second.gateway.calls.filter(call => call.startsWith("load:"))).toEqual([]);
+  });
+
+  it("clears a binding the provider says no longer exists, and only that one", async () => {
+    const bindings = bindingStore();
+    const h = harness({ bindings });
+    h.gateway.newBinding = () => binding("native-1");
+    const one = await turn(h);
+    h.gateway.update(one.sessionId, { sessionUpdate: "provider_binding_detached", providerBinding: binding("older"), reason: "provider_deleted" } as SessionUpdate);
+    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("native-1");
+    h.gateway.update(one.sessionId, { sessionUpdate: "provider_binding_detached", providerBinding: binding("native-1"), reason: "provider_deleted" } as SessionUpdate);
+    expect(bindings.rows.has("chat-1")).toBe(false);
+  });
+
+  it("ends a session idle for fifteen minutes, never one with a turn or prompt open, and resumes it next time", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const bindings = bindingStore();
+    const h = harness({ bindings });
+    h.gateway.newBinding = () => binding("native-1");
+    const one = await turn(h);
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS - 1_000);
+    expect(h.gateway.calls).not.toContain(`end:${one.sessionId}`);
+    // A turn that started before the deadline, waiting on a person's answer past it, keeps its session.
+    const { turnId } = h.start();
+    await vi.waitFor(() => expect(h.gateway.calls).toContain(`prompt:${one.sessionId}:${turnId}`));
+    h.gateway.permission(one.sessionId);
+    await vi.waitFor(() => expect(h.events.some(event => event.kind === "permission" && event.turnId === turnId)).toBe(true));
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS + 1_000);
+    expect(h.gateway.calls).not.toContain(`end:${one.sessionId}`);
+    h.gateway.finish(one.sessionId);
+    await h.done(turnId);
+    // Idle again from the end of that turn.
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS - 1_000);
+    expect(h.gateway.calls).not.toContain(`end:${one.sessionId}`);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.gateway.calls).toContain(`end:${one.sessionId}`);
+    const next = await turn(h);
+    expect(next.opened?.loaded).toEqual(binding("native-1"));
+    expect(h.texts(next.turnId)).toEqual([]);
   });
 });
 
