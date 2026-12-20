@@ -121,15 +121,15 @@ export class RelayIngress implements ControllerListener {
   }
 
   /**
-   * A recovery pass for an admitted controller, while this host's room keeps
-   * them. The session asking has already proved the device key and grant;
+   * A recovery pass for an admitted controller, or `current` for the one it
+   * holds (`held`), while this host's room keeps them. The session asking has already proved the device key and grant;
    * both are checked again here, and before the pass is handed back.
    */
-  async recoveryPass(principal: RemotePrincipal, current: () => boolean) {
+  async recoveryPass(principal: RemotePrincipal, current: () => boolean, held?: string) {
     const grant = this.options.controllers.grant(principal.controllerId);
     const live = () => this.running && this.connected && this.recovers && current();
     if (!grant || grant.epoch !== principal.grantEpoch || !live()) invalid();
-    return this.track(this.authority.recoveryFor(grant, live));
+    return this.track(this.authority.recoveryFor(grant, live, held));
   }
 
   /**

@@ -97,5 +97,13 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
   }
   /** Removes the room as its owner would, or as Relay does when it expires. */
   const forget = () => ledger.remove(owner, roomId, slot);
-  return { h, port, connector, restartConnector, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
+  /** Removes the room, then registers the same room again with a new epoch and connects a new connector to it. */
+  async function registerAgain() {
+    await ledger.remove(owner, roomId, options.slot);
+    const again = await ticket(owner, roomId, pair);
+    options.slot = again.slot;
+    await registerDevRoom(options, again.headers.Authorization.slice(7));
+    return restartConnector();
+  }
+  return { h, port, connector, restartConnector, registerAgain, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
 }

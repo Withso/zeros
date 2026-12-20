@@ -241,6 +241,14 @@ export class RelayRoutes {
     return pass;
   }
 
+  /** When `passId` is this controller's live recovery pass, its expiry; otherwise undefined. */
+  recoveryExpiry(controllerId: string, passId: string): number | undefined {
+    const row = this.db.prepare(`SELECT expires_at FROM host_relay_routes WHERE room_id = ? AND pass_id = ? AND controller_id = ?
+      AND scope = 'recovery' AND revoked = 0 AND expires_at > ?`).get(this.roomId, passId, controllerId, this.now()) as
+      { expires_at: number } | undefined;
+    return row?.expires_at;
+  }
+
   /** A signed login proves that this pair reached the controller. Keep the
    * presented pair, any in use by other sessions and the newest outstanding
    * response. A dropped welcome can be retried with the previous pair. A

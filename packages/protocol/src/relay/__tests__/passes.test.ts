@@ -23,11 +23,15 @@ it("signs a recovery pass of an earlier registration again exactly as its device
   expect(new PassPublisher(signer(), roomId, 2, randomToken(32)).resign(pass).signature).not.toBe(pass.signature);
 });
 
-it("answers a recovery pass read with exactly one recovery pass", () => {
+it("answers a recovery pass read with exactly one recovery pass, or current", () => {
   const publisher = new PassPublisher(signer(), randomToken(16), 1, randomToken(32));
   const { pass } = publisher.issue("recovery", Date.now());
   expect(RelayRecoveryPassResultSchema.parse({ pass })).toEqual({ pass });
   expect(RelayRecoveryPassResultSchema.safeParse({ pass: publisher.issue("reentry", Date.now()).pass }).success).toBe(false);
   expect(RelayRecoveryPassResultSchema.safeParse({ pass, extra: 1 }).success).toBe(false);
   expect(RelayRecoveryPassResultSchema.safeParse({ pass: { ...pass, signature: "x" } }).success).toBe(false);
+  // Or that the pass the controller holds stays its live one.
+  expect(RelayRecoveryPassResultSchema.parse({ current: true })).toEqual({ current: true });
+  for (const answer of [{ current: false }, { current: true, pass }, {}])
+    expect(RelayRecoveryPassResultSchema.safeParse(answer).success, JSON.stringify(answer)).toBe(false);
 });

@@ -35,6 +35,7 @@ import {
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
 import {
+  REMOTE_RELAY_RECOVERY_PASS_READ,
   REMOTE_SESSION_CAPABILITIES_READ,
   REMOTE_SESSION_CAPABILITIES_WAIT_MS,
   RemoteAgentSignInCancelResultSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
@@ -117,6 +118,10 @@ export interface ControllerRelay {
   admit(input: {
     host: PairedHost; signer: RemoteDeviceSigner; signal: AbortSignal; mayAct(): boolean;
   }): Promise<(Admitted & { ok: true; channel: AdmittedChannel }) | { ok: false; reading: RemoteHostStateReading }>;
+  /** Keeps the pairing's Relay recovery pass, through `read` (naming the pass held) on a session whose host accepted `relay-recovery`. */
+  recover?(input: {
+    host: PairedHost; grant: RemoteGrantSummary; read(held?: string): Promise<RemoteCallResult | null>; current(): boolean;
+  }): Promise<boolean>;
 }
 
 export interface RemoteControllerDeps {
@@ -1362,6 +1367,8 @@ export class RemoteHostController {
       // Cleared only once the session is live: a sync refused for a revalidation keeps the host's last reading.
       this.readings.delete(hostId);
       published = true;
+      // In the background: a recovery pass never delays or fails the session.
+      void session.keepRelayRecovery();
       return { ok: true, session };
     } finally {
       if (!published) link.close();
@@ -1734,6 +1741,8 @@ export class RemoteHostSession {
   private ids = 0;
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
+  /** Likewise: the host answers `relay.recoveryPass` on this connection. */
+  private relayRecoveryAccepted = false;
 
   constructor(
     private readonly controller: RemoteHostController,
@@ -1773,6 +1782,24 @@ export class RemoteHostSession {
 
   close(): void {
     this.link.close();
+  }
+
+  /**
+   * Asks the host for this pairing's Relay recovery pass, naming the one it
+   * holds, when the pairing has a Relay route and the host accepted
+   * `relay-recovery` here. False when no new pass was kept.
+   */
+  async keepRelayRecovery(): Promise<boolean> {
+    const { relay } = this.options;
+    const current = () => !this.refusal() && (this.grant.expiresAt === undefined || this.controller.clock() < this.grant.expiresAt);
+    if (!relay?.recover || !this.relayRecoveryAccepted || !this.host.carriers.relay || !current()) return false;
+    const principal = { ...this.principal };
+    return relay.recover({
+      host: this.host, grant: this.grant, current,
+      read: held => current()
+        ? this.call("read", { request: { principal, operation: REMOTE_RELAY_RECOVERY_PASS_READ, params: held ? { held } : {} } })
+        : Promise.resolve(null),
+    }).catch(() => false);
   }
 
   /** Add a route, never switch implicitly. No pass bytes leave this controller. */
@@ -1984,6 +2011,7 @@ export class RemoteHostSession {
     const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
     if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
     this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
+    this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */

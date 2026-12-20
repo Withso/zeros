@@ -30,13 +30,21 @@ import {
  */
 export const REMOTE_SESSION_CAPABILITIES_READ = 'session.capabilities';
 /**
- * The read a session that negotiated `relay-recovery` sends, with empty
- * params, for its controller's Relay recovery pass (`RelayRecoveryPassResultSchema`
- * in relay/passes.ts). Each answer is a new pass and replaces the controller's
- * previous one, so a controller asks only when it holds none or the one it
- * holds is close to its end.
+ * The read a session that negotiated `relay-recovery` sends for its
+ * controller's Relay recovery pass (`RelayRecoveryPassResultSchema` in
+ * relay/passes.ts), naming the pass it holds, if any, in `held`. The host
+ * answers `current` while `held` is the controller's live pass and lasts
+ * beyond `REMOTE_RELAY_RECOVERY_RENEW_MS` (or as long as the grant), with no
+ * Relay write. Otherwise it answers a new pass, which replaces every earlier
+ * one. So a controller asks at each session start: an answer it lost leaves
+ * it holding a revoked pass, which the next session replaces.
  */
 export const REMOTE_RELAY_RECOVERY_PASS_READ = 'relay.recoveryPass';
+export const RemoteRelayRecoveryPassParamsSchema = z.object({
+  held: z.string().regex(/^[A-Za-z0-9_-]{22}$/).optional(),
+}).strict();
+/** A recovery pass this close to its end is replaced at the next session start. */
+export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
 /**
  * `agent-sessions`: provider activity (`update`), every stop reason, sign-ins (terminal and link) and `lastSignIn`.
  * `relay-recovery`: the session may read its controller's Relay recovery pass (`REMOTE_RELAY_RECOVERY_PASS_READ`), on a
