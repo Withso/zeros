@@ -238,7 +238,9 @@ export async function runDevApprover(args: readonly string[], preview: string, l
     if (device) {
       const id = keyId(state.record.publicKey);
       const revoked = await send("DELETE", `/v1/cloud-v2/device-approvers/${id}`, undefined, device).catch(() => null);
-      if (revoked && revoked.status !== 204 && revoked.status !== 404) out(`Zeros didn't revoke the approver key (${revoked.code ?? revoked.status}). Paired computers keep it until they are paired again.`);
+      // No reply at all is a failure too: the person should know computers still hold the pin (harmless once the key is gone).
+      if (!revoked || (revoked.status !== 204 && revoked.status !== 404))
+        out(`Zeros didn't revoke the approver key (${revoked ? revoked.code ?? revoked.status : "no reply"}). Paired computers keep it until they are paired again.`);
       await send("DELETE", `/v1/cloud-v2/devices/${device.deviceId}`, undefined, device).catch(() => null);
     }
     store.forget();

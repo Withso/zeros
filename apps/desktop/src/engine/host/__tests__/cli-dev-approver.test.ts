@@ -26,7 +26,7 @@ function setup(options: { base?: string | undefined } = {}) {
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [], userId = randomUUID(), workspaceId = randomUUID(), chatId = "chat-1";
   const calls: string[] = [], registrations: { name: string; capabilities: string[] }[] = [];
-  let device: (DeviceBinding & { name: string }) | null = null, staleOnce = false;
+  let device: (DeviceBinding & { name: string }) | null = null, staleOnce = false, offline = false;
   type Pairing = { id: string; approverKey: string; approverCommitment: string; approverNonce: string | null; machineKey: string | null;
     machineNonce: string | null; name: string | null; state: "pending" | "redeemed" | "confirmed" | "cancelled"; deviceConfirmed: boolean;
     appSignature: string | null; machineId: string | null };
@@ -82,7 +82,10 @@ function setup(options: { base?: string | undefined } = {}) {
       return { status: 200, data: { requestId: decide[1]!, decision: (body as DeviceApprovalStatement).decision } };
     }
     const revoke = /^\/v1\/cloud-v2\/device-approvers\/([0-9a-f]{64})$/.exec(path);
-    if (method === "DELETE" && revoke) { revoked.push(revoke[1]!); return { status: 204, data: null }; }
+    if (method === "DELETE" && revoke) {
+      if (offline) throw new TypeError("fetch failed");
+      revoked.push(revoke[1]!); return { status: 204, data: null };
+    }
     if (method === "DELETE" && path === `/v1/cloud-v2/devices/${device!.deviceId}`) { device = null; return { status: 204, data: null }; }
     return { status: 500, data: null };
   };
@@ -133,7 +136,7 @@ function setup(options: { base?: string | undefined } = {}) {
     try { const state = await opened.read(); if (state.kind !== "ready") throw new Error(state.kind); return state.record; } finally { opened.release(); }
   };
   return { home, lines, calls, registrations, approver, computer, record, answers, approvals, statements, revoked, pairings, userId, workspaceId,
-    chatId, stale: () => { staleOnce = true; } };
+    chatId, stale: () => { staleOnce = true; }, offline: () => { offline = true; } };
 }
 
 async function paired(s: ReturnType<typeof setup>) {
@@ -255,6 +258,13 @@ it("registers again once when Zeros no longer knows its registration, and forget
   expect(readdirSync(join(s.home, ".zeros-cli-dev")).filter(name => name.startsWith(`${lease}.approver`) && !name.endsWith(".lock"))).toEqual([]);
   expect(await s.approver("list")).toBe(1);
   expect(s.lines.at(-1)).toBe("This preview has no Dev approver yet. Pair a computer with zeros machine approver pair first.");
+  // A revoke that never got a reply says so, and still forgets locally.
+  const t = setup();
+  await paired(t);
+  t.offline();
+  expect(await t.approver("forget")).toBe(0);
+  expect(t.lines.slice(-2)).toEqual(["Zeros didn't revoke the approver key (no reply). Paired computers keep it until they are paired again.",
+    "Forgot this preview's Dev approver."]);
 });
 
 it("refuses another account's approver and unknown requests", async () => {
