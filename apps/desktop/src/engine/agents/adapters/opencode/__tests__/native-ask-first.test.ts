@@ -195,7 +195,7 @@ describe.skipIf(!binary)("OpenCode 2.4.4 in Ask first, with the pinned binary", 
     git("commit", "-q", "-m", "link");
     try {
       for (const host of [false, true]) {
-        await expect(chat(["READ-SUB"], "ask", host)).rejects.toThrow("sub/AGENTS.md links outside it");
+        await expect(chat(["READ-SUB"], "ask", host)).rejects.toThrow("\"sub/AGENTS.md\" links outside it");
         expect(bodies.join("\n")).not.toContain("LINKED-INSTRUCTIONS-MARKER");
       }
     } finally {
