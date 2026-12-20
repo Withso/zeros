@@ -1017,6 +1017,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           settingSources:
             opts.scope === "user" ? ["user"] : ["user", "project", "local"],
           settings: { disableAllHooks: true },
+          settingsDelivery: isPinnedClaudeRuntime(cli.source) ? "initialize" : "argv",
           strictMcpConfig:
             opts.category === "skills" || opts.category === "plugins",
           spawnClaudeCodeProcess: (spawnOptions) =>
@@ -4951,9 +4952,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         "thinking-display": "summarized",
       },
       ...(mcpServers ? { mcpServers } : {}),
-      // Stdin keeps server env and headers off the command line but needs
-      // Claude Code 2.1.326+. Only the pinned runtime's version is known.
+      // Stdin keeps server env, headers and settings.env off the command line
+      // but needs Claude Code 2.1.327+. Only the pinned runtime's version is known.
       mcpServersDelivery: isPinnedClaudeRuntime(cli.source) ? "initialize" : "argv",
+      settingsDelivery: isPinnedClaudeRuntime(cli.source) ? "initialize" : "argv",
       abortController: state.abort,
       stderr: (data: string) => {
         const line = data.trimEnd();

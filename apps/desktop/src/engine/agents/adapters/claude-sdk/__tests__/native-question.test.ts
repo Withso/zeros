@@ -2,7 +2,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { claudeNativeApi, nativeQuestionInput } from "../../../../../../../../packages/protocol/src/__tests__/fixtures/claude-native-api";
+import { claudeNativeApi, nativePlanSteps, nativeQuestionInput } from "../../../../../../../../packages/protocol/src/__tests__/fixtures/claude-native-api";
 import type { AgentAdapterContext, SessionNotification } from "../../../types";
 import { ClaudeSdkAdapter } from "../adapter";
 
@@ -12,14 +12,15 @@ it.each(["bypass", "plan"])("uses Local's %s question/approval behavior in the p
     { name: "Bash", input: { command: "printf native-fixture", description: "Offline fixture output" } },
     { name: "AskUserQuestion", input: nativeQuestionInput },
   ] : [
-    { name: "ExitPlanMode", input: { plan: "Create output.txt with offline contents." } },
+    ...nativePlanSteps("Create output.txt with offline contents."),
     { name: "Write", input: { file_path: join(directory, "output.txt"), content: "ordinary tool ran" } },
   ]);
-  const permissions: string[] = [], hooks: string[] = [], questions: string[] = [], events: SessionNotification[] = [];
+  const permissions: string[] = [], plans: unknown[] = [], hooks: string[] = [], questions: string[] = [], events: SessionNotification[] = [];
   const ctx: AgentAdapterContext = { projectRoot: fixture.directory, mcpServers: [], sessionDirRoot: join(fixture.directory, "sessions"), emit: {
     onSessionUpdate: (_agent, event) => { events.push(event); }, onAgentStderr: () => {}, onAgentExit: () => {},
     onPermissionRequest: (_agent, id, request) => {
       permissions.push(request.toolCall.title ?? "");
+      if (request.toolCall.title === "ExitPlanMode") plans.push((request.toolCall.rawInput as { plan?: unknown } | undefined)?.plan);
       queueMicrotask(() => adapter.respondToPermission({ permissionId: id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } }));
     },
     onQuestionRequest: (_agent, id) => {
@@ -47,6 +48,7 @@ it.each(["bypass", "plan"])("uses Local's %s question/approval behavior in the p
       expect(JSON.stringify(fixture.results.get("toolu_fixture_3")?.content)).toContain("Blue");
     } else {
       expect(permissions).toEqual(["ExitPlanMode", "Write"]); expect(hooks).toEqual([]); expect(questions).toEqual([]);
+      expect(plans).toEqual(["Create output.txt with offline contents."]);
       expect(events.filter(event => event.update.sessionUpdate === "current_mode_update").at(-1)?.update)
         .toMatchObject({ currentModeId: "default" });
     }

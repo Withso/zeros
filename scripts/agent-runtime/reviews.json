@@ -11343,6 +11343,401 @@
         "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
         "apps/cloud-worker/src/drivers/codex/driver.ts"
       ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "94b920a07700a326ba43a65590e96dd584436190f9a1cb1d1a4c6e1cb65c4175",
+      "disposition": "sdk-owned",
+      "rationale": "CredentialsFailure adds optional organizationDisabled and banReference on a 403. Zeros imports no bridge.d.ts type; Claude reports a refused login through its own auth status and result errors, which both translators already surface.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts",
+        "apps/cloud-worker/src/drivers/claude/event-feedback.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "ebc46bcd994d30d7f33daf72ef4d7ef0be9f3f8ffdda1ff13fb82d1241ce3f82",
+      "disposition": "sdk-owned",
+      "rationale": "Artifact input adds list search and upload_asset origin. Zeros does not offer or construct the Artifact tool; native calls keep their raw input through the generic tool row.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "18c25610d23418348d7abfa0221430504f6450b45dd0f02437429bfec515f5e6",
+      "disposition": "preserved-generically",
+      "rationale": "Artifact output schema changed only through optional fields. Both translators keep native tool-result content and raw output unchanged.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3a13f0fb33812911c4b832b013cae3024a8b746ba1b67ad90357b3f952e199f3",
+      "disposition": "preserved-generically",
+      "rationale": "ExitPlanModeOutput adds optional reportsToCaller for subagents. Plan approval still comes from the permission/dialog request Zeros already handles; the extra flag stays in raw output.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3b562501b053bcc540e1b74d2a0c7ac5336813611e5e337ba8baea38afda9fb5",
+      "disposition": "preserved-generically",
+      "rationale": "Read output adds optional notText, notebook part, created_this_turn and search metadata. Both translators keep Read results as ordinary native content; the metadata stays in raw output and is not used to decide file edits.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "b2e82403c75536f77507dbea1f90bbcad564681b3bdaed790aa3ace303bc28d3",
+      "disposition": "preserved-generically",
+      "rationale": "MonitorOutput adds optional endsWithFinalResponse. Monitor task lifecycle still comes from task_started/task_notification events; the flag stays in raw output.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "6ee1fe723e7d36e4fc93e17e7f3dc2902024d420431ec60d90ea0c00443abf30",
+      "disposition": "sdk-owned",
+      "rationale": "ReportFindings input adds an optional branch. Zeros does not construct this tool's input; native calls keep raw input through the generic tool row.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "ba838c60288ba31fcd46e61cca4d00c35762a78a1f46b9d51949f0c33f54adf5",
+      "disposition": "preserved-generically",
+      "rationale": "ReportFindings output adds an optional branch per finding. Both translators keep the native result content and raw output.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4749a39e9d8c2e5e50d0424f889a91ace59237bbd051648bb10b0f291f60e4c9",
+      "disposition": "preserved-generically",
+      "rationale": "ScheduleWakeupOutput adds optional endsTurnWhenAlone. Wakeups are still announced from the UserPromptSubmit hook source and turn results; the flag stays in raw output.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "a877f7bbc75e6cf6d4d971db65c60244133b5ac4a4a51be54a13ae2b05312217",
+      "disposition": "sdk-owned",
+      "rationale": "Claude Code removed the SendFeedback tool. Zeros never named, rendered or allowed it specifically; an old transcript row replays as a generic tool.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4c483578847a0b699165634b730cb2024dd1e2a8cabe50a91b6902b06a4dee43",
+      "disposition": "sdk-owned",
+      "rationale": "Removed with the SendFeedback tool. No Zeros code reads its output; old transcript rows replay generically.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5a7f1de51a8aa2e3c06088cb135c33246e11c572a7c0d8d3d36319946c547ec3",
+      "disposition": "preserved-generically",
+      "rationale": "TaskUpdateOutput adds optional openBlockers for agent teams. Task rows keep native output in raw output; Zeros does not enable agent teams.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "c9e17bc894f1d38372cb849b280ded4f3bf7d9fabb7a8a6c3ad54fa5398b17f7",
+      "disposition": "generated-only",
+      "rationale": "Union of tool input schemas changed only because SendFeedbackInput was removed and member inputs gained optional fields, each reviewed separately.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "af6747ba96ea62bd3d02334061e2a26eba5d970f033950091f40951f536a1370",
+      "disposition": "generated-only",
+      "rationale": "Union of tool output schemas changed only because SendFeedbackOutput was removed and member outputs gained optional fields, each reviewed separately.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "9dcef1f493332a8ec8e77a8890c99bea761143cc4cbb6dd5706a88de5f8babbe",
+      "disposition": "preserved-generically",
+      "rationale": "Hook input adds optional model and context_window. Zeros' callback hooks read only hook_event_name, tool and source fields and ignore the rest.",
+      "evidence": [
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e2aee6a095f70f942d0858a2b51415a7a03ea3ffb2a1c3936b68d96a187afc2a",
+      "disposition": "implemented",
+      "rationale": "Options adds settingsDelivery; leaving it unset is deprecated and a later default needs Claude Code 2.1.327+. Local sets it with the same rule as mcpServersDelivery (pinned runtime: initialize, configured executable: argv) for chats and extension discovery; the cloud worker sends initialize to its pinned runtime and argv to an injected executable.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "78bfcef4f82cb7515422b97fce6085a4cecd44b5c74ff37a221ddb3f60fc3647",
+      "disposition": "sdk-owned",
+      "rationale": "Sandbox schema adds network covers/allow/ask/deny rules, local ports, proxy options, filesystem allow/deny, limits and excluded-command policy. Zeros builds only its host sandbox fields and passes no new keys; Claude Code validates the rest.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "d12cda27af4bb42378415b99f7461c9989e056160523d3dfd553244e1ddb5790",
+      "disposition": "sdk-owned",
+      "rationale": "resolveSettings options rename registryPolicyFingerprint to readRegistryPolicy and add managedSettingsOverride. Zeros does not call resolveSettings.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "96e02df06e844523a5545d022477c04e2e3d556216b012973c963d9e0aa6c8dd",
+      "disposition": "sdk-owned",
+      "rationale": "resolveSettings output drops registryPolicyDifferedFromFingerprint and adds managedSettingsOverride results. Zeros does not call resolveSettings.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "91260a2d3310b5a73a697f30b675141ccf4876727143513c9fc73ca74f9c8927",
+      "disposition": "preserved-generically",
+      "rationale": "RewindFilesResult adds optional skippedForFailedBackup. Zeros does not offer file rewind; the field is ignored if a result arrives.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5d05708240938299c07c05fe8c13b0c9ea6a27f272e135e5d0464ae3aafd1c8f",
+      "disposition": "preserved-generically",
+      "rationale": "api_retry messages add optional usage_limit. Retry status keeps using the existing fields; usage limits still reach people through rate_limit_event and result errors.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f253db783601b07a86dda34efc2c54c30432f20b93044498050bb2c25e4fbc19",
+      "disposition": "preserved-generically",
+      "rationale": "Context usage categories add an optional stable id. Zeros reads only totals from getContextUsage summary, so names and ids are not matched.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "0ca2fcfdfb8d233022b2dead38091ee53b7750b1cfa84db0712acbbf6989577a",
+      "disposition": "sdk-owned",
+      "rationale": "get_task_output response adds an optional task_id. The SDK owns this control response; Zeros keeps using the task it asked for.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f98be623b905782ba288e78a8bdc3557a93f265095f2cdae585c2f44556a9a0d",
+      "disposition": "sdk-owned",
+      "rationale": "The initialize control request carries inline settings when settingsDelivery is initialize. The SDK builds this request from Options.settings.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "6de9fd6153d58bf4d5696940a9d23facd01da2b67dde992bf642b607af356ff3",
+      "disposition": "sdk-owned",
+      "rationale": "Initialize response adds optional settings_applied; the SDK waits for it before sending prompts and ends the session if settings are not confirmed.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "68d59860a26f2680afd14c9a8d881337ed62a02d2ed636282602a493a7c3e7f1",
+      "disposition": "sdk-owned",
+      "rationale": "list_permission_rules adds optional liveReply. Zeros does not send this request.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "826dfc1ea63c8320243b7c3135b723cd77707a6c3c0ef884833fa51c0e93c6c6",
+      "disposition": "preserved-generically",
+      "rationale": "Permission requests add optional non_blocking, set when Claude no longer waits for the answer. Zeros still shows and answers the card; a late answer is harmless and the composer stays usable.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/sdk-approval-hints.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "41e6e9fcd04ee390394b270b540a5082c45f7f8f5381dc9b84391c1b10529606",
+      "disposition": "sdk-owned",
+      "rationale": "update_settings accepts a projectConfig source. Zeros changes live settings only through applyFlagSettings.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "84766cfda6b6f4b143a1b43b7622cce4d76189409a366406e4b5251e1e7b4497",
+      "disposition": "implemented",
+      "rationale": "auto_mode_unchecked adds nobody_to_ask: outside Auto mode a call needed approval and nobody could be asked. Local and cloud now say so with a claude-approval-unavailable notice instead of the Auto mode notice and its Switch to Manual action.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f1e7aadaf758c2b62709d0045701d8f4cf229200cd74bca2146475a1b65960c6",
+      "disposition": "sdk-owned",
+      "rationale": "Filesystem sandbox schema adds allow/deny rules. Zeros' host sandbox sets only its existing fields; Claude Code validates new keys.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "09cb694d3c460c8c9f44563ed19b607da385215029924fa211a007e41fba2a7a",
+      "disposition": "sdk-owned",
+      "rationale": "Network sandbox schema adds covers, allow/ask/deny rules, trustGitOverSsh, allowLocalPorts and proxy options. Zeros passes none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4bc4bd892f76aa14882734c89455a4bf6d8b9adb0b93f037d663c136fdbf86ea",
+      "disposition": "sdk-owned",
+      "rationale": "Settings adds webFetchAllowRulesSkipAsk, pluginRedirects, inferenceIdpOidc and new sandbox rules. Zeros writes only its existing flag-settings keys and passes user settings layers through unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "a9e818122a3b8892afc91d11b5f5b32ca3c9dbf0bb8407bd9cfb8ca0d2ef3cb2",
+      "disposition": "implemented",
+      "rationale": "TerminalReason adds conversation_ended and five_hour_line_reached. Local and cloud map five_hour_line_reached to blocking_limit and conversation_ended to refusal, so neither ending looks like a finished turn; the installed-inventory test requires every reason to be mapped.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "29d0ef2173fee0721573e369bc1b3386df9aaad51d5a48abea4d80f360125b8e",
+      "disposition": "sdk-owned",
+      "rationale": "Transport adds optional closeNow. Zeros uses the SDK's process transport and implements no custom Transport.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5c4574a9c1121b860879601ffd7561688345230bb16eff52a3159d72b0103273",
+      "disposition": "preserved-generically",
+      "rationale": "UserPromptSubmit input adds optional image/document attachments. The cloud wakeup hook reads only source, prompt and prompt_id and returns no decision.",
+      "evidence": [
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "843c93c5c6e3525afd77531ad8874f53a539a27dbd97eb2d6116a5616438dafd",
+      "disposition": "sdk-owned",
+      "rationale": "New testing export for custom session stores. Zeros implements no SessionStore.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "fde2ca4601995cf936ae97c6106e17781ec42af63abc19f9e88d97eaee1551be",
+      "disposition": "sdk-owned",
+      "rationale": "New testing helper for custom session stores. Zeros implements no SessionStore.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
     }
   ]
 }
