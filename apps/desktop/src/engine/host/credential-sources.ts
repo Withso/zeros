@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -8,6 +9,7 @@ import type Database from "better-sqlite3";
 import { isSecretEnvName } from "../settings/env-names";
 import { hostAdminPaths } from "./admin-channel";
 import { CredentialTripwire, secretValueOf, TRIPWIRE_WINDOW } from "./credential-tripwire";
+import { SECURITY_PATH } from "./platform-secrets";
 
 /** A file the host account's provider logins live in, read again whenever it changes. */
 export interface CredentialSource {
@@ -239,6 +241,36 @@ export function providerCredentialSources(
   ];
 }
 
+/** Claude Code 2.1.341's login item in the macOS login Keychain. */
+const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
+
+/** A login Keychain item's secret, read through `security`; null when there is none or it can't be read. */
+export type KeychainRead = (service: string) => Promise<string | null>;
+
+export const readKeychainItem: KeychainRead = service => new Promise(done => {
+  execFile(SECURITY_PATH, ["find-generic-password", "-s", service, "-w"],
+    { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 30_000, maxBuffer: MAX_FILE_BYTES }, (error, stdout) =>
+      done(error ? null : String(stdout).trim()));
+});
+
+/**
+ * Claude's login in the macOS Keychain, read once. Claude Code writes it
+ * through `security`, which reads it back without a prompt; an item that
+ * would need one can't be read over SSH, and the tripwire says it isn't
+ * covered.
+ */
+export function claudeKeychainSource(read: KeychainRead = readKeychainItem): CredentialSource {
+  return { name: "Claude login in the macOS Keychain", watch: [], read: async () => {
+    const text = await read(CLAUDE_KEYCHAIN_SERVICE);
+    if (!text) return [];
+    try {
+      return jsonSecrets(JSON.parse(text), secretNamed);
+    } catch {
+      return text.length >= TRIPWIRE_WINDOW ? [text] : [];
+    }
+  } };
+}
+
 /** Environment variables named like secrets whose values look random, by name. */
 export function environmentSecrets(env: NodeJS.ProcessEnv = process.env): Array<{ name: string; value: string }> {
   return Object.entries(env).flatMap(([name, value]) => {
@@ -313,12 +345,11 @@ export class HostCredentialTripwire extends CredentialTripwire {
     log: (line: string) => void = line => console.error(line),
     platform: NodeJS.Platform = process.platform,
     private readonly now: () => number = Date.now,
+    keychain: KeychainRead = readKeychainItem,
   ) {
     super(log);
-    this.logins = [...providerSources];
+    this.logins = [...providerSources, ...(platform === "darwin" ? [claudeKeychainSource(keychain)] : [])];
     for (const { name, value } of environmentSecrets(env)) this.add(name, value);
-    // Reading it could show a Keychain dialog someone might allow for good; over SSH it can't ask at all.
-    if (platform === "darwin") this.notCovered("Claude login in the macOS Keychain");
   }
 
   /** The unlock key, the invitation key and the host's device key, before the launch path zeroes its copies. */

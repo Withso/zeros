@@ -533,9 +533,31 @@ describe("the host's credential sources", () => {
     expect(secretValueOf(slashKey.replaceAll("/", "x").replace(/^x/, "/"))).not.toBeNull();
   });
 
-  it("doesn't read the Claude Keychain item on macOS, and says so once", () => {
+  it("reads Claude's Keychain login once on macOS, and never elsewhere", async () => {
+    const access = token();
+    const keychain = vi.fn(async (service: string) =>
+      service === "Claude Code-credentials" ? JSON.stringify({ claudeAiOauth: { accessToken: access, expiresAt: 1 } }) : null);
     const log: string[] = [];
-    new HostCredentialTripwire([], {}, line => log.push(line), "darwin");
+    const wire = new HostCredentialTripwire([], {}, line => log.push(line), "darwin", Date.now, keychain);
+    for (let check = 0; check < 3; check++) {
+      wire.refresh(true);
+      await wire.settled();
+    }
+    expect(wire.scan(`token ${access}`)).toBe("Claude login in the macOS Keychain");
+    expect(keychain).toHaveBeenCalledTimes(1);
+    expect(log).toEqual([]);
+    const elsewhere = vi.fn(async () => null);
+    new HostCredentialTripwire([], {}, () => {}, "linux", Date.now, elsewhere).refresh(true);
+    expect(elsewhere).not.toHaveBeenCalled();
+  });
+
+  it("says once that a Keychain login it can't read isn't covered", async () => {
+    const log: string[] = [];
+    const wire = new HostCredentialTripwire([], {}, line => log.push(line), "darwin", Date.now, async () => null);
+    wire.refresh(true);
+    await wire.settled();
+    wire.refresh(true);
+    await wire.settled();
     expect(log).toEqual(["credential tripwire: not covered: Claude login in the macOS Keychain"]);
   });
 
