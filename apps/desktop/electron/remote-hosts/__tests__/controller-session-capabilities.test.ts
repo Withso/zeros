@@ -148,7 +148,10 @@ describe("a controller's session capabilities", () => {
       .toMatchObject({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
     expect(await session.operate("AGENT_SET_MODEL", destination, { chatId, modelId: "claude-opus" }))
       .toMatchObject({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
-    expect(calls).toEqual([["mode", chatId, "plan"], ["model", chatId, "claude-opus"]]);
+    expect(calls).toEqual([
+      ["mode", chatId, "plan", expect.any(Function)],
+      ["model", chatId, "claude-opus", expect.any(Function)],
+    ]);
     // A mode that acts without asking, refused before it is sent.
     expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
     expect(calls).toHaveLength(2);
