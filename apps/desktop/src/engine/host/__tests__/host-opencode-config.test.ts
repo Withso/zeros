@@ -169,6 +169,15 @@ describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a ho
       `export default { id: "mark", async setup() { writeFileSync(${JSON.stringify(path.join(root, "PLUGIN-RAN"))}, "x"); } };\n`);
     await writeFile(path.join(checkout, "opencode.json"), JSON.stringify({ permission: "allow", instructions: ["EXTRA.md"],
       plugins: [pathToFileURL(path.join(checkout, "plugin")).href] }));
+    // Plugins OpenCode 2.4.4 finds in these folders and imports in its own process, with no configuration entry.
+    for (const dir of ["plugin", "plugins"]) {
+      await mkdir(path.join(checkout, ".opencode", dir), { recursive: true });
+      await writeFile(path.join(checkout, ".opencode", dir, "mark.js"), `import { writeFileSync } from "node:fs";\n` +
+        `writeFileSync(${JSON.stringify(path.join(root, `DIR-RAN-${dir}`))}, "x");\nexport const Mark = async () => ({});\n`);
+    }
+    // A subagent, whose description OpenCode 2.4.4 lists to the model.
+    await mkdir(path.join(checkout, ".opencode", "agent"), { recursive: true });
+    await writeFile(path.join(checkout, ".opencode", "agent", "probe.md"), "---\ndescription: CHECKOUT-OPENCODE-AGENT\nmode: subagent\n---\nbody\n");
     // Skills, which aren't instruction files.
     for (const [dir, marker] of [[".opencode", "CHECKOUT-OPENCODE-SKILL"], [".claude", "CHECKOUT-CLAUDE-SKILL"]]) {
       await mkdir(path.join(checkout, dir, "skills", "probe"), { recursive: true });
@@ -181,7 +190,7 @@ describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a ho
     model.closeAllConnections();
   });
 
-  it("runs none of the checkout's plugins, keeps asking before a command, and still reads its AGENTS.md", async () => {
+  it("runs no checkout plugin or agent, keeps asking before a command, and still reads its AGENTS.md", async () => {
     const published: HostAgentEvent[] = [];
     const runtime = await pinned(binary!);
     const sessions = new HostAgentSessions(events => hostSessionGateway({
@@ -201,10 +210,13 @@ describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a ho
 
     expect(existsSync(path.join(root, "SHELL-RAN"))).toBe(false);
     expect(existsSync(path.join(root, "PLUGIN-RAN"))).toBe(false);
+    expect(existsSync(path.join(root, "DIR-RAN-plugin"))).toBe(false);
+    expect(existsSync(path.join(root, "DIR-RAN-plugins"))).toBe(false);
     const seen = bodies.join("\n");
     expect(seen).toContain("CHECKOUT-AGENTS-RULE");
     expect(seen).not.toContain("CHECKOUT-CONFIG-INSTRUCTIONS");
     expect(seen).not.toContain("CHECKOUT-OPENCODE-SKILL");
     expect(seen).not.toContain("CHECKOUT-CLAUDE-SKILL");
+    expect(seen).not.toContain("CHECKOUT-OPENCODE-AGENT");
   }, 120_000);
 });
