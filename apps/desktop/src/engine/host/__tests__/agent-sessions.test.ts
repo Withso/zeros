@@ -423,6 +423,7 @@ describe("host agent sessions", () => {
     expect(h.sessions.cancel("chat-1", "other")).toBe(false);
     expect(h.sessions.cancel("chat-2", turnId)).toBe(false);
     expect(h.sessions.cancel("chat-1", turnId)).toBe(true);
+    expect(h.sessions.activeForUpdate).toBe(true);
     expect(h.sessions.cancel("chat-1", turnId)).toBe(false);
     expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
     expect(h.gateway.calls).toContain(`cancel:${sessionId}`);

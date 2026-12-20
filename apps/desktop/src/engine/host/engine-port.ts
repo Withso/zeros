@@ -610,7 +610,8 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   busyForUpdate(): boolean {
-    return !!this.terminals?.activeForUpdate || !!this.signIns?.activeForUpdate;
+    return !!this.terminals?.activeForUpdate || !!this.signIns?.activeForUpdate ||
+      !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;
   }
 
   async stopTurns(): Promise<void> {

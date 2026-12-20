@@ -90,6 +90,8 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
 
   expect(await run("status", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("Host service: enabled, not running.");
+  expect(await run("stop", "--if-idle", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toMatch(/not running/);
   expect(await run("stop", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("The host service is not running.");
 

@@ -51,6 +51,35 @@ function machine(options: {
 }
 
 describe("updating with host services", () => {
+  it("defers publication when the installed launcher cannot identify service state", () => {
+    const m = machine();
+    m.deps.cli = () => ({ status: null, output: "" });
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/service status/);
+    expect(m.version()).toBe(1);
+  });
+
+  it("reconciles a lost stop reply before deciding which services to restore", () => {
+    const m = machine();
+    const cli = m.deps.cli!;
+    m.deps.cli = args => {
+      const result = cli(args);
+      return args[2] === "stop" ? { status: null, output: "" } : result;
+    };
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/did not stop|unconfirmed/);
+    expect(m.running.has("/srv/a")).toBe(true);
+    expect(m.version()).toBe(1);
+  });
+
+  it("never starts a service when publication failed after the build became visible", () => {
+    const m = machine();
+    expect(() => serviceAwareUpdate(root, () => {
+      m.publish();
+      throw new UpdateRefused("Publication unconfirmed", 8);
+    }, m.deps)).toThrow(/Publication unconfirmed/);
+    expect(m.running.has("/srv/a")).toBe(false);
+    expect(m.calls.some(call => call.includes("service start"))).toBe(false);
+  });
+
   it("defers the update when the host has active work or cannot check for it", () => {
     const m = machine();
     const cli = m.deps.cli!;

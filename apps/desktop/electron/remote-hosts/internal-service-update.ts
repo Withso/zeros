@@ -137,7 +137,17 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
     } catch { return null; }
   };
   const run = (target: Target, verb: string) => cli(target.command(verb));
-  const running = servicesOf(root, deps).filter(target => /running \(supervisor process \d+\)/.test(run(target, "status").output));
+  const stateOf = (target: Target) => {
+    const status = run(target, "status");
+    if (status.status !== 0 && (target.host || status.status !== 3)) return "unknown";
+    if (/running \(supervisor process \d+\)/.test(status.output)) return "running";
+    return /, not running[.,]/.test(status.output) ? "stopped" : "unknown";
+  };
+  const running = servicesOf(root, deps).filter(target => {
+    const state = stateOf(target);
+    if (state === "unknown") throw new UpdateRefused(`Cannot verify service status for the ${target.name}. Nothing was updated.`);
+    return state === "running";
+  });
   /** What each failed step printed, so a refused update says why. */
   const report = (target: Target, step: string, output: string) => {
     const tail = output.trim().split(/\r?\n/).slice(-REPORT_LINES).join("\n  ").slice(-REPORT_CHARS);
@@ -173,8 +183,14 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   };
   const stopped: Target[] = [];
   for (const target of running) {
-    if (run(target, "stop").status !== 0) {
+    const stop = run(target, "stop");
+    if (stop.status !== 0) {
+      const state = stateOf(target);
+      const down = state === "stopped";
+      if (down) stopped.push(target);
       restore(stopped);
+      if (!down && (stop.status === null || state === "unknown"))
+        throw new UpdateRefused(`The stop of the ${target.name} is unconfirmed. Check its service status before restarting.`, 8);
       throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`);
     }
     stopped.push(target);
@@ -182,6 +198,7 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   }
   let published;
   try { published = publishLocked(); } catch (error) {
+    if (error instanceof UpdateRefused && error.exit === 8) throw error;
     restore(stopped);
     throw error;
   }
@@ -223,8 +240,9 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
     try { published.reject(); removed = true; } catch { /* reported below */ }
   }
   if (!removed) {
+    if (stillRunning.length) throw new UpdateRefused(
+      `Version ${published.version} did not serve. Rollback paused because ${names(stillRunning)} could not confirm a safe stop. Check service status before recovery.`, 8);
     throw new UpdateRefused(`Version ${published.version} did not serve for the ${names(failed)} and could not be removed` +
-      (stillRunning.length ? `, because the ${names(stillRunning)} did not stop` : "") +
       `. The services stay stopped so they do not run it. Stop anything that runs from ${root}, run ` +
       `${join(root, "zeros.cjs")} update --roll-back, then start each again: ${startCommands(stopped)}.`,
     8);
