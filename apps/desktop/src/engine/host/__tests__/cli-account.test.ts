@@ -1341,7 +1341,7 @@ it("warns from 14 days before the CLI login's sign-in ends, and not otherwise", 
     lines.length = 0;
     expect(await run("whoami")).toBe(0);
     expect(lines).toEqual(["Zeros Dev account " + account,
-      ...warned ? ["This CLI login ends on 1970-01-04 00:00 UTC. Mirrors and hosts using it stop then until you sign in again."] : []]);
+      ...warned ? ["This CLI login ends on 1970-01-04 00:00 UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in."] : []]);
   }
 });
 
@@ -1354,7 +1354,7 @@ it("names the login's end at each mirror start, and once a day while a service m
   deps.send.mockImplementation(async (url, init) => url.endsWith("/v1/me")
     ? Response.json({ user: { id: account }, session: { expiresAt: new Date(100 + 10 * day).toISOString() } })
     : url.endsWith("/grant") ? Response.json({ ...grant, expiresAt: new Date(clock + 60_000).toISOString() }) : send(url, init));
-  const notice = "This CLI login ends on 1970-01-11 00:00 UTC. Mirrors and hosts using it stop then until you sign in again.";
+  const notice = "This CLI login ends on 1970-01-11 00:00 UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.";
   for (const [extra, expected] of [[[], 1], [["--service"], 3]] as const) {
     let cycles = 0;
     setTime(clock = 100);

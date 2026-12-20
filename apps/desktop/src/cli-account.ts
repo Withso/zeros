@@ -93,12 +93,12 @@ async function json(response: Response): Promise<unknown> {
 }
 
 const LOGIN_WARNING_MS = 14 * 24 * 60 * 60_000;
-/** A warning once the CLI login's sign-in ends within 14 days, naming when; otherwise undefined. Unattended mirrors and
- * hosts stop when it ends. */
+/** A warning once the CLI login's sign-in ends within 14 days, naming when; otherwise undefined. Unattended mirrors stop when it ends;
+ * a host keeps running until it must register its Relay room again. */
 export function loginEndingNotice(endsAt: number | undefined, now = Date.now()): string | undefined {
   if (endsAt === undefined || endsAt - now > LOGIN_WARNING_MS || endsAt <= now) return undefined;
   const when = new Date(endsAt).toISOString().slice(0, 16).replace("T", " ");
-  return `This CLI login ends on ${when} UTC. Mirrors and hosts using it stop then until you sign in again.`;
+  return `This CLI login ends on ${when} UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.`;
 }
 
 export type VerifiedCliAccount = {
