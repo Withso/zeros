@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, type BigIntStats } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
@@ -11,6 +12,7 @@ import { SyncEngine, SyncChangedError, type SyncResult } from "../electron/works
 import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
 import { CliLoginEnded, CliLoginPending, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
+import { mirrorRunLock as vaultMirrorLock } from "./cli-vault";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
 } from "./engine/host/profile";
@@ -181,6 +183,19 @@ function resumeFolder(folder: string, saved: unknown) {
 
 type Persistence = "--remember" | "--resume" | undefined;
 
+/** A mirror's sealed record, and the lock its run holds, are named by the CLI login's account, the workspace and the
+ * folder. */
+const mirrorKey = (accountId: string, workspaceId: string, folder: string) =>
+  createHash("sha256").update(JSON.stringify([accountId, workspaceId.toLowerCase(), folder])).digest("hex");
+
+/** The process running this mirror (`connect --cloud <workspace> --preview <lease> --folder <folder>`), or null when
+ * none is. `pid` is null when a run holds it but cannot be named. Reads only, for a service manager to refuse a start
+ * that the run itself would refuse. `accountId` is the CLI login's account, as the folder's `.zeros-sync/root.json`
+ * names it. */
+export function mirrorRunLock(home: string, lease: string, accountId: string, workspaceId: string, folder: string) {
+  return vaultMirrorLock(home, lease.replace("/", "-"), mirrorKey(accountId, workspaceId, folder));
+}
+
 /** `service`: run unattended under a service manager. A stop leaves the registration open for the next start, which
  * proves it under the strict relink rule, and every exit says whether a restart can help. */
 async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: string | undefined, once: boolean, deps: Dependencies,
@@ -200,15 +215,20 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     out("Cloud mirror disconnected.");
     return 0;
   }
-  const key = createHash("sha256").update(JSON.stringify([account.accountId, workspaceId, folder])).digest("hex");
-  // A continuous mirror always keeps its sealed record: without it a crashed run could neither resume its folder nor
-  // replace its own registration, and a restart service has nothing to resume from.
-  let storage: ReturnType<VerifiedCliAccount["mirrorRecord"]> | undefined;
-  try { storage = persistence || !once ? account.mirrorRecord(key) : undefined; } catch (error) {
-    if (error instanceof HostProfileBusyError)
-      throw new MirrorError("Another zeros connect is mirroring this folder with this CLI login. Stop it first.", SERVICE_EXIT.retryLater);
-    throw error;
+  const key = mirrorKey(account.accountId, workspaceId, folder);
+  // Every run holds its record's lock from before it enrolls until it exits, so a second run of this mirror never
+  // starts, nor replaces a live one's registration. A continuous mirror always keeps its sealed record: without it a
+  // crashed run could neither resume its folder nor replace its own registration, and a restart service has nothing
+  // to resume from. A one-time snapshot keeps one only when asked.
+  let held: ReturnType<VerifiedCliAccount["mirrorRecord"]>;
+  try { held = account.mirrorRecord(key); } catch (error) {
+    if (!(error instanceof HostProfileBusyError)) throw error;
+    let owner: number | null | undefined;
+    try { owner = mirrorRunLock(deps.home ?? homedir(), preview, account.accountId, workspaceId, folder)?.pid; } catch { owner = undefined; }
+    throw new MirrorError(owner ? `This mirror is already running in process ${owner}. Stop it first.`
+      : "Another zeros connect is mirroring this folder with this CLI login. Stop it first.", SERVICE_EXIT.retryLater);
   }
+  const storage = persistence || !once ? held : undefined;
   let root: BigIntStats | undefined, adopted = false, saved: z.infer<typeof enrollment> | undefined;
   try {
     // A service resumes its record once it has one; its first start enrolls a new folder.
@@ -235,7 +255,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (storage?.exists()) try { saved = proof.parse(storage.read()); } catch { saved = undefined; }
     }
   } catch (error) {
-    storage?.release();
+    held.release();
     throw error;
   }
   // Updates the sealed record as it is now: a seal may have replaced the checkpoint read at start. Until this run
@@ -524,7 +544,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     process.off("SIGINT", interrupt);
     signal.removeEventListener("abort", close);
     close();
-    try { await release(); } finally { storage?.release(); }
+    try { await release(); } finally { held.release(); }
   }
 }
 

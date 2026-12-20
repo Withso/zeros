@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { ownerAlive, readRegularFile } from "../../../scripts/exclusive-file-lock.mjs";
 import { acquireHostProfileLock, HostProfileBusyError } from "./engine/host/profile-lock";
 import { canonicalHostPath, hostProfileLayout } from "./engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host/windows-profile";
@@ -47,6 +48,23 @@ export async function hiddenLine(label: string) {
 // stored key also opens.
 export function accountVault(home: string, lease: string, mirror?: string) {
   return publicVault(vaultFiles(home, lease, mirror));
+}
+
+/** The process running a mirror: the holder of its sealed record's lock, which a run keeps from before it enrolls until
+ * it exits. Null when no live process holds it; `pid` null when a lock is there but its owner cannot be read. Reads
+ * only: never creates the vault, and never retires a lock. */
+export function mirrorRunLock(home: string, lease: string, mirror: string): { pid: number | null } | null {
+  if (!LEASE_NAME.test(lease) || !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
+  let raw: string | null;
+  try { raw = readRegularFile(join(canonicalHostPath(home), ".zeros-cli-dev", lease + ".mirror-" + mirror + ".lock")); } catch {
+    return { pid: null };
+  }
+  if (raw === null) return null;
+  let owner: unknown = null;
+  try { owner = JSON.parse(raw); } catch { /* unreadable: held by an unknown owner */ }
+  const pid = (owner as { pid?: unknown } | null)?.pid;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return { pid: null };
+  return ownerAlive(owner as { pid: number }) ? { pid } : null;
 }
 
 function publicVault(vault: ReturnType<typeof vaultFiles>) {
