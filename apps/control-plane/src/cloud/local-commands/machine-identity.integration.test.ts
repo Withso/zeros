@@ -148,6 +148,41 @@ database("paired machine identity", () => {
     expect((await register(f.owner)).status).toBe(404);
   });
 
+  it("keeps the paired platform and shell through fresh registration challenges", async () => {
+    const first = await (await register(f.owner)).json() as { device: { deviceId: string; instanceId: string } };
+    for (const changed of [{ platform: "win32", shell: "powershell" }, { shell: "powershell" }]) {
+      const reply = await register(f.owner, bodyWith(f.owner, key, changed));
+      expect(reply.status).toBe(409);
+    }
+    const original = (await pool.query("SELECT instance_id FROM local_command_devices WHERE user_id=$1 AND device_id=$2",
+      [f.owner.id, first.device.deviceId])).rows[0];
+    expect(original.instance_id).toBe(first.device.instanceId);
+  });
+
+  it("renews after login expiry without reopening the machine's expired command window", async () => {
+    const old = await (await register(f.owner)).json() as { device: { deviceId: string; registrationId: string; instanceId: string } };
+    const from = f.owner.authentication.sessionId;
+    await pool.query(`INSERT INTO cloud_v2_machine_links(workspace_id,user_id,machine_id,connected_at,last_used_at)
+      VALUES($1,$2,$3,now()-interval '13 hours',now()-interval '13 hours')`, [f.workspaceId, f.owner.id, machineId]);
+    await pool.query("UPDATE auth_sessions SET provider_session_expires_at=now()-interval '1 second' WHERE user_id=$1 AND provider_session_id=$2",
+      [f.owner.id, from]);
+    const next = await secondLogin();
+    const requestId = randomUUID();
+    const move = () => f.call(`/v1/cloud-v2/machines/${machineId}/session`, "POST", { requestId, from,
+      signature: signed(key, { action: "session", userId: f.owner.id, machineId, from, sessionId: next.authentication.sessionId, requestId }) }, as(next));
+    expect((await move()).status).toBe(200);
+    expect((await move()).status).toBe(200);
+    const registered = await register(next);
+    expect(registered.status).toBe(200);
+    expect(await registered.json()).toMatchObject({
+      device: { deviceId: old.device.deviceId, registrationId: expect.not.stringMatching(old.device.registrationId) },
+      presence: { presenceRequired: false },
+    });
+    expect((await pool.query(`SELECT greatest(connected_at,last_used_at) < now()-interval '12 hours' AS expired
+      FROM cloud_v2_machine_links WHERE workspace_id=$1 AND user_id=$2 AND machine_id=$3`,
+    [f.workspaceId, f.owner.id, machineId])).rows).toEqual([{ expired: true }]);
+  });
+
   it("replays a registration request only with the fields it first named", async () => {
     const requestId = randomUUID(), value = await challenge(), first = await (await register(f.owner, bodyWith(f.owner, key, { requestId, challenge: value })))
       .json() as { device: object };
