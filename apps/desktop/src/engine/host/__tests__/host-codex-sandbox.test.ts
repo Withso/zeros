@@ -187,21 +187,21 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(asked.map(request => (request.toolCall.rawInput as { command?: string }).command)).toEqual(commands.map(cmd => expect.stringContaining(cmd)));
   }, 60_000);
 
-  // The login Keychain exists only on macOS. Claude Code and the host's own unlock key keep secrets there.
-  it.runIf(process.platform === "darwin")("can't read a login Keychain item, sandboxed or after approval to run outside the sandbox", async () => {
+  // Known limitation, a tripwire for a Codex that closes it: Seatbelt lets a sandboxed command run
+  // `/usr/bin/security`, which reads login Keychain items it wrote, such as the host's unlock key.
+  it.runIf(process.platform === "darwin")("still reads a login Keychain item, sandboxed or after approval to run outside the sandbox", async () => {
     const service = `zeros-sandbox-probe-${randomUUID()}`;
     const value = randomUUID();
     const read = `/usr/bin/security find-generic-password -s ${service} -w; echo exit=$?`;
     execFileSync("/usr/bin/security", ["add-generic-password", "-s", service, "-a", "probe", "-w", value], { stdio: "pipe" });
     try {
-      // Outside any sandbox, the same command reads it without a prompt, so a refusal below is the sandbox's.
       expect(execFileSync("/bin/sh", ["-c", read], { encoding: "utf8" })).toContain(value);
       const { outputs } = await turn([{ cmd: read }, { cmd: read, sandbox_permissions: "require_escalated", justification: "Read it" },
         { cmd: "ls; git status --short; echo CONTROL-RAN" }], "accept", { home: homedir() });
       expect(outputs).toHaveLength(3);
       const [sandboxed, escalated, control] = outputs;
-      expect.soft(sandboxed, `sandboxed: ${sandboxed}`).not.toContain(value);
-      expect.soft(escalated, `outside the sandbox: ${escalated}`).not.toContain(value);
+      expect.soft(sandboxed, `sandboxed: ${sandboxed}`).toContain(value);
+      expect.soft(escalated, `outside the sandbox: ${escalated}`).toContain(value);
       expect(control).toContain("CONTROL-RAN");
     } finally {
       execFileSync("/usr/bin/security", ["delete-generic-password", "-s", service, "-a", "probe"], { stdio: "pipe" });

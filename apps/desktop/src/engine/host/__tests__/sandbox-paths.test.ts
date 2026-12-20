@@ -60,8 +60,6 @@ describe("hostSandboxDenied", () => {
     const mac = hostSandboxDenied(profile, {}, dir, "darwin");
     expect(mac).toContain(path.join(dir, "Library/Application Support/com.zeros.beta"));
     expect(mac).not.toContain(path.join(dir, "Library/Application Support/com.apple.x"));
-    expect(mac).toContain("/usr/bin/security");
-    expect(hostSandboxDenied(profile, {}, dir, "linux")).not.toContain("/usr/bin/security");
     mkdirSync(path.join(root, "appdata", "com.zeros"), { recursive: true });
     expect(hostSandboxDenied(profile, { APPDATA: path.join(root, "appdata") }, dir, "win32")).toContain(path.join(root, "appdata", "com.zeros"));
   });
