@@ -26,6 +26,7 @@ import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import {
   REMOTE_PROTOCOL,
   RemoteHelloSchema,
+  RemotePrincipalSchema,
   authorizeRemoteResume,
   negotiateRemoteVersion,
   remoteEventVisible,
@@ -47,6 +48,12 @@ import {
   type RemoteGrantSummary,
 } from "@zeros/protocol/remote-pairing";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
+import {
+  acceptedSessionCapabilities,
+  REMOTE_SESSION_CAPABILITIES_READ,
+  RemoteSessionCapabilitiesParamsSchema,
+  type RemoteSessionCapability,
+} from "@zeros/protocol/remote-agents";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
 import { groupWriteIsPrivate } from "../host/private-group";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
@@ -59,6 +66,9 @@ export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
 /** Remote protocol versions this host speaks. */
 export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
+
+/** What a session may negotiate with `session.capabilities` on this host. */
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -115,6 +125,15 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("snapshot"), id: requestId }).strict(),
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
+
+/** The read a session negotiates with (`REMOTE_SESSION_CAPABILITIES_READ`); it names no destination. */
+const CapabilitiesReadSchema = z.object({
+  principal: RemotePrincipalSchema,
+  operation: z.literal(REMOTE_SESSION_CAPABILITIES_READ),
+  params: z.unknown(),
+}).strict();
+const isCapabilitiesRead = (request: unknown) =>
+  (request as { operation?: unknown } | null)?.operation === REMOTE_SESSION_CAPABILITIES_READ;
 
 // ── Private socket directory ────────────────────────────
 
@@ -224,6 +243,12 @@ export interface RemoteHostTransportDeps {
    * fixture host refuses introductions, so neither is negotiated down to.
    */
   admission?: { kind: "fixture" } | DeviceAdmission;
+  /**
+   * What sessions may negotiate (`HOST_SESSION_CAPABILITIES` by default).
+   * Null only where a test stands in for a host from before negotiation:
+   * the request then reaches the adapter, which doesn't know it.
+   */
+  sessionCapabilities?: readonly RemoteSessionCapability[] | null;
 }
 
 export interface DeviceAdmission {
@@ -291,11 +316,14 @@ type Session = {
   structuredRefusals: boolean;
   /**
    * Speaks agent sessions (`remote-refusals.ts`): rich updates, `AGENT_SIGN_IN`
-   * and `lastSignIn`. Decided once at admission from a capability the
-   * controller announces, never from `version`. No controller announces it
-   * yet, so every session is admitted with false.
+   * and `lastSignIn`. Admitted false; set only by the controller announcing
+   * it with `session.capabilities` before the session resumes or asks for a
+   * snapshot (`negotiate`), never from `version`. The one source for every
+   * projection on this connection.
    */
   agentSessions: boolean;
+  /** This session already sent `session.capabilities`: it is answered once. */
+  negotiated?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -762,6 +790,11 @@ export class RemoteHostTransport {
       return;
     }
     const request = parsed.data;
+    if (request.type === "read" && this.deps.sessionCapabilities !== null && isCapabilitiesRead(request.request)) {
+      // Answered in order, before any resume or snapshot after it, so the session's flag is set before anything is projected.
+      this.send(session, { type: "result", id: request.id, result: this.negotiate(session, request.request) });
+      return;
+    }
     if (request.type === "resume") {
       this.send(session, { type: "result", id: request.id, result: this.resume(session, request) });
       return;
@@ -897,6 +930,28 @@ export class RemoteHostTransport {
       return;
     }
     failed("failed");
+  }
+
+  /**
+   * Records what the session speaks: each capability it announced that this
+   * host implements. Once per session, and only before it resumes or asks for
+   * a snapshot; the answer never names one it didn't announce.
+   */
+  private negotiate(session: Session, request: unknown): HostResult {
+    const parsed = CapabilitiesReadSchema.safeParse(request);
+    if (!parsed.success) return { ok: false, reason: "invalid-request" };
+    const { principal, params } = parsed.data;
+    const own = session.principal;
+    if (principal.hostId !== own.hostId || principal.profileId !== own.profileId ||
+        principal.controllerId !== own.controllerId || principal.grantEpoch !== own.grantEpoch)
+      return { ok: false, reason: "identity-changed" };
+    if (session.negotiated || session.live || session.snapshotting) return { ok: false, reason: "invalid-request" };
+    const announced = RemoteSessionCapabilitiesParamsSchema.safeParse(params);
+    if (!announced.success) return { ok: false, reason: "invalid-params" };
+    session.negotiated = true;
+    const accepted = acceptedSessionCapabilities(announced.data.announce, this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES);
+    session.agentSessions = accepted.includes("agent-sessions");
+    return { ok: true, result: { accepted } };
   }
 
   private resume(session: Session, request: Extract<ControllerFrame, { type: "resume" }>): RemoteResumeResult {

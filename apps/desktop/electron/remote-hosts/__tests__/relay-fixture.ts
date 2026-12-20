@@ -17,7 +17,7 @@ import { signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
-export async function relayFixture(rotateSoon = false) {
+export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities"> = {}) {
   const dir = tempDir("zrw-");
   const { headers, slot, pair, roomId, ledger, owner } = await ticket();
   const room = { roomId, environment: "dev" as const };
@@ -28,7 +28,7 @@ export async function relayFixture(rotateSoon = false) {
   const clock = { now: Date.now() - (rotateSoon ? 1000 : 0) };
   const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
   let ingress!: RelayIngress;
-  const h = await startHarness(dir, { clock, device: { signer: host, relay(db, controllers) {
+  const h = await startHarness(dir, { ...harness, clock, device: { signer: host, relay(db, controllers) {
     return ingress = new RelayIngress({
       enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, invitationKey: randomBytes(32),
     });

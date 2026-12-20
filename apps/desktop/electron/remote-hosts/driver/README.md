@@ -172,7 +172,7 @@ The controller prints `paired` with the host id. `zr hosts --profile "$P/control
 zr connect <host-id> --profile "$P/controller"
 ```
 
-Wait for `connected`, then type one JSON command per line. Each reply is `{"type":"response","id":…}`. Events and syncs print as they arrive. Ids are lower-case UUIDs: make a chat id with `uuidgen | tr A-F a-f`.
+Wait for `connected`, then type one JSON command per line. Unlike the app, the driver announces agent sessions after admission; `connected` reports `agentSessions: true` when the host accepted them, and events then include a provider's activity (`update`) and every stop reason. Each reply is `{"type":"response","id":…}`. Events and syncs print as they arrive. Ids are lower-case UUIDs: make a chat id with `uuidgen | tr A-F a-f`.
 
 ```json
 {"id":1,"op":"operate","operation":"workspace.create","destination":{"repository":"web"},"params":{}}
