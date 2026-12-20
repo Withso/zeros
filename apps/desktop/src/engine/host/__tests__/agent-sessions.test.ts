@@ -623,10 +623,14 @@ describe("host sessions resumed from a chat's binding", () => {
     first.gateway.stopsOnCancel = false;
     first.gateway.text(sessionId, `here: ${secret}`);
     first.gateway.finish(sessionId);
-    // A binding the tripped session reports while its turn is still ending isn't kept.
+    // Forgotten as the wire trips, before the turn has ended: a host killed
+    // during the cancel grace never resumes it.
     await vi.waitFor(() => expect(first.gateway.calls).toContain(`cancel:${sessionId}`));
+    expect(first.events.some(event => event.kind === "done")).toBe(false);
+    expect(bindings.rows.has("chat-1")).toBe(false);
+    // A binding the tripped session reports while its turn is still ending isn't kept.
     first.gateway.update(sessionId, { sessionUpdate: "provider_binding_update", providerBinding: binding("during") } as SessionUpdate);
-    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("tainted");
+    expect(bindings.rows.has("chat-1")).toBe(false);
     await first.done(turnId);
     expect(bindings.rows.has("chat-1")).toBe(false);
     // A binding it reports afterwards isn't kept either.

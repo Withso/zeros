@@ -372,16 +372,25 @@ export class HostAgentSessions {
 
   /**
    * Ends the chat's session once the turn that tripped the wire has ended,
-   * and forgets its binding: the provider's context holds what matched, so
-   * it is never resumed, after a restart either.
+   * and forgets its binding, as the trip already did: the provider's context
+   * holds what matched, so it is never resumed, after a restart either.
    */
   private endSessionOf(turn: Turn): void {
-    const binding = this.bindings?.get(turn.chatId, turn.provider, turn.cwd);
-    if (binding) this.bindings!.clear(turn.chatId, turn.provider, binding);
+    this.forgetBinding(turn);
     const session = this.sessions.get(turn.chatId);
     if (!session || session.sessionId !== turn.sessionId) return;
     this.sessions.delete(turn.chatId);
     if (this.gateway) void this.endSession(this.gateway, session);
+  }
+
+  /** Forgets the chat's binding, so neither this host nor a restarted one resumes its session. */
+  private forgetBinding(turn: Turn): void {
+    try {
+      const binding = this.bindings?.get(turn.chatId, turn.provider, turn.cwd);
+      if (binding) this.bindings!.clear(turn.chatId, turn.provider, binding);
+    } catch {
+      // A store that fails doesn't keep the turn from ending.
+    }
   }
 
   /** Ends a provider session, after which nothing it reports is routed. */
@@ -417,6 +426,9 @@ export class HostAgentSessions {
     turn.waiting = { bytes: 0, updates: 0 };
     turn.readyAt = undefined;
     this.tripwire?.matched(source, turn.turnId);
+    // At once, not only as the turn ends: that can wait out the cancel grace,
+    // and a host that stops meanwhile would resume the session next time.
+    this.forgetBinding(turn);
     for (const [id, pending] of this.pending) {
       if (pending.turnId !== turn.turnId) continue;
       this.pending.delete(id);
