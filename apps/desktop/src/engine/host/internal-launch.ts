@@ -7,7 +7,7 @@ import { hiddenLine } from "../../cli-vault";
 import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
-import { hostSessions, HostSupervisorMissingError } from "./agent-gateway";
+import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
@@ -269,7 +269,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       },
     });
   } catch (error) {
-    err(error instanceof HostProfileRealPathError || error instanceof HostSupervisorMissingError ||
+    err(error instanceof HostProfileRealPathError || error instanceof HostPackageIncompleteError ||
       (stored && error instanceof HostProfileBusyError) ? error.message
       : "Host unavailable. Check the private profile, platform and unlock phrase.");
     // Unattended, only a failure that can clear on its own is worth restarting.

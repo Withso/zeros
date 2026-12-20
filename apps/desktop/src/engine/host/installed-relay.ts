@@ -13,7 +13,7 @@ import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { HostSignIns } from "./agent-sign-in";
-import { hostSessions, HostSupervisorMissingError } from "./agent-gateway";
+import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
@@ -90,7 +90,7 @@ async function runChild() {
   try { return await serve(options, link); }
   catch (error) {
     // The parent shows this child's errors; this one names what the owner can do.
-    if (error instanceof HostSupervisorMissingError) process.stderr.write(`${error.message}\n`);
+    if (error instanceof HostPackageIncompleteError) process.stderr.write(`${error.message}\n`);
     throw error;
   } finally {
     if (options.publishing?.target.kind === "github") options.publishing.target.token.fill(0);

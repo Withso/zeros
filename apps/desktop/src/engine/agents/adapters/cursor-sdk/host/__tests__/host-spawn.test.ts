@@ -235,6 +235,48 @@ describe("spawnSubprocessTransport — host cwd safety", () => {
   });
 });
 
+describe("spawnSubprocessTransport — files a host names", () => {
+  let root: string;
+  beforeEach(async () => {
+    spawnSpy.mockReset().mockImplementation(() => fakeChild());
+    root = await mkdtemp(path.join(os.tmpdir(), "cursor-named-files-"));
+    // Every lookup a named file replaces points somewhere else.
+    vi.stubEnv("ZEROS_CURSOR_HOST_SCRIPT", fileURLToPath(import.meta.url));
+    vi.stubEnv("ZEROS_PTY_HOST_RUNTIME", process.execPath);
+    vi.stubEnv("ZEROS_PTY_HOST_RUNTIME_ELECTRON", "1");
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+  const boundary = () => ({ wrapSpawn: (request: unknown) => request, trackProcess: vi.fn() }) as unknown as PreparedBoundary;
+
+  it("runs the named script under the named runtime, with the named SDK entry", async () => {
+    const script = path.join(root, "cursor-host.cjs"), runtime = path.join(root, "node");
+    await writeFile(script, "");
+    await writeFile(runtime, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const files = { script, runtime, sdkEntry: path.join(root, "cursor.cjs"), ripgrep: path.join(root, "cursor-rg") };
+    expect(spawnSubprocessTransport({ executionBoundary: boundary(), cwd: root, files,
+      env: { PATH: "/usr/bin:/bin", ZEROS_CURSOR_SDK_ENTRY: "/elsewhere/sdk.cjs", ELECTRON_RUN_AS_NODE: "1",
+        CURSOR_SDK_SANDBOX_BINARY: "/elsewhere/cursorsandbox", CURSOR_TREE_SITTER_VENDOR_DIR: "/elsewhere/vendor" } })).not.toBeNull();
+    const [command, args, options] = spawnSpy.mock.calls[0]!;
+    expect([command, args]).toEqual([runtime, [script]]);
+    expect(options.env).toEqual({ PATH: "/usr/bin:/bin", ZEROS_CURSOR_SDK_ENTRY: files.sdkEntry });
+  });
+
+  it("starts nothing when the named script or runtime isn't there, or the runtime isn't absolute", async () => {
+    const script = path.join(root, "cursor-host.cjs");
+    const named = (files: { script: string; runtime: string }) => spawnSubprocessTransport({ executionBoundary: boundary(), cwd: root,
+      env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }, files: { ...files, sdkEntry: "/x/cursor.cjs", ripgrep: "/x/cursor-rg" } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(named({ script, runtime: process.execPath })).toBeNull();
+    await writeFile(script, "");
+    expect(named({ script, runtime: path.join(root, "absent-node") })).toBeNull();
+    expect(named({ script, runtime: path.basename(process.execPath) })).toBeNull();
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe("formatHostStderrLines", () => {
   it("tags every line of a chunk exactly once", () => {
     // The host prefixes its own diagnostics; @cursor/sdk's arrive bare. A

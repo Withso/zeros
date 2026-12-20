@@ -16,7 +16,7 @@ const issuer = createPublicKey({ type: "spki", format: "der", key: Buffer.from(_
 const windows = process.platform === "win32";
 const unavailable = () => new Error("Host package unavailable");
 const names = z.enum(["zeros.cjs", "host.cjs", "host-process-supervisor.mjs", "sqlite.node", "pty.node", "terminal.exe", "spawn-helper",
-  "claude", "claude.cjs", "codex", "cursor.cjs"]);
+  "claude", "claude.cjs", "codex", "cursor.cjs", "cursor-host.cjs", "cursor-rg", "cursor-rg.exe", "cursor-sandbox", "cursor-sandbox.exe"]);
 const asset = z.strictObject({ name: names, bytes: z.int().positive().max(512 * 1024 * 1024),
   digest: z.string().regex(/^[a-f0-9]{64}$/) });
 const manifest = z.tuple([z.literal("zeros.internal.release.v1"), z.literal(process.platform), z.literal(process.arch),
@@ -83,7 +83,7 @@ function publish(root: string, from: string, current: number, owned: () => void)
   const created: string[] = [];
   try {
     for (const item of files) {
-      save(join(staging, item.name), checked(from, item), ["spawn-helper", "terminal.exe", "claude", "codex"].includes(item.name));
+      save(join(staging, item.name), checked(from, item), ["spawn-helper", "terminal.exe", "claude", "codex", "cursor-rg", "cursor-sandbox"].includes(item.name));
       created.push(item.name);
     }
     save(join(staging, "release.json"), record);

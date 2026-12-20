@@ -4,10 +4,51 @@ import { mkdtempSync, realpathSync, rmSync, appendFileSync, mkdirSync, readFileS
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { internalHostCursorFiles } from "./internal-host-runtimes.mjs";
 
 const pty = createRequire(import.meta.url)("node-pty");
+const cursorFiles = internalHostCursorFiles();
+
+/**
+ * The requests the package's Cursor host script makes through the package's
+ * SDK, to a loopback backend that refuses the synthetic key. No Cursor server
+ * or login is used.
+ */
+async function cursorHostReaches(dir) {
+  const seen = [];
+  const backend = createServer((req, res) => {
+    seen.push(req.method + " " + req.url.split("?")[0]);
+    req.resume();
+    res.writeHead(401, { "content-type": "application/json" }).end('{"error":"unauthenticated"}');
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const child = spawn(process.execPath, ["--no-global-search-paths", join(dir, cursorFiles.script)], {
+    cwd: temp, stdio: ["pipe", "pipe", "ignore"],
+    env: { ...env, ZEROS_CURSOR_SDK_ENTRY: join(dir, cursorFiles.sdkEntry), CURSOR_BACKEND_URL: `http://127.0.0.1:${backend.address().port}`, NO_PROXY: "127.0.0.1" },
+  });
+  try {
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdin.write(JSON.stringify({ k: "req", id: 1, op: "models.list", args: { opts: { apiKey: "synthetic-offline-only" } } }) + "\n");
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error("The package's Cursor host script did not answer")), 30_000);
+      child.stdout.on("data", chunk => {
+        out += chunk;
+        if (out.split("\n").some(line => line.startsWith('{"k":"res","id":1,'))) { clearTimeout(timer); resolve(); }
+      });
+    });
+    return seen;
+  } finally {
+    child.kill();
+    backend.close();
+    backend.closeAllConnections();
+  }
+}
 const pkg = resolve(process.argv[2]);
 // Windows TEMP can be an 8.3 alias, which host init refuses; the native realpath expands it.
 const temp = mkdtempSync(join(realpathSync.native(tmpdir()), "ih-"));
@@ -84,10 +125,17 @@ try {
     assert.ok(id);
     assert.equal(await interact("start", phrase, 0), id);
   }
-  if (existsSync(join(pkg, "cursor.cjs"))) {
+  const built = join(pkg, process.argv[3] === "--managed" ? "build-2" : ".");
+  const cursor = existsSync(join(built, cursorFiles.sdkEntry));
+  if (cursor) {
     const check = fileURLToPath(new URL("./check-internal-cursor.mjs", import.meta.url));
-    const load = spawnSync(process.execPath, [check, pkg], { env, cwd: temp, timeout: 20_000, stdio: "ignore" });
+    const load = spawnSync(process.execPath, [check, built], { env, cwd: temp, timeout: 20_000, stdio: "ignore" });
     assert.equal(load.status, 0, "Cursor SDK did not load to its network boundary");
+    // Cursor sessions run the SDK in the package's own host script, with its ripgrep.
+    for (const name of [cursorFiles.script, cursorFiles.ripgrep])
+      assert.ok(existsSync(join(built, name)), "The package has no " + name);
+    assert.ok((await cursorHostReaches(built)).includes("POST /auth/exchange_user_api_key"),
+      "The package's Cursor host script did not reach its SDK");
   }
   const broken = join(temp, "broken");
   mkdirSync(broken);
@@ -105,6 +153,15 @@ try {
   const missing = spawnSync(process.execPath, [join(stripped, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, managed ? /Internal host unavailable/ : /Missing host file host-process-supervisor\.mjs/);
+  // And Cursor's host script: a package built with Cursor that lacks it doesn't load.
+  if (cursor) {
+    rmSync(stripped, { recursive: true, force: true });
+    cpSync(pkg, stripped, { recursive: true });
+    rmSync(join(stripped, managed ? "build-2" : ".", cursorFiles.script));
+    const noCursor = spawnSync(process.execPath, [join(stripped, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
+    assert.equal(noCursor.status, 1);
+    assert.match(noCursor.stderr, managed ? /Internal host unavailable/ : /Missing host file cursor-host\.cjs/);
+  }
   console.log("Portable CLI checks passed on", process.platform, process.platform === "win32" ? "(provisioning and integrity only)" : "(including restart)");
 } finally {
   rmSync(temp, { recursive: true, force: true });
