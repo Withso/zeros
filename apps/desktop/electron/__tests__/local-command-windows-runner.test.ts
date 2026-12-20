@@ -1,9 +1,9 @@
 import { type ChildProcess, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -196,6 +196,17 @@ describe.runIf(process.platform === "win32")("Windows local command runner on Wi
     expect(where!.toLowerCase()).toBe(join(h, "src", "app").toLowerCase());
     expect(said.slice(0, 2)).toEqual(["é ✓ \"quoted\" \\\\back", "[]"]);
     expect(result.stderr).toContain("err");
+  }, 90_000);
+
+  it("runs PowerShell 7 when it is installed under Program Files and on PATH, else Windows PowerShell 5", async () => {
+    // Worked out from the computer, not from the runner's resolver, so a run says which shell it used.
+    const folders = (process.env.Path ?? process.env.PATH ?? "").split(";").map(entry => entry.trim().replace(/^"(.*)"$/, "$1").toLowerCase());
+    const installed = ["ProgramFiles", "ProgramW6432"].map(name => process.env[name]).filter((root): root is string => !!root)
+      .map(root => win32.join(root, "PowerShell", "7")).some(folder => existsSync(win32.join(folder, "pwsh.exe")) &&
+        folders.some(entry => win32.normalize(entry).replace(/\\$/, "") === folder.toLowerCase()));
+    const result = await runWindowsCommand({ command: "Write-Output $PSVersionTable.PSVersion.Major", timeoutMs: 60_000 }, { home: await home() });
+    expect(result).toMatchObject({ outcome: "completed", code: 0 });
+    expect(result.stdout!.trim()).toBe(installed ? "7" : "5");
   }, 90_000);
 
   it("reports a shell that exited while a process it started still holds the output, leaving that process running", async () => {
