@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -376,6 +376,35 @@ describe("the host's credential sources", () => {
     wire.refresh(true);
     expect(wire.scan(next)).toBe("host admin token");
     expect(wire.scan(first)).toBeNull();
+  });
+
+  it("reads a rotated admin channel token at a turn start even when the file keeps its inode, size and modification time", async () => {
+    const { dir, tokenFile } = hostAdminPaths(scratch);
+    await mkdir(dir, { mode: 0o700 });
+    // NTFS moves a file's times only at each clock tick (about 15.6 ms), so a rewrite within one tick looks unchanged.
+    const tick = new Date(1_700_000_000_000);
+    const fingerprint = async () => {
+      const info = await stat(tokenFile, { bigint: true });
+      return [info.ino, info.size, info.mtimeNs];
+    };
+    const first = randomBytes(32).toString("hex");
+    await writeFile(tokenFile, first, { mode: 0o600 });
+    await utimes(tokenFile, tick, tick);
+    const before = await fingerprint();
+    const read = vi.fn((): SourceValues => []);
+    const wire = new HostCredentialTripwire([{ name: "OpenCode auth.json", watch: [path.join(home, "absent.json")], read }], {}, () => {}, "linux");
+    wire.useRuntime(scratch);
+    wire.refresh(true);
+    expect(wire.scan(first)).toBe("host admin token");
+    const next = randomBytes(32).toString("hex");
+    await writeFile(tokenFile, next, { mode: 0o600 });
+    await utimes(tokenFile, tick, tick);
+    expect(await fingerprint()).toEqual(before);
+    wire.refresh(true);
+    expect(wire.scan(next)).toBe("host admin token");
+    expect(wire.scan(first)).toBeNull();
+    // A source whose files are unchanged is still not read again.
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("reads a login file only up to 16 MiB, and treats a missing one as holding nothing", async () => {

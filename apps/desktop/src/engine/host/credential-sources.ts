@@ -1,5 +1,6 @@
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
@@ -235,6 +236,41 @@ function stamp(path: string): string {
 }
 
 /**
+ * A file's SHA-256, read in chunks up to `MAX_FILE_BYTES`: "large" past it,
+ * "absent" when it doesn't exist, null when it can't be read now.
+ */
+function contentDigest(path: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : null;
+  }
+  try {
+    if (fstatSync(fd).size > MAX_FILE_BYTES) return "large";
+    const hash = createHash("sha256");
+    const chunk = Buffer.alloc(64 * 1024);
+    let total = 0;
+    for (let count; (count = readSync(fd, chunk, 0, chunk.length, null)) > 0;) {
+      total += count;
+      if (total > MAX_FILE_BYTES) return "large";
+      hash.update(chunk.subarray(0, count));
+    }
+    return hash.digest("hex");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The contents of a source's files, or null when one can't be read now. */
+function digestOf(watch: string[]): string | null {
+  const digests = watch.map(contentDigest);
+  return digests.includes(null) ? null : digests.join("|");
+}
+
+/**
  * The tripwire a host's sessions use: the host's own secrets, registered by
  * its launch path, plus the host account's provider logins and environment.
  * Logins are read again at every turn start and, during a turn, when one of
@@ -242,6 +278,8 @@ function stamp(path: string): string {
  */
 export class HostCredentialTripwire extends CredentialTripwire {
   private readonly stamps = new Map<string, string>();
+  /** What each source's files held when it was last read, compared at a forced check. */
+  private readonly digests = new Map<string, string>();
   private readonly logins: CredentialSource[];
   private checkedAt = -Infinity;
   private scratch: string | undefined;
@@ -310,14 +348,19 @@ export class HostCredentialTripwire extends CredentialTripwire {
     for (const source of this.logins) {
       if (this.reading.has(source.name)) continue;
       const current = source.watch.map(stamp).join("|");
-      if (this.stamps.get(source.name) === current) continue;
+      const unchanged = this.stamps.get(source.name) === current;
+      if (unchanged && !force) continue;
+      // NTFS moves a file's times only at each clock tick, so a file rewritten within one keeps its fingerprint; a
+      // forced check also compares what the files hold.
+      const digest = digestOf(source.watch);
+      if (unchanged && digest !== null && this.digests.get(source.name) === digest) continue;
       const values = source.read(this.scratch ?? tmpdir());
       if (!(values instanceof Promise)) {
-        this.apply(source.name, current, values);
+        this.apply(source.name, current, digest, values);
         continue;
       }
       // Until it settles, the last good fingerprints stay.
-      this.reading.set(source.name, values.then(read => this.apply(source.name, current, read), () => this.apply(source.name, current, null))
+      this.reading.set(source.name, values.then(read => this.apply(source.name, current, digest, read), () => this.apply(source.name, current, digest, null))
         .finally(() => this.reading.delete(source.name)));
     }
   }
@@ -327,13 +370,16 @@ export class HostCredentialTripwire extends CredentialTripwire {
     await Promise.all(this.reading.values());
   }
 
-  private apply(name: string, current: string, values: SourceValues): void {
+  private apply(name: string, current: string, digest: string | null, values: SourceValues): void {
     // Unreadable now: the last good fingerprints stay, and the next check reads it again.
     if (values === null) {
       this.stamps.delete(name);
+      this.digests.delete(name);
       return;
     }
     this.stamps.set(name, current);
+    if (digest === null) this.digests.delete(name);
+    else this.digests.set(name, digest);
     // Too large to read: logged once, by name; read again when it changes.
     if (values === TOO_LARGE) this.notCovered(name);
     else {
