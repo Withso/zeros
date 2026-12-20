@@ -166,7 +166,12 @@ export class CloudWorkspaceSync {
   /** sync-repositories-v1: a workspace of several repositories' repositories, for a device whose sync link is live,
    * whether or not the workspace is running. A repository whose id or folder is unknown is listed with null. */
   async listRepositories(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding): Promise<SyncRepositoryList> {
-    const row = await this.read(workspaceId.toLowerCase(), user, binding, undefined, "sync", false, { listing: true });
+    // Its own code, apart from the not_found of a control plane without this route: a client settles a folder as one
+    // repository's only on that one, never because this workspace is hidden from it right now.
+    const row = await this.read(workspaceId.toLowerCase(), user, binding, undefined, "sync", false, { listing: true }).catch(error => {
+      if (error instanceof HttpError && error.status === 404) throw new HttpError(404, "sync_workspace_unavailable", "This workspace is not available to this device");
+      throw error;
+    });
     if (!row.folder) throw new HttpError(409, "sync_repositories_single", "This workspace has one repository; it syncs as one folder");
     try { return SyncRepositoryListSchema.parse({ repositories: row.repositories }); } catch { throw unavailable(); }
   }

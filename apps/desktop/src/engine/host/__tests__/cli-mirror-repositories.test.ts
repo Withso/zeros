@@ -15,7 +15,7 @@ type Listed = { position: number; repository: string; repositoryId: string | nul
 const api: Listed = { position: 0, repository: "example/api", repositoryId: "42", folder: "api" };
 const web: Listed = { position: 1, repository: "example/web", repositoryId: "43", folder: "web" };
 
-async function fixture(initial: Listed[], options: { list?: "missing"; stopped?: string; single?: true } = {}) {
+async function fixture(initial: Listed[], options: { list?: "missing" | "hidden"; stopped?: string; single?: true } = {}) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-repositories-"));
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [];
@@ -37,7 +37,9 @@ async function fixture(initial: Listed[], options: { list?: "missing"; stopped?:
     expect(new Headers(init.headers).get("x-zeros-device-id")).toBe(device.deviceId);
     if (url.endsWith("/repositories")) {
       expect(init.method).toBe("GET");
-      return options.list === "missing" ? Response.json({ error: { code: "not_found" } }, { status: 404 }) : Response.json({ repositories: state.layout });
+      if (options.list === "missing") return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      if (options.list === "hidden") return Response.json({ error: { code: "sync_workspace_unavailable" } }, { status: 404 });
+      return Response.json({ repositories: state.layout });
     }
     if (url.endsWith("/grant")) {
       const body = JSON.parse(String(init.body)) as { repository?: { position: number; repositoryId: string; folder: string } };
@@ -176,6 +178,14 @@ it("says clearly when this Zeros cannot list a workspace's repositories, and cre
   const f = await fixture([api, web], { list: "missing" });
   expect(await runCloudCli(f.args("--once"), f.deps)).toBe(1);
   expect(f.lines.at(-1)).toBe("Mirroring a workspace of several repositories isn't available yet.");
+  expect(existsSync(f.folder)).toBe(false);
+});
+
+it("ends on a workspace hidden from this person, creating nothing, never as one this Zeros cannot list", async () => {
+  const f = await fixture([api, web], { list: "hidden" });
+  expect(await runCloudCli(f.args("--once"), f.deps)).toBe(1);
+  expect(f.lines).toContain("Cloud sync access unavailable. Check workspace status and access.");
+  expect(f.lines.join("\n")).not.toContain("isn't available yet");
   expect(existsSync(f.folder)).toBe(false);
 });
 

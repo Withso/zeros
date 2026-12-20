@@ -7,11 +7,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import { LOCAL_COMMAND_DEVICE_HEADERS as headers } from "@zeros/protocol/local-commands";
-import { SYNC_REPOSITORY_CLOSE_CODE, SyncGrantReplySchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema, SyncRepositorySchema,
+import { SYNC_REPOSITORY_CLOSE_CODE, SyncGrantReplySchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema,
   syncRepositoryRefusal, type SyncRepository, type SyncRepositoryRefusal } from "@zeros/protocol/workspace-sync";
 import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
 import { SyncEngine, SyncChangedError, type SyncResult } from "../electron/workspace-sync/engine";
 import { SyncRootError } from "../electron/workspace-sync/engine-errors";
+import { PROJECT_INDEX, ProjectIndexSchema, type ProjectIndex } from "../electron/workspace-sync/project-index";
 import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
 import { CliLoginEnded, CliLoginPending, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
@@ -180,16 +181,6 @@ function engineDigest(folder: string, incoming?: string, optional = false) {
   return hash.digest("hex");
 }
 
-/** sync-repositories-v1: the top level of a mirror of several repositories. It holds only this index and one subfolder
- * per repository, and names each subfolder this mirror created with the repository it holds: no other repository is
- * ever synced into one. A subfolder whose repository left the workspace stays, unsynced. The workspace and account
- * name the mirror as a single repository's `.zeros-sync/root.json` does. */
-const PROJECT_INDEX = ".zeros-sync-project.json";
-const projectIndex = z.strictObject({
-  version: z.literal(1), workspaceId: z.uuid(), accountId: z.string().min(1).max(256),
-  // Every subfolder this mirror ever created, a moved repository's old one too.
-  repositories: z.array(SyncRepositorySchema).max(1000),
-});
 
 /**
  * The mirror's metadata as its sealed record names it. One repository: the folder's `.zeros-sync`. Several: the
@@ -204,8 +195,8 @@ function metadataDigest(folder: string, incoming?: { file: string; text: string 
   const hash = createHash("sha256").update("several/");
   if (!index) return hash.update("-").digest("hex");
   hash.update(String(index.length) + "/").update(index);
-  let entries: z.infer<typeof projectIndex>["repositories"];
-  try { entries = projectIndex.parse(JSON.parse(index.toString("utf8"))).repositories; } catch { throw attention("Unsafe mirror metadata."); }
+  let entries: ProjectIndex["repositories"];
+  try { entries = ProjectIndexSchema.parse(JSON.parse(index.toString("utf8"))).repositories; } catch { throw attention("Unsafe mirror metadata."); }
   for (const entry of entries) {
     const sub = join(folder, entry.folder);
     hash.update("\0" + entry.folder + "/" + engineDigest(sub, own(join(sub, ".zeros-sync", "state.json")), true));
@@ -479,7 +470,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (!list) throw unavailable();
       const response = await call(deviceHeaders => list(path + "repositories", deviceHeaders));
       if (response.status === 409 && response.code === "sync_repositories_single") return undefined;
-      if (response.status === 404) throw unavailable();
+      // Only a control plane without the route; a workspace hidden from this person ends the mirror like a grant's 404.
+      if (response.status === 404 && response.code === "not_found") throw unavailable();
       if (response.status !== 200) throw refusedBy("Cloud sync access unavailable. Check workspace status and access.", response.status, response.code);
       return SyncRepositoryListSchema.parse(response.data).repositories;
     };
@@ -616,15 +608,15 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     // sync-repositories-v1: a mirror of several repositories, one engine per subfolder.
     let several = false;
     const engines = new Map<number, { repository: SyncRepository; engine: SyncEngine; dev: bigint; ino: bigint }>();
-    const readIndex = (): z.infer<typeof projectIndex>["repositories"] | undefined => {
+    const readIndex = (): ProjectIndex["repositories"] | undefined => {
       const text = metadataFile(join(folder, PROJECT_INDEX));
       if (!text) return undefined;
-      let index: z.infer<typeof projectIndex>;
-      try { index = projectIndex.parse(JSON.parse(text.toString("utf8"))); } catch { throw attention("Unsafe mirror metadata."); }
+      let index: ProjectIndex;
+      try { index = ProjectIndexSchema.parse(JSON.parse(text.toString("utf8"))); } catch { throw attention("Unsafe mirror metadata."); }
       if (index.workspaceId !== workspaceId || index.accountId !== account.accountId) throw attention("This folder mirrors another workspace. Choose a new folder.");
       return index.repositories;
     };
-    const writeIndex = (repositories: z.infer<typeof projectIndex>["repositories"]) => {
+    const writeIndex = (repositories: ProjectIndex["repositories"]) => {
       const file = join(folder, PROJECT_INDEX), text = JSON.stringify({ version: 1, workspaceId, accountId: account.accountId, repositories });
       if (storage) beforePublish(file, text);
       if (!current()) throw attention("Cloud mirror folder changed.");
@@ -646,7 +638,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     };
     /** One repository's pull into its subfolder; true when it is in sync. A problem only this repository has is named,
      * and the others keep syncing. */
-    const pullRepository = async (repository: SyncRepository, index: z.infer<typeof projectIndex>["repositories"]): Promise<boolean> => {
+    const pullRepository = async (repository: SyncRepository, index: ProjectIndex["repositories"]): Promise<boolean> => {
       const sub = join(folder, repository.folder);
       const recorded = index.some(entry => entry.folder === repository.folder);
       if (!recorded && lstatSync(sub, { throwIfNoEntry: false })) { announce(repository.folder, "in_the_way"); return false; }
