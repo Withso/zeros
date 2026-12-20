@@ -20,7 +20,7 @@ CREATE TABLE cloud_v2_file_links (
   -- What a path's destination key is: the repository position, or -1 for a single-repository workspace.
   destination_key smallint GENERATED ALWAYS AS (coalesce(destination_position, -1)) STORED,
   state text NOT NULL DEFAULT 'active' CHECK (state IN ('active','paused','stopped')),
-  stop_code text CHECK (stop_code IN ('conflict','missing_file','not_text','too_large','access_changed','repository_changed','worker_error')),
+  stop_code text CHECK (stop_code IN ('conflict','missing_file','not_text','too_large','unsupported_file','access_changed','repository_changed','worker_error')),
   stop_path text CHECK (char_length(stop_path) BETWEEN 1 AND 512),
   -- Stored only by a pass; a stopped workspace's waiting is read from the workspace itself.
   waiting text CHECK (waiting IN ('worker_unsupported','git_busy')),

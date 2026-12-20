@@ -33,7 +33,22 @@ it("keeps reads, writes and the open frame closed", () => {
   expect(local.FileLinkReadResultSchema.safeParse({ state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256, content: "x", extra: 1 }] }).success).toBe(false);
   expect(local.FileLinkReadResultSchema.safeParse({ state: "git-busy" }).success).toBe(true);
   expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x", expectedMissing: true }).success).toBe(true);
-  // A write is always guarded: by the exact text read, or by the file's absence.
+  // A write is always guarded: by the digest of the text read, or by the file's absence; never by content.
+  expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x", expectedSha256: sha256 }).success).toBe(true);
+  expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x", expectedContent: "y" }).success).toBe(false);
+  expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x", expectedSha256: "A".repeat(64) }).success).toBe(false);
+  // A read asks for content within maxBytes, or for digests only; never both, never neither.
+  expect(local.FileLinkReadParamsSchema.safeParse({ paths: ["a"], maxBytes: 1 }).success).toBe(true);
+  expect(local.FileLinkReadParamsSchema.safeParse({ paths: ["a"], contents: false }).success).toBe(true);
+  expect(local.FileLinkReadParamsSchema.safeParse({ paths: ["a"], contents: true }).success).toBe(false);
+  expect(local.FileLinkReadParamsSchema.safeParse({ paths: ["a"], contents: false, maxBytes: 1 }).success).toBe(false);
+  expect(local.FileLinkReadParamsSchema.safeParse({ paths: ["a"] }).success).toBe(false);
+  // Links and special files are reported by kind alone, and a write can refuse one.
+  expect(local.FileLinkReadResultSchema.safeParse({ state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256 }] }).success).toBe(true);
+  expect(local.FileLinkReadResultSchema.safeParse({ state: "ready", files: [{ path: "a", kind: "unsupported" }] }).success).toBe(true);
+  expect(local.FileLinkReadResultSchema.safeParse({ state: "ready", files: [{ path: "a", kind: "unsupported", bytes: 1 }] }).success).toBe(false);
+  expect(local.FileLinkWriteResultSchema.safeParse({ kind: "unsupported", path: "a" }).success).toBe(true);
+  expect(local.FileLinkStopCodeSchema.options).toContain("unsupported_file");
   expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x" }).success).toBe(false);
   expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x", expectedMissing: false }).success).toBe(false);
   expect(local.FileLinkOpenFrameSchema.safeParse({ t: "link-open", clientId: crypto.randomUUID(), grant: "v1.eA.eA", paths: ["a"] }).success).toBe(true);

@@ -11,7 +11,7 @@ import { createCloudV2Routes } from "../routes.js";
 import { localCommandsFixture } from "../local-commands/test-fixture.js";
 import { CloudV2Store } from "../store.js";
 import type { WorkerRoute } from "../worker-connection.js";
-import { fileLinkPathOrder, fileLinkPathsDigestInput, type FileLinkReadEntry, type FileLinkWriteParams, type FileLinkWriteResult } from "./contract.js";
+import { fileLinkPathOrder, fileLinkPathsDigestInput, type FileLinkReadEntry, type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult } from "./contract.js";
 import { CloudFileLinkPasses } from "./passes.js";
 import { createCloudFileLinkRoutes } from "./routes.js";
 import { CloudFileLinks } from "./store.js";
@@ -20,11 +20,12 @@ import { FileLinkTransient, FileLinkWorkerError, type FileLinkConnection, type F
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
-/** One workspace's worker as a link client sees it: text files (null for binary), git state, and hooks a test uses to
- * act between a read and a write. */
-type FakeWorker = { files: Map<string, string | null>; supported: boolean; gitBusy: boolean; changing: boolean;
-  opened: Array<{ role: string; claims: Record<string, unknown>; paths: string[] }>; reads: number; writes: FileLinkWriteParams[];
-  beforeWrite?: (params: FileLinkWriteParams) => Promise<void> | void;
+/** One workspace's worker as a link client sees it: text files (null for binary), paths that are links or special
+ * files, git state, and hooks a test uses to act between a read and a write. `contentReads` counts reads that carried
+ * content; digest reads carry none. */
+type FakeWorker = { files: Map<string, string | null>; unsupported: Set<string>; supported: boolean; gitBusy: boolean; changing: boolean;
+  opened: Array<{ role: string; claims: Record<string, unknown>; paths: string[] }>; reads: number; contentReads: number; writes: FileLinkWriteParams[];
+  beforeContent?: () => void; beforeWrite?: (params: FileLinkWriteParams) => Promise<void> | void;
   /** The write lands, then its reply is lost. */
   loseReply?: boolean; error?: string };
 
@@ -49,7 +50,8 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const workers = new Map<string, FakeWorker>();
     const fake = (id: string): FakeWorker => {
       let worker = workers.get(id);
-      if (!worker) workers.set(id, worker = { files: new Map(), supported: true, gitBusy: false, changing: false, opened: [], reads: 0, writes: [] });
+      if (!worker) workers.set(id, worker = { files: new Map(), unsupported: new Set(), supported: true, gitBusy: false, changing: false, opened: [], reads: 0,
+        contentReads: 0, writes: [] });
       return worker;
     };
     const routeCalls: string[] = [];
@@ -67,28 +69,35 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
       return { supported: worker.supported, close() {}, async open(grant, paths) {
         const claims = JSON.parse(Buffer.from(grant.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
         worker.opened.push({ role: String(claims.role), claims, paths: [...paths] });
+        const read = async (requested: readonly string[], maxBytes: number | null): Promise<FileLinkReadResult> => {
+          worker.reads++;
+          if (maxBytes !== null) { worker.contentReads++; worker.beforeContent?.(); }
+          if (worker.error) throw new FileLinkWorkerError(worker.error);
+          if (worker.gitBusy) return { state: "git-busy" };
+          if (worker.changing) return { state: "changing" };
+          let used = 0;
+          const files = requested.map((path, index): FileLinkReadEntry => {
+            if (worker.unsupported.has(path)) return { path, kind: "unsupported" };
+            const text = worker.files.get(path);
+            if (text === undefined) return { path, kind: "missing" };
+            if (text === null) return { path, kind: "binary", bytes: 10 };
+            const bytes = Buffer.byteLength(text);
+            if (maxBytes === null) return { path, kind: "text", bytes, sha256: sha(text) };
+            if (index > 0 && used + bytes > maxBytes) return { path, kind: "deferred" };
+            used += bytes;
+            return { path, kind: "text", bytes, sha256: sha(text), content: text };
+          });
+          return { state: "ready", files };
+        };
         return {
-          async read(requested, maxBytes) {
-            worker.reads++;
-            if (worker.error) throw new FileLinkWorkerError(worker.error);
-            if (worker.gitBusy) return { state: "git-busy" };
-            if (worker.changing) return { state: "changing" };
-            let used = 0;
-            const files = requested.map((path, index): FileLinkReadEntry => {
-              const text = worker.files.get(path);
-              if (text === undefined) return { path, kind: "missing" };
-              if (text === null) return { path, kind: "binary", bytes: 10 };
-              const bytes = Buffer.byteLength(text);
-              if (index > 0 && used + bytes > maxBytes) return { path, kind: "deferred" };
-              used += bytes;
-              return { path, kind: "text", bytes, sha256: sha(text), content: text };
-            });
-            return { state: "ready", files };
-          },
+          digests: requested => read(requested, null),
+          read,
           async write(params): Promise<FileLinkWriteResult> {
             await worker.beforeWrite?.(params);
+            if (worker.unsupported.has(params.path)) return { kind: "unsupported", path: params.path };
             const current = worker.files.get(params.path);
-            if ("expectedMissing" in params ? current !== undefined : current !== params.expectedContent) return { kind: "changed", path: params.path };
+            if ("expectedMissing" in params ? current !== undefined : typeof current !== "string" || sha(current) !== params.expectedSha256)
+              return { kind: "changed", path: params.path };
             worker.writes.push(params);
             worker.files.set(params.path, params.mirrorText);
             if (worker.loseReply) throw new FileLinkTransient();
@@ -153,13 +162,19 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(stored).not.toContain("text of");
 
     await t.due(created.body.id);
+    const fetched = t.fake(t.source).contentReads;
     await t.tick();
+    // Steady state moves digests only: no content read on either side, nothing written.
     expect(destination.writes).toHaveLength(12);
-    // A changed source is copied over the confirmed destination, guarded by the exact text the pass read.
+    expect(t.fake(t.source).contentReads).toBe(fetched);
+    // A changed source is copied over the confirmed destination, guarded by the digest of the text the pass read.
     t.fake(t.source).files.set(names[3]!, "changed\n");
     await t.due(created.body.id);
     await t.tick();
-    expect(destination.writes.at(-1)).toEqual({ path: names[3], mirrorText: "changed\n", expectedContent: `text of ${names[3]}\n` });
+    expect(destination.writes.at(-1)).toEqual({ path: names[3], mirrorText: "changed\n", expectedSha256: sha(`text of ${names[3]}\n`) });
+    expect(t.fake(t.source).contentReads).toBe(fetched + 1);
+    // The destination's content is never fetched.
+    expect(destination.contentReads).toBe(0);
   });
 
   it("never wakes a stopped workspace: the link waits, then catches up in the first pass after it runs", async () => {
@@ -233,7 +248,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     t.fake(t.destination).loseReply = false;
     t.fake(t.source).files.set("a.md", "a2");
     await t.due(body.id); await t.tick();
-    expect(t.fake(t.destination).writes.at(-1)).toEqual({ path: "a.md", mirrorText: "a2", expectedContent: "a" });
+    expect(t.fake(t.destination).writes.at(-1)).toEqual({ path: "a.md", mirrorText: "a2", expectedSha256: sha("a") });
     expect(await t.paths(body.id)).toEqual([{ path: "a.md", confirmed: sha("a2"), sending: null, writing: true }]);
   });
 
@@ -264,6 +279,44 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(t.fake(t.destination).writes).toEqual([]);
     expect(t.fake(t.destination).files.get("a.md")).toBe("the person typed this");
     expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "conflict", path: "a.md" });
+  });
+
+  it("stops on a link or special file at either end, and when the destination's write finds one, writing nothing", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a"); t.fake(t.source).files.set("b.md", "b");
+    t.fake(t.source).unsupported.add("b.md");
+    const { body } = await t.create(["a.md", "b.md"]);
+    await t.tick();
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "stopped", stop: { code: "unsupported_file", path: "b.md" } });
+    // Decided from both sides' digests before any content is read or anything written.
+    expect(t.fake(t.source).contentReads).toBe(0);
+    expect(t.fake(t.destination).writes).toEqual([]);
+    t.fake(t.source).unsupported.clear();
+    t.fake(t.destination).unsupported.add("a.md");
+    await t.call(`/${body.id}/resume`, "POST"); await t.tick();
+    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "unsupported_file", path: "a.md" });
+    expect(t.fake(t.destination).writes).toEqual([]);
+    // A folder of the target became a link between the digest read and the write: the worker refuses it.
+    t.fake(t.destination).unsupported.clear();
+    t.fake(t.destination).beforeWrite = params => { if (params.path === "a.md") t.fake(t.destination).unsupported.add("a.md"); };
+    await t.call(`/${body.id}/resume`, "POST"); await t.tick();
+    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "unsupported_file", path: "a.md" });
+    expect(t.fake(t.destination).files.has("a.md")).toBe(false);
+  });
+
+  it("reads a source again at the next pass when it changed after its digest was read", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a");
+    const { body } = await t.create(["a.md"]);
+    t.fake(t.source).beforeContent = () => { t.fake(t.source).files.set("a.md", "a, edited"); t.fake(t.source).beforeContent = undefined; };
+    await t.tick();
+    expect(t.fake(t.destination).writes).toEqual([]);
+    expect(await t.paths(body.id)).toEqual([{ path: "a.md", confirmed: null, sending: null, writing: true }]);
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", stop: null });
+    await t.due(body.id); await t.tick();
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a, edited");
   });
 
   it("waits for a worker without file-link-v1 and for a checkout with Git in progress", async () => {
@@ -310,13 +363,17 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await t.run(t.source); await t.run(t.destination);
     for (const name of ["a.md", "b.md", "c.md"]) t.fake(t.source).files.set(name, name.repeat(10));
     const { body } = await t.create(["a.md", "b.md", "c.md"]);
+    // Only source content counts against the bound (40 bytes a file here); the first file of a read is never deferred.
     await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
     expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md"]);
+    expect(t.fake(t.source).contentReads).toBe(1);
     const soon = (await pool.query("SELECT next_pass_at <= clock_timestamp() AS due FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
     expect(soon.due).toBe(true);
     await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
     await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
     expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md", "b.md", "c.md"]);
+    // The confirmed paths cost digests only: one content read per written file.
+    expect(t.fake(t.source).contentReads).toBe(3);
   });
 
   it("gives a link to one of two racing runners, and frees a crashed runner's link at its lease's end", async () => {

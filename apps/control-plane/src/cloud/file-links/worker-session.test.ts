@@ -29,7 +29,8 @@ it("opens one link client with a control grant, then reads and writes through it
   const { route, received, headers } = await worker("sync-v1,file-link-v1", (socket, message) => {
     if (message.t === "link-open") answer(socket, message.clientId, { type: "ENGINE_READY", source: "engine" });
     if (message.t === "frame" && message.frame.op === "sync.readPaths") answer(socket, message.clientId, { type: "WORKSPACE_RESPONSE",
-      requestId: message.frame.id, result: { state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256, content: "x" }] } });
+      requestId: message.frame.id, result: { state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256,
+        ...(message.frame.params.contents === false ? {} : { content: "x" }) }] } });
     if (message.t === "frame" && message.frame.op === "file.write") answer(socket, message.clientId, { type: "WORKSPACE_RESPONSE",
       requestId: message.frame.id, result: { kind: "success", path: "a", bytes: 1 } });
   });
@@ -40,14 +41,17 @@ it("opens one link client with a control grant, then reads and writes through it
   expect(headers[0]!["x-zeros-worker-auth"]).toBe("control-grant");
   const link = await connection.open("v1.eA.eA", ["a"]);
   expect(await link.read(["a"], 10)).toEqual({ state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256, content: "x" }] });
-  expect(await link.write({ path: "a", mirrorText: "y", expectedContent: "x" })).toEqual({ kind: "success", path: "a", bytes: 1 });
+  expect(await link.digests(["a"])).toEqual({ state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256 }] });
+  expect(await link.write({ path: "a", mirrorText: "y", expectedSha256: sha256 })).toEqual({ kind: "success", path: "a", bytes: 1 });
   connection.close();
   await new Promise(resolve => setTimeout(resolve, 50));
   const clientId = received[0]!.clientId;
-  expect(received.map(message => message.t)).toEqual(["link-open", "frame", "frame", "close"]);
+  expect(received.map(message => message.t)).toEqual(["link-open", "frame", "frame", "frame", "close"]);
   expect(received[0]).toEqual({ t: "link-open", clientId, grant: "v1.eA.eA", paths: ["a"] });
   expect(received[1]!.frame).toMatchObject({ source: "browser", type: "WORKSPACE_REQUEST", op: "sync.readPaths", params: { paths: ["a"], maxBytes: 10 } });
-  expect(received[2]!.frame).toMatchObject({ op: "file.write", params: { path: "a", mirrorText: "y", expectedContent: "x" } });
+  expect(received[2]!.frame).toMatchObject({ op: "sync.readPaths", params: { paths: ["a"], contents: false } });
+  expect(received[2]!.frame.params).not.toHaveProperty("maxBytes");
+  expect(received[3]!.frame).toMatchObject({ op: "file.write", params: { path: "a", mirrorText: "y", expectedSha256: sha256 } });
   expect(received.every(message => message.t !== "open" && message.t !== "config")).toBe(true);
 });
 

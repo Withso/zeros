@@ -17,8 +17,10 @@ export class FileLinkWorkerError extends Error {
   constructor(readonly code: string) { super("File link worker refused"); }
 }
 
-/** One open link client: reads (either role) and guarded writes (destination). */
+/** One open link client: digest reads and content reads (either role), and guarded writes (destination). */
 export interface FileLinkWorker {
+  /** Sizes and digests only (`contents: false`): no text crosses the connection. */
+  digests(paths: readonly string[]): Promise<FileLinkReadResult>;
   read(paths: readonly string[], maxBytes: number): Promise<FileLinkReadResult>;
   write(params: FileLinkWriteParams): Promise<FileLinkWriteResult>;
 }
@@ -106,6 +108,7 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
         await send({ t: "link-open", clientId, grant, paths: [...paths] });
         await opened;
         return {
+          digests: async requested => parse(FileLinkReadResultSchema, await request(FILE_LINK_READ_OP, { paths: [...requested], contents: false })),
           read: async (requested, maxBytes) => parse(FileLinkReadResultSchema, await request(FILE_LINK_READ_OP, { paths: [...requested], maxBytes })),
           write: async params => parse(FileLinkWriteResultSchema, await request(FILE_LINK_WRITE_OP, params)),
         };

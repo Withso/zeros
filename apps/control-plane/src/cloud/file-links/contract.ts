@@ -12,8 +12,13 @@ import { z } from "zod";
  * client's role, the creator, the workspace's access epoch, its repository and the digest of the link's paths. The
  * worker serves that client only the role's operations on exactly those paths, and never counts it as activity.
  *
- * Content passes through the control plane in memory only, within one pass's bound; it stores digests, sizes and
- * closed codes.
+ * A pass reads digests on both sides first and fetches source content only for the paths it will write, so a link
+ * whose files match moves digests only. Content passes through the control plane in memory only, within one pass's
+ * bound; it stores digests, sizes and closed codes.
+ *
+ * Neither role reads or writes through a link. Each worker resolves a path one component at a time from its checkout
+ * with O_NOFOLLOW: a path with a symbolic link in any component, a folder, socket, FIFO or device, or a file with more
+ * than one hard link is `unsupported`, reported without opening it, and the pass stops on it.
  */
 export const FILE_LINK_FEATURE = "file-link-v1";
 
@@ -22,7 +27,7 @@ export const FILE_LINK_LIMITS = {
   paths: 100,
   /** The worker's own text limit for one file. */
   fileBytes: 2_000_000,
-  /** File bytes one pass reads, from both workspaces together. The rest wait for the next pass. */
+  /** Source content one pass fetches for the files it writes (digest reads do not count). The rest wait for the next pass. */
   passBytes: 20_000_000,
   /** File bytes one read reply carries at most; the worker defers the rest of the request. */
   readBytes: 4_000_000,
@@ -70,24 +75,27 @@ export const FileLinkOpenFrameSchema = z.strictObject({
 });
 export type FileLinkOpenFrame = z.infer<typeof FileLinkOpenFrameSchema>;
 
-/** Either role reads the link's own paths with one consistent read. */
+/** Either role reads the link's own paths with one consistent read: digests only, or with content. */
 export const FILE_LINK_READ_OP = "sync.readPaths";
-/** Only the destination writes, guarded by the exact text it read (or its absence). */
+/** Only the destination writes, guarded by the digest of the text it read (or its absence). */
 export const FILE_LINK_WRITE_OP = "file.write";
 
-export const FileLinkReadParamsSchema = z.strictObject({
-  paths: FileLinkPathListSchema,
-  maxBytes: z.number().int().min(1).max(FILE_LINK_LIMITS.readBytes),
-});
+/** `maxBytes` bounds the content one reply carries. `contents: false` reads sizes and digests only and defers nothing. */
+export const FileLinkReadParamsSchema = z.union([
+  z.strictObject({ paths: FileLinkPathListSchema, maxBytes: z.number().int().min(1).max(FILE_LINK_LIMITS.readBytes) }),
+  z.strictObject({ paths: FileLinkPathListSchema, contents: z.literal(false) }),
+]);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const bytes = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-/** One requested path, in request order. `deferred`: it did not fit this reply's maxBytes, or would have taken the
- * serialized reply past the bridge's frame limit; ask again. The first requested file is never deferred (one file of
- * at most fileBytes fits a frame however its text escapes). */
+/** One requested path, in request order. A text's `content` is present exactly when the read asked for content.
+ * `unsupported`: a link, folder, special file or hard-linked file (see above), never opened. `deferred`: it did not
+ * fit this reply's maxBytes, or would have taken the serialized reply past the bridge's frame limit; ask again. The
+ * first requested file is never deferred (one file of at most fileBytes fits a frame however its text escapes). */
 export const FileLinkReadEntrySchema = z.discriminatedUnion("kind", [
   z.strictObject({ path: FileLinkPathSchema, kind: z.literal("text"), bytes: bytes.max(FILE_LINK_LIMITS.fileBytes), sha256: digest,
-    content: z.string() }),
+    content: z.string().optional() }),
   z.strictObject({ path: FileLinkPathSchema, kind: z.literal("missing") }),
+  z.strictObject({ path: FileLinkPathSchema, kind: z.literal("unsupported") }),
   z.strictObject({ path: FileLinkPathSchema, kind: z.literal("binary"), bytes }),
   z.strictObject({ path: FileLinkPathSchema, kind: z.literal("too-large"), bytes }),
   z.strictObject({ path: FileLinkPathSchema, kind: z.literal("deferred") }),
@@ -102,17 +110,21 @@ export const FileLinkReadResultSchema = z.discriminatedUnion("state", [
 ]);
 export type FileLinkReadResult = z.infer<typeof FileLinkReadResultSchema>;
 
-/** Replaces the exact text the destination read, or creates a file that was missing; nothing else. */
+/** Replaces the text whose SHA-256 the destination read, or creates a file that was missing (and its missing
+ * folders); nothing else. Neither the target nor any of its folders may be a link. */
 export const FileLinkWriteParamsSchema = z.union([
-  z.strictObject({ path: FileLinkPathSchema, mirrorText: z.string(), expectedContent: z.string() }),
+  z.strictObject({ path: FileLinkPathSchema, mirrorText: z.string(), expectedSha256: digest }),
   z.strictObject({ path: FileLinkPathSchema, mirrorText: z.string(), expectedMissing: z.literal(true) }),
 ]);
 export type FileLinkWriteParams = z.infer<typeof FileLinkWriteParamsSchema>;
-/** `changed`: the destination is no longer what the pass read, so nothing was written. */
+/** `changed`: the destination is no longer what the pass read, so nothing was written. `unsupported`: the target or
+ * one of its folders is a link, special file or hard-linked file (or a folder stands at the target), so nothing was
+ * written. */
 export const FileLinkWriteResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("success"), path: FileLinkPathSchema, bytes }),
   z.strictObject({ kind: z.literal("changed"), path: FileLinkPathSchema }),
   z.strictObject({ kind: z.literal("too-large"), path: FileLinkPathSchema, bytes }),
+  z.strictObject({ kind: z.literal("unsupported"), path: FileLinkPathSchema }),
   z.strictObject({ kind: z.literal("git-busy") }),
 ]);
 export type FileLinkWriteResult = z.infer<typeof FileLinkWriteResultSchema>;
@@ -122,8 +134,8 @@ export const FILE_LINK_REFUSED = "FILE_LINK_REFUSED";
 /** The API (desktop sessions, the link's creator only). */
 export const FileLinkStateSchema = z.enum(["active", "paused", "stopped"]);
 /** Why a stopped link stopped. The person fixes the cause and resumes. */
-export const FileLinkStopCodeSchema = z.enum(["conflict", "missing_file", "not_text", "too_large", "access_changed",
-  "repository_changed", "worker_error"]);
+export const FileLinkStopCodeSchema = z.enum(["conflict", "missing_file", "not_text", "too_large", "unsupported_file",
+  "access_changed", "repository_changed", "worker_error"]);
 export type FileLinkStopCode = z.infer<typeof FileLinkStopCodeSchema>;
 /** Why an active link is not copying right now; it resumes on its own. */
 export const FileLinkWaitingSchema = z.enum(["waiting_source", "waiting_destination", "worker_unsupported", "git_busy"]);

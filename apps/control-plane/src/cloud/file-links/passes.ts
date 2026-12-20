@@ -128,49 +128,53 @@ export class CloudFileLinkPasses {
     return refused ? new Stop(refused) : new FileLinkTransient();
   }
 
-  /** Copies in the given order within the pass's byte bound. When paths remain, answers the last path it finished, for
-   * the next pass to start after; otherwise null. Each read is checked whole before anything of it is written. */
+  /** Reads digests of every path on both sides, decides the whole pass from them, then fetches source content only for
+   * the paths it writes, in the given order and within the pass's byte bound. When writes remain, answers the last path
+   * it wrote, for the next pass to start after; otherwise null. Destination content is never fetched. */
   private async copy(link: FileLinkSnapshot, ordered: string[], from: FileLinkWorker, to: FileLinkWorker, guard: FileLinkGuard): Promise<string | null> {
     const { store } = this.deps, rows = new Map(link.paths.map(path => [path.path, path]));
-    let queue = ordered, budget = this.passBytes, last: string | null = null;
-    const bound = () => Math.max(1, Math.min(this.readBytes, budget));
+    const source = ready(await from.digests(ordered), ordered, false);
+    for (const entry of source) {
+      if (entry.kind === "missing") throw new Stop("missing_file", entry.path);
+      if (entry.kind === "binary") throw new Stop("not_text", entry.path);
+      if (entry.kind === "too-large") throw new Stop("too_large", entry.path);
+      if (entry.kind === "unsupported") throw new Stop("unsupported_file", entry.path);
+    }
+    const texts = source as Text[], target = ready(await to.digests(ordered), ordered, false);
+    const confirms: Text[] = [], writes: Array<{ text: Text; expected: string | null }> = [];
+    target.forEach((current, index) => {
+      const text = texts[index]!, row = rows.get(current.path)!;
+      if (current.kind === "unsupported") throw new Stop("unsupported_file", current.path);
+      if (current.kind === "text" && current.sha256 === text.sha256) { if (row.confirmed !== text.sha256 || row.sending) confirms.push(text); }
+      else if (current.kind === "missing") writes.push({ text, expected: null });
+      // Unchanged since this link last confirmed it, or holding a write whose reply was lost: the link's to replace.
+      else if (current.kind === "text" && (current.sha256 === row.confirmed || current.sha256 === row.sending)) writes.push({ text, expected: current.sha256 });
+      else throw new Stop("conflict", current.path);
+    });
+    for (const text of confirms) if (!await store.confirm(link.id, link.passId, text.path, text.sha256)) throw new Lost();
+    let queue = writes, budget = this.passBytes, last: string | null = null;
     while (queue.length) {
       if (budget <= 0) return last;
-      const source = ready(await from.read(queue, bound()), queue);
-      for (const entry of source) {
-        if (entry.kind === "missing") throw new Stop("missing_file", entry.path);
-        if (entry.kind === "binary") throw new Stop("not_text", entry.path);
-        if (entry.kind === "too-large") throw new Stop("too_large", entry.path);
+      const asked = queue.map(write => write.text.path), planned = new Map(queue.map(write => [write.text.path, write]));
+      const fetched = ready(await from.read(asked, Math.max(1, Math.min(this.readBytes, budget))), asked, true);
+      for (const entry of fetched) {
+        const { text, expected } = planned.get(entry.path)!;
+        // The source changed since its digest was read: the next pass reads it afresh.
+        if (entry.kind !== "text" || entry.sha256 !== text.sha256) throw new FileLinkTransient();
+        budget -= entry.bytes;
+        if (!await store.sending(link.id, link.passId, entry.path, entry.sha256, guard)) throw await this.why(link);
+        const write: FileLinkWriteParams = expected === null ? { path: entry.path, mirrorText: entry.content!, expectedMissing: true }
+          : { path: entry.path, mirrorText: entry.content!, expectedSha256: expected };
+        const result = await to.write(write);
+        if (result.kind === "changed") throw new Stop("conflict", entry.path);
+        if (result.kind === "too-large") throw new Stop("too_large", entry.path);
+        if (result.kind === "unsupported") throw new Stop("unsupported_file", entry.path);
+        if (result.kind === "git-busy") throw new Wait();
+        if (result.path !== entry.path) throw new FileLinkWorkerError("invalid_reply");
+        if (!await store.confirm(link.id, link.passId, entry.path, entry.sha256)) throw new Lost();
+        last = entry.path;
       }
-      const texts = source as Text[];
-      for (const entry of texts) budget -= entry.bytes;
-      const target = ready(await to.read(texts.map(entry => entry.path), bound()), texts.map(entry => entry.path));
-      const plan: Array<{ path: string; text: Text; write?: FileLinkWriteParams }> = [];
-      for (const current of target) {
-        const text = texts.find(entry => entry.path === current.path)!, row = rows.get(current.path)!;
-        if (current.kind === "text") budget -= current.bytes;
-        if (current.kind === "text" && current.sha256 === text.sha256) plan.push({ path: current.path, text });
-        else if (current.kind === "missing") plan.push({ path: current.path, text, write: { path: current.path, mirrorText: text.content, expectedMissing: true } });
-        // Unchanged since this link last confirmed it, or holding a write whose reply was lost: the link's to replace.
-        else if (current.kind === "text" && (current.sha256 === row.confirmed || current.sha256 === row.sending))
-          plan.push({ path: current.path, text, write: { path: current.path, mirrorText: text.content, expectedContent: current.content } });
-        else throw new Stop("conflict", current.path);
-      }
-      for (const { path, text, write } of plan) {
-        const row = rows.get(path)!;
-        if (write) {
-          if (!await store.sending(link.id, link.passId, path, text.sha256, guard)) throw await this.why(link);
-          const result = await to.write(write);
-          if (result.kind === "changed") throw new Stop("conflict", path);
-          if (result.kind === "too-large") throw new Stop("too_large", path);
-          if (result.kind === "git-busy") throw new Wait();
-          if (result.path !== path) throw new FileLinkWorkerError("invalid_reply");
-        } else if (row.confirmed === text.sha256 && !row.sending) continue;
-        if (!await store.confirm(link.id, link.passId, path, text.sha256)) throw new Lost();
-      }
-      const done = new Set(target.map(entry => entry.path));
-      last = queue.filter(path => done.has(path)).at(-1) ?? last;
-      queue = queue.filter(path => !done.has(path));
+      queue = queue.filter(write => !fetched.some(entry => entry.path === write.text.path));
     }
     return null;
   }
@@ -182,17 +186,18 @@ function refusal(link: FileLinkSnapshot): FileLinkStopCode | undefined {
   return undefined;
 }
 
-/** The entries a read answered now, after checking it covers exactly the paths asked, in order, with each text's own
- * digest and size. `git-busy` waits; `changing` is tried again at the next pass. */
-function ready(result: FileLinkReadResult, asked: readonly string[]): Exclude<FileLinkReadEntry, { kind: "deferred" }>[] {
+/** The entries a read answered now, after checking it covers exactly the paths asked, in order: a digest read with no
+ * content and nothing deferred, a content read with each text's own digest and size. `git-busy` waits; `changing` is
+ * tried again at the next pass. */
+function ready(result: FileLinkReadResult, asked: readonly string[], contents: boolean): Exclude<FileLinkReadEntry, { kind: "deferred" }>[] {
   if (result.state === "git-busy") throw new Wait();
   if (result.state === "changing") throw new FileLinkTransient();
   if (result.files.length !== asked.length || result.files.some((entry, index) => entry.path !== asked[index]))
     throw new FileLinkWorkerError("invalid_reply");
   const now = result.files.filter(entry => entry.kind !== "deferred");
-  if (!now.length || result.files[0]!.kind === "deferred") throw new FileLinkWorkerError("invalid_reply");
-  for (const entry of now) if (entry.kind === "text" && (sha256(entry.content) !== entry.sha256 || Buffer.byteLength(entry.content) !== entry.bytes))
-    throw new FileLinkWorkerError("invalid_reply");
+  if (!now.length || result.files[0]!.kind === "deferred" || (!contents && now.length !== asked.length)) throw new FileLinkWorkerError("invalid_reply");
+  for (const entry of now) if (entry.kind === "text" && (contents ? entry.content === undefined || sha256(entry.content) !== entry.sha256
+    || Buffer.byteLength(entry.content) !== entry.bytes : entry.content !== undefined)) throw new FileLinkWorkerError("invalid_reply");
   return now;
 }
 
