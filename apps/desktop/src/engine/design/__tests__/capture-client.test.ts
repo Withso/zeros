@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesignCaptureCleanupUnconfirmedError } from "@zeros/protocol/design-capture";
-import { createDesignCaptureRenderer } from "../capture-client";
+import { createDesignCaptureRenderer, setDesignCaptureConfig } from "../capture-client";
 import { startDesignCaptureService, type DesignCaptureService } from "../capture-service";
 import { createDesignFrame, initializeDesignDocument, readDesignWebDocumentState } from "../document";
 import { forgetDesignDirectoryName } from "../directory-registry";
@@ -136,4 +136,17 @@ it.each([true, false])("finishes cancellation even when the POST response stalls
   } finally {
     confirmCleanup?.(); releasePost?.(); await result;
   }
+});
+
+it("retires the previous desktop's in-flight capture when the controller detaches", async () => {
+  setDesignCaptureConfig({ url: service!.url, token: service!.token });
+  const state = await readDesignWebDocumentState(root, frame);
+  const capture = createDesignCaptureRenderer(root)!;
+  const render = capture.render({ state, viewport });
+  await expect.poll(() => hosted).toBe(1);
+  setDesignCaptureConfig(undefined);
+  release();
+  await expect(render).rejects.toThrow();
+  await expect(capture.render({ state, viewport })).rejects.toThrow();
+  expect(hosted).toBe(1);
 });

@@ -4,7 +4,8 @@ import path from "node:path";
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { latestSchemaVersion } from "./db/migrations";
-import { zerosDataDir, zerosDesignWorkspacesRoot, zerosStateRoot, zerosWorkspacesRoot } from "./db/paths";
+import { assertLocalAdmission, assertLocalOverrideIsolated } from "./db/local-storage-identity";
+import { realProfileRoots, zerosDataDir, zerosDesignWorkspacesRoot, zerosStateRoot, zerosWorkspacesRoot } from "./db/paths";
 import { sealedKeyStore } from "./host/sealed-key-store";
 import type { ProfileOwnership } from "./profile-owner";
 import type { ServiceEndpoint } from "./profile-service";
@@ -31,6 +32,8 @@ export function requireProfileRuntime(): void {
   if (!isLocalDevelopmentRuntime() || process.env.ZEROS_HOST_PROFILE ||
       (process.platform !== "darwin" && process.platform !== "linux"))
     throw new Error("The profile service is available only in Local development.");
+  assertLocalAdmission(process.env.ZEROS_INSTANCE ?? "");
+  assertLocalOverrideIsolated(process.env.ZEROS_DATA_DIR, realProfileRoots());
 }
 
 export async function discoverProfile(

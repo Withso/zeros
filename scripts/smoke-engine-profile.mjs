@@ -2,7 +2,7 @@
 // by Local. Linux only: no fixture can write to a developer's login Keychain.
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -22,11 +22,13 @@ const lock = dir("data/engine-owner.lock");
 const children = new Set();
 const sockets = new Set();
 const env = {
-  HOME: dir("home"), TMPDIR: dir("tmp"), LANG: "C.UTF-8", CI: "true",
+  HOME: dir("home"), TMPDIR: dir("tmp"), LANG: "C.UTF-8", CI: "true", SHELL: "/bin/bash",
+  ZEROS_PTY_HOST_RUNTIME: process.execPath,
+  ZEROS_PTY_HOST_SCRIPT: resolve("apps/desktop/src/engine/pty/pty-host.cjs"),
   PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
   ZEROS_DATA_DIR: dir("data"), ZEROS_USER_SETTINGS_DIR: dir("settings"),
   ZEROS_WORKSPACES_DIR: dir("workspaces"), ZEROS_DEV: "1", ZEROS_CHANNEL: "dev",
-  ZEROS_INSTANCE: "profile-test", ZEROS_LOCAL_DEVELOPMENT: "1", ZEROS_REQUIRE_ACCOUNT: "0",
+  ZEROS_INSTANCE: createHash("sha256").update(repo).digest("hex").slice(0, 16), ZEROS_LOCAL_DEVELOPMENT: "1", ZEROS_REQUIRE_ACCOUNT: "0",
 };
 
 class FixtureError extends Error {}
@@ -128,7 +130,10 @@ async function attach(legacy = false) {
     check(!git.error, "Git status");
     return { workspaceId, file, missing, git, chats };
   }
-  return { ...proc, ...published, socket, closed, snapshot, request };
+  const terminal = sessionId => bounded(new Promise(resolve => {
+    pending.set(send({ type: "PTY_CREATE", sessionId, cwd: repo, cols: 100, rows: 24 }), resolve);
+  }), "terminal admission");
+  return { ...proc, ...published, socket, closed, snapshot, request, terminal, send };
 }
 
 async function command(name, expected, ...args) {
@@ -143,6 +148,14 @@ async function detach(client, signal) {
   if (signal) client.child.kill(signal);
   else client.child.stdin.end();
   await bounded(Promise.all([client.exit, client.closed]), "renderer not retired");
+}
+
+async function eventually(probe, message) {
+  for (let i = 0; i < 200; i++) {
+    if (probe()) return;
+    await wait(50);
+  }
+  throw new FixtureError(message);
 }
 
 let phase = "fixture";
@@ -174,16 +187,33 @@ try {
   check((await first.request("chats.upsert", { chat })).ok, "no mutation receipt");
   const snapshot = await first.snapshot();
   check(snapshot.chats.some(row => row.id === chat.id), "missing acknowledged chat");
+  phase = "live terminal";
+  const sessionId = randomUUID();
+  const created = await first.terminal(sessionId);
+  check(created.type === "PTY_CREATED" && !created.reattached, "fresh shell");
+  first.send({ type: "PTY_WRITE", sessionId,
+    data: `echo $$ > ${dir("pid")}; while [ ! -f ${dir("continue")} ]; do sleep 0.05; done; printf 'after-%s\\n' detach; touch ${dir("done")}\r` });
+  await eventually(() => existsSync(dir("pid")), "shell did not start");
   phase = "client crash";
   await detach(first, "SIGKILL");
+  writeFileSync(dir("continue"), "go");
+  await eventually(() => existsSync(dir("done")), "shell stopped with desktop");
   const second = await attach();
   check(first.token !== second.token && first.instance === second.instance && first.pid === second.pid, "bad reattach");
+  const resumed = await second.terminal(sessionId);
+  check(resumed.reattached && resumed.replay.includes("after-detach"), "terminal did not resume");
+  const shellPid = Number(readFileSync(dir("pid"), "utf8"));
+  check(Number.isSafeInteger(shellPid) && shellPid > 0, "terminal identity");
   check(isDeepStrictEqual(snapshot, await second.snapshot()), "read changed on reconnect");
   await detach(second);
 
   phase = "writer crash";
   owner.child.kill("SIGKILL");
   await bounded(owner.exit, "writer exit");
+  await eventually(() => {
+    try { return readFileSync("/proc/" + shellPid + "/stat", "utf8").includes(") Z "); }
+    catch (error) { return error.code === "ENOENT"; }
+  }, "ownerless terminal");
   check(existsSync(lock), "crash did not exercise stale lock recovery");
   phase = "desktop-first restart";
   const restarted = await attach();

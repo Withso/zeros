@@ -20,7 +20,7 @@ import {
   type DesignRecordingsReadReply,
   type DesignRecordingsReply,
 } from "@zeros/protocol/design-capture";
-import { resolveDesignCaptureConfig, type DesignCaptureConfig } from "./capture-client";
+import { designHostSignal, resolveDesignCaptureConfig, type DesignCaptureConfig } from "./capture-client";
 import { designDirectoryNameFor } from "./directory-registry";
 import { assertDesignThemeName } from "./document";
 import { readSharedCanvasContext } from "./document-storage";
@@ -302,6 +302,7 @@ async function recordFrames(root: string, input: ReturnType<typeof designRecordi
   const started = performance.now();
   const spent = { lookups: 0, compose: 0, composeWait: 0, recordWait: 0, record: 0, store: 0, frames: 0, misses: 0, batches: 0 };
   const config = deps.record ? null : resolveDesignCaptureConfig();
+  const signal = deps.record ? deps.signal : designHostSignal(deps.signal);
   if (!deps.record && !config) throw new Error("No qualified Design capture host is available.");
   const record = deps.record ?? ((request, signal) => requestDesignBatchRecord(config!, request, signal));
   await assertRecordingTarget(root, input);
@@ -341,7 +342,8 @@ async function recordFrames(root: string, input: ReturnType<typeof designRecordi
     const request = designBatchRecordRequestFrom(batch.request);
     const queued = performance.now();
     let recording = queued;
-    const answer = await inRecordTurn(deps.signal, () => { recording = performance.now(); return record(request, deps.signal); });
+    const answer = await inRecordTurn(signal, () => { recording = performance.now(); return record(request, signal); });
+    signal?.throwIfAborted();
     spent.recordWait += recording - queued;
     spent.record += performance.now() - recording;
     spent.batches++;
@@ -395,7 +397,7 @@ async function recordFrames(root: string, input: ReturnType<typeof designRecordi
       const composing = performance.now();
       try {
         return await composeDesignThumbnailBatches(root, { workspaceId: input.workspaceId, directoryId: input.directoryId,
-          theme: input.theme, colorScheme: input.colorScheme, maxDimension: COMPOSE_DIMENSION, frames }, deps.signal);
+          theme: input.theme, colorScheme: input.colorScheme, maxDimension: COMPOSE_DIMENSION, frames }, signal);
       } finally { spent.compose += performance.now() - composing; }
     };
     const slices: Frame[][] = [];

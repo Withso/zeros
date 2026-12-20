@@ -23,7 +23,7 @@ import {
   type DesignThumbnailsRender,
   type DesignThumbnailsReply,
 } from "@zeros/protocol/design-capture";
-import { resolveDesignCaptureConfig, type DesignCaptureConfig } from "./capture-client";
+import { designHostSignal, resolveDesignCaptureConfig, type DesignCaptureConfig } from "./capture-client";
 import { adoptDesignComponentRenderFromWorker, DESIGN_LAST_GOOD_ON_ENGINE, designComponentRenderMark, takeDesignComponentRenderForEngine } from "./component-last-good";
 import { designDirectoryNameFor } from "./directory-registry";
 import { designCatalogRevision, inspectDesignCatalog } from "./catalog-storage";
@@ -524,6 +524,7 @@ export async function renderDesignThumbnails(
 ): Promise<DesignThumbnailsReply> {
   const input = designThumbnailsRenderSchema.parse(raw);
   const config = deps.capture ? null : resolveDesignCaptureConfig();
+  const signal = deps.capture ? deps.signal : designHostSignal(deps.signal);
   if (!deps.capture && !config) throw new Error("No qualified Design capture host is available.");
   const capture = deps.capture ?? ((request, signal) => requestDesignBatchCapture(config!, request, signal));
   await assertThumbnailTarget(root, input);
@@ -554,7 +555,7 @@ export async function renderDesignThumbnails(
     else misses.push(frame);
   }
   const { batches, stale, failed, prepared } = misses.length === 0 ? { batches: [], stale: [], failed: [], prepared: [] }
-    : await composeDesignThumbnailBatches(root, { ...input, frames: misses }, deps.signal);
+    : await composeDesignThumbnailBatches(root, { ...input, frames: misses }, signal);
   const named = current.exact ? current.pipeline : null;
   let pipeline: string | null = null;
   for (const batch of batches) {
@@ -562,7 +563,8 @@ export async function renderDesignThumbnails(
       deferred.push(...batch.frames.values());
       continue;
     }
-    const reply = await inCaptureTurn(deps.signal, () => capture(batch.request, deps.signal));
+    const reply = await inCaptureTurn(signal, () => capture(batch.request, signal));
+    signal?.throwIfAborted();
     const drawn = designThumbnailPipeline(reply.renderer);
     if (pipeline === null) {
       pipeline = drawn;
