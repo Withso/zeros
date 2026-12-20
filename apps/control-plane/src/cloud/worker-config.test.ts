@@ -124,6 +124,23 @@ it("keeps the device token-end handoff off until a deployment enables it, and re
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "off" }).cloudV2?.deviceTokenHandoff).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "1" })).toThrow("CLOUD_V2_DEVICE_TOKEN_HANDOFF");
 });
+it("keeps device pairing off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.devicePairing).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PAIRING: " On " }).cloudV2?.devicePairing).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_PAIRING: "yes" })).toThrow("CLOUD_V2_DEVICE_PAIRING must be off or on");
+  expect(loadConfig(base).cloudV2?.deviceCommands).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_COMMANDS: "on" }).cloudV2?.deviceCommands).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_COMMANDS: "true" })).toThrow("CLOUD_V2_DEVICE_COMMANDS must be off or on");
+});
+it("keeps file links off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.fileLinks).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_FILE_LINKS: " On " }).cloudV2?.fileLinks).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_FILE_LINKS: "yes" })).toThrow("CLOUD_V2_FILE_LINKS must be off or on");
+});
 it("keeps device sync hints off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -210,6 +227,9 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(loadConfig(base).cloudV2?.directGrantLife).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: " TRUE " }).cloudV2?.directGrantLife).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: "300" })).toThrow("CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED");
+  expect(loadConfig(base).cloudV2?.syncRepositories).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SYNC_REPOSITORIES_ENABLED: " TRUE " }).cloudV2?.syncRepositories).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_SYNC_REPOSITORIES_ENABLED: "yes" })).toThrow("CLOUD_V2_SYNC_REPOSITORIES_ENABLED");
   expect(loadConfig(base).cloudV2?.environmentReloadQuiet).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "true" }).cloudV2?.environmentReloadQuiet).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "on" })).toThrow("CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED");

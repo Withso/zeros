@@ -4,7 +4,7 @@ These commands run from the source checkout with Node 24 and a frozen dependency
 
 ## Sign in to a Dev preview
 
-Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser.
+Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser. Commands that share a login take turns reading and renewing it, and a command waiting for its phrase does not hold it up. If another zeros command keeps the login busy for more than a few seconds, the command says so; retry once it finishes. When Zeros refuses a token early, for example because this computer's clock runs slow, the CLI renews the login once and retries the request once, then judges later tokens by their lifetime as received. A refusal after that is retried with the usual backoff, with one line saying so, unless Zeros reports that the sign-in ended (revoked, deleted, suspended, replaced, or needing sign-in again); then run `zeros logout` and `zeros login`.
 
 ```sh
 zeros login --preview <slot>/<lease>
@@ -14,9 +14,23 @@ zeros logout --preview <slot>/<lease>
 
 Enter the temporary sign-in code only at the address printed by the CLI. The preview verifies the account before it can be saved. The CLI stores an encrypted login per lease under the user's home in `.zeros-cli-dev`. It never imports desktop credentials. A new sign-in requires signing out of the old one first. Sign out while the preview is still running. An unsuccessful server revocation leaves the encrypted record in place for retry. Signing out of the CLI does not revoke separate host grants.
 
+A CLI login lasts as long as its Zeros sign-in. From 14 days before it ends, `whoami` and each Cloud mirror start print `This CLI login ends on <date> UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.`, and a `--service` mirror repeats it once a day. The exit status does not change. A preview that does not report the end prints nothing.
+
+### Store the CLI login key
+
+A service that starts after a reboot has no terminal for the phrase. Store a CLI login key with the platform's secret store, then add `--stored-unlock` to `whoami`, a Cloud mirror's `connect --cloud` or `disconnect --cloud`; those runs never prompt.
+
+```sh
+zeros login unlock-key store --preview <slot>/<lease>
+zeros login unlock-key status --preview <slot>/<lease>
+zeros login unlock-key remove --preview <slot>/<lease> [--without-phrase]
+```
+
+`store` asks for the phrase once, refuses one that does not open the login, and refuses while a Cloud mirror of this login runs: stop the running mirrors first. The storages and what each protects against are those of the host unlock key below, worded for the CLI login. `remove` asks for the phrase and re-seals the login and its mirror records under the phrase alone, so a copy of the key taken earlier opens nothing written later. `remove --without-phrase`, as when a service is turned off, forgets only the key; run `remove` with the phrase later to re-seal the records. A stored key the login refuses is removed. `zeros logout` forgets it too, and names a key it could not remove; `status` and `remove --without-phrase` still work after logout to find and remove one.
+
 ## Connect to a Cloud workspace
 
-Sign in to the Dev preview first. From the destination machine, use the ID of a running single-repository workspace you can access. Supply an absolute path for a new folder under an existing physical directory.
+Sign in to the Dev preview first. From the destination machine, use the ID of a running workspace you can access. Supply an absolute path for a new folder under an existing physical directory.
 
 ```sh
 zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder>
@@ -25,22 +39,67 @@ zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
 
 Connect creates a passive device tied to this CLI session and workspace. The initial copy includes supported files and available Git history. While the command runs, it checks for changes every 30 seconds. Cloud is authoritative. Local edits do not sync back. The device cannot accept Cloud commands or request terminal access through this registration.
 
-Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. Access also ends when the login needs renewal. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
+Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. The command renews its CLI login before each access token expires and runs until stopped. Signing out, or a login that can no longer be renewed, stops it. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
 
-During continuous sync, a temporary network interruption or a change during a download can trigger three retries after 1, 3 and 10 seconds. Each attempt needs a fresh grant for the original device. A successful pull resets the retry count. An access refusal stops the mirror. If the computer slept through login expiry or the network was down during cleanup, run `zeros disconnect --cloud` with the original workspace ID and preview when the network is back. One-time snapshots do not retry.
+A workspace of several repositories is mirrored into one subfolder per repository, named by the repository's folder in the workspace, where Zeros offers it. The mirror folder then holds only those subfolders and its index, `.zeros-sync-project.json`, which names the subfolder it created for each repository. Each repository syncs through its own grant. A repository it cannot mirror is named once with its reason, and the others keep syncing: one without a folder yet, a folder name that is reserved (`.git`, or beginning with `.zeros`), not portable (a Windows device name, or ending in a dot or space) or the same as another repository's on a case-insensitive volume, a subfolder that holds another repository's files, or the mirror going over the workspace's size or file limits, which count every repository together in the workspace's order. A repository that leaves the workspace, or moves to another folder, stops; its subfolder is kept as it is and never deleted, and a moved repository is mirrored into its new folder. A subfolder is never used for another repository. A mirror of one repository keeps today's layout, so an existing mirror resumes unchanged; a mirror folder never switches between the two layouts. Choose a new folder if the workspace gains or loses repositories. A [mirror service](#start-a-mirror-at-sign-in-or-boot) runs either layout.
+
+During continuous sync, a network interruption, sleep, a lapsed login or a change during a download is retried after 1, 3, 10 and 30 seconds, then every minute, while the command runs. When Zeros or the sync connection answers that it is briefly unavailable (503) or busy (429), including while it confirms the account at start, the mirror waits as long as its Retry-After (seconds or a date) asks, at most five minutes, renewing the CLI login as it waits; an open sync connection keeps syncing while a grant renewal waits, and the next renewal tries again. Only a sign-in that Zeros ended stops it. A stopped workspace is checked every minute and never woken. The mirror resumes when it runs again. Each attempt needs a fresh grant for the original device. A successful pull resets the delay. An access refusal or divergence stops the mirror. A file it cannot mirror (too large, a link outside the workspace, a special file, a name this computer cannot hold, or a local file in the way) is named once with its reason and skipped, and the mirror keeps syncing the rest; so does a Git checkout that is missing or fails to update. A failed update is retried after 1, 5 and 15 minutes, then hourly. A new cloud HEAD may be tried once sooner in each wait. The CLI prints the next scheduled attempt's time. A one-time snapshot with skipped files exits with an error after saving the rest. If the login ended or the network was down during cleanup, sign in if needed and run `zeros disconnect --cloud` with the original workspace ID and preview. One-time snapshots do not retry. This command does not start by itself after a restart; to keep a mirror running after sign-out or a reboot, use [a mirror service](#start-a-mirror-at-sign-in-or-boot).
+
+## Pair this computer from a Cloud chat
+
+A Dev preview with device pairing turned on can pair a Mac, Linux or Windows computer with a Cloud workspace you created. Ask for a code in the workspace's chat, then run this in an interactive terminal on the computer, signed in to the same account:
+
+```sh
+zeros connect zc-<code> --preview <slot>/<lease> [--name <name>]
+zeros machine status --preview <slot>/<lease>
+zeros machine forget --preview <slot>/<lease> [--local-only]
+```
+
+A code works once, for 10 minutes, and only for the account that asked for it. The CLI shows the workspace, exchanges a random value with the Zeros app (the app commits to its value before it sees this computer's), then shows a six-character comparison code. The Zeros app shows its own code for the same pairing. Type `yes` only when they match; anything else cancels the pairing. Each side then confirms by signing the other's key. The computer verifies the app's signature itself before it trusts that app's key to approve its commands, so the server cannot complete a pairing alone.
+
+The first pairing makes this computer's machine key, sealed like the CLI login key (Keychain, DPAPI, systemd-creds, or a file only this user can read), beside a record of what it is paired with. `zeros logout` keeps both. After the next `zeros login` the computer moves its pairing to the new login with a proof from its key. `status` shows the pairing and the app keys it trusts. `forget` removes the pairing in Zeros first, then both files; `--local-only` removes only the files. If either file is missing or damaged, run `forget`, then pair again with a new code.
+
+### Serve commands on a paired computer
+
+With device commands also turned on in the preview, a paired Mac or Linux computer can run commands that an agent in a linked Cloud workspace asks for. Run this in an interactive terminal on the computer, and leave it running:
+
+```sh
+zeros connect --preview <slot>/<lease> [--name <name>]
+```
+
+Each request shows the command, folder, time limit, workspace and chat exactly as Zeros sent them. Control characters, escape sequences and bidirectional marks are shown as `\uXXXX`, so a command can't repaint the terminal. One request is asked at a time. Only `y` or `yes` then Enter runs it, and any other answer declines it. Keys typed before a request appears are discarded. A request you don't answer within its two minutes expires and is not run. Ctrl-C stops serving and stops a running command, which is reported as cancelled with the output it had printed.
+
+Registration and every decision are signed by this computer's machine key over a fresh challenge from Zeros. A copy of the CLI login on another computer can't receive or claim this computer's commands. Each request runs at most once. Before a command starts, the CLI records it in a private journal beside the login (`<lease>.commands`, folder 0700, files 0600, request ids and states only). After a crash or restart, a request that had been approved is reported interrupted and "did not start". One that had started is reported interrupted and "may have run". Neither runs again.
+
+A command runs in your login shell (`-l -c`) as this OS account, with that account's files and network. The CLI passes only HOME, USER, LOGNAME, SHELL, PATH, LANG, LC_*, TZ, TMPDIR and the XDG folders, with TERM=dumb and no input. Zeros' own environment never reaches the command: ZEROS_* variables, tokens, NODE_OPTIONS, loader variables and the SSH agent socket. This is not containment. Your shell profile still runs and may set any of these again, SSH_AUTH_SOCK included, and the command can read whatever this account can, including the CLI's stored login key. Use a dedicated OS account for a computer that serves commands. Each stream keeps its first 1 MiB, and limits and timeouts are the same as for a Mac.
+
+A request can also be approved by an app key this computer pinned at pairing. The approval is a signature over the request, this computer's own challenge for it, and every field it would run. The computer checks that signature itself, and the server can't make one. Whichever decision reaches this computer first wins. At the terminal, `a` then the exact word `always` turns on Always allow for this computer, as does an "Always allow" approval from a pinned key. It then runs requests from workspaces it is paired with without asking. It is a private file beside the login (`<lease>.always-allow.json`, 0600), and anything else in its place counts as off. `zeros machine always-allow off --preview <slot>/<lease>` turns it off, even while serving. Revoking the key that turned it on also turns it off. Without a terminal, serving says which approvals it accepts, or that requests will expire unanswered. Windows can pair but can't serve commands yet. An unattended `--service` mode comes later.
+
+### Approve commands from the CLI (Dev previews only)
+
+Until the Zeros app can show approvals, a Dev preview can stand in for the app with the Dev approver. It works only against a Zeros Dev preview's own control plane and refuses any other origin.
+
+```sh
+zeros machine approver pair --workspace <workspace-id> --chat <chat-id> --preview <slot>/<lease>
+zeros machine approver list --preview <slot>/<lease>
+zeros machine approver approve|always|deny <request-id> --preview <slot>/<lease>
+zeros machine approver forget --preview <slot>/<lease>
+```
+
+`pair` prints a code to enter with `zeros connect` on the computer. It then shows the same comparison code as the app would, and confirms only after you type `yes`. The computer pins the approver's own key, sealed like the CLI login key (`<lease>.approver-key`, beside `<lease>.approver.json`). To Zeros the approver is an app install named "<computer> (Dev approver)". It never serves commands, so it is listed as a Mac that is never connected. `list` shows each waiting request's command, folder, time limit, description, reasons, platform and shell in full, escaped as above, with the workspace and chat by id. `approve` asks for `yes`, `always` asks for `always`, and `deny` sends at once. `forget` revokes the approver's key in Zeros, removes its registration and deletes both files.
 
 ## Review an existing pairing
 
 Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.
 
 ```sh
-zeros connect <comparison-code> --profile <host-directory>
+zeros host pair <comparison-code> --profile <host-directory>
 zeros devices --profile <host-directory> --json
 zeros disconnect <controller-id> --profile <host-directory>
 zeros host stop --profile <host-directory>
 ```
 
-The six characters compare a single pending signed pairing. They cannot locate a host, establish transport or grant access alone. The owner still selects the permissions for each repository and approves explicitly. Use `zeros host pairing review` to enter the comparison code at a prompt instead of on the command line.
+The six characters compare a single pending signed pairing. They cannot locate a host, establish transport or grant access alone. The owner still selects the permissions for each repository and approves explicitly. `zeros connect <comparison-code> --profile <host-directory>` remains as the older name of `zeros host pair`. Use `zeros host pairing review` to enter the comparison code at a prompt instead of on the command line.
 
 The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 
@@ -65,7 +124,7 @@ node "$INSTALL/zeros.cjs" host workspaces remove <workspace-id> --generation <ge
 
 Removal applies only to a retired workspace, and only after the host proves the folder is that workspace's managed checkout inside the profile. It refuses uncommitted or untracked changes unless you add `--discard-changes`. The workspace branch is kept. Add `--delete-branch` to delete it too, which the host refuses while the branch holds commits that no other branch, tag or remote-tracking branch contains. Receipts, transcripts, the retired ID and the repository are kept. The list shows `"removal": "complete"` afterwards. If removal is interrupted, rerun the same command with the same options to finish it.
 
-The commands require exclusive ownership of the existing profile. They are unavailable through a socket. The first open upgrades the host ledger to version 14. Keep the pre-upgrade backup private. Older builds refuse the upgraded profile.
+While a host serves the profile, these commands go to the running host through its owner-only admin channel, and the host keeps serving. A retired workspace's terminals close within a second. Removal refuses while a turn, a terminal that has not exited yet, or another removal still uses the workspace; try again once it ends. A turn waiting on a prompt nobody can answer ends when the prompt expires or the host stops. With no host running, the commands take exclusive ownership of the profile instead. An older running host refuses these commands, and an older Relay host offers no admin channel; update or stop it. The first open upgrades the host ledger to version 16. Keep the pre-upgrade backup private. Older builds refuse the upgraded profile.
 
 To verify this with a real installed child and local Relay, run `ZEROS_TEST_INSTALLED_RELAY=1 ZEROS_TEST_RETIRED_WORKSPACE=1 pnpm test:git installed-relay.test.ts`.
 
@@ -76,9 +135,33 @@ zeros host doctor --json
 zeros agents list
 zeros agents status claude
 zeros agents login codex
+zeros agents use claude /absolute/path/to/claude
+zeros agents use claude --clear
 ```
 
-Doctor and list inspect standard install locations without running any provider. Status runs the provider's own check in an isolated temporary working directory. A status check can contact the provider. Login starts an interactive provider command on the host. Use a trusted installation. The provider stores its credentials under the host account. No controller receives those credentials or gains permission to use them from this command. The Cursor CLI login is separate from the SDK account selected in Zeros.
+A host runs Claude Code, Codex and OpenCode chats through the CLI that `zeros agents list` reports, with this account's own login. A controller needs Run agent, Read, Edit and Terminal on the repository to start a turn and keep it running, because an approved command or edit runs as the host account. Each chat keeps one provider session in its workspace's checkout. Sessions start in the provider's ask-before-acting mode. OpenCode reads `AGENTS.md` and `CLAUDE.md` through links, so an OpenCode chat won't start or run a turn while the checkout's root, or any committed folder, has one that links outside the checkout (in an initialized submodule too, with Git 2.35 or later; hosts don't initialize submodules); a link made later needs a command, which asks first. An OpenCode session loads none of the checkout's own OpenCode configuration (`opencode.json`, `.opencode/` and `.claude/skills`, with their plugins, skills and permission rules) and doesn't update itself; the host reads the checkout's root `AGENTS.md`, as a plain file of at most 64 KiB, and gives it to OpenCode as instructions. A controller with the same four grants can choose a chat's mode and model with `AGENT_SET_MODE` and `AGENT_SET_MODEL`. The choice is saved with the chat, keeps through a rename and applies from its next turn; a turn already running keeps what it started with. The modes are only those that still ask before edits and commands, or make none: Default and Plan for Claude Code, Ask First and Read-Only for Codex. A model is one the provider lists now, by its own id, and is billed to this account's login; `agents.list` with `models` shows each list. A provider lists none until one of its sessions has run since the host started, so until then a model can't be chosen and a saved one isn't used. OpenCode offers neither choice yet. Each turn checks the saved mode and model again; one the host can't use is replaced by the ask mode or the provider's default model, and the turn first says so. Approving a plan carries it out in the ask mode, and a mode the provider moves to that isn't one of these is undone. Each permission is answered once, by the controller that started the turn, and an allow covers that one request only: no rule for the session or the checkout is saved. At most four turns run on a host, two for one controller and one in each chat. A turn ends after 60 minutes. A session with no turn for 15 minutes ends, as does the least recently used one beyond eight; neither ends a session whose turn is running or waiting on an answer. The chat keeps its provider's own session reference (its binding) in the host profile, as Local does, so its next turn resumes that session, also after the host restarts. A resumed session runs under the host's policy and ask mode as a new one does, whatever it ran under before; what the provider replays while it loads is never shown, and a prompt it left open is declined. A binding of another provider or checkout is dropped. If the session can't be resumed, the turn runs in a new one and first says: "The agent couldn't resume this chat's earlier session on the host, so it started a new one." The host log names only the provider and the failure's kind. A session the credential tripwire ended is never resumed.
+
+The host records a session's full activity: reply and thinking text, tool calls with their plans and to-do lists, and mode changes. Paths in it are shown relative to the checkout or as `~/…`; other paths are left out. A tool's output keeps its start and end, with the number of characters left out between them: at most 64 KiB of output and diffs per update, 4 KiB of each output while the tool runs, and output it already showed isn't sent again. Changes within 100 ms go out as one update. All turns on the host share at most 15 Relay records and 448 KiB a second, taking turns, and a turn with more than 4 MiB or 384 updates waiting to be delivered fails. Controllers that predate agent sessions see only the reply text, and a failed turn as cancelled. Before anything of a turn is published, the host checks it against the credentials it can read: the Claude, Codex and OpenCode logins of this account, environment variables named like secrets, and the host's own Relay, device and unlock keys and admin channel token. A turn that repeats one, as written or encoded, ends with a fixed message, and the chat's next turn starts a new provider session. The host log names only which credential matched. On macOS, Claude's login in the Keychain is read once, through `security`; one it can't read without a prompt isn't covered, and the host log says so. An OpenCode database larger than 1 GiB, or a login file larger than 16 MiB, isn't read either; the host log names it once. The check catches a credential an agent repeats, not one it deliberately disguises.
+
+On a host, Codex runs each command in its own sandbox. Commands can't read or write the host profile, apart from the chat's own checkout, nor the Zeros desktop and CLI folders, the provider logins or this account's other credentials. They write only the checkout and temp folders and the repository's Git data stays read-only, so a commit needs the host's commit action. Only Ask First allows network. On macOS hosts, provider sandboxes can't block reading login Keychain items that trust `/usr/bin/security`, such as the host's stored unlock key and Claude Code's login. The host profile itself stays hidden from sandboxed commands, so the key alone doesn't open it. Use a dedicated macOS account for a host that runs agents.
+
+Claude Code runs each command in its own sandbox with the same hidden paths, on macOS and on Linux where bubblewrap and socat can start one. Elsewhere, Windows included unless Claude's Windows sandbox is installed, commands run as they do on Local; Claude's own file tools still can't open the hidden paths there. Everywhere, Claude's file tools can't write anywhere in the host profile or another hidden folder outside the checkout, even where an allow rule covers the write; on Windows they also can't write a path that doesn't lead to a drive, such as a network share. Claude can't make or enter a worktree on a host, and its subagents can't run isolated in one or remotely: a host session stays in its own checkout. A command Claude retries outside its sandbox always asks again, can be allowed only once and, once allowed, runs with this account's access, as on Local. A host's Claude sessions load only this account's own settings and, from the checkout, the text of its root `CLAUDE.md`, `.claude/CLAUDE.md` and `AGENTS.md`, each a plain file in the checkout of at most 64 KB. The host doesn't expand `@` imports or load rules folders, `CLAUDE.local.md`, nested `CLAUDE.md` files, hooks, permissions or MCP servers.
+
+Doctor and list inspect standard install locations without running any provider. Status runs the provider's own check in an isolated temporary working directory. A running host's check reads the logins its sessions use: it passes the host's HOME, CODEX_HOME, CLAUDE_CONFIG_DIR and XDG folders as a session gets them. A status check can contact the provider. Login starts an interactive provider command on the host. OpenCode's runs with `--standalone`, so it leaves no background OpenCode service running after it ends. Use a trusted installation. The provider stores its credentials under the host account. No controller receives those credentials or gains permission to use them from this command. The Cursor CLI login is separate from the SDK account selected in Zeros.
+
+For remote sessions, the host looks for each CLI in the standard locations, then on the host account's login-shell PATH without relative entries or entries inside the host profile or a repository. Claude's older `~/.claude/local` install is found too. A script runs under the interpreter its first line names, found on that PATH, and both are pinned. An npm Codex install runs its native binary. On Windows, an npm `.cmd` shim is never run: the host uses the native Codex binary it would start, or reports the CLI as not installed. A CLI that someone other than this account or root could change, or that sits in such a folder, is reported as in an untrusted location. On macOS, folders the `admin` group may write, as Homebrew leaves them, count as trusted, because every admin can already use sudo. Another account's Homebrew still belongs to that account, so for a host in a dedicated account, install each agent CLI into that account with the provider's own install script. If the host does not find an installation, `zeros agents use` chooses one. It must be an absolute path to an executable that only this account or root can change. The choice is saved privately in `~/.zeros-host/agents.json` and is read at the host's next check.
+
+### Signing in from a controller
+
+No released controller can start one yet: a session sends `AGENT_SIGN_IN` and sees `lastSignIn` only once it negotiates agent sessions, which only the development driver announces today (`session.capabilities`); any other session is refused it as not available before the host handles it. A controller with Run agent, Read, Edit and Terminal in a workspace's repository can then sign in to Claude Code, Codex or OpenCode for the host. The host opens a terminal that runs the provider's own login, which needs no browser on the host: `claude auth login` prints a link and asks for the code that page shows, `codex login --device-auth` prints a code to enter on the provider's page, and `opencode auth login --standalone` asks for a provider and its key or code. It runs the CLI sessions run, checked again just before it starts, in a new private folder. It gets the PATH and provider homes (HOME, CODEX_HOME, CLAUDE_CONFIG_DIR and the XDG folders) a session gets, no display, no provider key from the host's environment, and BROWSER always set to a program that does nothing (`/usr/bin/true` or `/bin/true`, else a script in its private folder). Claude Code opens its link through BROWSER on macOS too, and doesn't look `open` up on PATH, so no browser opens on the host. OpenCode signs in only at version 2.4.4. Windows hosts don't offer it yet.
+
+A sign-in is host-wide: the account then serves every controller with Run agent on this host, in every repository. One sign-in per provider runs at a time. Only the controller that opened it can see, read, type into, resize or close its terminal; opening it again returns the same terminal, and anyone else is told it is busy. Its output stays in memory and is dropped when the login exits. Once it ends, the host replaces the request digests its write receipts kept, which could give away each key typed, with a fixed marker, erasing the old bytes from host.db and its log; a retry of such a write is refused as changed. If the host stops abruptly first, those digests stay until the receipts are pruned. The host log names only the provider, the controller and the outcome. It ends when the login exits, after 10 minutes, when that controller's access changes, or when the host stops.
+
+The outcome comes from the host's next check of the login, never from the login's exit code. `agents.list` reports it on the provider's row as `lastSignIn`: `signed-in`, `signed-out`, `keychain-locked` (Claude Code on macOS finished but saved no login, as happens when the login Keychain is locked for a host started over SSH), or `device-code-unavailable` (Codex refused its device-code sign-in, which a ChatGPT workspace admin can turn off).
+
+Codex can also be signed in to without a terminal. `AGENT_SIGN_IN_LINK` (`{ provider: "codex" }`, with the same grants) starts Codex's own app-server device-code login, as the Local app's sign-in runs it, with the same pinned runtime, private folder and environment, and answers a sign-in id. The `agents.signIn` read then answers `starting`, then `waiting` with the link (only `https://auth.openai.com/codex/device`) and its one-time code, then `checking`, then `ended` with the outcome. Only the controller that started it is told any of it; anyone else, and anything from before a host restart, reads as ended with no outcome. `AGENT_SIGN_IN_CANCEL` ends it early. The code is never written to host.db, its receipts or the host log. A link sign-in and a terminal sign-in to the same provider count as one, and it ends the same ways a terminal sign-in does. Both need a session that negotiated agent sessions.
+
+A host built with the Cursor SDK can be signed in to Cursor the same way, `AGENT_SIGN_IN_LINK` with `{ provider: "cursor" }`. The host runs the SDK's own login (`Cursor.auth.login`) under its own Node with no browser, in the same private folder and environment, after checking the packaged SDK entry again. It answers a link and no code: only `https://cursor.com/loginDeepControl`, with exactly its challenge, id, `mode=login` and `redirectTarget=sdk`. Whoever opens that link and signs in signs the host in, so the link is as secret as a code: it is never written to host.db, its receipts or the host log, and it is dropped when the login ends. Once the person finishes, the SDK saves an expiring key in its own store, `~/.cursor/sdk/auth.json` under the host account (mode 0600). `agents.list` reports Cursor as `configured` while that store holds an unexpired key for Cursor's own backend. Like the other provider logins, that file is hidden from sandboxed commands and watched by the credential tripwire. Cancelling ends the SDK's login, and nothing is saved.
 
 ## Internal standalone host
 
@@ -89,7 +172,7 @@ node scripts/build-internal-host.mjs <new-private-directory>
 node scripts/check-internal-host.mjs <private-directory>
 ```
 
-Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
+Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. The payloads include the agent process supervisor that every agent session's provider process starts under. A build with `ZEROS_INTERNAL_CURSOR=1` also signs Cursor's session host `cursor-host.cjs` with its SDK `cursor.cjs` and the SDK's own `cursor-rg` and, where Cursor ships one for the platform, `cursor-sandbox`; the host runs those files and no others for Cursor, and lists a packaged Cursor without `cursor-sandbox` as `unsupported-platform`. A launcher refuses a package missing any payload, and a host that can't find its supervisor or a Cursor file it was built with refuses to start and says so. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
 
 The target needs Node 24 and Git. Use `node --no-global-search-paths /absolute/path/zeros.cjs` for `zeros` below. A direct host on macOS or Linux starts with an owner-only profile and an interactive unlock. Keep the phrase private. Losing it requires a new profile and new pairings.
 
@@ -98,7 +181,72 @@ zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
 
-In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. The standalone host refuses agent turns without a configured provider. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+
+### Store the unlock key
+
+`host init` offers to store the profile's unlock key so the host can start without the phrase, as a startup service must after a reboot. Answer `y` to store it, or store it later while the host is stopped:
+
+```sh
+zeros host unlock-key store --profile <absolute-folder>
+zeros host unlock-key status --profile <absolute-folder>
+zeros host unlock-key remove --profile <absolute-folder>
+```
+
+`store` asks for the phrase once and refuses a phrase that does not open the profile. `status` names the storage and what it protects against:
+
+- **keychain** (macOS): sealed by your login Keychain. Any program running as you on this Mac can start this host; a copy of the disk or a backup cannot.
+- **dpapi** (Windows): sealed by Windows for your account, with the same protection.
+- **systemd-creds-tpm2** (Linux with a TPM and systemd 256 or later): sealed by the machine's TPM for your account, with the same protection.
+- **systemd-creds-host** (Linux, systemd 256 or later without a TPM): sealed by the machine's systemd host key. A copy of your files cannot start the host, but a full copy of the machine's disk can.
+- **user-file** (any other Linux): kept in a file only your account can read. Any program running as you, an administrator, or anyone with a copy of the disk or a backup can start this host. The command says so when it stores the key.
+
+The key never leaves the machine and is never printed. A stored key the profile refuses is removed, and the profile needs `unlock-key store` again. A profile that cannot be read, because its database is busy or damaged, keeps the key. Run `unlock-key remove` before deleting a profile folder: on macOS the Keychain item stays behind otherwise. Changing the phrase means storing the key again.
+
+Add `--stored-unlock` to `host start` (direct or `--relay`) to start from the stored key. That start never asks for anything, so a startup service can run it, and its exit code says whether starting it again can help:
+
+| Exit | Meaning | Restarted |
+| --- | --- | --- |
+| 0 | Stopped as asked | No |
+| 1 | Failed | Yes |
+| 2 | The command is wrong, or direct hosting on Windows | No |
+| 4 | Relay no longer has this host's room | No |
+| 5 | The CLI login ended; run `zeros login` again | No |
+| 7 | No usable stored key; store it again | No |
+| 8 | Needs the owner: a Relay room to reserve, or a profile that is damaged or fails its checks | No |
+| 75 | Try again later: another process holds the profile, its database is busy, its folder is missing (as on a disk not mounted yet), the Keychain is locked, or the login could not renew yet | Yes |
+
+A Relay start reserves a room only in a terminal: reserving signs in with the CLI login, which asks for its own phrase, so an unattended first start exits 8. `host start --relay` and `host remove-room` use the same exit codes without `--stored-unlock`. `remove-room --stored-unlock` reads the stored key instead of the host phrase but still asks for the CLI login's phrase.
+
+### Start a host at sign-in or boot
+
+With the unlock key stored, a host profile can start on its own: at sign-in on macOS and Windows, and at boot on Linux when lingering is on.
+
+```sh
+zeros host service enable --profile <absolute-folder> [--relay <origin>] [--terminal]
+zeros host service status --profile <absolute-folder>
+zeros host service stop --profile <absolute-folder>
+zeros host service start --profile <absolute-folder>
+zeros host service disable --profile <absolute-folder>
+```
+
+`enable` runs while the host is stopped. It records the Node executable and launcher it runs from, and refuses a launcher in a temporary folder, because a later restart could not find it. When a stable link resolves to the same executable, it records the link, so a package manager upgrade that replaces the versioned executable keeps the service working. It looks first for Homebrew's link for the running major (`/opt/homebrew/opt/node@24/bin/node`), then `/opt/homebrew/bin/node` or `/usr/local/bin/node`, then a `node` on `PATH`. A link is used only when each folder and link on its way belongs to you or root and no one else can change it; otherwise the executable itself is recorded. An executable in a temporary folder is refused, even through a link. The package runs on Node 24 only: `status` names a recorded executable that is gone, or one that now starts another major. Install Node 24 and run `enable` again. It then installs a LaunchAgent (macOS), a systemd user unit (Linux) or a logon task with limited rights and no saved password (Windows), and starts it. On Windows, the service needs `--relay`.
+
+The service runs a supervisor that starts `host start … --stored-unlock` and reads only its exit code. It never handles the key. After a failure, a crash or exit 75, it starts the host again after 30 seconds, doubling the wait up to 10 minutes. A host that ran for 10 minutes starts the wait over. After a permanent exit (2, 4, 5, 6, 7 or 8 in the table above), the supervisor records why in the profile and stops. The service manager does not restart it, and the next sign-in or boot stays stopped. `status` shows the reason and the command that clears it, and `start` clears it. A second sign-in or a manual `host service run` leaves a running supervisor alone.
+
+`stop` asks the supervisor to stop the host and waits until it has stopped. The host starts again at the next sign-in or boot, or with `start`. `disable` stops it, removes the service, and removes the stored key and the service settings, so starting the host needs the phrase again. A plain `zeros host stop` also ends the service until the next sign-in.
+
+A profile on another disk is waited for:
+- **Linux**: the unit requires the profile folder's mount.
+- **macOS**: a volume under `/Volumes` does not exist until it mounts, so the supervisor keeps waiting, and `status` says the folder is not available.
+
+A profile that exists but fails its checks exits 8 and stays stopped.
+
+On Linux, enable lingering with `sudo loginctl enable-linger <user>` to start before you sign in. The user manager takes a few seconds to start after that, and `enable` waits up to 10 seconds for it. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
+
+On Windows, the logon task opens a console window for a moment while it hands over to a supervisor that runs without one. Task Scheduler sees only the task's own process. `status` therefore finds the supervisor through its lock in the profile, and `stop` reaches it through a request file in the profile. A supervisor that crashes on Windows stays down until the next sign-in or `start`.
+
+The supervisor logs to `logs/service.log` in the profile (1 MiB, three older files kept), and also to the journal on Linux and the unified log on macOS. It never logs the key or the phrase.
 
 ### Host through Relay with a Zeros account
 
@@ -111,17 +259,82 @@ zeros host start --relay <origin> --profile <absolute-folder> --preview <slot>/<
 
 The account must hold the developer or platform owner role on that preview, and the Relay must bind the preview's issuer keys. A staff session reads them from `GET /v1/remote-hosts/relay/issuer`. Each account holds at most three rooms and ten reservations an hour. Rooms are staging rooms and end at the Relay's run deadline. `http://127.0.0.1:<port>` reaches a local Relay running the staging environment with the same keys.
 
-With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. This terminal is the host's only admin channel. Stop with Ctrl-C. If Relay no longer has the room, the run keeps retrying; start over with a new profile.
+With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. Stop with Ctrl-C.
 
-To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. A later start with `--preview` reserves a new room and needs new pairings.
+A running Relay host also opens the owner-only admin channel that `host start` uses. From another terminal of the same user, `zeros host status`, `zeros host stop`, the grant and repository commands and `zeros host workspaces` reach it. Its admin requests `relay.invite` (with an optional `mode` of `pair` or `reentry`), `relay.review`, `relay.approve` and `relay.refuse` take the same pairing steps as this terminal: approval needs the device's confirmed request and its code, and one wrong code refuses the request. A request answered there withdraws this terminal's prompt.
+
+On Windows the channel is a named pipe with a random name for each run. The name and the run's token are published only in `runtime\admin\endpoint` inside the private profile folder, whose access list admits this user alone, and the CLI checks that list before it reads them. No other process can create that pipe name while the host runs. Windows lets other accounts open a pipe read-only: such a connection can send no request, receives nothing and is closed after 10 seconds. Requests prove the token instead of sending it, and the CLI accepts only replies that prove it back, so a pipe someone else creates under an old name after the host stops is refused. Each admin command on Windows checks two access lists with PowerShell, the profile's and the endpoint's, which takes about a second each. To check this with a second local account, follow [the Windows admin channel check](__tests__/windows-admin/README.md).
+
+A lost connection is retried after 1, 3 and 9 seconds, then every 30 seconds. When Relay refuses the host twice in the same way, the wait grows from a minute to an hour, and lost connections in between do not shorten it, so a refused host costs Relay at most about 45 requests on its first day and 30 on each later one. When Relay's clock shows this computer's clock is outside what it accepts, the run says so once.
+
+A room expires after 30 idle days unless a paired device's re-entry pass lasts longer. If Relay no longer has the room, the run stops with exit code 4 and makes no further requests. Start it again with `--preview <slot>/<lease>` and a current `zeros login` to register the same room ID and key. The new registration starts a new room epoch, so devices paired before then can no longer use their passes, except a recovery pass. A host keeps the ID, epoch and expiry of each recovery pass it issued, and after each connection to a room registered again it signs them again with the room key and restores them, ten a second at most. It skips any pass within an hour of its expiry, retires one the room refuses as expired, invalid or revoked, and waits 30 seconds, doubling to 10 minutes, after a full room. Its log names only how many passes it restored or had refused. A device session that negotiates `relay-recovery` may ask the running host for its recovery pass (`relay.recoveryPass`) while the host's room keeps them, naming the pass it holds. While that pass is the device's live one and lasts more than 30 more days, or as long as the grant, the host answers that it is current, with no new pass and no Relay write. Otherwise the answer is a new pass, for a year and never past the device's grant, at most one every 10 minutes per device, and the host revokes the device's previous one in the room. The 10 minutes count from each new pass the host starts to issue, so a device whose request failed waits up to 10 minutes, or for a host restart, before it can get one. A revoke the room misses is sent again before the next pass is issued. A new pair after admission never revokes it. Revoking the device or removing its Relay carrier does. The pass admits only the device key it was issued to. Admission on it gives a welcome with a new pair, as a re-entry pass does. A controller asks at every session start, so an answer it lost, after which it still holds a pass the host already replaced, is put right by its next session. It keeps the pass in its own sealed file beside the pair, removed with the Relay route or the pairing, never when the room refuses it: between a new registration and the host's restore the room does not know it yet. When the room refuses both passes of its pair, or both have ended, it presents the recovery pass once per Connect and keeps the new pair from the welcome. Only the development driver asks for one; no released app does yet. While the host runs, `zeros host invite --reentry --profile <absolute-folder>` prints a re-entry invitation, valid for 10 minutes; paste it into a paired device's pairing screen. Only a device this host already knows can use it: it keeps its grant and receives new passes, and nobody approves it at the host. Run it once for each device. A device the host does not know is refused, and a revoked or expired grant stays ended.
+
+To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. If Relay already forgot the room, the command only removes the profile's record of it; a room Relay still keeps for another login is left alone. A later start with `--preview` reserves a new room and needs new pairings.
 
 To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. For hosts that reserved rooms through the staging Worker's account entry, set `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` instead. A build pins exactly one of them. The normal account, window, role and feature gates still apply. Release builds reject both options.
 
 ## Resume a verified Dev Cloud mirror
 
-Add `--remember` to the original Cloud connect command to seal a checkpoint under the current CLI login's unlock phrase. On a subsequent invocation replace `--remember` with `--resume`, keeping the same preview, account, workspace and physical directory. Either option can accompany `--once`. A successful resume still requires fresh server authorization. It never restores a saved access grant.
+A continuous mirror seals a checkpoint under the current CLI login's unlock phrase; add `--remember` to do the same with `--once`. On a later run add `--resume`, keeping the same preview, account, workspace and physical directory. A successful resume still requires fresh server authorization. It never restores a saved access grant.
 
-Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground and stops at login expiry.
+A resumed mirror replaces the same folder's earlier run of this CLI login, for example after a crash, and that run stops at its next grant. A run that stopped before its new folder existed is replaced the same way, with or without `--resume`. A run that stopped after creating its folder but before the mirror saved its first state there is resumed with `--resume` or `--service`, provided the folder is the same physical directory and holds only the mirror's own `.zeros-sync` metadata; otherwise choose a new folder. A mirror that may not read or write its folder or its `.zeros-sync` metadata stops and names the path, without downloading over the folder or resealing its checkpoint. An entry it may not reach is named once as not readable or writable, keeps its record and is retried on each pull, while the rest keeps syncing. A mirror never sends local changes to the workspace. On macOS a service has no privacy access to Desktop, Documents, Downloads, iCloud Drive or removable volumes: allow it under System Settings › Privacy & Security, or choose another folder. A stop after the first checkpoint is sealed but before the first state is written also resumes. A mirror is listed only in its own workspace's devices and never receives local commands. It counts toward the account's 20 devices while it syncs and for 7 days after it last enrolled; at the limit the CLI says so. Any other second mirror of the workspace under this login is refused while the first one is in use; stop it, or run `zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>` first.
+
+Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
+
+A run of a mirror, including `--once`, holds a lock in the CLI login's private folder from before it enrolls until it exits. Another run of the same folder under the same CLI login, from a terminal or a service, is refused while it holds it, and never takes over the running one: "This mirror is already running in process <pid>. Stop it first." A `--service` run exits 75, so its service manager tries again later. A crashed run's lock is retired at the next start, which then replaces its registration. `zeros disconnect --cloud` takes no lock, and the running mirror stops at its next grant.
+
+## Run a Dev Cloud mirror as a service
+
+`--service` runs a continuous mirror for a service manager, which starts the command; it takes no other option.
+
+```sh
+zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service
+```
+
+The first start enrolls the new folder, as a continuous mirror does. A stop (SIGTERM or Ctrl-C) leaves its registration open, so a reboot does not disconnect it. Each later start resumes the folder and proves the sealed registration: it may renew the registration only while it is open, never revoked and held by this CLI login. After a Disconnect from the app or `zeros disconnect --cloud`, or a replacement, the next start stops without enrolling again. Add `--stored-unlock` after storing the CLI login key so a start never asks for the phrase.
+
+Once syncing, a service mirror prints `Cloud mirror connected.` A supervisor that starts it may add `--stop-on-stdin-close` after `--service`, which requires `--stored-unlock`. The mirror then reads and discards stdin, and stops when stdin ends, closes or fails, exactly as on SIGTERM: exit 0 with its registration open. Use it where there is no SIGTERM (Windows), and so that a mirror whose supervisor died stops too. Without the flag stdin is ignored, so a service manager that gives stdin `/dev/null` is unaffected.
+
+A supervisor can follow whether the mirror is syncing from whole status lines: `Cloud mirror interrupted. Retrying.` or `Cloud workspace is not running. Waiting for it to start.` when it stops syncing, and `Cloud mirror resumed.` when it syncs again.
+
+Exit codes (shared with the host service):
+
+| Code | Meaning | Restart |
+| --- | --- | --- |
+| 0 | Stopped by a signal, or by the end of stdin with `--stop-on-stdin-close` | No |
+| 1 | Any other failure | With back-off |
+| 2 | Bad arguments | No |
+| 5 | Sign in again: the login was signed out, expired or ended | No, until `zeros login` |
+| 6 | Ended: disconnected, replaced, revoked, or no access to the workspace | No |
+| 7 | `--stored-unlock` without a usable CLI login key | No, until it is stored again |
+| 8 | Needs the owner: the folder or its metadata changed or cannot be read, its record cannot be opened, the workspace exceeds sync limits, has several repositories that this Zeros cannot list, or changed between one and several, or the account is at the device limit | No |
+| 75 | Try later: network, a server error or rate limit, a workspace runtime due an update, a busy login or folder, a secret store not ready yet | With back-off |
+
+Without `--service` every failure exits with 1, as before.
+
+### Start a mirror at sign-in or boot
+
+With the CLI login key stored, a mirror can run as a service: at sign-in on macOS and Windows, and at boot on Linux when lingering is on.
+
+```sh
+zeros mirror service enable --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder>
+zeros mirror service status --cloud <workspace-id> --folder <absolute-folder>
+zeros mirror service stop --cloud <workspace-id> --folder <absolute-folder>
+zeros mirror service start --cloud <workspace-id> --folder <absolute-folder>
+zeros mirror service disable --cloud <workspace-id> --folder <absolute-folder>
+```
+
+Each workspace and folder has one service, whichever way the folder is spelled: it is named by the folder's real path, as the mirror's own records are. A service only resumes a mirror; it never creates a folder or downloads into an empty one. So connect the folder once in a terminal first (`zeros connect --cloud … --folder <new-folder>`), then stop it. `enable` refuses a folder that is not this workspace's mirror for this CLI login, as its `.zeros-sync/root.json` or, for a workspace of several repositories, its `.zeros-sync-project.json` names it (a folder holding both is refused), refuses while a `zeros connect` of that folder runs outside the service, naming its process (so does `start`), refuses until `zeros login unlock-key store` has stored the key, and refuses a launcher or folder in a temporary folder. It records the preview, the Node executable (through a stable link, as for a host) and the launcher, installs a LaunchAgent, a systemd user unit or a logon task, as for a host, and starts it. The definition names the service only by its label. Running `enable` again with another preview updates the same service.
+
+The service runs a supervisor that starts `connect --cloud … --service --stop-on-stdin-close --stored-unlock` and reads only its output and exit code. Restarts, back-off and permanent stops follow the table above and the host service: after exit 2, 5, 6, 7 or 8 the reason and the next command are recorded in the log and shown by `status`, and the mirror stays stopped until `start`. After exit 6 the mirror was disconnected: remove its service with `disable`. After exit 5, run `zeros login`, then `start`. `status` exits 0 only while the supervisor's current mirror last printed `Cloud mirror connected.` or `Cloud mirror resumed.`, and 3 otherwise, including while it prints `Cloud mirror syncing.` during its first pull, after `Cloud mirror interrupted. Retrying.` or while it waits for a stopped workspace; a file left by a run before a power loss does not count. `zeros update` stops and restarts mirror services with host services; see the update steps in [internal-release.md](internal-release.md).
+
+`stop` ends the mirror's stdin, on every platform: it stops in order, keeps its registration, and is ended after 30 seconds if it has not stopped. It starts again at the next sign-in or boot, or with `start`. A supervisor that is killed closes the pipe as well, so its mirror stops too. `disable` removes the service and its settings and keeps the registration and the folder. It also removes the CLI login's stored key when no other service under this home uses that login, and says so; otherwise it keeps the key and says how many services still use it. An `enable` or `disable` of any service under this home waits for one in progress, up to 10 seconds, so an `enable` never leaves a service without its settings or its key. To end the mirror, run `zeros disconnect --cloud`.
+
+The settings, lock, stop record, readiness and `logs/service.log` live in a private folder under `.zeros-cli-dev/services/`, because the mirror folder's metadata must stay unchanged. A folder on another disk is waited for: the Linux unit requires its mount, and the supervisor waits until the folder and its metadata exist, while `status` names the missing folder. On Linux, enable lingering as for a host.
+
+On macOS a LaunchAgent cannot read Desktop, Documents, Downloads, iCloud Drive or removable volumes without a privacy grant, even when the same folder works from Terminal. Keep a service mirror elsewhere in the home folder.
+
+To check it with the platform's service manager, see `scripts/check-internal-mirror-service.mjs`.
 
 ## Synchronize selected Cloud files to another workspace
 
@@ -131,9 +344,22 @@ This Dev command runs under the signed-in creator's two editor connections. It r
 zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts --file src/types.ts
 ```
 
-Repeat `--file` for up to eight distinct, non-sensitive paths. The CLI checks every selected file for conflicts before starting a pass. Each write has its own checkpoint. A disconnection or a concurrent edit can interrupt a pass after some files have been saved. Rerun the same command after resolving conflicts. Files that already match need no write.
+Repeat `--file` for up to eight distinct, non-sensitive paths. The CLI checks every selected file for conflicts before starting a pass. Each write has its own checkpoint. A disconnection or a concurrent edit can interrupt a pass after some files have been saved. After a conflict, resolve it and rerun the same command. Files that already match need no write.
 
-The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. While running it renews the CLI login, renews each editor connection in place before its sign-in token ends in a shared workspace (reconnecting quietly if the relay ends a connection that lasted at least 30 seconds at that time), and retries a disconnection, sleep, a lapsed login, a rate limit or an unavailable service after 1, 3, 10 and 30 seconds, then every minute, or after the Retry-After Zeros sends (at most five minutes). A stopped workspace is checked every minute. The next pass then reconnects both editors and continues from the confirmed checkpoints. It stops on divergence, a missing file, a worker error, an archived workspace or a change of owner or organization. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
+
+### Link files on the server
+
+Where a Dev preview offers file links, Zeros copies files between two of your own personal Cloud workspaces itself, so nothing needs to keep running on this computer:
+
+```sh
+zeros link create --from <source-id> --to <destination-id> docs/plan.md notes.md --preview <slot>/<lease>
+zeros link list --preview <slot>/<lease>
+zeros link status|pause|resume|remove <link-id> --preview <slot>/<lease>
+zeros link paths <link-id> --add <path> --remove <path> --preview <slot>/<lease>
+```
+
+A link copies up to 100 text files of up to 2 MB each, one way, about once a minute while both workspaces run. It never wakes either one. For a workspace of several repositories, name the repository by its folder with `--from-repository` or `--to-repository`. The first copy only creates missing files. A destination file that differs, or that changes later, stops the link with its path. So does a missing, binary or oversized source, or a link, folder or special file at either end. Fix the cause and run `zeros link resume`. Deleting a source file is never copied, and removing a link keeps the files already copied.
 
 ## Installed-host integration checks
 
@@ -145,8 +371,6 @@ ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
 ```
 
 The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
-
-For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.
 
 ### Remote Git checks
 
@@ -162,15 +386,15 @@ The host permits one SDK send per provisioned instance, with Auto, transport ret
 
 ### Internal Claude and Codex checks
 
-Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The private parent selects the provider, repository, device and grant epoch. The credential comes from the host account and travels only over the inherited startup channel. Never send credentials in a prompt, command argument or controller frame.
+Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The host's Claude Code and Codex sessions run it as the packaged runtime, with the host account's own login, as described in [Host diagnostics and provider sign-in](#host-diagnostics-and-provider-sign-in). A paid turn is an ordinary session turn on a disposable checkout. Live calls require owner approval.
 
-Each provider permits one turn and one isolated workspace command per launch, with no fallback to a different model. The device must have Read, Run agent, Edit and Terminal. Use only disposable checkouts. The Claude SDK uses Haiku with a 0.20 USD budget setting. The Codex app server uses gpt-5.4-mini with a read-only sandbox and no native shell or image tools. Its API has no enforced per-turn dollar limit. Live calls require owner approval.
-
-These Linux and macOS checks use the real packaged binaries with synthetic local responses. They use no provider login.
+This Linux and macOS check runs the pinned Claude Code as a session on a child host, against a synthetic local model. It uses no provider login. The controller allows the one edit the model asks for, through Relay, and reads it back. On macOS use `ZEROS_TEST_MAC_SHELL=1` in place of `ZEROS_TEST_BWRAP`.
 
 ```sh
-ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_CODEX_CLI=1 pnpm test:git installed-agent.test.ts installed-codex.test.ts claude-command.test.ts
+ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_BWRAP=/usr/bin/bwrap pnpm test:git child-workspace.test.ts
 ```
+
+`ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git host-claude-plan.test.ts` runs a host chat's plan through the pinned Claude Code in the same way. The test approves the plan and denies the edit that follows it. It checks that Claude itself returns to Default, that the edit still asks, and that the checkout stays unchanged.
 
 ### Internal Antigravity check
 

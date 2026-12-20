@@ -10,6 +10,7 @@
 import React, { useEffect, useState } from "react";
 import { Blend, Minus, Plus } from "lucide-react";
 
+import type { DesignStyleClient } from "./design-workspace-client";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import {
@@ -76,7 +77,7 @@ interface DesignLivePreviewOwner {
   nodeId: string;
 }
 
-interface DesignStyleEditorProps {
+interface DesignStyleEditorProps extends DesignStyleClient {
   details: DesignRuntimeNodeDetails;
   /** Only the Size fields: an instance is sized from outside, never styled. */
   only?: "size";
@@ -89,16 +90,12 @@ interface DesignStyleEditorProps {
     value: string,
     options?: DesignLayoutFieldOptions,
   ) => React.ReactNode;
-  onLayoutAction: (action: DesignLayoutAction) => Promise<void>;
   frameSelected?: boolean;
   componentMainSelected?: boolean;
   /** Every selected layer whose details are loaded. */
   layoutParents?: readonly DesignRuntimeNodeDetails[];
   /** How many layers are selected, loaded or not. */
   selectionCount?: number;
-  onPreviewStyles?: (styles: Record<string, string | null>) => Promise<void>;
-  onCancelStylePreview?: () => Promise<void>;
-  onCommitStyles: (styles: Record<string, string | null>) => Promise<void>;
   disabled?: boolean;
   active?: boolean;
 }

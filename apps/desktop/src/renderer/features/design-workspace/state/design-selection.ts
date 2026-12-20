@@ -63,7 +63,7 @@ import {
   type DesignPageOwner,
 } from "./design-workspace-ui";
 import { requestDesignLayerReveal } from "./design-layer-disclosure";
-import { designSelectionTargetKey, type DesignSelectionTarget } from "../design-selected-targets";
+import { designSelectionTargetKey, toggleDesignTarget, type DesignSelectionTarget } from "../design-selected-targets";
 import {
   resolveDesignFrameBodyTarget,
   resolveDesignHoverTarget,
@@ -1248,11 +1248,8 @@ export async function toggleDesignNodeSelection(input: {
 }): Promise<DesignRuntimeNodeDetails[] | null> {
   const current = designWorkspaceView(input.workspaceId);
   const target = { frame: input.frame.file, nodeId: input.nodeId };
-  const key = designSelectionTargetKey(target);
-  const existing = current.selectedTargets;
-  const wasSelected = existing.some(candidate => designSelectionTargetKey(candidate) === key);
   return selectDesignTargets({ ...input,
-    targets: wasSelected ? existing.filter(candidate => designSelectionTargetKey(candidate) !== key) : [target, ...existing],
+    targets: toggleDesignTarget(current.selectedTargets, target),
     frames: [input.frame, ...designFrameViews(readSelectionSnapshot(input.workspaceId))],
     details: input.details ? [input.details] : undefined,
   });

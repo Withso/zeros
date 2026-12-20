@@ -32,6 +32,8 @@
 //                                      the sibling .cjs (source mode).
 //   - ZEROS_CURSOR_SDK_ENTRY           absolute @cursor/sdk entry, forwarded to
 //                                      the host (read there) — else "@cursor/sdk".
+// A remote host names every one of these files itself (CursorHostFiles), so
+// none is found through the environment, beside a bundle or on a PATH.
 // ──────────────────────────────────────────────────────────
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -843,11 +845,27 @@ export function resolveHostCwd(): string {
   return os.tmpdir();
 }
 
+/**
+ * The files a Cursor session host runs, each an absolute path chosen by
+ * whoever packaged them: the host script, the Node that runs it, the SDK
+ * entry it loads and the SDK's ripgrep. `sandbox` is its sandbox helper, when
+ * the package has one.
+ */
+export interface CursorHostFiles {
+  script: string;
+  runtime: string;
+  sdkEntry: string;
+  ripgrep: string;
+  sandbox?: string;
+}
+
 export interface CursorHostSpawnOptions {
   executionBoundary: PreparedBoundary;
   cwd: string;
   /** Complete, already-scrubbed provider environment. */
   env: Record<string, string>;
+  /** Named files replace every lookup below. */
+  files?: CursorHostFiles;
 }
 
 /** Turn one raw stderr chunk from the host into engine log lines.
@@ -871,15 +889,18 @@ export function formatHostStderrLines(chunk: string): string[] {
 export function spawnSubprocessTransport(
   options?: CursorHostSpawnOptions,
 ): HostTransport | null {
-  const script = resolveHostScript();
+  const files = options?.files;
+  const script = files ? (existsSync(files.script) ? files.script : null) : resolveHostScript();
   if (!script) {
-    console.error(
-      "[cursor-host] cannot locate cursor-host.cjs (set ZEROS_CURSOR_HOST_SCRIPT) — Cursor unavailable",
+    console.error(files
+      ? "[cursor-host] this host package has no cursor-host.cjs — Cursor unavailable"
+      : "[cursor-host] cannot locate cursor-host.cjs (set ZEROS_CURSOR_HOST_SCRIPT) — Cursor unavailable",
     );
     return null;
   }
-  const runtime = resolveRuntime();
-  const cmd = options ? resolveExecutable(runtime.cmd, options.env.PATH) : runtime.cmd;
+  const runtime = files ? { cmd: files.runtime, electron: false } : resolveRuntime();
+  const cmd = files ? resolveExecutable(files.runtime, "")
+    : options ? resolveExecutable(runtime.cmd, options.env.PATH) : runtime.cmd;
   if (!cmd) {
     console.error(
       `[cursor-host] cannot resolve host runtime ${runtime.cmd} to an absolute executable`,
@@ -895,14 +916,23 @@ export function spawnSubprocessTransport(
         ...(process.env as Record<string, string>),
       });
   if (runtime.electron) env.ELECTRON_RUN_AS_NODE = "1";
+  if (files) {
+    // The SDK would otherwise find its sandbox helper and shell natives through these.
+    for (const name of ["ELECTRON_RUN_AS_NODE", "CURSOR_SDK_SANDBOX_BINARY", "CURSOR_TREE_SITTER_VENDOR_DIR"]) delete env[name];
+    env.ZEROS_CURSOR_SDK_ENTRY = files.sdkEntry;
+  }
 
   // cwd is deliberately a non-repo dir — see resolveHostCwd(). NEVER inherit the
   // engine's cwd here, or a missing per-agent cwd corrupts the Zeros repo.
   const hostCwd = options?.cwd ?? resolveHostCwd();
+  // A host's runtime runs only the files it names: a require those don't
+  // satisfy never reaches the account's global module folders, which its
+  // agents may write.
+  const args = files ? ["--no-global-search-paths", script] : [script];
 
   const launch = options?.executionBoundary.wrapSpawn({
     command: cmd,
-    args: [script],
+    args,
     cwd: hostCwd,
     env,
     stdio: "pipe",
@@ -911,7 +941,7 @@ export function spawnSubprocessTransport(
 
   let child: ChildProcess;
   try {
-    child = spawn(launch?.command ?? cmd, launch?.args ?? [script], {
+    child = spawn(launch?.command ?? cmd, launch?.args ?? args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: launch?.env ?? env,
       cwd: launch?.cwd ?? hostCwd,

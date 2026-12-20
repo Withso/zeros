@@ -38,6 +38,8 @@ interface Dependencies {
   removeGateway: (key: string) => Promise<void>;
   /** The open gateway's per-backend statuses, by gateway key. */
   statuses?: (key: string) => readonly GatewayBackendStatus[] | undefined;
+  /** Servers that left the gateway with the account or organization (D91). */
+  withdraw?: (key: string, names: readonly string[]) => void;
 }
 
 /** How an organization or Myself server runs on this computer (U1): its
@@ -66,6 +68,19 @@ export function organizationRepositoryOfOrigin(originUrl: string): string {
   return `${repository.owner}/${repository.repo}`;
 }
 
+/** The repository a checkout resolves for, from its origin as Customize reads it (`git config --get
+ * remote.origin.url`, electron/ipc/commands/git.ts): the configured value, before a `url.<base>.insteadOf`
+ * rewrite, so a mirror or proxy rewrite can't hide the repository Customize lists servers for (B4). */
+export async function checkoutOriginRepository(repoRoot: string, git: (args: string[]) => Promise<{ stdout: string }>): Promise<string> {
+  let origin: string;
+  try {
+    ({ stdout: origin } = await git(["-C", repoRoot, "config", "--get", "remote.origin.url"]));
+  } catch {
+    throw new McpCheckoutNotOnGitHubError();
+  }
+  return organizationRepositoryOfOrigin(origin.trim());
+}
+
 /** This computer's servers for the same chat (D91): its sign-in servers join
  * the workspace's gateway, and every name it holds is its own. `off`: the
  * names it holds turned off. */
@@ -86,6 +101,9 @@ export interface OrganizationMcpDelivery {
    * generated name, by that name: "Linear · Acme" as the control plane labels
    * the organization's copy (D21), "Linear · This computer" (D49). */
   labels?: ReadonlyMap<string, string>;
+  /** Each delivered Zeros server's id, by the name it runs under, for the
+   * chat's notices (B9). */
+  ids?: ReadonlyMap<string, string>;
   /** Organization and Myself servers this person's Used in leaves out of the
    * repository, by name, for the chat's Tools list (U6). */
   offHere?: readonly string[];
@@ -170,19 +188,32 @@ interface Admission {
   id: string;
   controller: AbortController;
   identity: string;
+  /** A Local workspace this Mac owns, resolved for the selected organization. */
+  deviceOwned: boolean;
   /** The open gateway's organization backends and the checkout its This
    * computer servers are read for, so a This computer change reaches it. */
   gateway?: { organization: OrganizationServers; repoRoot: string; organizationId: string;
     delivered: DeliveredServers;
     /** The organization's servers this gateway runs now, by name: their control-plane id and URL. */
-    running: DeliveredServers };
+    running: DeliveredServers;
+    /** This computer's servers it runs, and the names both run gave them (D49). */
+    local?: OrganizationMcpLocalServers; renamed: ReadonlyMap<string, string> };
 }
+
+/** This computer's sign-in servers under the names a gateway runs them by. */
+const localBackends = (local: OrganizationMcpLocalServers | undefined, renamed: ReadonlyMap<string, string>): GatewayBackend[] =>
+  (local?.backends ?? []).map(backend => renamed.has(backend.name) ? { ...backend, name: renamed.get(backend.name)! } : backend);
+const gatewayKey = (workspaceId: string) => `organization:${workspaceId}`;
 
 /** Organisation definitions and per-user authorizations come only from the
  * admitted workspace's organisation; the caller's This computer servers
  * arrive already resolved and are never sent to the control plane. */
 export class OrganizationMcpRuntime {
   private readonly admissions = new Map<string, Admission>();
+  /** Workspaces this Mac owns whose admission ended (another organization
+   * selected, or the account changed) while their chats may still run: the
+   * gateway keeps serving them This computer's sign-in servers only (D91). */
+  private readonly retired = new Map<string, { repoRoot: string; renamed: ReadonlyMap<string, string>; withdrew: boolean }>();
   constructor(private readonly deps: Dependencies) {}
   async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers,
     delivery: OrganizationMcpDelivery = {}): Promise<McpServerRegistration[]> {
@@ -190,10 +221,10 @@ export class OrganizationMcpRuntime {
     if (!workspace?.organizationId || workspace.placement === "cloud") throw new Error("This MCP runtime requires a Local organisation workspace.");
     const identity = JSON.stringify(workspace);
     let entry = this.admissions.get(workspaceId);
-    if (entry && entry.identity !== identity) { await this.remove(workspaceId); entry = undefined; }
+    if (entry && entry.identity !== identity) { await this.end(workspaceId, entry); entry = undefined; }
     if (!entry) {
       if (this.admissions.size >= 64) throw new Error("Too many active MCP workspaces.");
-      entry = { id: randomUUID(), controller: new AbortController(), identity };
+      entry = { id: randomUUID(), controller: new AbortController(), identity, deviceOwned: workspace.deviceOwned === true };
       this.admissions.set(workspaceId, entry);
     }
     const admission = entry;
@@ -246,6 +277,8 @@ export class OrganizationMcpRuntime {
         backends.push({ name: server.name, transport: server.transport, url: server.url,
           auth: server.auth === "oauth" ? "oauth" : "header", source: "user",
           disabledTools: server.disabled_tools,
+          // The account it signs in as, for the Ask card (B10). Display only.
+          ...(server.account ? { account: server.account } : {}),
           ...(toolPermissions ? { toolPermissions } : {}),
           ...(memberToolPermissions ? { memberToolPermissions } : {}),
           authorizationKey: JSON.stringify([generation, resolved.accountId, admission.id, createHash("sha256").update(JSON.stringify(server)).digest("hex")]),
@@ -265,7 +298,7 @@ export class OrganizationMcpRuntime {
         });
       }
     }
-    const key = `organization:${workspaceId}`;
+    const key = gatewayKey(workspaceId);
     // Every organization sign-in server is kept, so one whose name This
     // computer frees later can join the open gateway.
     const organization: OrganizationServers = { backends, direct: servers.map(server => server.name), bothRun };
@@ -274,9 +307,10 @@ export class OrganizationMcpRuntime {
       const endpoint = await this.deps.gateway(key, gateway);
       const delivered = deliveredServers(resolved.servers);
       admission.gateway = { organization, repoRoot: workspace.repoRoot, organizationId: workspace.organizationId,
-        delivered, running: runningServers(delivered, kept) };
+        delivered, running: runningServers(delivered, kept), ...(local ? { local } : {}), renamed };
+      this.retired.delete(workspaceId);
       servers.unshift(gatewayRegistration(endpoint, variables));
-    } else { admission.gateway = undefined; await this.deps.removeGateway(key); }
+    } else { admission.gateway = undefined; this.retired.delete(workspaceId); await this.deps.removeGateway(key); }
     if (!current()) { await this.deps.removeGateway(key); throw new Error("The MCP account or workspace changed. Try again."); }
     requestSignal.throwIfAborted();
     Object.assign(env, variables);
@@ -291,6 +325,7 @@ export class OrganizationMcpRuntime {
       }
     }
     delivery.labels = labels;
+    delivery.ids = new Map(resolved.servers.map(server => [server.name, server.id]));
     const delivered = new Set(resolved.servers.map(server => server.name.toLowerCase()));
     const offHere = [...new Set((resolved.omitted ?? []).filter(server => server.reason === "excluded" && !delivered.has(server.name.toLowerCase()))
       .map(server => server.name))];
@@ -309,9 +344,18 @@ export class OrganizationMcpRuntime {
         const servers = await local(open.repoRoot);
         if (this.admissions.get(workspaceId) !== admission || admission.gateway !== open || admission.controller.signal.aborted) continue;
         const { backends, kept } = withLocalBackends(open.organization, servers);
-        await this.deps.gateway(`organization:${workspaceId}`, backends, force);
-        if (admission.gateway === open) open.running = runningServers(open.delivered, kept);
+        await this.deps.gateway(gatewayKey(workspaceId), backends, force);
+        if (admission.gateway === open) { open.running = runningServers(open.delivered, kept); open.local = servers; }
       } catch { /* A failed refresh is reported by that chat's next operation. */ }
+    }
+    for (const [workspaceId, entry] of [...this.retired]) {
+      try {
+        const servers = await local(entry.repoRoot);
+        if (this.retired.get(workspaceId) !== entry) continue;
+        const backends = localBackends(servers, entry.renamed);
+        if (backends.length || entry.withdrew) await this.deps.gateway(gatewayKey(workspaceId), backends, force);
+        else { this.retired.delete(workspaceId); await this.deps.removeGateway(gatewayKey(workspaceId)); }
+      } catch { /* As above. */ }
     }
   }
   /** Each organization and Myself server an open gateway runs, as it runs
@@ -322,7 +366,7 @@ export class OrganizationMcpRuntime {
     for (const [workspaceId, admission] of this.admissions) {
       const open = admission.gateway;
       if (!open || admission.controller.signal.aborted) continue;
-      for (const status of this.deps.statuses?.(`organization:${workspaceId}`) ?? []) {
+      for (const status of this.deps.statuses?.(gatewayKey(workspaceId)) ?? []) {
         const server = open.running.get(status.name);
         if (!server || server.url !== status.url) continue;
         const entry: OrganizationMcpStatus = { organizationId: open.organizationId, id: server.id, state: status.state, toolCount: status.toolCount,
@@ -337,7 +381,38 @@ export class OrganizationMcpRuntime {
   async remove(workspaceId: string): Promise<void> {
     this.admissions.get(workspaceId)?.controller.abort();
     this.admissions.delete(workspaceId);
-    await this.deps.removeGateway(`organization:${workspaceId}`);
+    this.retired.delete(workspaceId);
+    await this.deps.removeGateway(gatewayKey(workspaceId));
   }
-  async reset(): Promise<void> { await Promise.all([...this.admissions.keys()].map(id => this.remove(id))); }
+  async reset(): Promise<void> { await Promise.all([...new Set([...this.admissions.keys(), ...this.retired.keys()])].map(id => this.remove(id))); }
+  /** The person signed out or another account signed in: no organization or
+   * Myself server runs for any workspace now. An organization's workspaces
+   * lose their gateway, as their chats end. A workspace this Mac owns keeps
+   * This computer's sign-in servers for the chats it is running (D91). */
+  async accountChanged(): Promise<void> {
+    await Promise.all([...this.admissions].map(([id, admission]) => this.end(id, admission)));
+  }
+  private end(workspaceId: string, admission: Admission): Promise<void> {
+    return admission.deviceOwned ? this.retire(workspaceId, admission) : this.remove(workspaceId);
+  }
+  /** Ends an admission of a workspace this Mac owns. Its organization servers
+   * can no longer sign in and leave the gateway, which tells a chat that still
+   * calls one why; This computer's stay, under the names its chats know, until
+   * a new admission replaces them or the workspace goes. With neither, the
+   * gateway stops. */
+  private async retire(workspaceId: string, admission: Admission): Promise<void> {
+    admission.controller.abort();
+    if (this.admissions.get(workspaceId) === admission) this.admissions.delete(workspaceId);
+    const open = admission.gateway, key = gatewayKey(workspaceId);
+    const backends = open ? localBackends(open.local, open.renamed) : [];
+    const left = open ? [...open.running.keys()] : [];
+    if (!open || (!backends.length && !left.length)) { this.retired.delete(workspaceId); await this.deps.removeGateway(key); return; }
+    const entry = { repoRoot: open.repoRoot, renamed: open.renamed, withdrew: left.length > 0 };
+    this.retired.set(workspaceId, entry);
+    this.deps.withdraw?.(key, left);
+    try { await this.deps.gateway(key, backends); }
+    catch {
+      if (this.retired.get(workspaceId) === entry) { this.retired.delete(workspaceId); await this.deps.removeGateway(key).catch(() => {}); }
+    }
+  }
 }

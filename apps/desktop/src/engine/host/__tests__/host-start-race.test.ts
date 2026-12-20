@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { callHostAdmin } from "../admin-channel";
 import { hostProfileLayout } from "../profile";
 import { cleanUpHostProcesses, markFixtureProfile, REPO_ROOT, tempDir } from "./host-process-fixtures";
+import { describeDirectHost, profileRoot } from "./profile-fixtures";
 
 const CLI = path.join(REPO_ROOT, "apps", "desktop", "src", "cli.ts");
+const RACE_CHILD = path.join(__dirname, "fixtures", "host-race-child.ts");
 const READY = "Zeros host is running";
 const children: ChildProcess[] = [];
 
@@ -49,10 +51,11 @@ async function race(profile: string) {
   markFixtureProfile(profile);
   const racers = [startRacer(profile), startRacer(profile)];
   const outcomes = await Promise.all(racers.map(racer => racer.outcome));
-  expect(outcomes.filter(outcome => outcome === "ready")).toHaveLength(1);
+  const report = racers.map((racer, i) => `racer ${i} ${outcomes[i] === "ready" ? "ready" : `exited ${outcomes[i]}`}: ${racer.stderr().trim().slice(-2000)}`).join("\n");
+  expect(outcomes.filter(outcome => outcome === "ready"), report).toHaveLength(1);
   const winner = racers[outcomes.indexOf("ready")];
   const loser = racers[outcomes.findIndex(outcome => outcome !== "ready")];
-  expect(await loser.exited).toBe(1);
+  expect(await loser.exited, report).toBe(1);
   expect(loser.stderr()).toMatch(/in use by another host process|already running|recovering|changed/);
   expect(loser.stdout()).not.toContain(READY);
 
@@ -68,7 +71,7 @@ async function race(profile: string) {
   expect(fs.existsSync(hostProfileLayout(profile).lockFile)).toBe(false);
 }
 
-describe("two zeros host start processes on one profile", () => {
+describeDirectHost("two zeros host start processes on one profile", () => {
   it("leaves exactly one owner of a fresh profile", async () => {
     await race(path.join(tempDir("zh-race-"), "p"));
   }, 60_000);
@@ -82,5 +85,43 @@ describe("two zeros host start processes on one profile", () => {
       kind: "zeros-host", bootId: randomUUID(), profileRoot: layout.root, pid: Number(dead.stdout), token: "stale", at: 1,
     }), { mode: 0o600 });
     await race(profile);
+  }, 60_000);
+});
+
+type Opened = { ok: true; bootId: string } | { ok: false; message: string };
+
+/** A separate process that opens the profile as a host does, reports, and keeps it open until told to release it. */
+function opener(profile: string) {
+  const child = spawn(process.execPath, ["--import", "tsx", RACE_CHILD, "open", profile], { cwd: REPO_ROOT, stdio: ["pipe", "pipe", "pipe"] });
+  children.push(child);
+  child.stdin!.on("error", () => {});
+  let stdout = "";
+  let stderr = "";
+  child.stderr!.on("data", chunk => (stderr += chunk));
+  const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
+  const reported = new Promise<Opened>((resolve, reject) => {
+    child.stdout!.on("data", chunk => {
+      stdout += chunk;
+      if (stdout.includes("\n")) resolve(JSON.parse(stdout.split("\n")[0]) as Opened);
+    });
+    void exited.then(() => reject(new Error(`the opener exited without a report: ${stderr}`)));
+  });
+  return { child, reported, exited, release: () => child.stdin!.end("release\n") };
+}
+
+describe("two processes opening one profile", () => {
+  it("leaves exactly one owner, which keeps the profile until it releases it", async () => {
+    const profile = profileRoot(path.join(tempDir("zh-open-race-"), "p"));
+    const racers = [opener(profile), opener(profile)];
+    const results = await Promise.all(racers.map(racer => racer.reported));
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    const winner = racers[results.findIndex(result => result.ok)];
+    const loser = results.find(result => !result.ok);
+    expect(loser && !loser.ok && loser.message).toMatch(/already running|recovering|changed/);
+    const owner = JSON.parse(fs.readFileSync(hostProfileLayout(profile).lockFile, "utf8")) as { pid: number };
+    expect(owner.pid).toBe(winner.child.pid);
+    for (const racer of racers) racer.release();
+    await Promise.all(racers.map(racer => racer.exited));
+    expect(fs.existsSync(hostProfileLayout(profile).lockFile)).toBe(false);
   }, 60_000);
 });

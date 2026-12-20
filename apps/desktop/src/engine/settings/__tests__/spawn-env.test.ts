@@ -527,6 +527,12 @@ describe("mergeSpawnEnv", () => {
     });
   });
 
+  it("reads no settings layer when a remote host's session asks for none", () => {
+    writeFileSync(path.join(userDir, "settings.toml"), `[env]\nKEEP = "from-settings"\n`, "utf8");
+    expect(mergeSpawnEnv(dir, { SECRET: "sk-1" }, undefined, false)).toEqual({ SECRET: "sk-1" });
+    expect(mergeSpawnEnv(dir, { SECRET: "sk-1" })).toEqual({ KEEP: "from-settings", SECRET: "sk-1" });
+  });
+
   it("never filters the CALLER env — the sanctioned gateway URL / keychain creds still flow", () => {
     // The settings-name filter must not strip approved routing and credential values from the caller.
     writeFileSync(

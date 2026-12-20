@@ -48,6 +48,9 @@ export class Agent {
       backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number; cliConfig?: boolean;
       reconnect?: number; streamError?: boolean; killed?: boolean; disconnect?: "turn" | "idle";
     };
+    // As the hosted service does for an account without custom system prompt access (@cursor/sdk 1.5.6 options.d.ts).
+    if (this.options.systemPrompt !== undefined)
+      throw Object.assign(new Error("Custom system prompt is not enabled for this account. Contact Cursor support to request access."), { code: "invalid_argument" });
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
     if (fixture.backgroundShell || fixture.ambientPid) {
@@ -112,6 +115,7 @@ export class Agent {
         return { id, status: stopped ? "cancelled" : "finished", model: options.model, ...fixture.result,
           ...(fixture.inspect ? { result: JSON.stringify({ sends: this.sends, resumed: this.resumed, model: options.model, initialModel: this.options.model,
             mode: options.mode, cwd: this.options.local?.cwd, ...(instruction ? { instruction } : {}), local: this.options.local, images: message.images,
+            tools: this.options.tools, mcpServers: Object.keys(this.options.mcpServers ?? {}), payload: instruction ? message.text.slice(instruction.length) : message.text,
             ownLogin: !!process.env.CURSOR_API_KEY && process.env.CURSOR_API_KEY === this.options.apiKey,
             forbidden: ["ZEROS_WORKER_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "NODE_OPTIONS", "GH_TOKEN"].some(key => !!process.env[key]),
           }) } : {}),

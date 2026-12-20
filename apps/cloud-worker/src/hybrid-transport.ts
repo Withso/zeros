@@ -5,12 +5,12 @@ import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import type { LocalCommandInput } from "@zeros/protocol/local-commands";
-import { requestLocalCommand } from "./local-commands/client";
+import type { LocalCommandInput, LocalCommandTarget } from "@zeros/protocol/local-commands";
+import { requestLocalCommand, requestLocalCommandTargets } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
-import { InboundBridge, type SyncContexts } from "./inbound-bridge";
+import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
 import type { PromptOperation, Transport, TransportHandlers } from "./transport";
 import type { McpAuthorization } from "./mcp/gateway";
@@ -141,7 +141,20 @@ export class HybridTransport implements Transport {
         url.username || url.password || url.search || url.hash) throw new Error("Invalid worker API URL");
     if (!/^[a-f0-9]{64}$/.test(options.runtimeSha256)) throw new Error("Invalid worker runtime pin");
     this.listener = new InboundBridge({ workspaceId: options.workspaceId, bootId: this.bootId,
-      // The worker's execution contexts, once it sets them (sync-context-v1); until then nothing is required or admitted.
+      design: async (frame, live, signal) => {
+        if (!this.design) throw new Error("Design unavailable.");
+        return this.design(frame, live, signal);
+      },
+      designEngine: {
+        handle: async (request, live, signal, connection) => {
+          if (!this.designEngine) throw new Error("Design unavailable.");
+          return this.designEngine.handle(request, live, signal, connection);
+        },
+        retire: connectionId => this.designEngine?.retire(connectionId),
+        organizationId: () => this.designEngine?.organizationId(),
+        capabilities: () => this.designEngine?.capabilities() ?? [],
+      },
+      // Until the worker sets its execution contexts nothing is required or admitted.
       syncContexts: {
         required: () => this.syncContexts?.required() ?? false,
         admit: (contextId, userId) => this.syncContexts ? this.syncContexts.admit(contextId, userId) : Promise.resolve(false),
@@ -149,6 +162,7 @@ export class HybridTransport implements Transport {
         release: contextId => { this.syncContexts?.release(contextId); },
         live: contextId => this.syncContexts?.live(contextId) ?? false,
       },
+      syncLayout: () => this.syncLayout,
       onRuntimeUpdate: () => this.handlers?.runtimeUpdate?.(),
       onPushChange: () => {
         for (const controller of this.promptPolls) controller.abort();
@@ -296,6 +310,10 @@ export class HybridTransport implements Transport {
       return await requestLocalCommand((method, path, body, timeoutMs, callSignal) =>
         this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
     } finally { this.localCommandsInFlight--; }
+  }
+  localCommandTargets(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]> {
+    return requestLocalCommandTargets((method, path, body, timeoutMs, callSignal) =>
+      this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
   }
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
@@ -534,8 +552,14 @@ export class HybridTransport implements Transport {
     void this.request("timing", parsed.data, undefined, 2000).catch(() => {});
   }
   /** Team sharing 3A: the sync socket's handle goes through the worker's execution contexts. */
+  private design?: import("./design").DesignHandler;
+  setDesignHandler(handler: import("./design").DesignHandler): void { this.design = handler; }
+  private designEngine?: import("./inbound-bridge").DesignEngineHost;
+  setDesignEngine(engine: import("./inbound-bridge").DesignEngineHost): void { this.designEngine = engine; }
   setSyncContexts(contexts: SyncContexts): void { this.syncContexts = contexts; }
   private syncContexts?: SyncContexts;
+  setSyncLayout(layout: SyncLayout): void { this.syncLayout = layout; this.listener.syncLayoutChanged(); }
+  private syncLayout?: SyncLayout;
 
   async mcpAuthorization(id: string, force = false, signal?: AbortSignal, contextId?: string): Promise<McpAuthorization> {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error("Invalid MCP server identity.");

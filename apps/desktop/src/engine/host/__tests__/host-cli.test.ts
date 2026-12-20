@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
-import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import type { HostAdmin } from "../admin";
+import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
@@ -19,7 +20,7 @@ import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned, remoteRequest } from "./host-process-fixtures";
 import { openSqlite } from "../../db/sqlite";
 import { hostStateDbFile } from "../profile";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
 import {
   remoteComparisonCode, signRemotePairConfirm, signRemotePairRequest, verifyRemotePairOffer, verifyRemotePairVerdict,
@@ -27,6 +28,10 @@ import {
 } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-keys";
 import { readHostDeviceKey } from "../device-key-store";
+
+// POSIX paths, /dev/null, FIFOs and profiles without a private Windows access
+// list: Windows covers the admin channel in host-admin-windows.test.ts.
+const posixOnly = describe.skipIf(process.platform === "win32");
 
 const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR", "ZEROS_HOST_DEVICE_ADMISSION"];
 const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
@@ -130,7 +135,7 @@ async function adminExchange(socketPath: string, frames: unknown[]): Promise<{ r
   return { results, closed };
 }
 
-describe("zeros host arguments", () => {
+posixOnly("zeros host arguments", () => {
   it("accepts only its own grammar", () => {
     expect(parseHostArgs(["start", "--profile", "/tmp/p"])).toEqual({ kind: "start", profile: "/tmp/p" });
     expect(parseHostArgs(["status", "--profile", "/tmp/p", "--json"])).toEqual({ kind: "status", profile: "/tmp/p", json: true });
@@ -154,9 +159,22 @@ describe("zeros host arguments", () => {
     // Asking never creates a profile.
     expect(fs.existsSync(profile)).toBe(false);
   });
+
+  it("refuses to serve a direct host on Windows before it touches the profile", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const profile = tempProfile();
+      const started = await cli("start", "--profile", profile);
+      expect(started).toEqual({ code: HOST_CLI_EXIT.failed, out: "", err: "Direct SSH hosting requires macOS or Linux." });
+      expect(fs.existsSync(profile)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
 });
 
-describe("zeros host start and the admin channel", () => {
+posixOnly("zeros host start and the admin channel", () => {
   it("keeps the same host and profile ids across restarts, with a new boot id each run", async () => {
     const profile = markFixtureProfile(tempProfile());
     const first = await startHost(profile);
@@ -282,7 +300,7 @@ describe("zeros host start and the admin channel", () => {
   });
 });
 
-describe("zeros host administers only the profile it names", () => {
+posixOnly("zeros host administers only the profile it names", () => {
   async function grantsOf(profile: string): Promise<RemoteGrant[]> {
     const listed = await callHostAdmin(profile, { op: "grants.list" });
     if (!listed.ok || !("grants" in listed)) throw new Error("no grants");
@@ -360,7 +378,131 @@ describe("zeros host administers only the profile it names", () => {
   });
 });
 
-describe("zeros host start cleanup and status", () => {
+posixOnly("workspace commands on the admin channel", () => {
+  it("answers a removal however long it takes, and finishes it before the channel stops", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    let finish!: () => void;
+    const removing = new Promise<void>(resolve => (finish = resolve));
+    const remove = vi.fn(async () => {
+      await removing;
+      return { state: "removed" as const, branchRemoved: false };
+    });
+    const admin = { workspaces: { list: () => [], retire: () => false, remove } } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin, status: () => ({}) as HostStatus });
+    await channel.start();
+    const workspaceId = randomUUID();
+    expect(await callHostAdmin(layout.root, { op: "workspaces.retire", workspaceId, generation: 1 })).toEqual({ ok: true, retired: false });
+    const answered = callHostAdmin(layout.root, { op: "workspaces.remove", workspaceId, generation: 1, deleteBranch: false, discardChanges: true });
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(workspaceId, 1, { deleteBranch: false, discardChanges: true }));
+    const { socketPath, tokenFile } = hostAdminPaths(layout.runtimeDir);
+    const stopping = channel.stop();
+    // The listener is closed, and the channel is still there while the removal runs.
+    await vi.waitFor(() => new Promise<void>((resolve, reject) => {
+      const probe = net.createConnection(socketPath);
+      probe.once("connect", () => { probe.destroy(); reject(new Error("still listening")); });
+      probe.once("error", () => resolve());
+    }));
+    expect(fs.existsSync(tokenFile)).toBe(true);
+    finish();
+    await stopping;
+    expect(fs.existsSync(tokenFile)).toBe(false);
+    await expect(answered).rejects.toThrow();
+  });
+
+  it("closes a connection whose answer cannot be sent, and keeps answering others", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const admin = { workspaces: { list: () => [{ unsendable: 1n }], retire: () => true, remove: vi.fn() } } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      await expect(callHostAdmin(layout.root, { op: "workspaces.list" })).rejects.toThrow(HostAdminChannelError);
+      expect(await callHostAdmin(layout.root, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 })).toEqual({ ok: true, retired: true });
+    } finally { await channel.stop(); }
+  });
+
+  it("takes requests that prove the token, as on Windows, and refuses a reply without the proof", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const status = { profileRoot: layout.root } as HostStatus;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => status, idleMs: 300 });
+    await channel.start();
+    const paths = hostAdminPaths(layout.runtimeDir);
+    const token = fs.readFileSync(paths.tokenFile, "utf8");
+    try {
+      expect(await callHostAdmin(layout.root, { op: "status" }, 5_000, { prove: true })).toEqual({ ok: true, status });
+      // A proof made with another token, or a token sent next to a proof, closes the connection.
+      const nonce = "a".repeat(32);
+      for (const frame of [
+        { type: "admin", id: "a", nonce, profileRoot: layout.root, op: "status", mac: "0".repeat(64) },
+        { type: "admin", id: "a", token, nonce, profileRoot: layout.root, op: "status" },
+      ]) expect(await adminExchange(paths.socketPath, [frame])).toEqual({ results: [], closed: true });
+      // The MAC covers the frame in the order it was signed: the same keys in another order are refused.
+      const signed = { type: "admin", id: "b", nonce, profileRoot: layout.root, op: "status" };
+      const mac = createHmac("sha256", token).update("zeros.host-admin.v1/request\0" + JSON.stringify(signed)).digest("hex");
+      expect((await adminExchange(paths.socketPath, [{ ...signed, mac }])).results).toHaveLength(1);
+      const reordered = { op: "status", profileRoot: layout.root, nonce, id: "b", type: "admin", mac };
+      expect(await adminExchange(paths.socketPath, [reordered])).toEqual({ results: [], closed: true });
+      // A connection that sends nothing receives nothing and is closed when idle.
+      const idle = net.createConnection(paths.socketPath);
+      const received: Buffer[] = [];
+      idle.on("data", chunk => received.push(chunk));
+      await new Promise(resolve => idle.once("close", resolve));
+      expect(received).toEqual([]);
+    } finally { await channel.stop(); }
+
+    // Something else listening under the channel's name cannot answer for the host.
+    fs.writeFileSync(paths.tokenFile, token, { mode: 0o600 });
+    const impostor = net.createServer(socket => socket.on("data", () =>
+      socket.write(encodeRemoteFrame({ type: "result", id: "1", result: { ok: true, stopping: true }, proof: "0".repeat(64) }))));
+    await new Promise<void>(resolve => impostor.listen(paths.socketPath, resolve));
+    fs.chmodSync(paths.socketPath, 0o600);
+    try {
+      await expect(callHostAdmin(layout.root, { op: "stop" }, 5_000, { prove: true }))
+        .rejects.toThrow("Something other than this profile's host answered.");
+      // Without the proof the CLI has only the socket's owner and mode to go on, as before.
+      expect(await callHostAdmin(layout.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
+    } finally {
+      await new Promise(resolve => impostor.close(resolve));
+      fs.rmSync(paths.tokenFile, { force: true });
+    }
+  });
+
+  it("refuses workspace and Relay pairing commands on a host that cannot answer them", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 },
+        { op: "relay.invite" }, { op: "relay.review" }, { op: "relay.refuse", invitationId: "A".repeat(22) }] as const)
+        expect(await callHostAdmin(layout.root, op)).toEqual({ ok: false, reason: "not-available" });
+    } finally { await channel.stop(); }
+  });
+
+  it("asks a Relay host for a pairing invitation unless the request names a re-entry one", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const modes: string[] = [];
+    const relay = { invite: async (mode: string) => { modes.push(mode); return { mode }; } } as unknown as NonNullable<HostAdmin["relay"]>;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: { relay } as HostAdmin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      expect(await callHostAdmin(layout.root, { op: "relay.invite" })).toEqual({ ok: true, invitation: { mode: "pair" } });
+      expect(await callHostAdmin(layout.root, { op: "relay.invite", mode: "reentry" })).toEqual({ ok: true, invitation: { mode: "reentry" } });
+      await expect(callHostAdmin(layout.root, { op: "relay.invite", mode: "owner" } as unknown as { op: "relay.invite" })).rejects.toThrow();
+      expect(modes).toEqual(["pair", "reentry"]);
+    } finally { await channel.stop(); }
+  });
+});
+
+posixOnly("zeros host start cleanup and status", () => {
   it("drains controllers and releases the profile even when closing the admin channel fails", async () => {
     const profile = tempProfile();
     const { identity, issued } = provision(profile);
@@ -422,7 +564,7 @@ function downgradeToVersion3(profile: string): void {
   }
 }
 
-describe("host identity across the schema 4 upgrade", () => {
+posixOnly("host identity across the schema 4 upgrade", () => {
   it("keeps a populated schema 3 profile's ids, so its grants still authenticate and its receipts replay", async () => {
     const { profile, identity, issued } = provisioned();
     const first = await startHost(profile);
@@ -476,7 +618,7 @@ describe("host identity across the schema 4 upgrade", () => {
   });
 });
 
-describe("host identity", () => {
+posixOnly("host identity", () => {
   it("is recorded once, never changes, and refuses a different seed", () => {
     const profile = tempProfile();
     const opened = openHostProfile({ root: profile });
@@ -496,7 +638,7 @@ describe("host identity", () => {
   });
 });
 
-describe("host controllers across the schema 5 rebuild", () => {
+posixOnly("host controllers across the schema 5 rebuild", () => {
   it("keeps a populated schema 4 profile's credentials, epochs, revocation and receipts through real startup", async () => {
     const { profile, identity, issued } = provisioned();
     const opened = openHostProfile({ root: profile });
@@ -543,7 +685,7 @@ describe("host controllers across the schema 5 rebuild", () => {
   });
 });
 
-describe("zeros host pairing review and repositories", () => {
+posixOnly("zeros host pairing review and repositories", () => {
   async function review(profile: string, answers: string[]) {
     const out: string[] = [];
     const err: string[] = [];
@@ -604,7 +746,8 @@ describe("zeros host pairing review and repositories", () => {
     await confirmed(profile);
     expect(await run("connect", pairing.code, "--yes")).toBe(HOST_CLI_EXIT.usage);
     expect(prompt).not.toHaveBeenCalled();
-    expect(await run("connect", pairing.code)).toBe(0);
+    // `zeros host pair` is the approval's name; `zeros connect <code> --profile` stays as its alias.
+    expect(await runHostCli(["pair", pairing.code, "--profile", profile], { prompt, io: { out: s => lines.push(s), err: s => lines.push(s) } })).toBe(0);
     expect(prompt).toHaveBeenCalledTimes(2);
     expect(lines.join("")).not.toContain(pairing.code);
     const verdict = await pairing.verdict();

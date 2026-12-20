@@ -302,6 +302,72 @@ describe("AgentGateway per-session MCP resolution", () => {
     }
   });
 
+  it("lists each server Zeros gave a chat by name, also for an agent that reports no tools (OpenCode, 5.A.2)", async () => {
+    writeUser(
+      `[[mcp.servers]]\nname = "docs"\ntransport = "http"\nurl = "https://docs.example.test/mcp"\n\n` +
+        `[[mcp.servers]]\nname = "notes"\ntransport = "stdio"\ncommand = "notes-mcp"\n\n` +
+        `[[mcp.servers]]\nname = "Linear"\ntransport = "http"\nurl = "https://mcp.linear.app/mcp"\nauth = "oauth"\n`,
+    );
+    const gatewayUrl = "http://127.0.0.1:39218/mcp";
+    const gw = new AgentGateway({
+      projectRoot: "/tmp/zeros-test",
+      executionBoundary: testExecutionBoundary(),
+      events: { onSessionUpdate: () => {}, onPermissionRequest: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {} },
+      // Zeros' own tool server, which the Tools list leaves out.
+      sessionToolFactory: async () => ({
+        env: {},
+        mcpServers: [{ name: "zeros_browser", transport: "http", url: "http://127.0.0.1:39300/mcp" }],
+        revoke() {},
+        dispose: async () => {},
+      }),
+    });
+    gw.setScopedMcpGateway(async () => ({ url: gatewayUrl, authorization: `Bearer ${"b".repeat(43)}` }));
+    const signInFromChat = vi.fn(async () => ({ authorizationUrl: "https://linear.example.test/authorize" }));
+    gw.setMcpGatewayLookup((url) => url === gatewayUrl ? {
+      statuses: () => [{ name: "Linear", url: "https://mcp.linear.app/mcp", state: "needs-auth" as const, toolCount: 0 }],
+      canSignInFromChat: (name) => name === "Linear",
+      signingIn: () => null,
+      signInFromChat,
+    } : undefined);
+    for (const agentId of ["opencode", "claude"]) {
+      const captured: { servers?: McpServerRegistration[] } = {};
+      const adapter = capturingAdapter(agentId, captured);
+      // Claude reports its connections, the gateway's among them, and Zeros' own servers.
+      if (agentId === "claude") Object.assign(adapter, { capabilityPorts: { sessionTools: { list: async () => ({ state: "ready", entries: [
+        { id: "zeros-gateway", name: "zeros-gateway", status: "connected" },
+        { id: "docs", name: "docs", status: "connected" },
+        { id: "notes", name: "notes", status: "error" },
+        { id: "zeros_browser", name: "zeros_browser", status: "connected" },
+      ] }) } } });
+      (gw as unknown as GwInternals).adapters.set(agentId, adapter);
+    }
+    try {
+      const opencode = await (gw as unknown as GwInternals).newSession("opencode", { cwd: repoDir });
+      const tools = await gw.readSessionToolInventory("opencode", opencode.sessionId, repoDir);
+      expect(tools.groups?.find((group) => group.kind === "mcp")?.entries.map(({ name, status, detail, canAuthenticate }) => ({ name, status, detail, canAuthenticate }))).toEqual([
+        { name: "docs", status: "unverified", detail: "OpenCode doesn't report whether this server connected.", canAuthenticate: undefined },
+        { name: "notes", status: "unverified", detail: "OpenCode doesn't report whether this server connected.", canAuthenticate: undefined },
+        { name: "Linear", status: "needs-auth", detail: undefined, canAuthenticate: true },
+      ]);
+      // Sign in on the Linear row goes through Zeros, though OpenCode has no sign-in of its own.
+      const linear = tools.groups!.find((group) => group.kind === "mcp")!.entries.find((entry) => entry.name === "Linear")!;
+      await expect(gw.authenticateSessionTool("opencode", opencode.sessionId, repoDir, linear.id)).resolves.toEqual({ authorizationUrl: "https://linear.example.test/authorize" });
+      expect(signInFromChat).toHaveBeenCalledWith("Linear");
+      await expect(gw.authenticateSessionTool("opencode", opencode.sessionId, repoDir, "docs")).rejects.toThrow(/does not support tool authentication/);
+      expect((await gw.readSessionTools("opencode", opencode.sessionId, repoDir)).entries.map((entry) => entry.name)).toEqual(["docs", "notes", "Linear"]);
+
+      const claude = await (gw as unknown as GwInternals).newSession("claude", { cwd: repoDir });
+      const claudeTools = await gw.readSessionToolInventory("claude", claude.sessionId, repoDir);
+      expect(claudeTools.groups?.find((group) => group.kind === "mcp")?.entries.map(({ name, status }) => [name, status])).toEqual([
+        ["docs", "connected"],
+        ["notes", "error"],
+        ["Linear", "needs-auth"],
+      ]);
+    } finally {
+      await gw.dispose();
+    }
+  });
+
   it("leaves a command server behind a gateway route to report its own start", async () => {
     writeUser(`[[mcp.servers]]\nname = "notes"\ntransport = "stdio"\ncommand = "notes-mcp"\n\n` +
       `[[mcp.servers]]\nname = "docs"\ntransport = "http"\nurl = "https://docs.example.test/mcp"\n`);
@@ -311,6 +377,7 @@ describe("AgentGateway per-session MCP resolution", () => {
         return specs.map((spec, index) => ({ name: spec.name, transport: "http" as const, url: `http://127.0.0.1:4300/mcp/r/${String(index).padStart(32, "0")}`, zerosRoute: true as const }));
       },
       async release() {},
+      async setRemovedServers() {},
     }, () => true);
     const reports: string[][] = [];
     gw.setMcpStartReporter((report) => reports.push([...report.started]));

@@ -16,6 +16,8 @@ export const config: Extract<CloudV2ControlFrame, { t: "config" }> = {
 export const browserFrame = <T extends Record<string, unknown>>(type: string, fields: T = {} as T) => ({ id: randomUUID() as string, source: "browser", timestamp: Date.now(), type, ...fields });
 
 export class FakeRelay implements Transport {
+  design?: import("../design").DesignHandler;
+  setDesignHandler(handler: import("../design").DesignHandler): void { this.design = handler; }
   frames: CloudV2WorkerFrame[] = [];
   connected = false;
   handlers!: TransportHandlers;

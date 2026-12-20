@@ -37,6 +37,14 @@ describe("Connected Macs", () => {
     expect(render({ macs: connected, sync, onSetWanted: () => {} })).toContain("Sync to a local directory");
   });
 
+  it("keeps a project with several repositories unsyncable until its control plane says this Mac may sync each one", async () => {
+    const { SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE, workspaceSyncUnavailable } = await import("../conversation/cloud-workspace-details");
+    const two = [{}, {}] as never[];
+    expect(workspaceSyncUnavailable({ repositories: two, capabilities: {} })).toBe(SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE);
+    expect(workspaceSyncUnavailable({ repositories: two, capabilities: { syncRepositories: 1 } })).toBeUndefined();
+    expect(workspaceSyncUnavailable({ capabilities: {} })).toBeUndefined();
+  });
+
   it("lists This Mac and connected Macs with their state and one action each, and the rest collapsed under Other machines", () => {
     // Connect is issued by that Mac itself, so only This Mac offers it.
     expect(text(render())).toEqual(["Connected Macs", "Alex's MacBook Pro", "This Mac", "Not connected", "Connect",

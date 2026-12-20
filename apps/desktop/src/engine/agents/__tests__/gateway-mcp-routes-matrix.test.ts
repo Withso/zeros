@@ -55,6 +55,7 @@ type Internals = {
 function fakeRouter() {
   const admitted = new Map<string, McpRouteSpec[]>();
   const released: string[] = [];
+  const removed: [string, string[]][] = [];
   const router: McpServerRouter = {
     async admit(owner, specs, env) {
       admitted.set(owner, [...specs]);
@@ -63,8 +64,9 @@ function fakeRouter() {
         headersFromEnv: { Authorization: MCP_ROUTE_CAPABILITY_ENV }, zerosRoute: true }));
     },
     async release(owner) { released.push(owner); admitted.delete(owner); },
+    async setRemovedServers(owner, names) { removed.push([owner, [...names].sort()]); },
   };
-  return { router, admitted, released };
+  return { router, admitted, released, removed };
 }
 
 /** One row per adapter type: what reaches the provider, as plain data. */
@@ -291,6 +293,36 @@ listen_url = "http://127.0.0.1:7777/mcp"
     expect(routes.admitted.get("exec-unlaunched")!.map((spec) => spec.name)).not.toContain("browser");
   });
 
+  it("stops routing This computer servers removed while chats run, and routes them again once added back (D39)", async () => {
+    const { gateway, resolve, routes } = fixture(true);
+    await resolve("exec-a");
+    await resolve("exec-b");
+    // Nothing changed: no route is touched.
+    await gateway.refreshLocalMcpRoutes();
+    expect(routes.removed).toEqual([]);
+
+    // "notes" removed and "legacy" turned into a sign-in server: neither is a direct server any more.
+    writeFileSync(path.join(root, "settings", "settings.toml"), USER_SETTINGS
+      .replace(/\[\[mcp\.servers\]\]\nname = "notes"\ntransport = "stdio"\ncommand = "notes-mcp"\n/, "")
+      .replace('url = "https://legacy.example.test/sse"', 'url = "https://legacy.example.test/sse"\nauth = "oauth"'));
+    await gateway.refreshLocalMcpRoutes();
+    expect(routes.removed).toEqual([["exec-a", ["legacy", "notes"]], ["exec-b", ["legacy", "notes"]]]);
+    // Asked again with no change: nothing more.
+    await gateway.refreshLocalMcpRoutes();
+    expect(routes.removed).toHaveLength(2);
+
+    // Added back.
+    writeFileSync(path.join(root, "settings", "settings.toml"), USER_SETTINGS);
+    await gateway.refreshLocalMcpRoutes();
+    expect(routes.removed.slice(2)).toEqual([["exec-a", []], ["exec-b", []]]);
+
+    // An ended chat is forgotten.
+    await gateway.endSession("codex", "exec-a").catch(() => {});
+    writeFileSync(path.join(root, "settings", "settings.toml"), "");
+    await gateway.refreshLocalMcpRoutes();
+    expect(routes.removed.slice(4)).toEqual([["exec-b", ["legacy", "local docs", "notes"]]]);
+  });
+
   it("releases a chat's routes and processes when the chat ends", async () => {
     const { gateway, resolve, routes } = fixture(true);
     await resolve("exec-end");
@@ -307,7 +339,7 @@ listen_url = "http://127.0.0.1:7777/mcp"
 
   it("falls back to direct servers when the routes cannot open", async () => {
     const { gateway, resolve } = fixture(true);
-    gateway.setMcpServerRoutes({ admit: async () => { throw new Error("listen EADDRINUSE"); }, release: async () => {} }, () => true);
+    gateway.setMcpServerRoutes({ admit: async () => { throw new Error("listen EADDRINUSE"); }, release: async () => {}, setRemovedServers: async () => {} }, () => true);
     const { servers } = await resolve("exec-fail");
     expect(servers.find((s) => s.name === "local docs")).toMatchObject({ url: "https://docs.example.test/mcp" });
   });

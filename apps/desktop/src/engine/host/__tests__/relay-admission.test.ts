@@ -9,15 +9,21 @@ import { beginRelay } from "@zeros/protocol/relay/noise";
 import { PassBook, type Pass } from "@zeros/protocol/relay/passes";
 import { respondToOffer, verifyReply } from "@zeros/protocol/relay/replies";
 import { RelayKeys } from "@zeros/protocol/relay/rotation";
+import { REMOTE_RELAY_RECOVERY_RENEW_MS } from "@zeros/protocol/remote-agents";
 import { HostControllers } from "../controllers";
 import { generateDeviceKey } from "../device-keys";
 import { openHostStateDb } from "../host-db";
 import { HostRelayAdmission } from "../relay-admission";
-import type { RelayBroker } from "../relay-routes";
+import { RECOVERY_ISSUE_INTERVAL_MS, type RelayBroker } from "../relay-routes";
 
 const input = { repositories: { web: ["read" as const] } };
 const minute = 60_000;
+const day = 24 * 60 * minute;
 const device = () => generateDeviceKey().signer;
+const passOf = (answer: { pass: Pass } | { current: true }) => {
+  if (!("pass" in answer)) throw new Error("expected a new pass");
+  return answer.pass;
+};
 
 function fixture() {
   const folder = mkdtempSync(path.join(os.tmpdir(), "relay-"));
@@ -105,7 +111,7 @@ function fixture() {
   };
   const admit = (pass: Pass, key: ReturnType<typeof device>, controllerId: string) =>
     connect(pass).request(key, { mode: "admit", controllerId });
-  return { current, requestPair, restart, invite, connect, pair, admit, broker, revoked, promoted, clock };
+  return { current, requestPair, restart, invite, connect, pair, admit, broker, revoked, promoted, clock, book };
 }
 
 it("emits no identity for an invitation pass alone, SSH hello or a proof from another tunnel", async () => {
@@ -324,3 +330,165 @@ it("rotates credentials over 130 reconnects while preserving active connections 
   expect(last.verify((await last.authenticate()).reply).type).toBe("welcome");
   last.close();
 }, 20_000);
+
+it("keeps one live recovery pass per controller, which welcomes never revoke, and sends a missed revoke again before the next", async () => {
+  const { current, admit, broker, revoked, clock, book } = fixture();
+  const key = device();
+  const grant = current.controllers.register({ ...input, deviceKey: key.publicKey, displayName: "Laptop" });
+  const live = (pass: Pass) => book.live(pass.passId, clock.time);
+  const recovery = async () => passOf(await current.auth.recoveryFor(current.controllers.grant(grant.controllerId)!, () => true));
+  const first = await recovery();
+  expect(first).toMatchObject({ scope: "recovery", epoch: 1 });
+  expect(first.exp).toBe(clock.time + 365 * day);
+  // One asked for too soon after the last is refused before the room publishes anything.
+  const issue = broker.issue;
+  let published = 0;
+  broker.issue = async (scope, until) => { published++; return issue(scope, until); };
+  await expect(recovery()).rejects.toThrow("relay-admission-refused");
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS - 1;
+  await expect(recovery()).rejects.toThrow("relay-admission-refused");
+  expect(published).toBe(0);
+  broker.issue = issue;
+  const later = () => {
+    clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+    return recovery();
+  };
+
+  // A welcome retires older pairs, never the recovery pass.
+  let passes = await current.auth.issueFor(grant, () => true);
+  const original = passes;
+  for (let i = 0; i < 3; i++) {
+    const conn = admit(passes.session, key, grant.controllerId);
+    const reply = conn.verify((await conn.authenticate()).reply);
+    conn.close();
+    if (reply.type !== "welcome") throw new Error("expected renewal");
+    passes = reply;
+    await current.auth.flush();
+  }
+  expect(revoked).toEqual(expect.arrayContaining([original.session.passId, original.reentry.passId]));
+  expect(revoked).not.toContain(first.passId);
+  expect(live(first)).toBe(true);
+
+  // A new one replaces it, in the room too.
+  const second = await later();
+  await current.auth.flush();
+  expect(revoked).toContain(first.passId);
+  expect(live(first)).toBe(false);
+
+  // A revoke the room misses leaves two live there, but the host admits only the newest.
+  const revoke = broker.revoke;
+  let missed = 0;
+  broker.revoke = async passId => {
+    if (!missed++) throw new Error("offline");
+    return revoke(passId);
+  };
+  const third = await later();
+  await expect.poll(() => missed).toBe(1);
+  expect([live(second), live(third)]).toEqual([true, true]);
+  expect(() => admit(second, key, grant.controllerId)).toThrow("no-challenge");
+  // The next issue sends it again first, and then retires the one before.
+  const fourth = await later();
+  await current.auth.flush();
+  expect([second, third, fourth].map(live)).toEqual([false, false, true]);
+
+  // The pass admits its device after the room was registered again: a welcome with a new pair, and the pass kept.
+  const back = admit(fourth, key, grant.controllerId);
+  const welcomed = await back.authenticate();
+  expect(welcomed).toHaveProperty("session", undefined);
+  expect(back.verify(welcomed.reply)).toMatchObject({ type: "welcome", controllerId: grant.controllerId });
+  back.close();
+  await current.auth.flush();
+  expect(live(fourth)).toBe(true);
+  expect(revoked).not.toContain(fourth.passId);
+});
+
+it("admits a recovery pass only for its own device's key, never past the grant, and not once access ends", async () => {
+  const { current, admit, broker, revoked, clock } = fixture();
+  const key = device(), other = device();
+  const grant = current.controllers.register({
+    ...input, expiresAt: clock.time + 10 * day, deviceKey: key.publicKey, displayName: "Laptop",
+  });
+  const stranger = current.controllers.register({ ...input, deviceKey: other.publicKey, displayName: "Other" });
+  // Bounded by the grant the host holds, even if a caller drops the expiry.
+  const pass = passOf(await current.auth.recoveryFor({ ...grant, expiresAt: undefined }, () => true));
+  expect(pass.exp).toBe(grant.expiresAt);
+  // A copied pass proves nothing without the device key it was issued to.
+  expect(() => admit(pass, other, grant.controllerId)).toThrow("no-challenge");
+  expect(() => admit(pass, other, stranger.controllerId)).toThrow("no-challenge");
+  expect(() => admit(pass, device(), grant.controllerId)).toThrow("no-challenge");
+  // A session that ended, or a revocation during issuance, delivers nothing and leaves nothing live.
+  await expect(current.auth.recoveryFor(grant, () => false)).rejects.toThrow();
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+  const issue = broker.issue;
+  broker.issue = async (scope, until) => {
+    const issued = await issue(scope, until);
+    current.controllers.revoke(grant.controllerId);
+    return issued;
+  };
+  await expect(current.auth.recoveryFor(grant, () => true)).rejects.toThrow();
+  broker.issue = issue;
+  await current.auth.flush();
+  expect(revoked).toHaveLength(2);
+  expect(revoked).toContain(pass.passId);
+  expect(() => admit(pass, key, grant.controllerId)).toThrow("no-challenge");
+  await expect(current.auth.recoveryFor(grant, () => true)).rejects.toThrow();
+  // Removing a device's Relay carrier removes its recovery pass with its pairs.
+  const kept = passOf(await current.auth.recoveryFor(stranger, () => true));
+  current.auth.removeCarrier(stranger.controllerId);
+  expect(() => admit(kept, other, stranger.controllerId)).toThrow("no-challenge");
+  await current.auth.flush();
+  expect(revoked).toContain(kept.passId);
+});
+
+it("answers current for the live recovery pass a controller holds, with no Relay write, and a new pass for any other", async () => {
+  const { current, broker, revoked, clock, book } = fixture();
+  const key = device(), other = device();
+  const grant = current.controllers.register({ ...input, deviceKey: key.publicKey, displayName: "Laptop" });
+  const stranger = current.controllers.register({ ...input, deviceKey: other.publicKey, displayName: "Other" });
+  const issue = broker.issue;
+  let published = 0;
+  broker.issue = async (scope, until) => { published++; return issue(scope, until); };
+  const ask = (held?: string, owner = grant) => current.auth.recoveryFor(current.controllers.grant(owner.controllerId)!, () => true, held);
+  const first = passOf(await ask());
+  expect(published).toBe(1);
+  // Held and live: nothing is issued, revoked or published, and the limit is not used.
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+  expect(await ask(first.passId)).toEqual({ current: true });
+  expect(published).toBe(1);
+  clock.time += 1000;
+  expect(await ask(first.passId)).toEqual({ current: true });
+  const second = passOf(await ask());
+  expect(published).toBe(2);
+  await current.auth.flush();
+  expect(revoked).toEqual([first.passId]);
+  // The answer was lost: the controller still names the first, which is no longer live, and gets a new pass.
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+  const third = passOf(await ask(first.passId));
+  await current.auth.flush();
+  expect(revoked).toEqual([first.passId, second.passId]);
+  expect(book.live(third.passId, clock.time)).toBe(true);
+  // Another device's pass, or an unknown one, is no pass of this controller's.
+  const theirs = passOf(await ask(undefined, stranger));
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+  const fourth = passOf(await ask(theirs.passId));
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+  const fifth = passOf(await ask(randomToken(16)));
+  expect(await ask(fifth.passId)).toEqual({ current: true });
+  expect(await ask(theirs.passId, stranger)).toEqual({ current: true });
+  await current.auth.flush();
+  expect(revoked).toContain(fourth.passId);
+  expect(revoked).not.toContain(theirs.passId);
+  // Within the renewal window it is replaced.
+  clock.time = fifth.exp - REMOTE_RELAY_RECOVERY_RENEW_MS + 1;
+  const renewed = passOf(await ask(fifth.passId));
+  expect(renewed.exp).toBeGreaterThan(fifth.exp);
+});
+
+it("keeps a held recovery pass that lasts as long as the grant, even near its end", async () => {
+  const { current, clock } = fixture();
+  const grant = current.controllers.register({ ...input, expiresAt: clock.time + 10 * day, deviceKey: device().publicKey, displayName: "Laptop" });
+  const pass = passOf(await current.auth.recoveryFor(grant, () => true));
+  expect(pass.exp).toBe(grant.expiresAt);
+  clock.time += RECOVERY_ISSUE_INTERVAL_MS;
+  expect(await current.auth.recoveryFor(grant, () => true, pass.passId)).toEqual({ current: true });
+});

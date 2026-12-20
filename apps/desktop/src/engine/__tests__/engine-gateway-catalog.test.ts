@@ -11,7 +11,7 @@ describe("engine MCP catalog lifetime", () => {
     const engine = Object.assign(Object.create(ZerosEngine.prototype), {
       mcpGateway: gateway, gatewayError: null, gatewayReloadChain: Promise.resolve(),
       scopedMcpGateways: { roots: () => [] }, organizationMcp: { refreshLocal: vi.fn() },
-      agents: { setGatewayServer: vi.fn() }, startGateway: vi.fn(),
+      agents: { setGatewayServer: vi.fn(), refreshLocalMcpRoutes: vi.fn().mockResolvedValue(undefined) }, startGateway: vi.fn(),
     });
     try {
       engine.reloadGateway();
@@ -42,7 +42,7 @@ describe("engine MCP catalog lifetime", () => {
     const engine = Object.assign(Object.create(ZerosEngine.prototype), {
       mcpGateway: gateway, gatewayError: null as string | null, gatewayReloadChain: Promise.resolve(),
       scopedMcpGateways: { roots: () => [] }, organizationMcp: { refreshLocal: vi.fn() },
-      agents: { setGatewayServer: vi.fn() }, startGateway: vi.fn(),
+      agents: { setGatewayServer: vi.fn(), refreshLocalMcpRoutes: vi.fn().mockResolvedValue(undefined) }, startGateway: vi.fn(),
     });
     const reload = async (force?: boolean) => { engine.reloadGateway(force); await engine.gatewayReloadChain; };
     try {
@@ -73,7 +73,7 @@ describe("engine MCP catalog lifetime", () => {
     const engine = Object.assign(Object.create(ZerosEngine.prototype), {
       mcpGateway: null, gatewayError: null, gatewayReloadChain: Promise.resolve(),
       scopedMcpGateways: { roots: () => ["/repo", "organization:ws_owned"], get }, organizationMcp: { refreshLocal },
-      agents: { setGatewayServer: vi.fn() }, startGateway: vi.fn(),
+      agents: { setGatewayServer: vi.fn(), refreshLocalMcpRoutes: vi.fn().mockResolvedValue(undefined) }, startGateway: vi.fn(),
     });
     try {
       engine.reloadGateway();
@@ -84,6 +84,8 @@ describe("engine MCP catalog lifetime", () => {
       engine.reloadGateway(false);
       await engine.gatewayReloadChain;
       expect(refreshLocal).toHaveBeenLastCalledWith(expect.any(Function), false);
+      // Running chats' routes follow each reload too (D39).
+      expect(engine.agents.refreshLocalMcpRoutes).toHaveBeenCalledTimes(2);
     } finally { resolveGlobal.mockRestore(); resolveRepo.mockRestore(); }
   });
 });

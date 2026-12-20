@@ -4,6 +4,8 @@ import { z } from "zod";
 // keeps this mirror aligned with local-commands.ts and the frozen wire.
 export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
+/** A worker that can offer paired computers as targets (`device`, ListCommandTargets); see the configuration's deviceCommands. */
+export const DEVICE_COMMANDS_FEATURE = "device-commands-v1";
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
 /** On the device topic's `topic.subscribed`: the socket proves the Mac live, so it sends no heartbeat POST. */
@@ -27,29 +29,35 @@ export const LocalCommandReasonSchema = z.string().max(LOCAL_COMMAND_LIMITS.reas
   .refine(value => noC0(value) && !value.includes("\u007f") && value.trim().length > 0 && value.trim().length <= LOCAL_COMMAND_LIMITS.reasonChars);
 const input = z.object({ command: text(LOCAL_COMMAND_LIMITS.commandChars), cwd: text(4096).optional(),
   description: text(1000).optional(), reason: LocalCommandReasonSchema.optional(), timeoutMs: z.number().int().min(1).max(1_800_000).optional(),
-  extendedTimeoutReason: text(1000).optional(), mac: text(128).optional() }).strict();
+  extendedTimeoutReason: text(1000).optional(), mac: text(128).optional(), device: text(128).optional() }).strict();
 const timeoutRule = (value: { timeoutMs?: number | undefined; extendedTimeoutReason?: string | undefined }) =>
   value.timeoutMs === undefined || value.timeoutMs <= 120_000 || value.extendedTimeoutReason !== undefined;
 const timeoutMessage = { message: "A timeout above 120 s needs extendedTimeoutReason.", path: ["extendedTimeoutReason"] };
-export const LocalCommandInputSchema = input.refine(timeoutRule, timeoutMessage);
+/** `device` (CLOUD_V2_DEVICE_COMMANDS) names a paired machine; never together with `mac`. */
+const oneTarget = (value: { mac?: string | undefined; device?: string | undefined }) => value.mac === undefined || value.device === undefined;
+const targetMessage = { message: "Name a Mac or a device, not both.", path: ["device"] };
+export const LocalCommandInputSchema = input.refine(timeoutRule, timeoutMessage).refine(oneTarget, targetMessage);
 // Retained N-1 envelopes keep their original bytes; notice projection omits
 // an old reason outside v1.3's bounds without hiding the command itself.
-export const StoredLocalCommandInputSchema = input.extend({ reason: text(1000).optional() }).refine(timeoutRule, timeoutMessage);
+export const StoredLocalCommandInputSchema = input.extend({ reason: text(1000).optional() }).refine(timeoutRule, timeoutMessage).refine(oneTarget, targetMessage);
 export type LocalCommandInput = z.infer<typeof LocalCommandInputSchema>;
 const stream = z.string().max(LOCAL_COMMAND_LIMITS.streamChars).refine(value => Buffer.byteLength(value) <= 1_048_576);
 const resultFields = { code: z.number().int().nullable().optional(),
   stdout: stream.optional(), stderr: stream.optional(), cwd: z.string().max(4096).optional(), timedOut: z.boolean().optional(),
   denied: z.boolean().optional(), stdoutTruncated: z.boolean().optional(), stderrTruncated: z.boolean().optional(), error: z.string().max(1000).optional(),
+  /** A paired machine's `interrupted` only (requests.ts refuses it for a Mac's request). */
+  mayHaveRun: z.boolean().optional(),
 };
+const mayHaveRunRule = (value: { outcome: string; mayHaveRun?: boolean | undefined }) => value.mayHaveRun === undefined || value.outcome === "interrupted";
 const failedRule = (value: { outcome: string; error?: string | undefined; code?: number | null | undefined }) => value.outcome !== "failed"
   || ((LOCAL_COMMAND_FAILURE_REASONS as readonly string[]).includes(value.error ?? "") && value.code === undefined);
 export const LocalCommandResultSchema = z.object({ outcome: z.enum(LOCAL_COMMAND_OUTCOMES), ...resultFields,
   mac: z.string().max(128).optional(), connectedMacs: z.array(z.object({ name: z.string().min(1).max(128), isDefault: z.boolean() }).strict()).max(20).optional() }).strict()
-  .refine(failedRule).refine(value => value.connectedMacs === undefined || value.outcome === "no_target" || value.outcome === "mac_not_connected");
+  .refine(failedRule).refine(mayHaveRunRule).refine(value => value.connectedMacs === undefined || value.outcome === "no_target" || value.outcome === "mac_not_connected");
 export type LocalCommandResult = z.infer<typeof LocalCommandResultSchema>;
 export const LocalMacResultSchema = z.object({ ...resultFields,
   outcome: z.enum(["completed", "failed", "denied", "approval_timed_out", "command_timed_out", "cancelled", "interrupted"]),
-}).strict().refine(failedRule);
+}).strict().refine(failedRule).refine(mayHaveRunRule);
 export const LocalCommandIdSchema = z.string().min(1).max(256).refine(noC0);
 export const LocalDeviceBindingSchema = z.object({ deviceId: z.string().uuid(), registrationId: z.string().uuid(), instanceId: z.string().uuid() }).strict();
 export type LocalDeviceBinding = z.infer<typeof LocalDeviceBindingSchema>;
@@ -64,11 +72,17 @@ export type LocalDevice = LocalDeviceBinding & { name: string; capabilities: Loc
 export type LocalDevicePresence = { presenceRequired: boolean; reachableUntil: string | null };
 export type ConnectedMac = { deviceId: string; name: string; connected: boolean; active: boolean; reachable: boolean; expiresAt: string | null; syncing?: boolean; syncWanted?: boolean;
   machineId?: string | null; online?: boolean };
+/** One ListCommandTargets entry (protocol LocalCommandTargetSchema). */
+export type LocalCommandTarget = { kind: "mac" | "device"; name: string; platform: "darwin" | "linux" | "win32"; shell: "posix" | "powershell";
+  reachable: boolean; isDefault: boolean };
+export const LocalCommandTargetsRequestSchema = z.object({ chatId: LocalCommandIdSchema, contextId: z.uuid().optional() }).strict();
 export type LocalCommandReceipt = { requestId: string; state: "pending" | "claimed" | "terminal"; approvalDeadline: string;
   runDeadline: string | null; mac: string | null; result: LocalCommandResult | null; outputAvailable: boolean };
 export type LocalCommandNotice = { requestId: string; state: "terminal"; outcome: LocalCommandOutcome } | {
   requestId: string; state: "pending" | "claimed"; workspace: { id: string; name: string; title: string | null };
   chat: { id: string; title: string }; input: LocalCommandInput; mac: string; defaultMac: string | null; isDefaultTarget: boolean;
   createdAt: string; approvalDeadline: string; runDeadline: string | null;
+  /** A paired machine's request, once an approver decided it (machine-contract.ts DeviceApprovalStatementSchema). */
+  approval?: { decision: "approve" | "approve_always" | "deny"; issuedAt: string; approverKeyId: string; signature: string };
 };
 export const LOCAL_DEVICE_HEADERS = ["x-zeros-device-id", "x-zeros-device-registration", "x-zeros-device-instance"] as const;

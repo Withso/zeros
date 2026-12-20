@@ -1,6 +1,7 @@
 import { randomUUID, verify } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { observeTransactionTiming } from "../../request-timing.js";
 import { syncFixture, type SyncFixture } from "./test-fixture.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -9,7 +10,7 @@ suite("direct read grants (direct-reads-v1) through the production composition a
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 10, statement_timeout: 5000 }); });
   afterEach(async () => { await f?.close(); f = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
-  const setup = async (options: { directReads?: boolean; directTerminals?: boolean } = { directReads: true }) => { f = await syncFixture(pool, options); return f; };
+  const setup = async (options: { directDesign?: boolean; directReads?: boolean; directTerminals?: boolean } = { directReads: true }) => { f = await syncFixture(pool, options); return f; };
   const connected = async (fixture: SyncFixture, user = fixture.owner) => {
     const mac = await fixture.register(randomUUID(), user);
     expect((await fixture.call(`${fixture.path}/macs/${mac.device.deviceId}/connect`, "POST", undefined, mac.headers)).status).toBe(200);
@@ -21,12 +22,53 @@ suite("direct read grants (direct-reads-v1) through the production composition a
     .then(result => result.rows[0] as { read_boot_ids: string[]; terminal_boot_ids: string[] });
   const claims = (grant: string) => JSON.parse(Buffer.from(grant.split(".")[1]!, "base64url").toString());
 
+  it("issues only a short Design grant without a connected Mac or a read grant", async () => {
+    const fixture = await setup({ directDesign: true });
+    const mac = await fixture.register(randomUUID(), fixture.owner);
+    expect((await (await fixture.call(fixture.path)).json()).workspace.capabilities).toMatchObject({ design: false, designPreview: 1 });
+    const response = await fixture.call(`${fixture.path}/design/grant`, "POST", undefined, mac.headers);
+    expect(response.status).toBe(200);
+    expect(claims((await response.json()).grant)).toMatchObject({ aud: fixture.workspaceId, scope: "design", dev: mac.device.deviceId });
+    expect((await readGrant(fixture, mac.headers)).status).toBe(404);
+  });
+
+  it("keeps Design grant renewal read-only and checks ownership, sharing, device and lifecycle", async () => {
+    const fixture = await setup({ directDesign: true, directGrantLife: true });
+    const mac = await fixture.register(randomUUID(), fixture.owner);
+    const grant = (headers = mac.headers) => fixture.call(`${fixture.path}/design/grant`, "POST", undefined, headers);
+    const rows = async () => ({
+      workspace: (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE id=$1", [fixture.workspaceId])).rows[0],
+      device: (await pool.query("SELECT * FROM local_command_devices WHERE device_id=$1", [mac.device.deviceId])).rows[0],
+      macs: (await pool.query("SELECT * FROM cloud_v2_connected_macs WHERE workspace_id=$1", [fixture.workspaceId])).rows,
+    });
+    const before = await rows();
+    for (let count = 0; count < 2; count++) {
+      let transactions = 0;
+      const response = await observeTransactionTiming(() => grant({ ...mac.headers, "x-zeros-grant-life": "v1" }),
+        summary => { transactions = summary.transactions; });
+      expect(transactions).toBe(1);
+      expect(response.status).toBe(200);
+      expect(claims((await response.json()).grant)).not.toHaveProperty("life");
+    }
+    expect(await rows()).toEqual(before);
+    expect((await grant({ ...mac.headers, "x-zeros-device-registration": randomUUID() })).status).toBe(409);
+    const other = await fixture.register(randomUUID(), fixture.other);
+    expect((await grant(other.headers)).status).toBe(404);
+    await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/api', folder='zeros-app' WHERE id=$1", [fixture.workspaceId]);
+    expect((await grant()).status).toBe(200);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [fixture.workspaceId]);
+    expect((await grant()).status).toBe(409);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='running', execution_mode='active' WHERE id=$1", [fixture.workspaceId]);
+    expect((await grant()).status).toBe(409);
+  });
+
   it("is absent with the flag off, and hello then leaves read_boot_ids alone", async () => {
     const fixture = await setup({});
     expect((await fixture.hello("sync-v1,direct-reads-v1")).status).toBe(200);
     expect((await bootIds(fixture)).read_boot_ids).toEqual([]);
     const mac = await connected(fixture);
     expect((await readGrant(fixture, mac.headers)).status).toBe(404);
+    expect((await fixture.call(`${fixture.path}/design/grant`, "POST", undefined, mac.headers)).status).toBe(404);
     expect(fixture.cp.routes.workspaceSync!.takeReadCensus()).toBeNull();
   });
 

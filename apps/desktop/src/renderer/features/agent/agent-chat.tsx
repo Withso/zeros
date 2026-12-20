@@ -847,6 +847,7 @@ function AgentChatBody({
   // Editing a past prompt truncates history at that message and resends it. It
   // never reverts files on disk; that is a separate operation.
   // The canvas hook and bridge are declared below; read them at submission time.
+  const cloudFrameCaptureRef = useRef<ReturnType<typeof useComposerDesignFrame>["captureCloud"]>(() => undefined);
   const designFrameCaptureRef = useRef<() => DesignFrameAttachmentSelection | null>(() => null);
   const capabilitiesBridgeRef = useRef<ReturnType<typeof useBridge>>(null);
   const editAndResubmit = useCallback(
@@ -873,7 +874,8 @@ function AgentChatBody({
         const editedDesignFrame = cloud ? null : designFrameCaptureRef.current();
         const bridge = capabilitiesBridgeRef.current;
         if (editedDesignFrame && !bridge) throw new Error("The frame context connection is unavailable.");
-        const designAttachments = editedDesignFrame ? await prepareDesignFrameAttachments(bridge!, editedDesignFrame) : [];
+        const designAttachments = cloud ? await cloudFrameCaptureRef.current()?.() ?? []
+          : editedDesignFrame ? await prepareDesignFrameAttachments(bridge!, editedDesignFrame) : [];
         if (!action.isCurrent()) return false;
         const { blocks: newBlocks, bubbleAttachments: newBubbleMeta, bubbleAttachmentById, skipped: skippedOnEdit } = await encodeAttachments([...attachments, ...designAttachments], {
           supportsImage: session.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
@@ -2185,6 +2187,7 @@ function AgentChatBody({
     active: Boolean(chatId && capabilitiesBridge && interactive && !readOnly),
   });
   designFrameCaptureRef.current = designFrameContext.capture;
+  cloudFrameCaptureRef.current = designFrameContext.captureCloud;
   const editingQueuedRef = useRef<string | null>(null);
   editingQueuedRef.current = editingQueuedId;
   /** The draft that was in the composer when a queued-message edit began —
@@ -4072,6 +4075,7 @@ function AgentChatBody({
     },
     recordActivity = true,
     submittedDesignFrame: DesignFrameAttachmentSelection | null = null,
+    cloudSelection?: () => Promise<ComposerAttachment[]>,
   ) => {
     const parked = extras?.parked;
     const fromComposer = override === undefined && !parked;
@@ -4207,7 +4211,7 @@ function AgentChatBody({
       const prefix = (extras?.handoffContext ?? "") + (extras?.imports ?? []).map(s => `<from_previous_chat name="${(s.title || "prior chat").replace(/"/g, "'")}"${s.agentId ? ` agent="${s.agentId}"` : ""}>\n${s.summary}\n</from_previous_chat>`).join("\n\n");
       const queued = cloudQueuedPrompt({ cwd: chatThread!.folder, chatId, agentId: session.agentId ?? chatThread?.agentId,
         text: (prefix ? `${prefix}\n\n` : "") + expandMentionsInText(displayText, browserPickerSelection), displayText, snapshot,
-        stagedAttachments: extras?.stagedAttachments, extraAttachments: extras?.extraAttachments,
+        prepareAdditional: cloudSelection, stagedAttachments: extras?.stagedAttachments, extraAttachments: extras?.extraAttachments,
         bubbleAttachments: extras?.bubbleAttachments, segments: extras?.bubbleSegments,
       });
       let composerReleased = false;
@@ -4475,6 +4479,7 @@ function AgentChatBody({
       // True once the message is handed to the session; every refusal returns
       // early, after saying why.
       const selection = override === undefined && !extras?.parked && !isCloudWorkspace(folder) ? designFrameContext.capture() : null;
+      const cloudSelection = override === undefined && !extras?.parked && isCloudWorkspace(folder) ? designFrameContext.captureCloud?.() : undefined;
       const sideChatContext = await sideChatHandoffFor(chatId, folder);
       const sent = (await runSend(
         override,
@@ -4483,6 +4488,7 @@ function AgentChatBody({
           : extras,
         recordActivity,
         hasDesignFrameAttachmentSelection(selection) ? selection : null,
+        cloudSelection,
       )) === true;
       if (sent && sideChatContext && chatId) markSideChatSeedSent(chatId);
       return sent;
@@ -4717,6 +4723,7 @@ function AgentChatBody({
     if (!id || queueSaveInFlightRef.current) return false;
     const generation = queueEditGenerationRef.current;
     const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
+    const cloudSelection = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? designFrameContext.captureCloud?.() : undefined;
     queueSaveInFlightRef.current = true;
     try {
       while (composerAttachmentsReading()) {
@@ -4726,7 +4733,8 @@ function AgentChatBody({
       const s = serializeComposerState();
       const displayText = (s?.displayText ?? "").trim();
       const localAttachments = s?.attachments ?? [];
-      const prepareAdditional = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
+      const existing = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
+      const prepareAdditional = existing && !("automaticDesign" in existing) ? existing : cloudSelection;
       if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
       const wireText = expandMentionsInText(
         displayText,

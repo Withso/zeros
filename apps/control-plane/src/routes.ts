@@ -495,9 +495,14 @@ export function createRoutes(
       ),
     );
     const collaborative = result.rows.filter((row) => !row.is_personal).map((row) => row.id);
-    const { pro, seats } = await withSystemTx(pool, async (tx) => ({
+    const { sessionId, clientKind } = user.authentication;
+    const { pro, seats, sessionEnds } = await withSystemTx(pool, async (tx) => ({
       pro: await accountProActive(tx, user.id),
       seats: await memberSeatsAcross(tx, user.id, collaborative),
+      // A desktop or CLI login learns when its sign-in ends, so an unattended device can warn before it stops.
+      sessionEnds: clientKind !== "desktop" ? undefined : !sessionId ? null : (await tx.query<{ expires_at: Date | null }>(
+        `SELECT provider_session_expires_at AS expires_at FROM auth_sessions
+          WHERE provider='workos' AND provider_session_id=$1 AND user_id=$2`, [sessionId, user.id])).rows[0]?.expires_at ?? null,
     }));
     const organizations = result.rows.map((row) => {
       // A Personal organization's cloud, while offered, is usable with its owner's Pro (an organization's free seat may still open its workspaces; Personal's may not).
@@ -515,6 +520,8 @@ export function createRoutes(
     };
     return c.json({
       user: publicUser,
+      // Desktop sessions only: when Zeros last learned the sign-in ends (null while unknown).
+      ...(sessionEnds !== undefined && { session: { expiresAt: sessionEnds?.toISOString() ?? null } }),
       workspaceAccess: "membership",
       capabilities: {
         createOrganization: canCreateOrganization(pro),

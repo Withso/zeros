@@ -126,7 +126,7 @@
     "typecheck": "pnpm typecheck:app && pnpm typecheck:electron && pnpm typecheck:packages",
     "typecheck:app": "tsgo --noEmit -p tsconfig.typecheck.json",
     "typecheck:electron": "tsgo --noEmit -p apps/desktop/electron/tsconfig.typecheck.json",
-    "typecheck:packages": "pnpm --filter @zeros/design-core run typecheck && pnpm --filter @zeros/design-web run typecheck && pnpm --filter @zeros/protocol run typecheck && pnpm --filter @zeros/marketing run typecheck && pnpm --filter @zeros/relay run typecheck",
+    "typecheck:packages": "pnpm --filter @zeros/design-core run typecheck && pnpm --filter @zeros/design-web run typecheck && pnpm --filter @zeros/design-runtime run typecheck && pnpm --filter @zeros/protocol run typecheck && pnpm --filter @zeros/marketing run typecheck && pnpm --filter @zeros/relay run typecheck",
     "schemas:build": "tsx scripts/build-settings-schemas.ts",
     "test:ui-smoke": "node scripts/ui-smoke-composer.mjs",
     "test:control-plane": "pnpm --dir apps/control-plane test"
@@ -188,6 +188,7 @@
     "@xterm/xterm": "^6.0.0",
     "@zeros/design-core": "workspace:*",
     "@zeros/design-web": "workspace:*",
+    "@zeros/design-runtime": "workspace:*",
     "@zeros/protocol": "workspace:*",
     "agent-device": "0.21.26",
     "better-sqlite3": "^13.0.2",

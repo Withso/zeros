@@ -26,6 +26,7 @@ import {
   type CodexMcpNames,
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
+import { codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
 // ──────────────────────────────────────────────────────────
 // Codex app-server adapter — AgentAdapter implementation.
 // ──────────────────────────────────────────────────────────
@@ -1616,10 +1617,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
               input,
               approvalPolicy,
               ...codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel),
-              ...codexTurnAuthority(
-                sandboxPolicy,
-                codexAdditionalWritableRoots(session.env, session.cwd),
-              ),
+              ...(this.ctx.hostSandboxDenied
+                ? { permissions: codexHostProfile(session.modeId) }
+                : codexTurnAuthority(
+                    sandboxPolicy,
+                    codexAdditionalWritableRoots(session.env, session.cwd),
+                  )),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
               // Use the per-turn override introduced in Codex 0.153.4 so
@@ -2642,6 +2645,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           executionBoundary: opts.executionBoundary,
           mcpServers,
           logTag: `codex-app-server:${zerosSessionId.slice(0, 8)}`,
+          ...(this.ctx.hostSandboxDenied
+            ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd) }
+            : {}),
           onApprovalRequest: (request) =>
             this.handleApprovalRequest(session, request),
           onApprovalSettled: (permissionId) =>
@@ -2792,6 +2798,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           const result = await runtime.resumeThread({
             threadId: opts.resumeThreadId,
             cwd: opts.cwd,
+            ...(this.ctx.hostSandboxDenied ? { permissions: codexHostProfile(startMode) } : {}),
             ...(requireExplicitModel(opts.env, "OPENAI_MODEL") !== null
               ? { model: opts.env!.OPENAI_MODEL }
               : {}),
@@ -2834,6 +2841,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               opts.systemInstruction,
               nativeMcpConfig,
               policyRequirements,
+              this.ctx.hostSandboxDenied ? codexHostProfile(startMode) : undefined,
             ),
           );
           threadId = fresh.threadId;
@@ -2851,6 +2859,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             opts.systemInstruction,
             nativeMcpConfig,
             policyRequirements,
+            this.ctx.hostSandboxDenied ? codexHostProfile(startMode) : undefined,
           ),
         );
         threadId = result.threadId;
@@ -4438,13 +4447,16 @@ export function buildThreadStartParams(
    *  Merged UNDER the built-in plugin gates, which own the plugins' keys. */
   nativeMcpConfig?: CodexThreadStartParams["config"],
   requirements?: CodexPolicyRequirements | null,
+  /** A remote host's permission profile, which replaces the mode's sandbox (host-sandbox.ts). */
+  hostProfile?: string,
 ): CodexThreadStartParams {
   const model = env?.OPENAI_MODEL;
   const exact = requireExplicitModel(env, "OPENAI_MODEL");
   const { approvalPolicy, sandboxMode } = modePolicyFor(modeId);
   return {
     cwd,
-    sandbox: sandboxMode,
+    // Codex refuses a profile together with a sandbox mode.
+    ...(hostProfile ? { permissions: hostProfile } : { sandbox: sandboxMode }),
     // App-server applies this only to the Zeros-owned thread. Codex uses
     // Zeros computer use and the Zeros browser like every agent, so its
     // built-in plugins, with their skills and instructions, are off.

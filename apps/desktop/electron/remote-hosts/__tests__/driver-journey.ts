@@ -140,7 +140,7 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   // One connection that stays up: every command is a JSON line, every reply carries its id.
   const session = run(["connect", hostId]);
   const t = session.terminal;
-  expect(await t.waitFor(value => value.type === "connected", "the connection")).toMatchObject({ mode: "resynced" });
+  expect(await t.waitFor(value => value.type === "connected", "the connection")).toMatchObject({ mode: "resynced", agentSessions: true });
   const created = await t.command({ op: "operate", operation: "workspace.create", destination: { repository: "web" }, params: {} });
   expect(created).toMatchObject({ ok: true, result: { workspaceId: expect.any(String) } });
   const workspaceId = (created.result as { workspaceId: string }).workspaceId;

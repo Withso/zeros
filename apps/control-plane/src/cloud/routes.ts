@@ -46,6 +46,14 @@ import { RUNTIME_CANARY_HEADER, type RuntimeCanaryAuthority, type RuntimeCanaryS
 import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
 import type { RuntimeCapabilities } from "./runtime-capabilities.js";
 import { createCloudLocalDeviceRoutes, type CloudLocalDeviceRoutes } from "./local-commands/routes.js";
+import { createCloudDeviceMachineRoutes } from "./local-commands/machine-routes.js";
+import type { CloudDeviceMachines } from "./local-commands/machines.js";
+import type { CloudLocalCommands } from "./local-commands/requests.js";
+import { createCloudDevicePairingRoutes } from "./local-commands/pairing-routes.js";
+import { createCloudDeviceApprovalRoutes } from "./local-commands/approval-routes.js";
+import { createCloudFileLinkRoutes } from "./file-links/routes.js";
+import type { CloudFileLinks } from "./file-links/store.js";
+import type { CloudDevicePairings } from "./local-commands/pairings.js";
 import { createCloudTeamRoutes } from "./team-sharing/routes.js";
 import type { CloudTeamSharing } from "./team-sharing/store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, teamOwnershipRequired } from "./team-sharing/contract.js";
@@ -107,6 +115,14 @@ export type CloudV2RouteDeps = {
   cliMirrors?: boolean;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
+  /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: paired machines (local-commands/machines.ts). */
+  deviceMachines?: CloudDeviceMachines;
+  /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: pairing a machine from a Cloud chat (local-commands/pairings.ts). */
+  devicePairings?: CloudDevicePairings;
+  /** CLOUD_V2_DEVICE_COMMANDS with pairing, Dev previews only: approving a paired machine's commands (local-commands/approval-routes.ts). */
+  deviceApprovals?: { requests: CloudLocalCommands; machines: CloudDeviceMachines };
+  /** CLOUD_V2_FILE_LINKS, Dev previews only: server-side file links (file-links/store.ts). */
+  fileLinks?: CloudFileLinks;
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
@@ -171,7 +187,9 @@ export type CloudV2RouteDeps = {
   runtimeCanaryStatus?(userId: string, grantId: string): Promise<RuntimeCanaryStatus | null>;
 };
 
-function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean) {
+/** `syncRepositories` (CLOUD_V2_SYNC_REPOSITORIES_ENABLED): a Mac may sync each repository of a workspace of several
+ * into its own subfolder; without it the app keeps such a workspace's sync unavailable. */
+function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean, syncRepositories: boolean, designPreview: boolean) {
   // Released desktop decoders reject the whole document above 200 UTF-16 units.
   const clientFeatures = c.req.header("X-Zeros-Client-Features")?.split(",").map(value => value.trim());
   const legacyTitle = workspace.title && workspace.title.length > WORKSPACE_NAME_LIMIT &&
@@ -181,7 +199,10 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
     ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
-    capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const, githubAutoMerge: 1 as const } : {}) } };
+    capabilities: { ...CLOUD_V2_CAPABILITIES,
+      ...(designPreview && workspace.creatorUserId === c.get("user").id ? { designPreview: 1 as const } : {}),
+      ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const, githubAutoMerge: 1 as const } : {}),
+      ...(syncRepositories ? { syncRepositories: 1 as const } : {}) } };
 }
 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
@@ -238,17 +259,31 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return pending;
   };
   const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
-    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits);
+    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true);
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
+  if (deps.deviceMachines) app.route("/", createCloudDeviceMachineRoutes(deps.deviceMachines));
+  if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings));
+  if (deps.deviceApprovals) app.route("/", createCloudDeviceApprovalRoutes(deps.deviceApprovals.requests, deps.deviceApprovals.machines));
+  if (deps.fileLinks) app.route("/", createCloudFileLinkRoutes(deps.fileLinks));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync, deps.cliMirrors ? deps.localDevices?.devices : undefined));
-  if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
+  if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens,
+    deps.workspaceGithubReadTokens.repositories));
   if (deps.repositoryBehavior) app.route("/", deps.repositoryBehavior);
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
   if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
+  if (deps.bots?.internalOnly) {
+    // support_admin is account recovery, not engineering access.
+    const root = "/v1/cloud-v2/organizations/:org/bots";
+    for (const path of [root, `${root}/*`]) app.use(path, async (c, next) => {
+      const role = c.get("user").staffRole;
+      if (role !== "developer" && role !== "platform_owner") throw new HttpError(404, "not_found", "Not found");
+      await next();
+    });
+  }
   if (deps.bots) app.route("/", createBotRoutes(deps.bots));
   if (deps.botEvents && deps.bots?.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>

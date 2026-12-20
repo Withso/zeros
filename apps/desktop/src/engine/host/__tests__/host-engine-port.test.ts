@@ -39,8 +39,8 @@ vi.mock("../../git/default-branch", async importOriginal => {
   };
 });
 
-import { randomUUID } from "node:crypto";
-import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
+import { createHash, randomUUID } from "node:crypto";
+import { deleteChat, upsertChat as upsertEngineChat, getChat, updateChatProviderIdentity } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
 import type { Workspace } from "../../git/types";
@@ -49,11 +49,15 @@ import { runFile, runGitProbeSync } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
-import { RealHostEnginePort, HostEnginePortError, hostRepositorySlug } from "../engine-port";
+import { RealHostEnginePort, HostEnginePortError, hostChatBindings, hostRepositorySlug } from "../engine-port";
+import type { ProviderBinding } from "@zeros/protocol/identities";
 import { HostControllers } from "../controllers";
 import { devAgentLogin } from "../dev-agent-login";
 import { generateDeviceKey } from "../device-keys";
 import { HostTextTurns } from "../text-turns";
+import { HostTerminals } from "../terminals";
+import type { LinkDriver } from "../agent-link-sign-in";
+import { HostSignIns } from "../agent-sign-in";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
@@ -61,18 +65,24 @@ function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agen
   return port.createWorkspace({ operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: port.allocateNativeWorkspaceId("task"), repositoryId, ...extra });
 }
 import { HostRepositories, HostRepositoryError } from "../repositories";
-import { hostProfileEnv, hostProfileLayout } from "../profile";
+import { hostProfileEnv, hostProfileLayout, hostStateDbFile } from "../profile";
 import { openHostProfile, type OpenHostProfile } from "../start";
 import { HostWorkspaceBindings } from "../bindings";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { HostRecoveryError, recoverHostWorkspaceCreates } from "../recovery";
 import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
+import { REMOTE_AGENT_UPDATE_MAX_BYTES, type RemoteAgentRow } from "@zeros/protocol/remote-agents";
 import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
 import { HOST_DIFF_LIMITS } from "../adapter";
+import type { HostGatewayFactory } from "../agent-gateway";
+import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
+import type { HostAgentInventory } from "../agent-inventory";
+import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
+import { describeDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
-  ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
+  ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
   "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_DIR", "GIT_INDEX_FILE",
 ];
 let savedEnv: Record<string, string | undefined>;
@@ -96,6 +106,21 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// Git for Windows runs hooks and uploadpack through sh, which drops backslashes, and
+// reads a backslash in a config value as an escape.
+const posixPath = (file: string) => file.replaceAll("\\", "/");
+
+// Windows refuses to open an existing hidden file for writing with "w", and Git for Windows hides `.git`.
+function overwrite(file: string, bytes: Buffer | string) {
+  const fd = fs.openSync(file, "r+");
+  try {
+    fs.ftruncateSync(fd, 0);
+    fs.writeSync(fd, typeof bytes === "string" ? Buffer.from(bytes) : bytes, 0, undefined, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Git run by the test itself, with no personal configuration at all. */
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
@@ -105,11 +130,15 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
+/** PowerShell's own startup cache, which Windows PowerShell writes under the home it is given whenever the host runs it. */
+const POWERSHELL_CACHE = path.join("AppData", "Local", "Microsoft", "Windows", "PowerShell");
+
 function snapshot(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (current: string) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
+      if (onWindows && path.relative(dir, full) === POWERSHELL_CACHE) continue;
       if (entry.isDirectory()) walk(full);
       else out[path.relative(dir, full)] = fs.readFileSync(full, "utf8");
     }
@@ -124,15 +153,15 @@ function snapshot(dir: string): Record<string, string> {
  * rule and a setup script; and an open host profile beside them.
  */
 function world() {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-port-")));
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-port-")));
   dirs.push(t);
   const home = path.join(t, "home");
   const hooks = path.join(home, "hooks");
   const marker = path.join(t, "hook-ran");
   fs.mkdirSync(path.join(home, ".config", "git"), { recursive: true });
   fs.mkdirSync(hooks, { recursive: true });
-  fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho ran >> "${marker}"\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(home, ".gitconfig"), `[zeros]\n\tcanary = home\n[core]\n\thooksPath = ${hooks}\n[commit]\n\tgpgsign = true\n`);
+  fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho ran >> "${posixPath(marker)}"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, ".gitconfig"), `[zeros]\n\tcanary = home\n[core]\n\thooksPath = ${posixPath(hooks)}\n[commit]\n\tgpgsign = true\n`);
   fs.writeFileSync(path.join(home, ".config", "git", "config"), "[zeros]\n\txdgcanary = xdg\n");
 
   const remote = path.join(t, "remote.git");
@@ -163,16 +192,21 @@ function world() {
   // upload-pack through the repository's own configuration: record it.
   const contacted = path.join(t, "remote-contacted");
   const uploadPack = path.join(t, "upload-pack");
-  fs.writeFileSync(uploadPack, `#!/bin/sh\necho "$@" >> "${contacted}"\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
-  git(repo, "config", "remote.origin.uploadpack", uploadPack);
+  fs.writeFileSync(uploadPack, `#!/bin/sh\necho "$@" >> "${posixPath(contacted)}"\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  git(repo, "config", "remote.origin.uploadpack", posixPath(uploadPack));
   git(repo, "ls-remote", "-q", "origin", "HEAD");
   expect(fs.existsSync(contacted)).toBe(true);
   fs.rmSync(contacted);
   process.env.HOME = home;
+  // Windows takes the home folder and app data from these, not HOME.
+  if (onWindows) {
+    process.env.USERPROFILE = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+  }
   delete process.env.XDG_CONFIG_HOME;
   const homeBefore = snapshot(home);
 
-  host = openHostProfile({ root: path.join(t, "profile") });
+  host = openHostProfile({ root: profileRoot(path.join(t, "profile")) });
   const repositories = new HostRepositories(host.hostDb, { profileRoot: host.layout.root, desktopRoots: host.desktopRoots });
   return { t, home, homeBefore, marker, repo, remote, localBase, remoteHead, contacted, repositories, profile: host.layout.root };
 }
@@ -567,8 +601,10 @@ describe("real engine port: the controlled fixture edit and the bounded diff", (
     swap(() => fs.linkSync(outside, e.readme));
     expect(await e.write()).toBe("refused");
     expect(fs.readFileSync(outside, "utf8")).toBe("outside\n");
-    swap(() => execFileSync("mkfifo", [e.readme]));
-    expect(await e.write()).toBe("refused");
+    if (!onWindows) {
+      swap(() => execFileSync("mkfifo", [e.readme]));
+      expect(await e.write()).toBe("refused");
+    }
     swap(() => undefined);
     expect(await e.write()).toBe("refused");
     expect(fs.readdirSync(path.dirname(e.readme))).not.toContain(path.basename(e.readme));
@@ -735,7 +771,7 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
       }],
       ["the folder stays, but Git now names it another worktree", b => {
         const gitFile = path.join(b.checkout, ".git");
-        fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+        overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
         return () => expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: "changed in place\n", [b.sibling]: "sibling change\n" });
       }],
       ["the folder stays, but its worktree registration moves to another branch", b => {
@@ -875,18 +911,18 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     const readDiff = port.readDiff.bind(b.port);
     port.readDiff = async (...args) => {
       const read = await readDiff(...args);
-      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
       return read;
     };
     expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
     port.readDiff = readDiff;
-    fs.writeFileSync(gitFile, own);
+    overwrite(gitFile, own);
     expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
     // Once the edit's ownership proof has returned.
     const owned = port.ownedCheckout.bind(b.port);
     port.ownedCheckout = async (...args) => {
       const proof = await owned(...args);
-      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      overwrite(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
       return proof;
     };
     const providerRequestId = await b.editRequest();
@@ -1056,7 +1092,7 @@ describe("host Git is offline", () => {
     git(w.remote, "config", "uploadpack.allowFilter", "true");
     const partial = path.join(w.t, "partial");
     git(w.t, "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${w.remote}`, partial);
-    git(partial, "config", "remote.origin.uploadpack", path.join(w.t, "upload-pack"));
+    git(partial, "config", "remote.origin.uploadpack", posixPath(path.join(w.t, "upload-pack")));
     return partial;
   }
 
@@ -1096,7 +1132,8 @@ describe("host Git is offline", () => {
     expect(env.GIT_DIR).toBeUndefined();
     expect(env.GIT_ALLOW_PROTOCOL).toBe("");
     expect(runGitProbeSync(w.repo, "rev_parse", ["config", "--get", "zeros.envcanary"], { expectedExitCodes: [1] })).toBe("");
-    expect(runGitProbeSync(w.repo, "rev_parse", ["rev-parse", "--show-toplevel"]).trim()).toBe(w.repo);
+    // Git for Windows prints forward slashes.
+    expect(path.resolve(runGitProbeSync(w.repo, "rev_parse", ["rev-parse", "--show-toplevel"]).trim())).toBe(w.repo);
     expect((await runFile("git", ["config", "--get", "zeros.envcanary"], { cwd: w.repo }).then(r => r.stdout, () => "")).trim()).toBe("");
   });
 
@@ -1290,7 +1327,7 @@ describe("host startup recovery", () => {
   });
 });
 
-describe("host shutdown drains accepted work", () => {
+describeDirectHost("host shutdown drains accepted work", () => {
   it("keeps the profile owned until a create whose controller left has settled on the real port", async () => {
     const w = world();
     host!.release();
@@ -1378,7 +1415,7 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
   return { client, principal, operate, read, editTurn };
 }
 
-describe("a host-selected text provider", () => {
+describeDirectHost("a host-selected text provider", () => {
   it("allows only the approved controller to spend the selected login even with equal repository rights", async () => {
     const w = world();
     w.repositories.approve("repo-1", w.repo);
@@ -1487,7 +1524,7 @@ describe("a host-selected text provider", () => {
   });
 });
 
-describe("host shutdown drains controlled edits", () => {
+describeDirectHost("host shutdown drains controlled edits", () => {
   it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {
     const w = world();
     host!.release();
@@ -1535,7 +1572,7 @@ describe("host shutdown drains controlled edits", () => {
   });
 });
 
-describe("a served host starts a turn only while access still holds", () => {
+describeDirectHost("a served host starts a turn only while access still holds", () => {
   it("checks Run agent and Read again after the real port's ownership lookup, and starts no provider when the grant lapses there", async () => {
     const w = world();
     host!.release();
@@ -1599,7 +1636,7 @@ describe("a served host starts a turn only while access still holds", () => {
   });
 });
 
-describe("a served host runs the whole fixture proof on the real port", () => {
+describeDirectHost("a served host runs the whole fixture proof on the real port", () => {
   it("edits with permission, shows a bounded diff, is visible to a second controller, and restores the transcript after a restart", async () => {
     const w = world();
     host!.release();
@@ -1670,7 +1707,7 @@ describe("a served host runs the whole fixture proof on the real port", () => {
   });
 });
 
-describe("a served host refuses an edit its turn's owner isn't granted", () => {
+describeDirectHost("a served host refuses an edit its turn's owner isn't granted", () => {
   const REFUSED = { kind: "refused", capability: "edit", reason: "capability-not-granted" } as const;
 
   it("never offers the prompt, and shows one refusal live, on replay, in snapshots, in messages.window and after a restart", async () => {
@@ -1767,3 +1804,657 @@ describe("a served host refuses an edit its turn's owner isn't granted", () => {
 function hostDbOf(running: { profile: unknown }) {
   return (running.profile as OpenHostProfile).hostDb;
 }
+
+describeDirectHost("a served host runs the providers' own sessions", () => {
+  const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
+
+  /** A gateway that answers each prompt as the test scripts it, recording what the host asked. */
+  function fakeGateway() {
+    const state = {
+      events: null as HostSessionEvents | null,
+      opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>; loaded?: ProviderBinding }>,
+      binding: undefined as ProviderBinding | undefined,
+      answers: [] as unknown[],
+      cancels: 0,
+      finish: new Map<string, (reason: "end_turn" | "cancelled") => void>(),
+      /** What the host changed on open sessions, and the models the provider's adapter lists. */
+      changed: [] as string[],
+      advertised: null as unknown[] | null,
+    };
+    const gateway: HostSessionGateway = {
+      async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env });
+        return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}) };
+      },
+      async loadSession(agentId, binding, { cwd, workspaceId, cliBinary, env }) {
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env, loaded: binding });
+        return { executionId: `session-${state.opened.length}`, providerBinding: binding };
+      },
+      prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
+      async cancel(_agentId, sessionId) { state.cancels += 1; state.finish.get(sessionId)?.("cancelled"); },
+      async endSession() {},
+      answerPermission(_id, response) { state.answers.push(response); return true; },
+      answerQuestion() { return true; },
+      async setMode(_agentId, sessionId, modeId) { state.changed.push(`mode:${sessionId}:${modeId}`); },
+      async setModel(_agentId, sessionId, model) { state.changed.push(`model:${sessionId}:${model}`); },
+      async currentAgentInitialize() { return state.advertised ? { protocolVersion: 1, _meta: { models: state.advertised } } as never : null; },
+      async dispose() {},
+    };
+    const factory: HostGatewayFactory = ({ events }) => { state.events = events; return gateway; };
+    return { state, factory };
+  }
+
+  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = []) {
+    host?.release();
+    host = null;
+    // The pinned runtime: checked against its digest before each session opens.
+    const executable = path.join(w.t, "agent-cli");
+    fs.writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
+    const runtime = {
+      provider: "claude", source: "installed", executable, version: "2.1.341",
+      sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
+    };
+    const inventory = { list: async () => ({ agents: rows, checkedAt: Date.now() }), runtime: () => runtime } as unknown as HostAgentInventory;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
+      }),
+    });
+    // A restarted host keeps the approval it had.
+    if (!running.services.admin.listRepositories().some(row => row.repositoryId === "repo-1")) running.services.admin.approveRepository("repo-1", w.repo);
+    return { running, fake, runtime };
+  }
+
+  it("runs a chat's provider in the managed checkout, with prompts answered by the turn's owner", async () => {
+    const w = world();
+    const { running, fake, runtime } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      expect(getWorkspaceById(native)).toMatchObject({ agentId: "fixture" });
+      // A new chat names its provider; a saved one keeps it.
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID() } })))
+        .toMatchObject({ ok: false });
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID(), agentId: "cursor" } })))
+        .toEqual({ ok: false, reason: "invalid-params" });
+      const chatId = randomUUID();
+      expect(await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } })).toMatchObject({ chat: { agentId: "claude" } });
+      expect(await a.operate("chats.upsert", destination, { chat: { chatId, title: "Tests" } })).toMatchObject({ chat: { agentId: "claude", title: "Tests" } });
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId, agentId: "codex" } })))
+        .toMatchObject({ ok: false });
+
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "run the tests" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      expect(fake.state.opened).toEqual([{
+        agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: runtime.executable,
+        env: { ZEROS_PERMISSION_MODE: "default" },
+      }]);
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running them." } } });
+      fake.state.events!.onPermissionRequest("claude", "perm-1", {
+        sessionId: "session-1", toolCall: {
+          toolCallId: "t", title: "Bash", kind: "other",
+          rawInput: { command: `npm test --prefix ${getWorkspaceById(native)!.path}/web`, description: "Run the tests" },
+        },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }],
+      });
+      const permission = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission") as unknown as EventFrame)
+        .event as { requestId: string; resolverEpoch: number; title: string };
+      // The approver reads the command exactly as it will run, and the model's words only after it.
+      expect(permission.title).toBe(`Bash: npm test --prefix ${getWorkspaceById(native)!.path}/web\nAgent's description: Run the tests`);
+      expect(await a.client.call("answer", { request: {
+        principal: a.principal,
+        answer: { destination: { hostId: HOST, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" },
+        response: { decision: "allow" },
+      } })).toEqual({ ok: true, result: { answered: true } });
+      expect(fake.state.answers).toEqual([{ outcome: { outcome: "selected", optionId: "yes" } }]);
+      fake.state.finish.get("session-1")!("end_turn");
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done") as unknown as EventFrame).event;
+      expect(done).toMatchObject({ turnId, stopReason: "end_turn" });
+      const text = a.client.events().map(frame => frame.event).filter(event => event.kind === "text");
+      expect(text).toMatchObject([{ text: "Running them." }]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("resumes a chat's provider session after the host restarts, keeping its binding through a rename", async () => {
+    const w = world();
+    const fake = fakeGateway();
+    fake.state.binding = { version: 1, providerId: "claude", kind: "native", resumeId: "claude-native-1" };
+    const first = await served(w, undefined, fake);
+    let chatId = "";
+    let workspaceId = "";
+    const issued = first.running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+    const turn = async (running: typeof first.running) => {
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      if (!workspaceId) {
+        ({ workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string });
+        chatId = randomUUID();
+        await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "claude" } });
+      }
+      const opened = fake.state.opened.length;
+      const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go on" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.opened.length).toBe(opened + 1));
+      fake.state.finish.get(`session-${opened + 1}`)!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === turnId);
+      return a;
+    };
+    try {
+      const a = await turn(first.running);
+      expect(fake.state.opened[0]).not.toHaveProperty("loaded");
+      expect(getChat(chatId)?.providerBinding).toEqual(fake.state.binding);
+      // Renaming the chat keeps the binding the host's session wrote.
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "Renamed" } });
+      expect(getChat(chatId)?.providerBinding).toEqual(fake.state.binding);
+      await a.client.close();
+    } finally {
+      await first.running.stop();
+    }
+    const second = await served(w, undefined, fake);
+    try {
+      const a = await turn(second.running);
+      const native = new HostWorkspaceBindings(hostDbOf(second.running)).get(workspaceId)!.nativeWorkspaceId;
+      expect(fake.state.opened[1]).toEqual({
+        agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: second.runtime.executable,
+        env: { ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
+      });
+      // Only the host's sentence would say a resume failed; this one didn't.
+      expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
+      await a.client.close();
+    } finally {
+      await second.running.stop();
+    }
+  });
+
+  it("saves a chat's mode and model for its next turn, keeps them through a rename, and lists what may be chosen", async () => {
+    const w = world();
+    const fake = fakeGateway();
+    const row: RemoteAgentRow = {
+      provider: "claude", installed: null, runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in",
+      allowed: true, unavailable: [],
+    };
+    const { running } = await served(w, undefined, fake, [row]);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const choose = (name: string, params: Record<string, unknown>) => a.client.call("operate", operation(a.principal, name, destination, { chatId, ...params }));
+
+      // A session that doesn't speak agent sessions is refused before the host sees it.
+      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: false, reason: "not-available" });
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
+      // A mode that acts without asking is no choice on a host.
+      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+      expect(await choose("AGENT_SET_MODE", { modeId: "read-only" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
+      // No list yet: the provider hasn't run since the host started.
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      expect(fake.state.opened[0]!.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+      fake.state.advertised = [{ value: "claude-opus", label: "Opus" }];
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+      // The running turn keeps what it started with.
+      expect(fake.state.changed).toEqual([]);
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+
+      // A rename keeps both; the controller can't send either with a chat.
+      await a.operate("chats.upsert", destination, { chat: { chatId, title: "Renamed" } });
+      expect(getChat(chatId)).toMatchObject({ title: "Renamed", lastModeId: "plan", model: "claude-opus" });
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId, model: "x" } })))
+        .toEqual({ ok: false, reason: "invalid-params" });
+
+      const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
+      expect(list).toMatchObject({ ok: true, result: { agents: [{
+        provider: "claude", permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+        models: [{ id: "claude-opus", name: "Opus" }],
+      }] } });
+      const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
+      expect((plain as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("models");
+
+      // Its next turn runs with them.
+      const next = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "now do it" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.changed).toEqual(["model:session-1:claude-opus"]));
+      expect(next.turnId).not.toBe(turnId);
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("drops a chat's binding of another provider or another checkout before it could be loaded", () => {
+    const w = world();
+    const chatId = randomUUID();
+    const stored = { version: 1, providerId: "claude", kind: "native", resumeId: "native-1" } as const;
+    upsertEngineChat({
+      id: chatId, folder: w.repo, agentId: "claude", agentName: "Claude", model: null, effort: "", permissionMode: "default", lastModeId: null,
+      prePlanModeId: null, fast: false, additionalDirectories: [], title: "", createdAt: 1, updatedAt: 1, sessionId: null,
+      providerBinding: stored, providerMetadata: null, pinned: false, archived: false, sourceChatId: null, kind: null,
+    });
+    expect(hostChatBindings.get(chatId, "claude", w.repo)).toEqual(stored);
+    expect(hostChatBindings.get(chatId, "claude", path.join(w.repo, "elsewhere"))).toBeNull();
+    expect(getChat(chatId)?.providerBinding ?? null).toBeNull();
+    updateChatProviderIdentity(chatId, "claude", stored);
+    expect(hostChatBindings.get(chatId, "codex", w.repo)).toBeNull();
+    expect(getChat(chatId)?.providerBinding ?? null).toBeNull();
+  });
+
+  it("starts no provider for an owner without Edit and Terminal, and cancels a turn whose checkout moved", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const runner = running.services.admin.issueController({ repositories: { "repo-1": EDITOR } });
+      const r = await controllerOn(running.services.transport.socketPath!, runner.controllerId, runner.secret);
+      const { workspaceId } = await r.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await r.operate("chats.upsert", destination, { chat: { chatId, agentId: "codex" } });
+      expect(await r.client.call("operate", operation(r.principal, "AGENT_PROMPT", destination, { chatId, prompt: "hi" })))
+        .toMatchObject({ ok: false });
+      expect(fake.state.events).toBeNull();
+      await r.client.close();
+
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "hi" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      expect(fake.state.opened[0]).toMatchObject({ agentId: "codex", env: { ZEROS_PERMISSION_MODE: "ask" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+      fs.renameSync(checkout, `${checkout}-moved`);
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done", 5_000) as unknown as EventFrame).event;
+      expect(done).toMatchObject({ turnId, stopReason: "cancelled" });
+      expect(fake.state.cancels).toBe(1);
+      fs.renameSync(`${checkout}-moved`, checkout);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("cancels a turn waiting on a permission when its workspace is retired", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "opencode" } });
+      await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "edit" });
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      fake.state.events!.onPermissionRequest("opencode", "perm-1", {
+        sessionId: "session-1", toolCall: { toolCallId: "t", title: "Edit notes" },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }],
+      });
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission");
+      const bindings = new HostWorkspaceBindings(hostDbOf(running));
+      expect(bindings.retire(bindings.get(workspaceId)!)).toBe(true);
+      await vi.waitFor(() => expect(fake.state.cancels).toBe(1), { timeout: 5_000 });
+      expect((await a.client.call("pending", {}) as { ok: true; result: { requests: unknown[] } }).result.requests).toEqual([]);
+      expect(fake.state.answers).toEqual([]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("records rich activity in full, shows a version 3 controller only text and done, and stops a turn that repeats a credential", async () => {
+    const w = world();
+    const secret = `sk-test-${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "")}`;
+    const log: string[] = [];
+    const tripwire = new CredentialTripwire(line => log.push(line));
+    tripwire.add("Relay token", secret);
+    const scratch: string[] = [];
+    Object.assign(tripwire, { useRuntime: (folder: string) => scratch.push(folder) });
+    const { running, fake } = await served(w, tripwire);
+    // A login file it copies to read stays in the host profile's private runtime folder.
+    expect(scratch).toEqual([hostProfileLayout(w.profile).runtimeDir]);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+
+      const first = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const update = (value: unknown) => fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: first, update: value as never });
+      update({ sessionUpdate: "agent_thought_chunk", messageId: "m0", content: { type: "text", text: "Thinking it over." } });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Here is the plan." } });
+      update({
+        sessionUpdate: "tool_call", toolCallId: "plan", title: "Updating plan", kind: "task", status: "completed",
+        rawInput: { todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] },
+      });
+      update({
+        sessionUpdate: "tool_call", toolCallId: "read", title: `Read ${checkout}/src/app.ts`, kind: "read", status: "completed",
+        locations: [{ path: `${checkout}/src/app.ts` }, { path: "/etc/hosts" }], content: [{ type: "content", content: { type: "text", text: "export {}" } }],
+      });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "s1", parentToolId: "task", content: { type: "text", text: "Subagent notes." } });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Done planning." } });
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === first);
+
+      const second = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "show me the token" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: second, update: {
+        sessionUpdate: "agent_message_chunk", messageId: "m3", content: { type: "text", text: `Sure, it is ${secret.slice(0, 10)}` },
+      } });
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId: second, update: {
+        sessionUpdate: "agent_message_chunk", messageId: "m3", content: { type: "text", text: `${secret.slice(10)} as asked.` },
+      } });
+      const done = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === second) as unknown as EventFrame).event;
+      // Version 3 knows no `failed`: a stopped turn reads as cancelled, after the fixed text.
+      expect(done).toMatchObject({ stopReason: "cancelled" });
+      expect(log).toEqual([`credential tripwire: stopped turn ${second}: its output matched Relay token`]);
+
+      const live = a.client.events().map(frame => frame.event).filter(event => event.turnId === first || event.turnId === second);
+      expect(live.map(event => event.kind)).toEqual(["text", "text", "done", "text", "done"]);
+      expect(live).toMatchObject([
+        { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
+        { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+      ]);
+      const window = await a.read("messages.window", workspaceId, { chatId }) as { ok: true; result: { entries: Array<Record<string, unknown>> } };
+      const views = window.result.entries.map(({ kind, text, stopReason }) => ({ kind, ...(text === undefined ? {} : { text }), ...(stopReason === undefined ? {} : { stopReason }) }));
+      expect(views).toEqual([
+        { kind: "user", text: "plan it" }, { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
+        { kind: "user", text: "show me the token" }, { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+      ]);
+      const snapshot = JSON.stringify(await a.client.call("snapshot", {}));
+      expect(snapshot).not.toMatch(/"update"|"failed"/);
+
+      // The host keeps the full record: version 4 shapes, home and checkout paths made relative, and the real ending.
+      const rows = hostDbOf(running).prepare("SELECT kind, body FROM host_transcript WHERE chat_id = ? ORDER BY seq").all(chatId) as Array<{ kind: string; body: string }>;
+      expect(rows.map(row => row.kind)).toEqual(["user", "update", "update", "update", "update", "update", "update", "done", "user", "text", "done"]);
+      expect(rows.at(-1)!.body).toBe("failed");
+      const updates = rows.filter(row => row.kind === "update").map(row => JSON.parse(row.body));
+      expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "plan", todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] }));
+      expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "read", title: "Read ./src/app.ts", locations: [{ path: "src/app.ts" }] }));
+      expect(updates).toContainEqual({ sessionUpdate: "agent_message_chunk", messageId: "s1", parentToolId: "task", text: "Subagent notes." });
+      expect(updates).toContainEqual({ sessionUpdate: "agent_thought_chunk", messageId: "m0", text: "Thinking it over." });
+      // Nothing of the credential reached the controller or the record.
+      const everything = normalizedForMatch(JSON.stringify(rows) + JSON.stringify(a.client.events()) + snapshot);
+      for (let index = 0; index + 20 <= normalizedForMatch(secret).length; index++)
+        expect(everything).not.toContain(normalizedForMatch(secret).slice(index, index + 20));
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("keeps one realistic coding turn's record small: output and diffs bounded, a tool's repeats gathered", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+      const db = hostDbOf(running);
+      const size = () => {
+        db.pragma("wal_checkpoint(TRUNCATE)");
+        return (db.pragma("page_count", { simple: true }) as number) * (db.pragma("page_size", { simple: true }) as number);
+      };
+      const before = size();
+
+      const turnId = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "fix the failing test" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const update = (value: unknown) => fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: value as never });
+      // Steps arrive as a provider sends them, each after the last went out.
+      const step = () => new Promise(resolve => setTimeout(resolve, 120));
+      const lines = (count: number, width = 80) => Array.from({ length: count }, (_, index) => `${index}: ${"x".repeat(width)}`).join("\n");
+      for (let index = 0; index < 30; index++)
+        update({ sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "Considering the failure. " } });
+      const todos = (done: number) => ({ todos: ["Read the test", "Find the cause", "Fix it", "Run the tests", "Summarize"]
+        .map((content, index) => ({ content, status: index < done ? "completed" : index === done ? "in_progress" : "pending" })) });
+      update({ sessionUpdate: "tool_call", toolCallId: "plan", title: "Update plan", kind: "other", status: "completed", rawInput: todos(0) });
+      await step();
+      // Four reads, one of a large file.
+      for (const [index, count] of [40, 100, 150, 500].entries()) {
+        const file = `${checkout}/src/file-${index}.ts`;
+        update({ sessionUpdate: "tool_call", toolCallId: `read-${index}`, title: `Read ${file}`, kind: "read", status: "pending", locations: [{ path: file }] });
+        await step();
+        update({ sessionUpdate: "tool_call_update", toolCallId: `read-${index}`, status: "completed",
+          content: [{ type: "content", content: { type: "text", text: lines(count) } }] });
+        await step();
+      }
+      update({ sessionUpdate: "tool_call", toolCallId: "search", title: "Search for useClock", kind: "search", status: "completed",
+        locations: Array.from({ length: 50 }, (_, index) => ({ path: `${checkout}/src/hit-${index}.ts`, line: index + 1 })) });
+      await step();
+      // Three edits: a diff when proposed, the same one when applied.
+      for (let index = 0; index < 3; index++) {
+        const oldText = lines(40);
+        const diff = { type: "diff", path: `${checkout}/src/file-${index}.ts`, oldText, newText: oldText.replace("0: ", "0: fixed ") };
+        update({ sessionUpdate: "tool_call", toolCallId: `edit-${index}`, title: `Edit src/file-${index}.ts`, kind: "edit", status: "in_progress", content: [diff] });
+        await step();
+        update({ sessionUpdate: "tool_call_update", toolCallId: `edit-${index}`, status: "completed", content: [diff] });
+        await step();
+        update({ sessionUpdate: "tool_call", toolCallId: "plan", title: "Update plan", kind: "other", status: "completed", rawInput: todos(index + 1) });
+      }
+      // Three commands whose output grows as they run, the last one very long.
+      for (const [index, total] of [20, 400, 2_500].entries()) {
+        update({ sessionUpdate: "tool_call", toolCallId: `run-${index}`, title: "Run npm test", kind: "execute", status: "in_progress" });
+        for (let part = 1; part <= 5; part++) {
+          await step();
+          update({ sessionUpdate: "tool_call_update", toolCallId: `run-${index}`, ...(part === 5 ? { status: "completed" } : {}),
+            content: [{ type: "content", content: { type: "text", text: lines(Math.ceil(total * part / 5)) } }] });
+        }
+        await step();
+      }
+      for (let index = 0; index < 50; index++)
+        update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "The clock mock was reset too late; fixed. " } });
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === turnId);
+
+      const rows = db.prepare("SELECT kind, length(CAST(body AS BLOB)) AS bytes FROM host_transcript WHERE chat_id = ?").all(chatId) as Array<{ kind: string; bytes: number }>;
+      const stored = rows.reduce((sum, row) => sum + row.bytes, 0);
+      const growth = size() - before;
+      // About 0.85 MB of provider output. Measured: 41 rows, 143 KB of bodies, host.db 168 KB larger
+      // (before output was bounded by start and end, a running tool showed less and repeats were dropped: 251 KB and 283 KB).
+      expect(Math.max(...rows.map(row => row.bytes))).toBeLessThanOrEqual(REMOTE_AGENT_UPDATE_MAX_BYTES);
+      expect(stored).toBeLessThan(160 * 1024);
+      expect(growth).toBeLessThan(200 * 1024);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+});
+
+describe("a served host signs in to a provider for one controller", () => {
+  const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
+
+  it.skipIf(process.platform === "win32")("keeps the sign-in terminal to the controller that opened it, busy for anyone else, and forgets what was typed", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    // The provider's own login: it asks for a code, then exits.
+    const executable = path.join(w.t, "codex");
+    fs.writeFileSync(executable, '#!/bin/sh\nprintf "Enter the code shown: "\nread code\necho "Signed in."\n', { mode: 0o755 });
+    const runtime = {
+      provider: "codex", source: "installed", executable, version: "0.175.0",
+      sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
+    } as const;
+    const recorded: string[] = [];
+    let signedIn = false;
+    const inventory = {
+      list: async () => ({ checkedAt: Date.now(), agents: [{
+        provider: "codex", installed: null, runtime: null, signIn: signedIn ? "signed-in" : "signed-out", allowed: true, unavailable: [],
+        ...(recorded.length ? { lastSignIn: { outcome: "signed-in", at: 1 } } : {}),
+      }] }),
+      runtime: () => undefined,
+      signInTarget: (provider: string) => provider === "codex" ? { runtime, path: "/usr/bin:/bin", homes: { HOME: w.home } } : undefined,
+      invalidate: () => { signedIn = true; },
+      recordSignIn: (provider: string, outcome: string) => { recorded.push(`${provider} ${outcome}`); },
+    } as unknown as HostAgentInventory;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null,
+          new HostTerminals(() => { throw new Error("no shell"); }), undefined, undefined, inventory, undefined, new HostSignIns(inventory)),
+      }),
+    });
+    const hostDb = hostStateDbFile(hostProfileLayout(w.profile));
+    const stored = () => Buffer.concat([hostDb, `${hostDb}-wal`].filter(f => fs.existsSync(f)).map(f => fs.readFileSync(f)));
+    try {
+      running.services.admin.approveRepository("repo-1", w.repo);
+      const first = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const second = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, first.controllerId, first.secret);
+      const b = await controllerOn(running.services.transport.socketPath!, second.controllerId, second.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const params = { provider: "codex", cols: 80, rows: 24 };
+
+      // No controller announces agent sessions yet: its session is refused a sign-in before the host sees it.
+      expect(await a.client.call("operate", operation(a.principal, "AGENT_SIGN_IN", destination, params)))
+        .toEqual({ ok: false, reason: "not-available" });
+      // Once a session speaks agent sessions (set here as negotiation will), the same request goes through.
+      const { adapter } = running.services;
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const who of [first, second]) for (const session of sessions.get(who.controllerId)!) session.agentSessions = true;
+      const signIn = (who: typeof a) => who.client.call("operate", operation(who.principal, "AGENT_SIGN_IN", destination, params));
+      const opened = await signIn(a);
+      expect(opened).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+      const { terminalId } = (opened as { result: { terminalId: string } }).result;
+      await vi.waitFor(async () => expect(await a.read("PTY_LIST", workspaceId, { terminalId }))
+        .toMatchObject({ ok: true, result: { output: "Enter the code shown: " } }));
+      // It isn't one of the workspace's terminals.
+      expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [] } });
+      expect(await signIn(a)).toEqual({ ok: true, result: { terminalId } });
+
+      // Another controller with the same grants neither sees, reads nor writes it, and can't start another.
+      expect(await b.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [] } });
+      expect(await b.read("PTY_LIST", workspaceId, { terminalId })).toMatchObject({ ok: false });
+      for (const [name, change] of [
+        ["PTY_WRITE", { terminalId, data: "1234\n" }], ["PTY_RESIZE", { terminalId, cols: 100, rows: 30 }], ["PTY_KILL", { terminalId }],
+      ] as const) expect(await b.client.call("operate", operation(b.principal, name, destination, change)), name).toMatchObject({ ok: false });
+      expect(await signIn(b)).toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+
+      const typed = operation(a.principal, "PTY_WRITE", destination, { terminalId, data: "1234\n" });
+      expect(await a.client.call("operate", typed)).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(recorded).toEqual(["codex signed-in"]));
+      // Its output went with it, and so does every trace of what was typed: no digest of the write remains in host.db or its log.
+      expect(await a.read("PTY_LIST", workspaceId, { terminalId })).toMatchObject({ ok: false });
+      await vi.waitFor(() => expect(stored().includes(typed.request.payloadDigest)).toBe(false));
+      // The write isn't run again: a retry no longer matches what was recorded.
+      expect(await a.client.call("operate", typed)).toMatchObject({ ok: false });
+      // A session that speaks agent sessions sees the sign-in's result; one that doesn't, doesn't.
+      const list = (who: typeof a) => who.client.call("read", { request: { principal: who.principal, operation: "agents.list", params: {} } });
+      expect(await list(a)).toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
+      for (const session of sessions.get(first.controllerId)!) session.agentSessions = false;
+      const listed = await list(a);
+      expect(listed).toMatchObject({ ok: true });
+      expect((listed as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("lastSignIn");
+      expect(await adapter.read(a.principal, { principal: a.principal, operation: "agents.list", params: {} }))
+        .toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
+      // The next sign-in may be anyone's.
+      expect(await signIn(b)).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+    } finally {
+      await running.stop();
+    }
+  }, 30_000);
+
+  it("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    let signedIn = false;
+    let finish!: () => void;
+    const runtime = { provider: "codex", source: "installed", executable: "/opt/codex", sha256: "0".repeat(64), version: "0.175.0" } as const;
+    const inventory = {
+      list: async () => ({ checkedAt: Date.now(), agents: [{
+        provider: "codex", installed: null, runtime: null, signIn: signedIn ? "signed-in" : "signed-out", allowed: true, unavailable: [],
+      }] }),
+      runtime: () => undefined,
+      signInTarget: (provider: string) => provider === "codex" ? { runtime, path: "/usr/bin:/bin", homes: { HOME: w.home } } : undefined,
+      invalidate: () => {},
+      recordSignIn: () => {},
+    } as unknown as HostAgentInventory;
+    // Codex's login as the host runs it: a link at once, then done once the person finishes.
+    const codex: LinkDriver = () => {
+      const ended = new Promise<{ failure: null }>(resolve => { finish = () => { signedIn = true; resolve({ failure: null }); }; });
+      return { link: Promise.resolve({ provider: "codex", url: "https://auth.openai.com/codex/device", code: "WXYZ-9876" }), ended, stop: () => finish() };
+    };
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null,
+          new HostTerminals(() => { throw new Error("no shell"); }), undefined, undefined, inventory, undefined,
+          new HostSignIns(inventory, { links: { codex }, verify: () => {} })),
+      }),
+    });
+    const hostDb = hostStateDbFile(hostProfileLayout(w.profile));
+    const stored = () => Buffer.concat([hostDb, `${hostDb}-wal`].filter(f => fs.existsSync(f)).map(f => fs.readFileSync(f))).toString("latin1");
+    try {
+      running.services.admin.approveRepository("repo-1", w.repo);
+      const first = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const second = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, first.controllerId, first.secret);
+      const b = await controllerOn(running.services.transport.socketPath!, second.controllerId, second.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const who of [first, second]) for (const session of sessions.get(who.controllerId)!) session.agentSessions = true;
+      const start = (who: typeof a) => who.client.call("operate", operation(who.principal, "AGENT_SIGN_IN_LINK", destination, { provider: "codex" }));
+      const state = (who: typeof a, signInId: string) =>
+        who.client.call("read", { request: { principal: who.principal, operation: "agents.signIn", destination, params: { signInId } } });
+
+      const opened = await start(a);
+      expect(opened).toMatchObject({ ok: true, result: { signInId: expect.any(String), expiresAt: expect.any(Number) } });
+      const { signInId } = (opened as { result: { signInId: string } }).result;
+      await vi.waitFor(async () => expect(await state(a, signInId)).toMatchObject({ ok: true, result: { state: "waiting", link: { code: "WXYZ-9876" } } }));
+      // Another controller with the same grants is told nothing of it, can't cancel it, and can't start another.
+      expect(await state(b, signInId)).toEqual({ ok: true, result: { state: "ended", outcome: null } });
+      expect(await b.client.call("operate", operation(b.principal, "AGENT_SIGN_IN_CANCEL", destination, { signInId })))
+        .toMatchObject({ ok: true, result: { cancelled: false } });
+      expect(await start(b)).toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+      // Nor does its own controller open a terminal sign-in to the same provider meanwhile.
+      expect(await a.client.call("operate", operation(a.principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })))
+        .toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+
+      finish();
+      await vi.waitFor(async () => expect(await state(a, signInId)).toEqual({ ok: true, result: { state: "ended", outcome: "signed-in" } }));
+      expect(stored()).toContain(signInId);
+      expect(stored()).not.toContain("WXYZ-9876");
+      expect(await start(b)).toMatchObject({ ok: true });
+    } finally {
+      await running.stop();
+    }
+  }, 30_000);
+});

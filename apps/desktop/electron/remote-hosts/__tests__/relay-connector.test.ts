@@ -1,15 +1,16 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import path from "node:path";
 import { issueCertificate, randomToken } from "@zeros/protocol/relay/credentials";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { clockSkew } from "../../../src/engine/host/relay-retry";
 import { HostRelaySockets, type EngineStream } from "../../../src/engine/transport/relay-sockets";
-import { sendLocal } from "../../../src/engine/transport/relay-link";
+import { RelayRestoreRefused, sendLocal } from "../../../src/engine/transport/relay-link";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { RelayConnector, registerDevRoom } from "../relay-connector";
+import { RelayConnector, RelayRefusedError, registerDevRoom } from "../relay-connector";
 import { mf, ticket } from "../../../../../apps/relay/test/harness";
-import { signed, open, request } from "../../../../../apps/relay/test/client";
+import { inspect, signed, open, request } from "../../../../../apps/relay/test/client";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -81,6 +82,30 @@ it("accepts only the active launch token and never opens a relay endpoint by def
   await expect(server.issue("session")).rejects.toThrow();
   await server.stop();
   expect(fs.readdirSync(location("."))).toEqual([]);
+});
+
+it("says why Relay refused the host: a room it no longer knows, a refused proof, and the Relay's clock", async () => {
+  const { options, roomTicket } = await fixture();
+  const refusal = (attempt: Promise<unknown>) => attempt.then(() => null, (error: unknown) => error);
+  const unknown = await refusal(RelayConnector.connect({ ...options, roomId: randomToken(16) }));
+  expect(unknown).toBeInstanceOf(RelayRefusedError);
+  expect(unknown).toMatchObject({ status: 410, notice: "room-unknown" });
+  await registerDevRoom(options, roomTicket);
+  const proof = await refusal(RelayConnector.connect({ ...options, slot: randomToken(16) }));
+  expect(proof).toMatchObject({ status: 401, notice: undefined });
+  // Relay's Date header has whole seconds; this clock and the local Relay's are the same one.
+  const { skewMs } = proof as RelayRefusedError;
+  expect(skewMs).toBeGreaterThanOrEqual(0);
+  expect(skewMs).toBeLessThan(2000);
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 60_000 });
+  try {
+    const behind = await refusal(RelayConnector.connect(options));
+    expect(behind).toMatchObject({ status: 401 });
+    expect(clockSkew((behind as RelayRefusedError).skewMs)).toBe("behind");
+  } finally { vi.useRealTimers(); }
+  const connector = await RelayConnector.connect(options);
+  connector.stop();
+  await connector.ended;
 });
 
 it("keeps the signing key with Electron, waits for room acknowledgements and routes records by stream generation", async () => {
@@ -222,3 +247,70 @@ it("releases the waiting promotion when the room ends an unverified stream", asy
   expect(await Promise.race([refused, Promise.resolve(false)])).toBe(true);
   expect(server.connected).toBe(true);
 });
+
+it("restores a recovery pass into the room registered again, paced under its control rate, and stays connected when one is refused", async () => {
+  const dir = tempDir("rr-");
+  const runtimeDir = path.join(dir, "runtime");
+  fs.mkdirSync(runtimeDir, { mode: 0o700 });
+  cleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = await ticket();
+  const { roomId, pair, owner } = first;
+  const token = randomToken(32);
+  const abort = new AbortController();
+  const base = { enabled: true, port: Number((await mf.ready).port), roomId, runtimeDir, token, roomKey: signed(pair) };
+  const rooms: { epoch: number; recovery: boolean }[] = [];
+  const server = await HostRelaySockets.start({
+    enabled: true, runtimeDir, roomId, roomKey: base.roomKey.publicKey, token,
+    accept: () => ({ packet() {}, closed() {} }), connected: room => rooms.push(room),
+  });
+  cleanup.push(() => server.stop());
+  const connect = async (slot: string, signal: AbortSignal) => {
+    const connector = await RelayConnector.connect({ ...base, slot, signal });
+    cleanup.push(() => { connector.stop(); return connector.ended; });
+    return connector;
+  };
+  await registerDevRoom({ ...base, slot: first.slot, signal: abort.signal }, first.headers.Authorization.slice(7));
+  const before = await connect(first.slot, abort.signal);
+  expect(rooms).toEqual([{ epoch: expect.any(Number), recovery: true }]);
+  const pass = await server.issue("recovery");
+  expect(pass).toMatchObject({ scope: "recovery", epoch: rooms[0]!.epoch });
+  // Nothing to restore into the registration a pass was signed under.
+  await expect(server.restore(pass)).rejects.toThrow("relay-connector-offline");
+  abort.abort();
+  await before.ended;
+  await expect.poll(() => server.connected).toBe(false);
+
+  // The room expires after 30 idle days and the host registers the same ID and key again.
+  const room = await inspect(roomId);
+  await room.age(31 * 86_400_000);
+  await expect.poll(async () => (await room.inspect()).binding).toBeUndefined();
+  const again = await ticket(owner, roomId, pair);
+  const live = new AbortController();
+  await registerDevRoom({ ...base, slot: again.slot, signal: live.signal }, again.headers.Authorization.slice(7));
+  await connect(again.slot, live.signal);
+  await expect.poll(() => rooms.length).toBe(2);
+  expect(rooms[1]!.epoch).not.toBe(pass.epoch);
+  expect((await request("/stream", pass)).status).toBe(403);
+  await server.restore(pass);
+  const stream = await open("/stream", pass);
+  expect(await stream.json()).toMatchObject({ generation: 1 });
+  stream.socket.close();
+
+  // A refusal names its reason and keeps the connection.
+  const refused = await server.restore({ ...pass, exp: pass.exp - 1 }).catch((error: unknown) => error);
+  expect(refused).toBeInstanceOf(RelayRestoreRefused);
+  expect((refused as RelayRestoreRefused).reason).toBe("conflict");
+  const unknown = await server.restore({ passId: randomToken(16), epoch: pass.epoch, exp: Date.now() - 1 }).catch((error: unknown) => error);
+  expect(unknown).toBeInstanceOf(Error);
+  expect(server.connected).toBe(true);
+
+  // Forty-five restores at the host's pace are more than the room's burst, and never close the socket.
+  const started = Date.now();
+  for (let i = 0; i < 45; i++) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 100));
+    await server.restore({ passId: randomToken(16), epoch: pass.epoch, exp: Date.now() + 86_400_000 });
+  }
+  expect(Date.now() - started).toBeGreaterThanOrEqual(4400);
+  expect(server.connected).toBe(true);
+  await expect(server.issue("session")).resolves.toMatchObject({ scope: "session" });
+}, 60_000);

@@ -17,6 +17,7 @@ import {
   HostAdapter, HOST_IMPLEMENTED_OPERATIONS, hostDiagnosticCategory,
   type HostAnswerResponse, type HostDiagnostic, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
+import { CHECKOUT_REFUSALS, CheckoutRefused } from "../../../../shared/remote-checkout-contract";
 import { HostWorkspaceBindings } from "../bindings";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixture-provider";
 import { HostFixtureEdits, HostTranscript } from "../transcript";
@@ -258,10 +259,10 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
-      "checkout.write", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
-      "git.commit", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "agents.list", "agents.signIn", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
+      "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
+      "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",
       "git.unstage", "messages.window",
       "workspace.create", "workspace.get", "workspace.list",
@@ -280,6 +281,182 @@ describe("host adapter", () => {
     const { input, params } = request("fs.listDir", ws(workspaceId), {});
     expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "unknown-operation" });
     expect(host.port.calls).toEqual([]);
+  });
+
+  it("opens a provider sign-in only with every grant a real agent turn takes, and names why it can't", async () => {
+    const host = setup();
+    const destination = ws(await createWorkspace(host));
+    type Answer = { terminalId: string } | "busy" | "unsupported" | null;
+    const signIn = vi.fn(async (..._args: unknown[]): Promise<Answer> => ({ terminalId: uuid(900) }));
+    Object.assign(host.port, { signIn });
+    const params = { provider: "codex", cols: 80, rows: 24 };
+    const SIGN_IN: RemoteGrant["repositories"][string] = [...ALL, "edit", "terminal"];
+    for (const missing of ["run-agent", "read", "edit", "terminal"] as const) {
+      host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== missing) });
+      const { input } = request("AGENT_SIGN_IN", destination, params);
+      expect(await host.adapter.operate(me, input, params), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(signIn).not.toHaveBeenCalled();
+
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+    const first = request("AGENT_SIGN_IN", destination, params);
+    expect(await host.adapter.operate(me, first.input, params)).toEqual({ ok: true, result: { terminalId: uuid(900) } });
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(signIn.mock.calls[0]![3]).toEqual({ provider: "codex", cols: 80, rows: 24 });
+    // Its terminal stays open only while the controller may still run agents and use terminals there.
+    const authorized = signIn.mock.calls[0]![4] as () => boolean;
+    expect(authorized()).toBe(true);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== "run-agent") });
+    expect(authorized()).toBe(false);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+
+    for (const [answer, code] of [["busy", "sign-in-busy"], ["unsupported", "sign-in-unsupported"], [null, "sign-in-unavailable"]] as const) {
+      signIn.mockResolvedValueOnce(answer);
+      const { input } = request("AGENT_SIGN_IN", destination, params);
+      expect(await host.adapter.operate(me, input, params), String(answer)).toMatchObject({ ok: false, reason: "failed", error: { code } });
+    }
+    // Only the providers whose login the host runs.
+    for (const provider of ["cursor", "antigravity", "fixture"]) {
+      const bad = { ...params, provider };
+      const { input } = request("AGENT_SIGN_IN", destination, bad);
+      expect(await host.adapter.operate(me, input, bad)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+  });
+
+  it("starts, reads and cancels a link sign-in only with every grant a real agent turn takes, keeping its code out of the ledger", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const destination = ws(workspaceId);
+    const signInId = uuid(901);
+    type Started = { signInId: string; expiresAt: number } | "busy" | null;
+    const signInLink = vi.fn(async (..._args: unknown[]): Promise<Started> => ({ signInId, expiresAt: NOW + 600_000 }));
+    const link = { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" } as const;
+    const signInLinkState = vi.fn((..._args: unknown[]) => ({ state: "waiting", expiresAt: NOW + 600_000, link }) as const);
+    const cancelSignInLink = vi.fn((..._args: unknown[]) => true);
+    Object.assign(host.port, { signInLink, signInLinkState, cancelSignInLink });
+    const start = { provider: "codex" };
+    const readState = () => host.adapter.read(me, { principal: me, operation: "agents.signIn", destination, params: { signInId } });
+    const SIGN_IN: RemoteGrant["repositories"][string] = [...ALL, "edit", "terminal"];
+    for (const missing of ["run-agent", "read", "edit", "terminal"] as const) {
+      host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== missing) });
+      const opened = request("AGENT_SIGN_IN_LINK", destination, start);
+      expect(await host.adapter.operate(me, opened.input, start), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      const cancel = request("AGENT_SIGN_IN_CANCEL", destination, { signInId });
+      expect(await host.adapter.operate(me, cancel.input, { signInId }), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      expect(await readState(), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(signInLink).not.toHaveBeenCalled();
+    expect(signInLinkState).not.toHaveBeenCalled();
+    expect(cancelSignInLink).not.toHaveBeenCalled();
+
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+    const opened = request("AGENT_SIGN_IN_LINK", destination, start);
+    expect(await host.adapter.operate(me, opened.input, start)).toEqual({ ok: true, result: { signInId, expiresAt: NOW + 600_000 } });
+    expect(signInLink.mock.calls[0]![3]).toBe("codex");
+    const scope = { controllerId: ME, grantEpoch: 1, workspaceId, bindingGeneration: 1 };
+    expect(signInLink.mock.calls[0]![2]).toEqual(scope);
+    const authorized = signInLink.mock.calls[0]![4] as () => boolean;
+    expect(authorized()).toBe(true);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== "terminal") });
+    expect(authorized()).toBe(false);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+
+    // The link and code are answered by the read alone, never recorded with the operation.
+    expect(await readState()).toEqual({ ok: true, result: { state: "waiting", expiresAt: NOW + 600_000, link } });
+    expect(signInLinkState).toHaveBeenCalledWith(scope, signInId);
+    expect(host.ledger.get(opened.input.operationId)).toMatchObject({ state: "succeeded", outcome: { result: { signInId, expiresAt: NOW + 600_000 } } });
+    expect(JSON.stringify(host.ledger.get(opened.input.operationId))).not.toContain("ABCD-1234");
+    // Only Codex's own address reaches a controller.
+    signInLinkState.mockReturnValueOnce({ state: "waiting", expiresAt: NOW, link: { ...link, url: "https://example.invalid/codex/device" } } as never);
+    expect(await readState()).toMatchObject({ ok: false, reason: "failed" });
+
+    const cancel = request("AGENT_SIGN_IN_CANCEL", destination, { signInId });
+    expect(await host.adapter.operate(me, cancel.input, { signInId })).toEqual({ ok: true, result: { cancelled: true } });
+    expect(cancelSignInLink).toHaveBeenCalledWith(scope, signInId);
+
+    for (const [answer, code] of [["busy", "sign-in-busy"], [null, "sign-in-unavailable"]] as const) {
+      signInLink.mockResolvedValueOnce(answer);
+      const again = request("AGENT_SIGN_IN_LINK", destination, start);
+      expect(await host.adapter.operate(me, again.input, start), String(answer)).toMatchObject({ ok: false, reason: "failed", error: { code } });
+    }
+    // Cursor's link has no code: its challenge and id are the secret, kept out of the ledger the same way.
+    const challenge = "Q".repeat(43), id = "0b6f3a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    const cursorLink = { provider: "cursor", url: `https://cursor.com/loginDeepControl?challenge=${challenge}&uuid=${id}&mode=login&redirectTarget=sdk` } as const;
+    signInLinkState.mockReturnValue({ state: "waiting", expiresAt: NOW + 600_000, link: cursorLink } as never);
+    const cursor = request("AGENT_SIGN_IN_LINK", destination, { provider: "cursor" });
+    expect(await host.adapter.operate(me, cursor.input, { provider: "cursor" })).toEqual({ ok: true, result: { signInId, expiresAt: NOW + 600_000 } });
+    expect(signInLink.mock.calls.at(-1)![3]).toBe("cursor");
+    expect(await readState()).toEqual({ ok: true, result: { state: "waiting", expiresAt: NOW + 600_000, link: cursorLink } });
+    const recorded = JSON.stringify(host.ledger.get(cursor.input.operationId));
+    expect(recorded).toContain(signInId);
+    for (const secret of [challenge, id]) expect(recorded).not.toContain(secret);
+    // Only Cursor's own address, with exactly its own parameters.
+    for (const url of [cursorLink.url.replace("cursor.com", "example.invalid"), `${cursorLink.url}&next=elsewhere`]) {
+      signInLinkState.mockReturnValueOnce({ state: "waiting", expiresAt: NOW, link: { provider: "cursor", url } } as never);
+      expect(await readState(), url).toMatchObject({ ok: false, reason: "failed" });
+    }
+    // Only the providers whose login gives a link.
+    for (const provider of ["claude", "opencode", "fixture"]) {
+      const bad = { provider };
+      const { input } = request("AGENT_SIGN_IN_LINK", destination, bad);
+      expect(await host.adapter.operate(me, input, bad)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+    expect(await host.adapter.read(me, { principal: me, operation: "agents.signIn", destination, params: { signInId: "nope" } }))
+      .toEqual({ ok: false, reason: "invalid-params" });
+  });
+
+  it("saves a chat's mode or model only with every grant a real agent turn takes, for its next turn", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const destination = ws(workspaceId);
+    const chatId = await createChat(host, workspaceId);
+    const mode = { chatId, modeId: "plan" };
+    const model = { chatId, modelId: "claude-opus" };
+    // A host that runs none of the providers' own agents has neither.
+    for (const [name, params] of [["AGENT_SET_MODE", mode], ["AGENT_SET_MODEL", model]] as const) {
+      const { input } = request(name, destination, params);
+      expect(await host.adapter.operate(me, input, params), name).toEqual({ ok: false, reason: "not-available" });
+    }
+    type Saved = "saved" | "invalid" | "not-available";
+    const setChatMode = vi.fn(async (..._args: unknown[]): Promise<Saved> => "saved");
+    const setChatModel = vi.fn(async (..._args: unknown[]): Promise<Saved> => "saved");
+    Object.assign(host.port, { setChatMode, setChatModel });
+    const AGENT: RemoteGrant["repositories"][string] = [...ALL, "edit", "terminal"];
+    for (const missing of ["run-agent", "read", "edit", "terminal"] as const) {
+      host.grants[ME] = grantFor(ME, { web: AGENT.filter(capability => capability !== missing) });
+      const { input } = request("AGENT_SET_MODE", destination, mode);
+      expect(await host.adapter.operate(me, input, mode), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(setChatMode).not.toHaveBeenCalled();
+    host.grants[ME] = grantFor(ME, { web: AGENT });
+    const set = request("AGENT_SET_MODE", destination, mode);
+    expect(await host.adapter.operate(me, set.input, mode)).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
+    expect(setChatMode.mock.calls[0]!.slice(1)).toEqual([chatId, "plan"]);
+    const chosen = request("AGENT_SET_MODEL", destination, model);
+    expect(await host.adapter.operate(me, chosen.input, model)).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+    const fallback = { chatId, modelId: null };
+    const back = request("AGENT_SET_MODEL", destination, fallback);
+    expect(await host.adapter.operate(me, back.input, fallback)).toEqual({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
+    expect(setChatModel.mock.calls.map(call => call.slice(1))).toEqual([[chatId, "claude-opus"], [chatId, null]]);
+
+    for (const [answer, code] of [["invalid", "agent-choice-invalid"], ["not-available", "agent-choice-unavailable"]] as const) {
+      setChatMode.mockResolvedValueOnce(answer);
+      const { input } = request("AGENT_SET_MODE", destination, mode);
+      expect(await host.adapter.operate(me, input, mode), answer).toMatchObject({ ok: false, reason: "failed", error: { code } });
+    }
+    // Only a mode some provider offers on a host, and a provider's own model id.
+    for (const params of [{ chatId, modeId: "bypass" }, { chatId, modeId: "accept-edits" }, { chatId, modeId: "full-access" }, { chatId }]) {
+      const { input } = request("AGENT_SET_MODE", destination, params);
+      expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+    for (const params of [{ chatId, modelId: "has space" }, { chatId, modelId: "" }, { chatId }]) {
+      const { input } = request("AGENT_SET_MODEL", destination, params);
+      expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+    // Another workspace's chat.
+    const other = ws(await createWorkspace(host));
+    const elsewhere = request("AGENT_SET_MODE", other, mode);
+    expect(await host.adapter.operate(me, elsewhere.input, mode)).toMatchObject({ ok: false, error: { code: "chat-not-in-workspace" } });
   });
 
   it("rechecks file reads at delivery and records only one change per edit operation", async () => {
@@ -305,6 +482,20 @@ describe("host adapter", () => {
     expect(JSON.stringify(answer)).not.toContain("secret");
   });
 
+  it("records a checkout refusal the person can fix as its own failure, and replays it", async () => {
+    const host = setup();
+    host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "commit-local"] });
+    const destination = ws(await createWorkspace(host));
+    const write = vi.fn(async () => { throw new CheckoutRefused("git-identity-missing"); });
+    Object.assign(host.port, { changeCheckout: write });
+    const { input, params } = request("git.continue", destination, { kind: "merge", expectedTarget: "a".repeat(40), expectedIndexFingerprint: "b".repeat(64) });
+    const failed = { ok: false, reason: "failed", error: { code: "git-identity-missing", message: CHECKOUT_REFUSALS["git-identity-missing"] } };
+    expect(await host.adapter.operate(me, input, params)).toEqual(failed);
+    expect(host.ledger.get(input.operationId)).toMatchObject({ state: "failed" });
+    expect(await host.adapter.operate(me, input, params)).toEqual(failed);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses params outside each operation's whitelist before a receipt is claimed", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
@@ -312,7 +503,7 @@ describe("host adapter", () => {
     const cases: Array<[string, RemoteDestination, unknown]> = [
       ["workspace.create", repo(), { repoRoot: "/Users/me/web" }],
       ["workspace.create", repo(), { baseBranch: "--upload-pack=x" }],
-      ["workspace.create", repo(), { agentId: "claude" }],
+      ["workspace.create", repo(), { agentId: "cursor" }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID(), folder: "/Users/me/web" } }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID().toUpperCase() } }],
       ["AGENT_PROMPT", ws(workspaceId), { chatId: randomUUID(), prompt: "hi", workspaceId: "ws_abc123-web" }],
@@ -406,6 +597,34 @@ describe("host adapter", () => {
     expect(host.port.chats.get(chatId)).toMatchObject({ native: host.bindings.get(first)!.nativeWorkspaceId, title: "Hello" });
   });
 
+  it("lists the host's agents to Run agent in any granted repository, checked again after detection", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ["read"], api: ["run-agent"] }), [OTHER]: grantFor(OTHER, { web: ["read", "edit"] }) });
+    const read = (principal: RemotePrincipal, extra: object = {}) =>
+      host.adapter.read(principal, { principal, operation: "agents.list", params: {}, ...extra });
+    expect(await read(me)).toEqual({ ok: false, reason: "not-available" });
+    const list = { checkedAt: NOW, agents: [{ provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] }] };
+    const listAgents = vi.fn(async (_params: { refresh?: boolean }) => list as never);
+    Object.assign(host.port, { listAgents });
+    expect(await read(me, { params: { refresh: true } })).toEqual({ ok: true, result: list });
+    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true });
+    expect(await read(other)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(await read(me, { destination: ws(uuid(9)) })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await read(me, { params: { refresh: "yes" } })).toEqual({ ok: false, reason: "invalid-params" });
+    // A grant narrowed while the host checked its agents gets nothing.
+    listAgents.mockImplementationOnce(async () => {
+      host.grants[ME] = grantFor(ME, { web: ["read"] });
+      return list as never;
+    });
+    expect(await read(me)).toEqual({ ok: false, reason: "capability-not-granted" });
+    host.grants[ME] = grantFor(ME, { api: ["run-agent"] }, { expiresAt: NOW - 1 });
+    expect(await read(me)).toEqual({ ok: false, reason: "expired" });
+    // A port answer the contract refuses (a path) is never delivered.
+    host.grants[ME] = grantFor(ME, { api: ["run-agent"] });
+    listAgents.mockResolvedValueOnce({ ...list, agents: [{ ...list.agents[0], executable: "/usr/bin/codex" }] } as never);
+    expect(await read(me)).toMatchObject({ ok: false });
+    expect(listAgents).toHaveBeenCalledTimes(3);
+  });
+
   it("lists only granted repositories' workspaces and only the workspace's own chats, without native ids or paths", async () => {
     const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }), [OTHER]: grantFor(OTHER, { web: ["read"] }) });
     const web = await createWorkspace(host, "web");
@@ -489,6 +708,21 @@ describe("host adapter", () => {
     delete host.grants[ME];
     expect(await host.adapter.operate(me, again.input, again.params)).toEqual({ ok: false, reason: "revoked" });
     expect(host.port.calls).toEqual([]);
+  });
+
+  it("reports a turn in its workspace until it finishes, after the workspace was retired too", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const binding = host.bindings.get(workspaceId)!;
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(true);
+    expect(host.adapter.hasTurnIn("ws_def456-elsewhere")).toBe(false);
+    expect(host.bindings.retire(binding)).toBe(true);
+    expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(true);
+    expect(host.port.provider.cancel(chatId, turnId)).toBe(true);
+    await vi.waitFor(() => expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(false));
   });
 
   it("cancels a running fixture turn and refuses a session that is not this host's", async () => {

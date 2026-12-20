@@ -26,6 +26,7 @@ import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import {
   REMOTE_PROTOCOL,
   RemoteHelloSchema,
+  RemotePrincipalSchema,
   authorizeRemoteResume,
   negotiateRemoteVersion,
   remoteEventVisible,
@@ -47,17 +48,29 @@ import {
   type RemoteGrantSummary,
 } from "@zeros/protocol/remote-pairing";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
+import {
+  acceptedSessionCapabilities,
+  REMOTE_RELAY_RECOVERY_PASS_READ,
+  REMOTE_SESSION_CAPABILITIES_READ,
+  RemoteRelayRecoveryPassParamsSchema,
+  RemoteSessionCapabilitiesParamsSchema,
+  type RemoteSessionCapability,
+} from "@zeros/protocol/remote-agents";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
+import { groupWriteIsPrivate } from "../host/private-group";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
-import { eventForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
+import { eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
 /** Remote protocol versions this host speaks. */
 export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
+
+/** What a session may negotiate with `session.capabilities` on this host; `relay-recovery` only with a Relay that issues recovery passes. */
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -115,6 +128,23 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
 
+/** The read a session negotiates with (`REMOTE_SESSION_CAPABILITIES_READ`); it names no destination. */
+const CapabilitiesReadSchema = z.object({
+  principal: RemotePrincipalSchema,
+  operation: z.literal(REMOTE_SESSION_CAPABILITIES_READ),
+  params: z.unknown(),
+}).strict();
+const isCapabilitiesRead = (request: unknown) =>
+  (request as { operation?: unknown } | null)?.operation === REMOTE_SESSION_CAPABILITIES_READ;
+/** The read for the controller's Relay recovery pass (`REMOTE_RELAY_RECOVERY_PASS_READ`), answered by the host's Relay listener. */
+const RecoveryPassReadSchema = z.object({
+  principal: RemotePrincipalSchema,
+  operation: z.literal(REMOTE_RELAY_RECOVERY_PASS_READ),
+  params: RemoteRelayRecoveryPassParamsSchema,
+}).strict();
+const isRecoveryPassRead = (request: unknown) =>
+  (request as { operation?: unknown } | null)?.operation === REMOTE_RELAY_RECOVERY_PASS_READ;
+
 // ── Private socket directory ────────────────────────────
 
 const currentUid = () => process.getuid?.();
@@ -151,7 +181,8 @@ export function preparePrivateSocket(runtimeDir: string, subdir: string, file: s
   if (!runtime || runtime.isSymbolicLink() || !runtime.isDirectory())
     throw new RemoteHostSocketError("The host profile's runtime directory is missing or is not a real directory.");
   if (!ownedByUs(runtime)) throw new RemoteHostSocketError("The host profile's runtime directory belongs to another user.");
-  if ((runtime.mode & 0o022) !== 0) throw new RemoteHostSocketError("The host profile's runtime directory is writable by other users.");
+  if ((runtime.mode & 0o002) || ((runtime.mode & 0o020) && !groupWriteIsPrivate(runtime)))
+    throw new RemoteHostSocketError("The host profile's runtime directory is writable by other users. Run chmod 700 on it, then try again.");
 
   const dir = path.join(runtimeDir, subdir);
   if (!lstatOrNull(dir)) mkdirSync(dir, { mode: 0o700 });
@@ -222,6 +253,12 @@ export interface RemoteHostTransportDeps {
    * fixture host refuses introductions, so neither is negotiated down to.
    */
   admission?: { kind: "fixture" } | DeviceAdmission;
+  /**
+   * What sessions may negotiate (`HOST_SESSION_CAPABILITIES` by default).
+   * Null only where a test stands in for a host from before negotiation:
+   * the request then reaches the adapter, which doesn't know it.
+   */
+  sessionCapabilities?: readonly RemoteSessionCapability[] | null;
 }
 
 export interface DeviceAdmission {
@@ -277,6 +314,8 @@ export interface ControllerListener {
   readonly relayOnly?: boolean;
   listen(host: ControllerSessionHost): Promise<void>;
   offer(principal: RemotePrincipal, transcript: string, proof: { nonce: string; signature: string }, current: () => boolean): Promise<unknown>;
+  /** This controller's new Relay recovery pass, or `current` for the one it holds; absent where the listener issues none. */
+  recoveryPass?(principal: RemotePrincipal, current: () => boolean, held?: string): Promise<unknown>;
   stop(): Promise<void>;
 }
 
@@ -287,6 +326,18 @@ type Session = {
   version: number;
   /** Refusals go out structured, or as the fixed version 2 text, decided once at admission. */
   structuredRefusals: boolean;
+  /**
+   * Speaks agent sessions (`remote-refusals.ts`): rich updates, `AGENT_SIGN_IN`
+   * and `lastSignIn`. Admitted false; set only by the controller announcing
+   * it with `session.capabilities` before the session resumes or asks for a
+   * snapshot (`negotiate`), never from `version`. The one source for every
+   * projection on this connection.
+   */
+  agentSessions: boolean;
+  /** This session already sent `session.capabilities`: it is answered once. */
+  negotiated?: boolean;
+  /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
+  relayRecovery?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -370,7 +421,7 @@ export class RemoteHostTransport {
                 !remoteGrantStanding(this.deps.authority.grant(principal.controllerId), principal, this.now()).ok)
               throw new Error("relay-not-admitted");
             const session: Session = {
-              socket, principal, accessEnded, version: 4, structuredRefusals: true, live: false,
+              socket, principal, accessEnded, version: 4, structuredRefusals: true, agentSessions: false, live: false,
               inFlight: 0, ended: false, expiryTimer: null,
             };
             this.register(session);
@@ -665,7 +716,7 @@ export class RemoteHostTransport {
     }
     finish();
     const session: Session = {
-      socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version),
+      socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version), agentSessions: false,
       live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded,
       directTranscript: admitted.transcript,
     };
@@ -688,7 +739,7 @@ export class RemoteHostTransport {
     if ("error" in negotiated) return null;
 
     const session: Session = {
-      socket, principal, version: negotiated.version, structuredRefusals: speaksStructuredRefusals("fixture", negotiated.version),
+      socket, principal, version: negotiated.version, structuredRefusals: speaksStructuredRefusals("fixture", negotiated.version), agentSessions: false,
       live: false, inFlight: 0, ended: false, expiryTimer: null,
     };
     this.register(session);
@@ -753,6 +804,11 @@ export class RemoteHostTransport {
       return;
     }
     const request = parsed.data;
+    if (request.type === "read" && this.deps.sessionCapabilities !== null && isCapabilitiesRead(request.request)) {
+      // Answered in order, before any resume or snapshot after it, so the session's flag is set before anything is projected.
+      this.send(session, { type: "result", id: request.id, result: this.negotiate(session, request.request) });
+      return;
+    }
     if (request.type === "resume") {
       this.send(session, { type: "result", id: request.id, result: this.resume(session, request) });
       return;
@@ -805,13 +861,20 @@ export class RemoteHostTransport {
       }
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
-      case "operate":
-        return this.deps.adapter.operate(session.principal, request.request, request.params);
-      case "status":
-        return this.deps.adapter.status(session.principal, request.request, request.params);
-      case "read":
-        return this.deps.adapter.read(session.principal, request.request)
-          .then(result => readForSession(request.request, result, session.structuredRefusals));
+      case "operate": {
+        const refused = operationForSession(request.request, session.agentSessions);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.operate(session.principal, request.request, request.params);
+      }
+      case "status": {
+        const refused = operationForSession(request.request, session.agentSessions);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
+      }
+      case "read": {
+        if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
+        const refused = operationForSession(request.request, session.agentSessions);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request)
+          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
+      }
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
     }
@@ -872,7 +935,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession(captured.result as object, session.structuredRefusals),
+              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions),
             },
           },
         });
@@ -884,6 +947,55 @@ export class RemoteHostTransport {
       return;
     }
     failed("failed");
+  }
+
+  /**
+   * Records what the session speaks: each capability it announced that this
+   * host implements. Once per session, and only before it resumes or asks for
+   * a snapshot; the answer never names one it didn't announce.
+   */
+  private negotiate(session: Session, request: unknown): HostResult {
+    const parsed = CapabilitiesReadSchema.safeParse(request);
+    if (!parsed.success) return { ok: false, reason: "invalid-request" };
+    const { principal, params } = parsed.data;
+    const own = session.principal;
+    if (principal.hostId !== own.hostId || principal.profileId !== own.profileId ||
+        principal.controllerId !== own.controllerId || principal.grantEpoch !== own.grantEpoch)
+      return { ok: false, reason: "identity-changed" };
+    if (session.negotiated || session.live || session.snapshotting) return { ok: false, reason: "invalid-request" };
+    const announced = RemoteSessionCapabilitiesParamsSchema.safeParse(params);
+    if (!announced.success) return { ok: false, reason: "invalid-params" };
+    session.negotiated = true;
+    const { admission } = this.deps;
+    const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
+    const implemented = (this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES).filter(name => name !== "relay-recovery" || recovers);
+    const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
+    session.agentSessions = accepted.includes("agent-sessions");
+    session.relayRecovery = accepted.includes("relay-recovery");
+    return { ok: true, result: { accepted } };
+  }
+
+  /**
+   * A new recovery pass for this session's controller, or `current` for the
+   * one it holds, from the host's Relay listener, which checks the device and
+   * grant again. Only for a session
+   * that negotiated `relay-recovery`, and only for its own principal.
+   */
+  private async recoveryPass(session: Session, request: unknown): Promise<HostResult> {
+    const parsed = RecoveryPassReadSchema.safeParse(request);
+    if (!parsed.success) return { ok: false, reason: "invalid-request" };
+    const { principal, params: { held } } = parsed.data, own = session.principal;
+    if (principal.hostId !== own.hostId || principal.profileId !== own.profileId ||
+        principal.controllerId !== own.controllerId || principal.grantEpoch !== own.grantEpoch)
+      return { ok: false, reason: "identity-changed" };
+    const { admission } = this.deps;
+    const relay = admission?.kind === "device" ? admission.relay : undefined;
+    if (!session.relayRecovery || !relay?.recoveryPass) return { ok: false, reason: "not-available" };
+    const current = () => !session.ended && !session.socket.destroyed && this.standing(session);
+    try {
+      const result = await relay.recoveryPass(own, current, held);
+      return current() ? { ok: true, result } : { ok: false, reason: "not-available" };
+    } catch { return { ok: false, reason: "not-available" }; }
   }
 
   private resume(session: Session, request: Extract<ControllerFrame, { type: "resume" }>): RemoteResumeResult {
@@ -968,7 +1080,10 @@ export class RemoteHostTransport {
     // event carries prompt details or advances the owner's cursor.
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
-    return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: eventForSession(entry.event, session.structuredRefusals) });
+    // An event this session's version has no form for is skipped like one it can't see.
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions);
+    if (!event) return false;
+    return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }
 
   /** A grant changed: sessions admitted under the old one close at once, and its buffered events go. */

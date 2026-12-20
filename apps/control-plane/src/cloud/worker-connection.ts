@@ -15,6 +15,7 @@ export const workerSupportsCreatorCommitIdentity = (socket: WebSocket): boolean 
 export const workerSupportsApi = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("workspace-api-v1") ?? false;
 export const workerSupportsLocalCommands = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("local-commands-v1") ?? false;
 export const workerSupportsLocalCommandReason = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("local-commands-reason-v1") ?? false;
+export const workerSupportsDeviceCommands = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("device-commands-v1") ?? false;
 export const workerSupportsNotifyUser = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("notify-user-v1") ?? false;
 export const workerSupportsMcp = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("mcp-v1") ?? false;
 export const workerSupportsMcpKeepRunning = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(MCP_KEEP_RUNNING_FEATURE) ?? false;
@@ -50,6 +51,9 @@ export const workerSupportsDevFixtureGit = (socket: WebSocket): boolean => peerF
 export const workerSupportsRuntimeUpdate = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("runtime-update-v1") ?? false;
 export const workerSupportsPushSignals = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("push-signals-v1") ?? false;
 export const workerSupportsPush = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("worker-push-v1") ?? false;
+
+/** file-link-v1 (cloud/file-links): the worker serves `link-open` clients. */
+export const workerSupportsFileLinks = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("file-link-v1") ?? false;
 
 export const workerSupportsAgentInteractions = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("agent-interactions-v1") ?? false;
 

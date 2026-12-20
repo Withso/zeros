@@ -8,6 +8,16 @@ import { readHostIdentity } from "./host-db";
 // invitation key). Neither the unlock secret nor the plaintext goes to SQLite.
 const unavailable = () => new Error("host-identity-unavailable");
 
+/** The unlock key does not open this profile's sealed keys: authentication failed on a well-formed record. */
+export class HostUnlockRejectedError extends Error {
+  constructor() { super("host-identity-unavailable"); }
+}
+
+/** The profile's database is in the middle of a transaction; reading the keys again later can succeed. */
+export class HostKeysBusyError extends Error {
+  constructor() { super("host-identity-unavailable"); }
+}
+
 /** Under the profile lock. The trusted launcher supplies a per-installation
  * random secret over the inherited channel. A restart must never provision
  * a new device, even if the entire profile has disappeared. */
@@ -15,7 +25,8 @@ export function protectedHostKeys(
   db: Database.Database, unlock: Buffer, mode: "provision" | "resume",
 ): { store: HostKeyStore; invitationKey: Buffer } {
   const identity = readHostIdentity(db);
-  if (!identity || db.inTransaction || !Buffer.isBuffer(unlock) || unlock.length !== 32) throw unavailable();
+  if (db.inTransaction) throw new HostKeysBusyError();
+  if (!identity || !Buffer.isBuffer(unlock) || unlock.length !== 32) throw unavailable();
   const context = Buffer.from(JSON.stringify(["zeros.host.keys.v1", identity.hostId, identity.profileId]));
   const row = () => db.prepare("SELECT sealed FROM host_sealed_keys WHERE singleton = 1").pluck().get() as Buffer | undefined;
   const decrypt = (sealed: Buffer) => {
@@ -25,11 +36,14 @@ export function protectedHostKeys(
     decipher.setAuthTag(sealed.subarray(12, 28));
     const body = decipher.update(sealed.subarray(28));
     try {
-      decipher.final();
+      try { decipher.final(); } catch {
+        // Only this means the key is wrong. Anything else is a damaged or unreadable profile.
+        throw new HostUnlockRejectedError();
+      }
       const key = createPrivateKey({ key: body.subarray(0, 48), format: "der", type: "pkcs8" });
       return { key, invitationKey: Buffer.from(body.subarray(48)) };
-    } catch {
-      throw unavailable();
+    } catch (error) {
+      throw error instanceof HostUnlockRejectedError ? error : unavailable();
     } finally {
       body.fill(0);
     }

@@ -90,10 +90,17 @@ export interface McpRouteSpec {
 export interface McpServerRouter {
   admit(ownerId: string, specs: readonly McpRouteSpec[], env: Record<string, string>): Promise<McpServerRegistration[]>;
   release(ownerId: string): Promise<void>;
+  /** The servers of one execution removed while it runs (D39): their routes
+   * stop serving them; the execution's other routes serve again. */
+  setRemovedServers(ownerId: string, names: ReadonlySet<string>): Promise<void>;
 }
 
 interface Owner { capability: string; routes: Set<Route> }
-interface Route { id: string; owner: Owner; spec: McpRouteSpec; controller: AbortController; sessions: Set<Session>; redactor?: RegExp | null }
+interface Route {
+  id: string; owner: Owner; spec: McpRouteSpec; controller: AbortController; sessions: Set<Session>; redactor?: RegExp | null;
+  /** Removed while the chat runs: no tools, every call an unknown tool. */
+  removed?: boolean;
+}
 interface Session {
   route: Route;
   client: Client<McpRequest, Notification, Result>;
@@ -105,6 +112,8 @@ interface Session {
   transport?: StreamableHTTPServerTransport;
   /** A command server's process, owned by this connection. */
   process?: McpProcessTransport;
+  /** Its upstream ended when the server was removed; one opens again if it's added back. */
+  detached?: boolean;
   controller: AbortController;
   closed?: Promise<void>;
 }
@@ -130,6 +139,19 @@ export interface McpServerRoutesOptions {
 }
 
 const failed = () => new McpError(-32603, "Zeros could not reach this MCP server. Check its settings, then try again.");
+/** What a removed server's route answers (D39). An unknown tool is how the
+ * aggregated gateway names a removed server's tool too, and what the chat's
+ * notice reads as removed. */
+function removedAnswer(request: McpRequest): Result {
+  switch (request.method) {
+    case "tools/list": return { tools: [] };
+    case "resources/list": return { resources: [] };
+    case "resources/templates/list": return { resourceTemplates: [] };
+    case "prompts/list": return { prompts: [] };
+    case "tools/call": throw new McpError(-32602, `unknown tool: ${String(request.params?.name)}`);
+    default: throw new McpError(-32601, "This MCP server was removed in Zeros.");
+  }
+}
 const equal = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 /** Identifiers, schemas and binary payloads stay usable; redaction covers returned text. */
 const protocolFields = new Set(["type", "name", "method", "id", "role", "uri", "uriTemplate", "mimeType", "cursor", "nextCursor", "progressToken"]);
@@ -193,6 +215,53 @@ export class McpServerRoutes implements McpServerRouter {
     await Promise.all(routes.flatMap((route) => [...route.sessions].map((session) => this.closeSession(session))));
   }
 
+  /** D39: a server removed in Customize leaves the chat at once. Its route
+   * keeps the agent's sessions, so the agent's connection doesn't break, but
+   * lists nothing and refuses every call as an unknown tool; its upstream
+   * session ends and a command server's process stops. Added back, the route
+   * serves it again, opening a new upstream on the next request. */
+  async setRemovedServers(ownerId: string, names: ReadonlySet<string>): Promise<void> {
+    const owner = this.owners.get(ownerId);
+    if (!owner) return;
+    const detaching: Promise<void>[] = [];
+    for (const route of owner.routes) {
+      const removed = names.has(route.spec.name);
+      if (removed === (route.removed === true)) continue;
+      route.removed = removed;
+      if (removed) {
+        // The upstream closing must not close the agent's side.
+        for (const session of route.sessions) session.client.onclose = undefined;
+        route.controller.abort();
+        for (const session of route.sessions) detaching.push(this.detach(session));
+      } else {
+        route.controller = new AbortController();
+        for (const session of route.sessions) this.listsChanged(session);
+      }
+    }
+    await Promise.all(detaching);
+  }
+
+  private async detach(session: Session): Promise<void> {
+    session.detached = true;
+    const { client, process } = session;
+    client.onclose = undefined;
+    session.process = undefined;
+    const upstream = client.transport;
+    if (upstream instanceof StreamableHTTPClientTransport) await upstream.terminateSession().catch(() => {});
+    await client.close().catch(() => {});
+    await process?.close();
+    this.listsChanged(session);
+  }
+
+  /** Tells the agent to list the route's tools, resources and prompts again
+   * (each only when the server offers it). */
+  private listsChanged(session: Session): void {
+    const server = session.server;
+    if (!server) return;
+    for (const send of [() => server.sendToolListChanged(), () => server.sendResourceListChanged(), () => server.sendPromptListChanged()])
+      void Promise.resolve().then(send).catch(() => {});
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
@@ -240,6 +309,8 @@ export class McpServerRoutes implements McpServerRouter {
       await session.transport!.handleRequest(req, res, req.method === "POST" ? await this.body(req) : undefined);
       return;
     }
+    // A removed server takes no new connection, as a released route doesn't.
+    if (route.removed) { res.writeHead(404).end(); return; }
     if (req.method !== "POST") { res.writeHead(400).end(); return; }
     const body = await this.body(req);
     const initialize = InitializeRequestSchema.safeParse(body);
@@ -339,6 +410,7 @@ export class McpServerRoutes implements McpServerRouter {
     });
     session.server = server;
     server.fallbackRequestHandler = async (request, extra) => {
+      if (route.removed) return removedAnswer(request);
       if (request.method === "tools/call" && disabled.has(String(request.params?.name)))
         throw new McpError(-32602, "This MCP tool is turned off in Zeros.");
       const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : this.options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
@@ -347,8 +419,11 @@ export class McpServerRoutes implements McpServerRouter {
       const token = (request.params?._meta as { progressToken?: string | number } | undefined)?.progressToken;
       try {
         let result: Result;
+        // Added back after it was removed: a new upstream first.
+        const upstream = session.detached ? await this.reopen(session) : session.client;
+        if (!upstream) throw failed();
         try {
-          result = await forward(request, extra as never, session.client, timeout, token);
+          result = await forward(request, extra as never, upstream, timeout, token);
         } catch (error) {
           // The server restarted since this chat connected (task 9, 1.8): a
           // new upstream session, then the request once more.
@@ -362,6 +437,8 @@ export class McpServerRoutes implements McpServerRouter {
         const tools = list.tools.filter((tool) => !disabled.has(tool.name));
         return this.redact(route, { ...list, tools: dialect === "re2" ? re2CompatibleTools(tools) as typeof tools : tools });
       } catch (error) {
+        // Removed while the request ran.
+        if (route.removed) return removedAnswer(request);
         if (error instanceof McpError) throw this.redactError(route, error);
         throw failed();
       }
@@ -381,11 +458,14 @@ export class McpServerRoutes implements McpServerRouter {
   }
 
   /** A new upstream session for an HTTP or SSE server that lost the last one,
-   * shared by the requests that found it lost. Null when it still can't be
-   * reached; the agent's own session stays either way. */
+   * or for any server added back after it was removed, shared by the requests
+   * that found it so. Null when it still can't be reached; the agent's own
+   * session stays either way. */
   private reopen(session: Session): Promise<Client<McpRequest, Notification, Result> | null> {
     const stale = session.client;
     if (session.reopening) return session.reopening;
+    if (session.route.removed) return Promise.resolve(null);
+    const addedBack = session.detached === true;
     const attempt = (async () => {
       const client = new Client<McpRequest, Notification, Result>({ name: "zeros-gateway", version: "1.0.0" }, { capabilities: session.capabilities });
       const deadline = this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
@@ -397,13 +477,14 @@ export class McpServerRoutes implements McpServerRouter {
         await client.close().catch(() => {});
         return null;
       }
-      if (session.closed || session.client !== stale || !session.server) { await client.close().catch(() => {}); return null; }
+      if (session.closed || session.client !== stale || !session.server || session.route.removed) { await client.close().catch(() => {}); return null; }
       this.relayUpstream(session, client, session.server);
       client.onclose = () => { if (session.client === client) void this.closeSession(session); };
       session.client = client;
+      session.detached = false;
       stale.onclose = undefined;
       void stale.close().catch(() => {});
-      console.warn(`[mcp-gateway] route for "${session.route.spec.name}" lost its upstream session; reconnected`);
+      console.warn(`[mcp-gateway] route for "${session.route.spec.name}" ${addedBack ? "was added back" : "lost its upstream session"}; reconnected`);
       return client;
     })().finally(() => { session.reopening = undefined; });
     session.reopening = attempt;

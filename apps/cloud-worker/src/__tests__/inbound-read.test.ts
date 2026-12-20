@@ -1,9 +1,11 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { once } from "node:events";
 import WebSocket from "ws";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { CloudV2ControlFrame } from "@zeros/protocol/cloud-v2-relay";
-import { InboundBridge, type SyncContexts } from "../inbound-bridge";
+import { CLOUD_V2_MAX_FRAME_BYTES } from "@zeros/protocol/cloud-v2-relay";
+import type { DesignEngineHandler } from "../design";
+import { InboundBridge, type DesignEngineHost, type SyncContexts } from "../inbound-bridge";
 
 const key = generateKeyPairSync("ed25519"), workspaceId = randomUUID(), bootId = randomUUID();
 const device = "22222222-2222-4222-8222-222222222222", person = "44444444-4444-4444-8444-444444444444";
@@ -25,10 +27,11 @@ const TERMINAL = ["/v2/worker/terminal", "zeros.worker.terminal.v1"] as const;
 const SYNC = ["/v2/worker/sync", "zeros.worker.sync.v1"] as const;
 const CONTROL = ["/v2/worker/bridge", "zeros.cloud.v2.worker"] as const;
 
-async function fixture(contexts?: Partial<SyncContexts>) {
+async function fixture(contexts?: Partial<SyncContexts>, extra: Partial<ConstructorParameters<typeof InboundBridge>[0]> = {}) {
   clock = Date.now();
   const incoming: CloudV2ControlFrame[] = [], lines: string[] = [];
-  const bridge = new InboundBridge({ workspaceId, bootId, port: 0, publicKeys: [key.publicKey.export({ type: "spki", format: "pem" }).toString()], now: () => clock,
+  const bridge = new InboundBridge({ workspaceId, bootId, port: 0, publicKeys: [key.publicKey.export({ type: "spki", format: "pem" }).toString()], now: () => clock, ...extra,
+    design: async () => ({ source: "<main/>", revision: "0".repeat(64) }),
     log: line => { lines.push(line); },
     ...(contexts ? { syncContexts: { required: () => true, admit: async () => true, live: () => true, ended: () => () => {}, release: () => {}, ...contexts } } : {}) });
   const address = await bridge.start(async frame => { incoming.push(frame); });
@@ -159,4 +162,97 @@ it("caps read sockets apart from terminal sockets, and closes them when the work
   expect(sockets[0]!.ws.readyState).toBe(WebSocket.OPEN);
   await f.bridge.send({ t: "stop-ack", id: (f.incoming.find(frame => frame.t === "stop") as { id: string }).id });
   expect(await closedWith(sockets[0]!.ws)).toBe(1001);
+});
+
+it("isolates Design grants and payloads from every other socket and refuses arbitrary file operations", async () => {
+  const path = ["/v2/worker/design", "zeros.worker.design.v1"] as const;
+  const token = () => readGrant({ scope: "design" });
+  const f = await fixture();
+  for (const other of [READ, TERMINAL, SYNC, CONTROL]) expect((await f.dial(other, token())).status).toBe(401);
+  for (const other of [readGrant(), syncGrant(), terminalGrant(), controlGrant(), readGrant({ scope: "design", ctx })])
+    expect((await f.dial(path, other)).status).toBe(401);
+  const used = token();
+  const { ws, frames, status } = await f.dial(path, used);
+  expect(status).toBe(101);
+  expect((await f.dial(path, used)).status).toBe(401);
+  await expect.poll(() => frames[0]).toMatchObject({ type: "ENGINE_READY", capabilities: ["direct-design-v1", "direct-design-preview-v1", "direct-design-canvas-v1", "direct-design-sheet-v1", "direct-design-layers-v1", "direct-design-layout-v1", "direct-design-tools-v1", "direct-design-tools-v2", "direct-design-tools-v3", "direct-design-board-v1", "direct-design-interaction-v1", "direct-design-app-v1", "direct-design-edit-v1"] });
+  const id = randomUUID();
+  ws.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id, op: "design.source.read",
+    params: { workspaceId, repository: "owner/repo", directory: "Design", directoryId: "design_test", frameId: "home" } }));
+  await expect.poll(() => frames[1]).toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: id, result: { source: "<main/>" } });
+  request(ws, "file.write");
+  expect(await closedWith(ws)).toBe(4003);
+  expect(f.incoming).toEqual([]);
+  expect((await (await fixture({})).dial(path, token())).status).toBe(401);
+});
+
+it("renews Design only for the same device and user, and refuses a request at expiry", async () => {
+  const path = ["/v2/worker/design", "zeros.worker.design.v1"] as const;
+  const token = () => readGrant({ scope: "design", life: 300 });
+  const f = await fixture();
+  const { ws, frames } = await f.dial(path, token());
+  await expect.poll(() => frames.length).toBe(1);
+  clock += 210_000;
+  ws.send(JSON.stringify({ t: "renew", grant: token() }));
+  const send = () => ws.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: randomUUID(), op: "design.source.read",
+    params: { workspaceId, repository: "owner/repo", directory: "Design", directoryId: "design_test", frameId: "home" } }));
+  send();
+  await expect.poll(() => frames.length).toBe(2);
+  clock += 80_000;
+  send();
+  await expect.poll(() => frames.length).toBe(3);
+  clock += 190_000;
+  send();
+  expect(await closedWith(ws)).toBe(4001);
+  expect(frames).toHaveLength(3);
+  for (const grant of [readGrant(), readGrant({ scope: "design", dev: randomUUID() }), readGrant({ scope: "design", sub: randomUUID() })]) {
+    const other = await f.dial(path, token());
+    other.ws.send(JSON.stringify({ t: "renew", grant }));
+    expect(await closedWith(other.ws)).toBe(4001);
+  }
+  expect(f.incoming).toEqual([]);
+});
+
+describe("the desktop Design engine on the Design socket (direct-design-engine-v1)", () => {
+  const path = ["/v2/worker/design", "zeros.worker.design.v1"] as const;
+  const organizationId = "11111111-1111-4111-8111-111111111111";
+  const engine = (handle: DesignEngineHandler, organization: () => string | undefined = () => organizationId): DesignEngineHost =>
+    ({ handle, organizationId: organization, capabilities: () => [], retire: () => {} });
+  const engineRequest = (ws: WebSocket, op = "design.snapshot") => {
+    const id = randomUUID();
+    ws.send(JSON.stringify({ type: "DESIGN_ENGINE_REQUEST", id, op, params: { workspaceId: `cloud://${organizationId}/${workspaceId}` } }));
+    return id;
+  };
+  const advertised = { type: "ENGINE_READY", capabilities: expect.arrayContaining(["direct-design-engine-v1"]) };
+
+  it("answers a result past the frame limit with an error, and keeps the socket and its other requests", async () => {
+    const f = await fixture(undefined, { designEngine: engine(async request =>
+      request.op === "design.snapshot" ? { source: "x".repeat(CLOUD_V2_MAX_FRAME_BYTES) } : { ok: true }) });
+    const { ws, frames } = await f.dial(path, readGrant({ scope: "design" }));
+    await expect.poll(() => frames[0]).toMatchObject(advertised);
+    const large = engineRequest(ws);
+    await expect.poll(() => frames[1]).toEqual({ type: "DESIGN_ENGINE_ERROR", requestId: large, code: "DESIGN_TOO_LARGE", message: expect.any(String) });
+    const small = engineRequest(ws, "design.status");
+    await expect.poll(() => frames[2]).toEqual({ type: "DESIGN_ENGINE_RESPONSE", requestId: small, result: { ok: true } });
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("opened while the VM still configures its workspace, waits for it and then advertises the engine", async () => {
+    let configured = false;
+    const f = await fixture(undefined, { designEngine: engine(async () => ({ ok: true }), () => configured ? organizationId : undefined) });
+    const { ws, frames } = await f.dial(path, readGrant({ scope: "design" }));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(frames).toEqual([]);
+    configured = true;
+    await expect.poll(() => frames[0]).toMatchObject(advertised);
+    const id = engineRequest(ws);
+    await expect.poll(() => frames[1]).toEqual({ type: "DESIGN_ENGINE_RESPONSE", requestId: id, result: { ok: true } });
+  });
+
+  it("closes for a retry, and never says the VM has no engine, when the workspace is not configured in time", async () => {
+    const f = await fixture(undefined, { designEngine: engine(async () => ({ ok: true }), () => undefined), designConfigureWaitMs: 300 });
+    const { ws, frames } = await f.dial(path, readGrant({ scope: "design" }));
+    expect(await closedWith(ws)).toBe(1013);
+    expect(frames).toEqual([]);
+  });
 });

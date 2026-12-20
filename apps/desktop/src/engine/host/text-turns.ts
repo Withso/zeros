@@ -7,7 +7,8 @@ export type WorkspaceCommand = (command: string, signal: AbortSignal, current: (
 type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize" | "scope" | "mayRunCommand"> & {
   command?: WorkspaceCommand;
 };
-export const HOST_TEXT_PROVIDERS = ["claude", "codex", "cursor", "opencode", "antigravity"] as const;
+/** Who may answer a one-turn text chat: a Cloud-saved Claude, Codex or Cursor login, or a host's Cursor or Antigravity check. */
+export const HOST_TEXT_PROVIDERS = ["claude", "codex", "cursor", "antigravity"] as const;
 export type HostTextProvider = typeof HOST_TEXT_PROVIDERS[number];
 export type GenerateText = (input: { prompt: string; signal: AbortSignal; runCommand?: (command: string) => Promise<CommandResult> }) => AsyncIterable<string>;
 

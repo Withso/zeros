@@ -41,10 +41,12 @@ import {
 
 const failureMessage = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
 
-/** The Zeros servers of the active organization a Local chat's toast names. */
-function organizationServers(serverKey: string): { organizationId: string; ids: string[] } | null {
+/** The Zeros servers of the active organization a Local chat's toast names:
+ * by id for one the chat runs under a generated name (D49, B9). */
+function organizationServers(serverKey: string, serverId?: string): { organizationId: string; ids: string[] } | null {
   const organizationId = getActiveCloudOrganizationIdSnapshot();
   if (!organizationId) return null;
+  if (serverId) return { organizationId, ids: [serverId] };
   const listed = cloudMcpCache.getSnapshot(cloudMcpKey(organizationId)).data ?? [];
   const ids = listed.filter((extension) => typeof extension.config.name === "string" && mcpGatewayServerKey(extension.config.name) === serverKey)
     .map((extension) => extension.id);
@@ -57,7 +59,7 @@ function claimSignIn(notice: McpChatToast, folder: string | null): void {
   const organizationId = notice.source === "cloud" ? parseCloudWorkspaceKey(folder)?.organizationId : null;
   const servers = notice.source === "cloud"
     ? organizationId ? { organizationId, ids: [notice.serverKey] } : null
-    : organizationServers(notice.serverKey);
+    : organizationServers(notice.serverKey, notice.serverId);
   for (const id of servers?.ids ?? []) {
     claimMcpSignInForChat(servers!.organizationId, id);
     toast.dismiss(mcpSignInToastId(servers!.organizationId, id));
@@ -78,7 +80,7 @@ async function cloudAddBack(organizationId: string, serverId: string): Promise<b
 function removedZerosServer(toast: McpChatToast) {
   const organizationId = getActiveCloudOrganizationIdSnapshot();
   return organizationId && toast.reason === "removed" && toast.source === "local" && !toast.restoreId
-    ? removedCloudMcpNamed(organizationId, (name) => mcpGatewayServerKey(name) === toast.serverKey)
+    ? removedCloudMcpNamed(organizationId, (saved) => saved.id === toast.serverId || mcpGatewayServerKey(saved.name) === toast.serverKey)
     : null;
 }
 
@@ -189,7 +191,10 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
       return;
     }
     const run = async () => {
+      if (target.reason === "account-changed") return;
       if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
+      // Its key is edited in Customize, where the server reads "API key rejected" (B8).
+      if (target.reason === "key-rejected") { openCustomize(); return; }
       if (target.reason === "failed") {
         if (!bridge) throw new Error("Connect to the local engine to retry.");
         // Nothing runs it now (a server the agent starts itself): check it in
@@ -216,6 +221,7 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
   }, [chatId, bridge, folder, openMcpConnection, openCustomize, signInLocally]);
 
   const canAct = useCallback((target: McpChatToast) => {
+    if (target.reason === "account-changed") return false;
     if (target.source === "cloud" && target.reason === "removed") return target.canAddBack === true;
     if (target.source === "cloud") return !!openMcpConnection && !!target.cloud;
     if (target.reason === "removed") return !!target.restoreId || !!removedZerosServer(target);

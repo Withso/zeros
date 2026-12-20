@@ -22,7 +22,7 @@ type Owner = {
     roomId: string,
     roomKey: string,
   ) => Promise<ReservationResult>;
-  remove: (owner: string, roomId: string, slot: string) => Promise<boolean>;
+  remove: (owner: string, roomId: string, slot: string) => Promise<"removed" | "absent" | "refused">;
 };
 export async function ownerRooms(owner: string) {
   const ns = await mf.getDurableObjectNamespace("OWNERS");
@@ -54,6 +54,10 @@ export async function start(
     }
     export class Room extends Original{
       now(){return this.clock??Date.now();}
+      fetch(req){
+        this.ctx.storage.kv.put("features:"+new URL(req.url).pathname,req.headers.get("X-Relay-Features")??"none");
+        return super.fetch(req);
+      }
       webSocketMessage(ws,data){
         if(data==="simulate-minutes"){
           const first=Date.now();
@@ -86,6 +90,11 @@ export async function start(
         if(kind==="storage"){
           this.ctx.storage.kv.delete("usage");return;
         }
+        if(kind==="daily"||kind==="rollover"){
+          const u=this.ctx.storage.kv.get("usage");
+          this.ctx.storage.kv.put("usage",kind==="daily"?{...u,messages:1000000+u.reservedMessages}:{...u,day:u.day-1});
+          return;
+        }
         const role=kind==="progress"||kind==="stale"?"host":"client";
         const ws=this.ctx.getWebSockets(role)[0];
         const a=ws.deserializeAttachment();
@@ -98,9 +107,18 @@ export async function start(
         if(kind==="scope")a.scope="reentry";
         ws.serializeAttachment(a);
       }
+      freeze(){ this.clock=Date.now(); }
+      fill(count,revoked){
+        const now=Date.now();
+        for(let i=0;i<count;i++)
+          this.ctx.storage.kv.put("pass:fill"+(revoked?"R":"L")+String(i).padStart(3,"0")+"A".repeat(14),
+            {exp:now+(i+2)*86400000,scope:"recovery",epoch:1,opens:0,attempts:[],revoked});
+      }
+      passes(){ return Object.fromEntries(Array.from(this.ctx.storage.kv.list({prefix:"pass:"})).map(([k,v])=>[k.slice(5),v.revoked])); }
       async inspect(){
         return {passCount:Array.from(this.ctx.storage.kv.list({prefix:"pass:"})).length,deadline:await this.ctx.storage.getAlarm(),binding:this.ctx.storage.kv.get("binding"),connections:this.ctx.getWebSockets().length,
         usage:this.ctx.storage.kv.get("usage"),
+        features:Object.fromEntries(Array.from(this.ctx.storage.kv.list({prefix:"features:"})).map(([k,v])=>[k.slice(9),v])),
         sizes:this.ctx.getWebSockets().map(ws=>JSON.stringify(ws.deserializeAttachment()).length),
         progress:this.ctx.getWebSockets("host")[0]?.deserializeAttachment()?.progress};
       }

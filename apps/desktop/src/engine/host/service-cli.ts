@@ -1,0 +1,285 @@
+// `zeros host service`: starts a host profile at logon or boot with the
+// platform's service manager. Internal builds only. The supervisor
+// (`host service run`) starts `host start --stored-unlock` as a child, which
+// loads the stored unlock key itself; the supervisor never handles the key.
+import { lstatSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import { callHostAdmin, HostNotRunningError } from "./admin-channel";
+import { readHostIdentity } from "./host-db";
+import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
+import { HostProfileBusyError } from "./profile-lock";
+import { assertServiceSpec, hostServiceLabel, type ServiceSpec } from "./service-definition";
+import { SERVICE_EXIT } from "./service-exit";
+import {
+  installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps,
+} from "./service-install";
+import { clearServiceMarker, readServiceMarker, serviceStopReason } from "./service-marker";
+import {
+  folderPresent, runningSupervisor, runSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, stopRunningSupervisor,
+  type SupervisorOwner, type SupervisorRunDeps,
+} from "./service-runner";
+import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
+import { openHostProfile, type OpenHostProfile } from "./start";
+import { checkedProfileRoot } from "./unlock-cli";
+import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
+
+export const SERVICE_USAGE = "Expected host service enable --profile <folder> [--relay <origin>] [--terminal], " +
+  "or host service disable|start|stop|status --profile <folder>.";
+export const SERVICE_CONFIG_FILE = "service.json";
+export { SERVICE_LOCK_FILE, SERVICE_STOP_FILE };
+const SERVICE_LOCK_KIND = "zeros-host-service";
+
+const Config = z.strictObject({
+  version: z.literal(1),
+  profileId: z.uuid(),
+  relay: z.url({ protocol: /^https?$/ }).nullable(),
+  terminal: z.boolean(),
+  node: z.string().min(1).max(4096),
+  /** The Node major the service was enabled with; absent in settings from before it was recorded. */
+  nodeMajor: z.number().int().positive().optional(),
+  launcher: z.string().min(1).max(4096),
+});
+type Config = z.infer<typeof Config>;
+
+export interface ServiceCliDeps {
+  io?: { out(line: string): void; err(line: string): void };
+  install?: ServiceInstallDeps;
+  store?: HostUnlockStoreDeps;
+  /** The running program; recorded at enable so the service runs the same one. */
+  node?: string;
+  /** How the recorded Node is chosen; see serviceNode. */
+  nodeLinks?: ServiceNodeDeps;
+  /** The Node version a recorded program now starts; see serviceNodeVersion. */
+  nodeVersion?: (file: string) => Promise<string | null>;
+  launcher?: string;
+  tempRoots?: readonly string[];
+  stopHost?: (root: string) => Promise<boolean>;
+  wait?: (ms: number) => Promise<void>;
+  /** Whether a process still runs; a stopped supervisor must have exited, not only released its lock. */
+  alive?: (pid: number) => boolean;
+  run?: RunDeps;
+}
+
+const description = "Zeros host";
+const logDirectory = (root: string) => path.join(root, "logs");
+
+function readConfig(root: string): Config | null {
+  const text = readPrivateFile(root, SERVICE_CONFIG_FILE, 16_384);
+  return text === null ? null : Config.parse(JSON.parse(text));
+}
+
+export function hostServiceSpec(root: string, config: Config): ServiceSpec {
+  return {
+    label: hostServiceLabel(config.profileId), description,
+    program: config.node, args: ["--no-global-search-paths", config.launcher, "host", "service", "run", "--profile", root],
+    workingDirectory: root, logDirectory: logDirectory(root),
+    // A profile on a disk mounted after boot: without this, an empty mount point fails the profile's checks.
+    mounts: [root],
+  };
+}
+
+/** The child the supervisor runs: the host itself, unlocking with the stored key and never prompting. */
+export function hostServiceChildArgs(root: string, config: Config): string[] {
+  const start = config.relay ? ["host", "start", "--relay", config.relay, "--profile", root] : ["host", "start", "--profile", root];
+  return ["--no-global-search-paths", config.launcher, ...start, ...(config.terminal ? ["--terminal"] : []), "--stored-unlock"];
+}
+
+function parse(args: readonly string[]) {
+  const [verb, ...rest] = args;
+  let root: string | undefined, relay: string | undefined, terminal = false, detached = false;
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === "--profile" && root === undefined && rest[i + 1]) root = rest[++i];
+    else if (flag === "--relay" && verb === "enable" && relay === undefined && rest[i + 1]) relay = rest[++i];
+    else if (flag === "--terminal" && verb === "enable" && !terminal) terminal = true;
+    else if (flag === "--detached" && verb === "run" && !detached) detached = true;
+    else return null;
+  }
+  if (!root || !path.isAbsolute(root)) return null;
+  if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
+  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached };
+}
+
+/** A path that a cleaned temporary folder or a replaced version could make disappear. */
+function insideTemp(file: string, roots: readonly string[]) {
+  return roots.some(root => file === root || file.startsWith(root + path.sep));
+}
+
+function exists(file: string) {
+  try { return lstatSync(file).isFile(); } catch { return false; }
+}
+
+function openHeld(root: string): OpenHostProfile {
+  return openHostProfile({ root }, { expectRoot: lstatSync(root, { bigint: true }) });
+}
+
+const defaultStopHost = async (root: string) => {
+  try {
+    const result = await callHostAdmin(root, { op: "stop" });
+    return result.ok;
+  } catch (error) {
+    if (error instanceof HostNotRunningError) return false;
+    throw error;
+  }
+};
+
+/** The running supervisor of this profile's service, from its lock, or `null`. */
+export function serviceSupervisor(root: string): SupervisorOwner | null {
+  return runningSupervisor(root, SERVICE_LOCK_KIND);
+}
+
+/** Asks the running supervisor to stop, and waits until it has; `false` when none runs. */
+function stopSupervisor(root: string, deps: ServiceCliDeps): Promise<boolean> {
+  // The host drains first, as `zeros host stop` would; the supervisor then exits without restarting it.
+  return stopRunningSupervisor(root, SERVICE_LOCK_KIND, {
+    drain: () => (deps.stopHost ?? defaultStopHost)(root), wait: deps.wait, alive: deps.alive, what: "host service",
+  });
+}
+
+export async function manageHostService(args: readonly string[], deps: ServiceCliDeps = {}): Promise<number> {
+  const out = deps.io?.out ?? console.log, err = deps.io?.err ?? console.error;
+  const command = parse(args);
+  if (!command) {
+    err(SERVICE_USAGE);
+    return SERVICE_EXIT.usage;
+  }
+  const { verb, root } = command;
+  if (verb === "run") return runHostService(root, { ...deps.run, detached: command.detached });
+  try { checkedProfileRoot(root); } catch {
+    let missing = false;
+    try { lstatSync(root); } catch (error) { missing = (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    err(missing && verb === "status"
+      ? `The profile folder ${root} is not available. If its disk is not mounted yet, the service waits for it.`
+      : "Host service unavailable. Run host init first, and check the profile.");
+    return 1;
+  }
+  try {
+    if (verb === "enable") {
+      const temps = deps.tempRoots ?? [realpathSync.native(tmpdir())];
+      const node = serviceNode(deps.node ?? process.execPath, temps, deps.nodeLinks);
+      const launcher = deps.launcher ?? path.resolve(process.argv[1] ?? "");
+      if ((deps.install?.platform ?? process.platform) === "win32" && !command.relay) {
+        err("On Windows a host service needs --relay <origin>: direct SSH hosting requires macOS or Linux.");
+        return SERVICE_EXIT.usage;
+      }
+      if (!path.isAbsolute(launcher) || !serviceNodeExists(node) || !exists(launcher) || insideTemp(node, temps) || insideTemp(launcher, temps)) {
+        err("Install zeros outside a temporary folder before enabling the service, so it still exists after a restart.");
+        return 1;
+      }
+      let profile: OpenHostProfile;
+      try { profile = openHeld(root); } catch (error) {
+        err(error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command." : "Host service unavailable. Check the profile.");
+        return 1;
+      }
+      let config: Config;
+      try {
+        const identity = readHostIdentity(profile.hostDb);
+        if (!identity) throw new Error();
+        if (!storedHostUnlock(root, deps.store)) {
+          err(`Store the unlock key first: zeros host unlock-key store --profile ${root}`);
+          return 1;
+        }
+        config = Config.parse({ version: 1, profileId: identity.profileId, relay: command.relay ?? null, terminal: command.terminal, node,
+          nodeMajor: deps.nodeLinks?.major ?? runningNodeMajor(), launcher });
+        assertServiceSpec(hostServiceSpec(root, config));
+        writePrivateFile(root, SERVICE_CONFIG_FILE, JSON.stringify(config), { exclusive: false });
+        clearServiceMarker(root);
+      } finally { profile.release(); }
+      installService(hostServiceSpec(root, config), deps.install);
+      out("Host service enabled. It starts this host now and whenever you sign in.");
+      if ((deps.install?.platform ?? process.platform) === "win32")
+        out("At each sign-in a console window opens for a moment while the service starts in the background.");
+      if ((deps.install?.platform ?? process.platform) === "linux") {
+        out(lingering(deps.install)
+          ? "Lingering is on, so it also starts at boot before you sign in."
+          : "It starts when you sign in. To start it at boot, run: sudo loginctl enable-linger <your user>");
+      }
+      return 0;
+    }
+    const config = readConfig(root);
+    if (!config) {
+      if (verb === "status") {
+        out("No host service is enabled for this profile.");
+        return 0;
+      }
+      err("No host service is enabled for this profile. Run host service enable first.");
+      return 1;
+    }
+    const label = hostServiceLabel(config.profileId);
+    if (verb === "start") {
+      clearServiceMarker(root);
+      if (serviceSupervisor(root)) {
+        out("Host service is already running.");
+        return 0;
+      }
+      startService(label, deps.install);
+      out("Host service started.");
+      return 0;
+    }
+    if (verb === "stop") {
+      // The supervisor exits normally, so no manager restarts it; the next sign-in starts it again.
+      out(await stopSupervisor(root, deps) ? "Host service stopped. It starts again when you next sign in, or with host service start."
+        : "The host service is not running.");
+      return 0;
+    }
+    if (verb === "status") {
+      const state = serviceState(label, deps.install);
+      const supervisor = serviceSupervisor(root);
+      // Task Scheduler sees only the process it started, which hands over to a detached supervisor.
+      out(`Host service: ${state.installed ? "enabled" : "not loaded"}, ` +
+        `${supervisor ? `running (supervisor process ${supervisor.pid})` : "not running"}.`);
+      const marker = readServiceMarker(root, config.profileId);
+      if (marker) {
+        const reason = serviceStopReason(marker.code, root);
+        out(`Stopped at ${marker.at}: ${reason.meaning} To start it again: ${reason.clear}`);
+      }
+      for (const [file, present] of [[config.node, serviceNodeExists], [config.launcher, exists]] as const) {
+        if (!present(file)) out(`The service runs ${file}, which no longer exists. Run zeros host service enable again.`);
+      }
+      const mismatch = await serviceNodeMismatch(config.node, config.nodeMajor, "zeros host service enable", deps.nodeVersion);
+      if (mismatch) out(mismatch);
+      return 0;
+    }
+    // disable: remove the definition, stop gracefully, then the key and settings.
+    uninstallService(label, deps.install);
+    await stopSupervisor(root, deps);
+    let profile: OpenHostProfile | undefined;
+    for (let attempt = 0; !profile; attempt++) {
+      try { profile = openHeld(root); } catch (error) {
+        if (!(error instanceof HostProfileBusyError) || attempt >= 60) throw error;
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+    try {
+      removeHostUnlock(profile, deps.store);
+      removePrivateFile(root, SERVICE_CONFIG_FILE);
+      clearServiceMarker(root);
+    } finally { profile.release(); }
+    out("Host service disabled. The stored unlock key was removed; starting this host needs the phrase again.");
+    return 0;
+  } catch (error) {
+    err(error instanceof Error && error.message ? error.message : "Host service unavailable.");
+    return 1;
+  }
+}
+
+export interface RunDeps extends SupervisorRunDeps {
+  stopHost?: (root: string) => Promise<boolean>;
+}
+
+/** The supervisor the service manager runs for a host profile. */
+export function runHostService(root: string, deps: RunDeps = {}): Promise<number> {
+  return runSupervisor({
+    dir: root, kind: SERVICE_LOCK_KIND, prefix: "host: ", tag: "zeros-host", what: "host",
+    relaunch: ["host", "service", "run", "--profile", root],
+    folderReady: () => folderPresent(root),
+    load() {
+      const config = readConfig(root);
+      return config && { id: config.profileId, node: config.node, args: hostServiceChildArgs(root, config), cwd: root };
+    },
+    // Through the admin channel, so the host drains as `zeros host stop` does; Windows has no SIGTERM.
+    drain: () => { void (deps.stopHost ?? defaultStopHost)(root).catch(() => false); },
+  }, deps);
+}

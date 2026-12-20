@@ -17,7 +17,7 @@ import { internalController } from "../internal-controller";
 import { startGitFixture } from "./git-http-fixture";
 import { fixtureSealing } from "./controller-fixtures";
 
-it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay and resumes without controller or admin sockets", async () => {
+it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay, resumes without a controller socket and takes owner commands while running", async () => {
   const signer = generateDeviceKey().signer;
   const peer = generateDeviceKey().signer;
   const run = { ...provision("free"), participants: { host: signer.publicKey, controller: peer.publicKey } };
@@ -27,12 +27,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
   const terminal = process.env.ZEROS_INSTALLED_TERMINAL === "1";
   const binary = (path: string) => ({ executable: realpathSync.native(path), sha256: createHash("sha256").update(readFileSync(path)).digest("hex") });
   const bubblewrap = process.env.ZEROS_TEST_BWRAP ? binary(process.env.ZEROS_TEST_BWRAP) : undefined;
-  const local = process.env.ZEROS_TEST_OPENCODE;
-  const port = Number(process.env.ZEROS_TEST_LOCAL_MODEL_PORT);
-  if (local && (!terminal || !port)) throw new Error("Local coding test needs a terminal and loopback inference");
   let consent: Awaited<ReturnType<typeof grantCloudText>> | undefined;
   const verified: boolean[] = [];
-  let agent: Record<string, unknown> | undefined;
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "win-shell-"));
   const root = join(dir, "private");
   const pkg = join(dir, "portable");
@@ -52,6 +48,9 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     mkdirSync(repo);
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, stdio: "ignore" });
     git("init", "-b", "main");
+    // Host Git reads no global config: commits and merges take the repository's own identity.
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
     writeFileSync(join(repo, "README.md"), "initial");
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "seed");
@@ -100,7 +99,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         return reply;
       };
       if (consent) forwardCloudText(child, consent);
-      const result = await admin("start", { mode, unlock, token, root, terminal, agent, cloud: consent?.grant, bubblewrap, publishing, environment: "staging", roomId, roomKey: roomKey.publicKey });
+      const result = await admin("start", { mode, unlock, token, root, terminal, cloud: consent?.grant, bubblewrap, publishing, environment: "staging", roomId, roomKey: roomKey.publicKey });
       unlock.fill(0);
       const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
         staging: { origin, signer }, signal: stop.signal };
@@ -135,8 +134,6 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     client.shutdown();
     await cleanup!();
     cleanup = undefined;
-    if (local) agent = { ...binary(local), provider: "opencode", port, commands: true,
-      scope: { hostId, profileId: paired.host.profileId, controllerId: approval.controllerId, grantEpoch: approval.grantEpoch, repositoryId: "web" } };
     if (process.platform === "linux") {
       upstream = await startGitFixture(dir);
       publishing = {
@@ -152,6 +149,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       consent = await grantCloudText({
         accountId: randomUUID(), expiresAt: Date.now() + 300_000, base: "https://example.invalid",
         editor: async () => { throw Error(); }, mirrorRecord: () => { throw Error(); }, post: async () => { throw Error(); }, relay: async () => { throw Error(); },
+        sessionId: "synthetic", deviceRequest: async () => { throw Error(); }, deviceEvents: async () => { throw Error(); },
         agentRequest: async (action, value) => {
           if (action === "approve") return { id: grantId, consentId, expiresAt: Date.now() + 90_000 };
           if (action === "revoke") return { ok: true };
@@ -219,6 +217,38 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       expect(await session.read("checkout.read", dest, { path: "README.md" })).toMatchObject({
         result: { text: "other writer" },
       });
+      // Both writers change the same line: merge, resolve on the host, continue and publish the result.
+      const readme = async () => (await session.read("checkout.read", dest, { path: "README.md" })).result as { text: string; digest: string };
+      const status = async (params = {}) => (await session.read("git.status", dest, params)).result as { indexFingerprint: string; operation?: unknown };
+      const save = async (text: string) => {
+        expect(await session.operate("checkout.write", dest, { path: "README.md", text, expectedDigest: (await readme()).digest }))
+          .toMatchObject({ ok: true });
+        expect(await session.operate("git.stage", dest, { paths: ["README.md"] })).toMatchObject({ ok: true });
+      };
+      await save("host writer");
+      const committed = await session.operate("git.commit", dest, { message: "host", expectedIndexFingerprint: (await status()).indexFingerprint });
+      const ours = (committed.result as { sha: string }).sha;
+      writeFileSync(join(other, "README.md"), "other again");
+      invoke("-C", other, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "again");
+      invoke("-C", other, "push", "origin", branch);
+      const theirs = invoke("-C", other, "rev-parse", "HEAD");
+      expect(await session.operate("git.fetch", dest, {})).toMatchObject({ ok: true, result: { state: "fetched", sha: theirs } });
+      const integrate = { mode: "merge", expectedHead: ours, expectedTarget: theirs };
+      expect(await session.operate("git.merge", dest, { ...integrate, mode: "ff-only" })).toMatchObject({ result: { state: "diverged" } });
+      expect(await session.operate("git.merge", dest, integrate)).toMatchObject({ ok: true,
+        result: { state: "conflicted", sha: ours, conflicts: ["README.md"] } });
+      expect((await status({ includeOperation: true })).operation).toEqual({ kind: "merge", target: theirs });
+      expect(await session.read("git.show", dest, { stage: 3, path: "README.md" })).toMatchObject({ result: { text: "other again" } });
+      await save("both writers");
+      const concluded = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: theirs,
+        expectedIndexFingerprint: (await status()).indexFingerprint });
+      expect(concluded).toMatchObject({ ok: true, result: { state: "merged" } });
+      const joined = (concluded.result as { sha: string }).sha;
+      expect(invoke("-C", repo, "rev-list", "--parents", "-n", "1", joined).split(" ").slice(1)).toEqual([ours, theirs]);
+      expect(await session.operate("git.push", dest, { ...push, expectedHead: joined, expectedRemote: theirs })).toMatchObject({
+        ok: true, result: { state: "published", branch, sha: joined },
+      });
+      expect(invoke("--git-dir", bare, "show", branch + ":README.md")).toBe("both writers");
       expect(await session.operate("checkout.create", dest, { path: "sample.txt", text: "from peer" })).toMatchObject({ ok: true });
     }
     const createTerminal = await restored.session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
@@ -230,20 +260,6 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       await expect.poll(async () => (await restored.session.read("PTY_LIST", dest, { terminalId })).result,
         { timeout: 15000 }).toMatchObject({ output: expect.stringContaining("from peer") });
       expect(await restored.session.operate("PTY_RESIZE", dest, { terminalId, cols: 120, rows: 30 })).toMatchObject({ ok: true });
-    }
-    if (local) {
-      const chatId = randomUUID();
-      expect(await restored.session.operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({
-        ok: true, result: { chat: { agentId: "opencode" } },
-      });
-      const prompt = 'Edit sample.txt with exactly one command. First return {"command":"printf fixed > sample.txt"}. ' +
-        'After a successful command return {"reply":"done"}. Do not include any other text.';
-      expect(await restored.session.operate("AGENT_PROMPT", dest, { prompt, chatId })).toMatchObject({ ok: true });
-      await expect.poll(() => events.filter(kind => kind === "done").length, { timeout: 95000 }).toBe(1);
-      expect(await restored.session.read("checkout.read", dest, { path: "sample.txt" })).toMatchObject({ result: { text: "fixed" } });
-      expect(await restored.session.read("messages.window", dest, { chatId })).toMatchObject({ result: { entries: [
-        { kind: "user" }, { kind: "text", text: "done" }, { kind: "done", stopReason: "end_turn" },
-      ] } });
     }
     if (consent) {
       const chatId = randomUUID();
@@ -266,38 +282,26 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         "--no-global-search-paths", join(pkg, "zeros.cjs"), "host", "workspaces", ...args, "--profile", root,
       ], { cwd: dir, env, encoding: "utf8", timeout: 60_000, stdio: "pipe" });
       const retire = () => manage("retire", dest.workspaceId, "--generation", "1");
-      expect(retire).toThrow();
-      expect((await session.read("workspace.get", dest)).ok).toBe(true);
-      client.shutdown();
-      await cleanup!();
-      cleanup = undefined;
-      expect(JSON.parse(manage("list")).workspaces).toEqual([
-        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: false, removal: null },
-      ]);
       const worktrees = () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, env, encoding: "utf8" });
       const before = worktrees();
+      // The running host answers through its admin channel and keeps serving.
       expect(retire()).toContain("retained");
       expect(worktrees()).toBe(before);
-      last = await start("resume");
-      client = controller();
-      const fresh = await client.connect(hostId);
-      if (!fresh.ok) throw Error(fresh.reading.state);
-      session = fresh.session;
-      expect(await session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
+      expect((await session.read("workspace.get", dest)).ok).toBe(false);
       expect((await session.read("checkout.read", dest, { path: "sample.txt" })).ok).toBe(false);
+      expect(JSON.parse(manage("list")).workspaces).toEqual([
+        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: true, removal: null },
+      ]);
       const removal = () => manage("remove", dest.workspaceId, "--generation", "1", "--discard-changes");
-      expect(removal).toThrow();
-      client.shutdown();
-      await cleanup!();
-      cleanup = undefined;
-      expect(worktrees()).toBe(before);
       const removed = removal();
       expect(removed).toBe("Checkout removed. The branch was kept. Receipts, transcripts and the retired workspace ID remain on this host.\n");
-      expect(worktrees()).not.toBe(before);
       expect(worktrees().split("\n").filter(line => line.startsWith("worktree "))).toHaveLength(1);
       expect(JSON.parse(manage("list")).workspaces).toEqual([
         { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: true, removal: "complete" },
       ]);
+      client.shutdown();
+      await cleanup!();
+      cleanup = undefined;
       expect(removal).toThrow();
       last = await start("resume");
       client = controller();

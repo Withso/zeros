@@ -113,7 +113,7 @@ export function createZerosDevAuthRoutes(config: Config, dependencies: ZerosDevA
               throw new ZerosDevAuthError("denied");
             let proof: AuthTokenClaims;
             try { proof = await provider.verifySessionProof(header.slice(7)); }
-            catch { throw new ZerosDevAuthError("denied"); }
+            catch (error) { throw error instanceof ZerosDevAuthError && error.kind === "unavailable" ? error : new ZerosDevAuthError("denied"); }
             assertClaims(proof);
             previousSessionId = proof.sessionId;
             signal.throwIfAborted();

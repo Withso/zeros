@@ -403,3 +403,28 @@ it.each(["data", "credit", "close"] as const)(
     }
   },
 );
+
+it("names each record's lane and exact size before sealing, and holds back only what the caller refuses", () => {
+  const a = pair();
+  const b = pair(undefined, true, 43n);
+  const writer = new RelayWriter();
+  writer.add(a.server);
+  writer.add(b.server);
+  a.server.queue("bulk", frame(100_000));
+  b.server.queue("control", frame(30));
+  const asked: Array<[Lane, number]> = [];
+  // Control refused: bulk still leaves, and the control frame waits unsealed.
+  const bulk = writer.next(0, (lane, size) => { asked.push([lane, size]); return lane === "bulk"; })!;
+  expect(asked).toEqual([["control", 296], ["bulk", 65_559]]);
+  expect(bulk.length).toBe(65_559);
+  expect(a.controller.receive(bulk)).toBeNull();
+  expect(writer.next(0, () => false)).toBeNull();
+  const upcoming = b.server.upcoming();
+  const control = writer.next(0, (lane, size) => lane === "control" && size === upcoming?.size)!;
+  expect(control.length).toBe(upcoming!.size);
+  expect(b.controller.receive(control)).toEqual(frame(30));
+  const rest = a.server.upcoming()!;
+  expect(rest).toEqual({ lane: "bulk", size: writer.next(0)!.length });
+  writer.close(b.server);
+  expect(b.server.upcoming(true)).toEqual({ lane: "control", size: 296 });
+});

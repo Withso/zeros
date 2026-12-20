@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sessionToolInventoryEntrySchema, sessionToolGroupSchema, sessionToolsSnapshotSchema } from "@zeros/protocol/agent-extensions";
+import { parseDesignManifest } from "../../design/manifest";
 import { createDesignDirectoryPages } from "../../design/metadata";
 import {
   parseCanvasFixture,
@@ -2926,6 +2927,52 @@ describe("WorkspaceService", () => {
         workspaceId: created.workspaceId,
         includeBranch: true,
       });
+    }
+  });
+
+  it("binds the Local catalog to the selected registration for identical A to B to A page layouts", async () => {
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
+    execFileSync("git", ["add", "hello.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+    const created = await createWorkspace({
+      repoRoot: dir,
+      repoSlug: "design-catalog-switch",
+      kind: "design",
+    });
+    try {
+      const currentDesign = path.join(
+        created.path,
+        designDirectoryNameFor(created.path),
+      );
+      const alternateDesign = path.join(created.path, "Alternate Design");
+      fs.cpSync(currentDesign, alternateDesign, { recursive: true });
+      fs.rmSync(path.join(alternateDesign, "meta/design.toml"));
+      const copiedCanvas = fs.readFileSync(path.join(alternateDesign, "meta/canvas.json"), "utf8");
+      createDesignDirectoryPages(created.path, "Alternate Design", parseCanvasFixture(copiedCanvas), {
+        preservedCanvas: copiedCanvas, directories: [designDirectoryNameFor(created.path), "Alternate Design"],
+      });
+      const markerId = (folder: string) => parseDesignManifest(
+        fs.readFileSync(path.join(folder, "meta/design.toml"), "utf8"),
+      )!.id;
+      const first = markerId(currentDesign);
+      const second = markerId(alternateDesign);
+      expect(second).not.toBe(first);
+      const workspaceId = created.workspaceId;
+      await svc.handle("design.listDirectories", { workspaceId });
+      const catalogAdmission = { connectionId: "local-picker", authority: "local", authorized: () => true };
+      for (const [intent, directoryId] of [first, second, first].entries()) {
+        await svc.handle("settings.write", {
+          layer: "workspace-local", repoRoot: created.path,
+          patch: { design: { directory_id: directoryId, directory: null } },
+          confirmDesignDirectoryChange: true,
+        });
+        await expect(svc.handle("design.snapshot", { workspaceId })).resolves.toMatchObject({ snapshot: { directoryId } });
+        await expect(svc.handle("design.catalog.read", { version: 1, workspaceId, directoryId, intent }, { catalogAdmission }))
+          .resolves.toMatchObject({ status: "ready", owner: { directoryId, workspaceId } });
+      }
+    } finally {
+      await svc.handle("workspace.delete", { workspaceId: created.workspaceId, includeBranch: true });
     }
   });
 

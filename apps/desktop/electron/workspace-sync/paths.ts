@@ -3,7 +3,9 @@ import { lstat, mkdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { isSyncLinkTarget, isSyncPath, type SyncEntry } from "@zeros/protocol/workspace-sync";
 
-export type SyncProblem = { path: string; reason: "invalid_path" | "not_nfc" | "case_collision" | "symlink_outside" | "unsafe_parent" | "local_file" | "type_conflict" | "changed" };
+export type SyncProblem = { path: string; reason: "invalid_path" | "not_nfc" | "case_collision" | "symlink_outside" | "unsafe_parent" | "local_file" | "type_conflict" | "changed"
+  /** This user may not read or write the entry or a folder above it (permissions, macOS privacy). Its record stays. */
+  | "permission_denied" };
 
 /** APFS is case-insensitive by default and normalizes Unicode: two cloud paths
  * that fold together cannot both exist here. */
@@ -64,7 +66,12 @@ export async function inspectSyncParent(
   let current = root;
   for (const part of parts) {
     current = join(current, part);
-    let info = await lstat(current).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "missing" as const : "unsafe" as const);
+    // A folder this user may not read (macOS privacy, permissions) is an error, never a missing or unsafe parent: the
+    // caller skips the entry as permission_denied and keeps its record, never forgetting or replacing it.
+    let info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "EACCES" || error.code === "EPERM") throw error;
+      return error.code === "ENOENT" ? "missing" as const : "unsafe" as const;
+    });
     if (typeof info === "string" && create) {
       const created = await mkdir(current).then(() => true, error => {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

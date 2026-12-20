@@ -4,29 +4,68 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { prepareOpenCodePermissions } from "../permission-defaults";
+import pinned from "./opencode-2.4.4-agents.json";
 
 describe("OpenCode permission defaults", () => {
-  it("inserts defaults before the native rules without changing their order", async () => {
+  type Rule = { action: string; resource: string; effect: string };
+  type Agent = { id: string; mode: string; permissions: Rule[] };
+
+  async function transform(agents: Agent[]) {
     const data = await mkdtemp(join(tmpdir(), "zeros-opencode-policy-order-"));
     const dir = fileURLToPath(await prepareOpenCodePermissions(data));
     try {
       const { default: plugin } = await import(pathToFileURL(join(dir, "index.mjs")).href);
-      type Rule = { action: string; resource: string; effect: string };
-      const native: Rule[] = [
-        { action: "*", resource: "*", effect: "allow" },
-        { action: "shell", resource: "rm *", effect: "deny" },
-        { action: "edit", resource: "notes.md", effect: "allow" },
-      ];
-      const agent = { id: "build", permissions: [...native] };
-      const editor = { list: () => [agent], update: (_id: string, update: (value: typeof agent) => void) => update(agent) };
-      await plugin.setup({ agent: { transform: (transform: (value: typeof editor) => void) => transform(editor) } });
-      expect(agent.permissions).toEqual([native[0],
-        { action: "shell", resource: "*", effect: "ask" }, { action: "edit", resource: "*", effect: "ask" },
-        native[1], native[2]]);
+      const editor = {
+        list: () => agents.map(({ id }) => ({ id })),
+        update: (id: string, update: (value: Agent) => void) => update(agents.find(agent => agent.id === id)!),
+      };
+      await plugin.setup({ agent: { transform: (apply: (value: typeof editor) => void) => apply(editor) } });
+      return agents;
     } finally {
       await chmod(dir, 0o700);
       await rm(data, { recursive: true, force: true });
     }
+  }
+
+  const asks = ["shell", "edit", "webfetch", "websearch", "external_directory"].map(action => ({ action, resource: "*", effect: "ask" }));
+
+  it("asks first below every native and user rule of a primary agent, and keeps their order", async () => {
+    const native: Rule[] = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "shell", resource: "rm *", effect: "deny" },
+      { action: "edit", resource: "notes.md", effect: "allow" },
+      { action: "webfetch", resource: "*", effect: "allow" },
+    ];
+    const [agent] = await transform([{ id: "build", mode: "primary", permissions: [...native] }]);
+    expect(agent!.permissions).toEqual([native[0], ...asks, ...native.slice(1)]);
+  });
+
+  it("asks last in a subagent wherever it would otherwise allow, and never loosens a deny", async () => {
+    const native: Rule[] = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "shell", resource: "*", effect: "allow" },
+      { action: "external_directory", resource: "*", effect: "allow" },
+      { action: "shell", resource: "git *", effect: "allow" },
+    ];
+    const [agent] = await transform([{ id: "explore", mode: "subagent", permissions: [...native] }]);
+    expect(agent!.permissions).toEqual([native[0], ...asks, ...native.slice(1),
+      { action: "shell", resource: "*", effect: "ask" }, { action: "external_directory", resource: "*", effect: "ask" }]);
+  });
+
+  // `opencode debug agents` for the pinned 2.4.4, without and with these defaults. OpenCode adds
+  // its browser denies after plugins run.
+  it("produces OpenCode 2.4.4's own agent rules with these defaults, for every native agent", async () => {
+    const browser = (rule: Rule) => rule.action === "browser" || (rule.action === "skill" && rule.resource === "browser");
+    const agents = pinned.native.map(agent => ({ ...agent, permissions: agent.permissions.filter(rule => !browser(rule)) }));
+    const transformed = await transform(agents);
+    expect(transformed.map(agent => ({ ...agent, permissions: [...agent.permissions,
+      ...pinned.native.find(native => native.id === agent.id)!.permissions.filter(browser)] }))).toEqual(pinned.withDefaults);
+    const last = (id: string, action: string) => [...transformed.find(agent => agent.id === id)!.permissions].reverse()
+      .find(rule => rule.resource === "*" && (rule.action === action || rule.action === "*"))?.effect;
+    for (const action of ["shell", "webfetch", "websearch", "external_directory"]) expect(last("explore", action)).toBe("ask");
+    expect(last("explore", "edit")).toBe("deny");
+    expect(last("plan", "edit")).toBe("deny");
   });
 
   it("refuses a modified entry even when its length and read-only mode match", async () => {

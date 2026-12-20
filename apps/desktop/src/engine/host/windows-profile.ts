@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import path from "node:path";
 
 // Windows chmod, uid and mode bits do not describe the access list. The
@@ -97,8 +98,60 @@ export function createPrivateWindowsProfile(root: string): void {
   assertWindowsStorage(root, []);
 }
 
+/**
+ * What identifies a checked entry: its volume serial and file ID, its
+ * creation time, and its change time, which NTFS moves when the entry's
+ * access list or attributes change (and, for a folder, its entries). `null`
+ * when it cannot be read or has no file ID, so it is checked every time.
+ */
+function storageIdentity(file: string): string | null {
+  try {
+    const stat = lstatSync(file, { bigint: true });
+    if (!stat.ino) return null;
+    return [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs].join(":");
+  } catch { return null; }
+}
+
+/** Bounds what one process remembers; past it, everything is checked again. */
+const VERIFIED_LIMIT = 4096;
+
+export interface WindowsStorageCheck {
+  /** Runs the PowerShell inspection for `root` and `children`; throws when they are not private. */
+  inspect(root: string, children: string[]): void;
+  identity(file: string): string | null;
+}
+
+/**
+ * The storage check with what it verified kept for the process's lifetime.
+ * Every check starts PowerShell, which takes seconds on a busy machine, so
+ * an entry is inspected again only once its identity changed: replaced,
+ * recreated or given another access list. Only a passed check is kept, and
+ * only when the identity was the same before and after it.
+ */
+export function windowsStorageCheck(check: WindowsStorageCheck): (root: string, children: string[]) => void {
+  const verified = new Map<string, string>();
+  return (root, children) => {
+    // The root and a child pass different rules, so each is remembered in its role.
+    const key = (role: string, file: string) => role + "\0" + file.toLowerCase();
+    const rootKey = key("root", root), rootBefore = check.identity(root);
+    const pending = children.map(file => ({ file, key: key("child", file), before: check.identity(file) }))
+      .filter(entry => entry.before === null || verified.get(entry.key) !== entry.before);
+    if (rootBefore !== null && verified.get(rootKey) === rootBefore && !pending.length) return;
+    // The inspection always covers the root, its parents and its drive.
+    check.inspect(root, pending.map(entry => entry.file));
+    if (verified.size > VERIFIED_LIMIT) verified.clear();
+    for (const entry of [{ key: rootKey, file: root, before: rootBefore }, ...pending]) {
+      const after = check.identity(entry.file);
+      if (after !== null && after === entry.before) verified.set(entry.key, after);
+      else verified.delete(entry.key);
+    }
+  };
+}
+
+const checkStorage = windowsStorageCheck({ inspect: (root, children) => run(inspect, root, children), identity: storageIdentity });
+
 export function assertWindowsStorage(root: string, children: string[]): void {
-  run(inspect, root, children);
+  checkStorage(root, children);
 }
 
 export function publishWindowsLedger(temporary: string, file: string): void {

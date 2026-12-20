@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -36,7 +37,8 @@ describe("Zeros skill library", () => {
     body: "Inspect the diff and check behavior.",
   };
   beforeEach(() => {
-    root = mkdtempSync(path.join(os.tmpdir(), "zeros-skills-"));
+    // Repository roots resolve links, and macOS /tmp is a link to /private/tmp.
+    root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "zeros-skills-")));
     repo = path.join(root, "repo");
     mkdirSync(repo);
     process.env.ZEROS_USER_SETTINGS_DIR = path.join(root, "user");

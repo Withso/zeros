@@ -9,6 +9,7 @@ import path from "node:path";
 
 import {
   clearVersionCache,
+  cliVersionIn,
   evaluateAuthProbe,
   isOnPath,
   latestAuthFileMtimeMs,
@@ -258,6 +259,20 @@ describe("contained command probes", () => {
     expect(run).toHaveBeenNthCalledWith(2, binary, ["--version"], {
       timeoutMs: 8_000,
     });
+  });
+
+  it("reads each provider's version, with or without a leading v", async () => {
+    expect(cliVersionIn("opencode v2.4.4")).toBe("2.4.4");
+    expect(cliVersionIn("codex-cli 0.175.0")).toBe("0.175.0");
+    expect(cliVersionIn("2.1.341 (Claude Code)")).toBe("2.1.341");
+    expect(cliVersionIn("2025.11.06-8fe8a63")).toBe("2025.11.06-8fe8a63");
+    expect(cliVersionIn("opencode v2.4.4 (bun 1.2.19, node 24.1.0)")).toBe("2.4.4");
+    expect(cliVersionIn("cliv2.4.4")).toBeNull();
+    expect(cliVersionIn("no version here")).toBeNull();
+
+    clearVersionCache();
+    const runner: ProbeCommandRunner = { cacheKey: "leading-v", run: async () => ({ exitCode: 0, stdout: "opencode v2.4.4\n" }) };
+    expect(await probeCliVersion("definitely-not-on-the-host-path-opencode", runner)).toBe("2.4.4");
   });
 
   it("propagates a contained-runner failure instead of calling it signed out", async () => {

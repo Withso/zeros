@@ -111,7 +111,46 @@ overcount across clean reconnects. The daily caps are one million messages and
 4 GiB, shared by all streams. The largest bulk record requires 65,559 bytes.
 
 An idle room expires after 30 days or at its last valid re-entry pass expiry,
-whichever is later. Owner deletion closes every connection immediately.
+whichever is later. Recovery passes do not count. Owner deletion closes every connection immediately.
+`/host`, `/stream` and `/certificate` answer `410` with
+`X-Relay-Notice: room-unknown` for a room the Relay does not know, so hosts and
+devices stop retrying it; a refused proof or pass stays `401`. A refused host
+proof carries the Relay's `Date`, which lets a host report a skewed clock.
+`/issuer/remove` answers `404` when the owner holds no such room, as after
+expiry, and `409` when it refuses the removal.
+A removed room's ID, by expiry or by its owner, stays reserved for 365 days
+for its own room key: `/register` answers `409` for any other key, and the
+same key binds it again with a fresh epoch.
+
+`X-Relay-Features` is a comma-separated list, read without case or surrounding
+space. Unknown and repeated names are ignored, and a header longer than 128
+characters or with more than 8 names is ignored whole. `split-rates` counts on
+`/host` and `/stream`, `recovery` on `/host` only; the Worker passes the room
+only the names its path honours.
+
+A host that names `recovery` receives `features: ["recovery"]` in its `ready`
+notice; an older host never sees the field. Such a host may publish `recovery`
+passes, valid for up to 365 days. They introduce a device as re-entry passes do
+(six opens an hour, never an admitted session) and do not extend retention.
+After the room is registered again, the host sends `{kind: "restore", pass}` for
+each recovery pass it still honours, signed under the earlier epoch, and the
+room answers `restored`; a repeated restore of the same pass is acknowledged
+again. Otherwise the room answers `{kind: "restore-refused", passId, reason}`
+and the host stays connected. `reason` is `expired`, `invalid` (a bad
+signature, another room, another scope or the current epoch), `conflict` (the
+room holds that ID with another epoch, scope or expiry), `revoked` or `limit`
+(256 passes). A malformed pass, or a restore from a host that did not name
+`recovery`, closes the room as any invalid command does. A revoked recovery pass
+stays recorded as revoked until it expires, so it cannot be restored again; the
+room keeps at most 256 of those apart from the pass limit and drops the one
+that expires first. That record ends with the room, so a host never
+restores a pass it has revoked. Only recovery passes cross a registration, and only this
+way. A stream on a recovery pass reaches only a host that named the feature.
+
+Restores share the host's control rate (20 messages a second, bursts of 40);
+a host that exceeds it is closed with `quota`. A host therefore paces its
+restores under that rate, restores only when `ready` carries an epoch other
+than the one it last restored under, and skips passes close to expiry.
 Never put tickets, proofs or account identifiers in URLs or logs.
 
 ## Local recovery checks

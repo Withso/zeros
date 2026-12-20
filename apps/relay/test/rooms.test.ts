@@ -168,11 +168,12 @@ it("uses a new reservation on reissue, and a delayed release cannot remove a rep
   await ticket(owner);
   await ticket(owner);
   expect((await ledger.reserve(owner, id(), key())).status).toBe("room-limit");
-  expect(await ledger.remove(owner, roomId, slot)).toBe(true);
+  expect(await ledger.remove(owner, roomId, slot)).toBe("removed");
   expect(await register(a.headers)).toBe(401);
-  const replacement = await ticket(owner, roomId);
+  // A removed room's ID stays reserved for its own key.
+  const replacement = await ticket(owner, roomId, a.pair);
   expect(await register(replacement.headers)).toBe(201);
-  expect(await ledger.remove(owner, roomId, slot)).toBe(false);
+  expect(await ledger.remove(owner, roomId, slot)).toBe("refused");
   expect(await register(replacement.headers)).toBe(204);
   expect((await ledger.reserve(owner, id(), key())).status).toBe("room-limit");
 });
@@ -215,7 +216,7 @@ it("cancels an unused reservation without touching another owner's room", async 
   const a = await ticket();
   expect(await register(a.headers)).toBe(201);
   const b = await ticket(key(), a.roomId);
-  expect(await b.ledger.remove(b.owner, b.roomId, b.slot)).toBe(true);
+  expect(await b.ledger.remove(b.owner, b.roomId, b.slot)).toBe("removed");
   expect(await register(b.headers)).toBe(401);
   expect(await register(a.headers)).toBe(204);
   const c = await ticket(key(), a.roomId);
@@ -236,8 +237,8 @@ it.each(["binding", "deleting"])(
     expect((await a.ledger.reserve(a.owner, id(), key())).status).toBe(
       "room-limit",
     );
-    expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe(true);
-    const next = await ticket(a.owner, a.roomId);
+    expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe("removed");
+    const next = await ticket(a.owner, a.roomId, a.pair);
     expect(await register(next.headers)).toBe(201);
   },
 );
@@ -267,11 +268,9 @@ it("releases a slot after losing the deletion response, even if a different owne
   });
   await db.exec("UPDATE slots SET state='deleting'");
   await room.removeIfOwned(first.owner, first.slot);
-  const next = await ticket(key(), first.roomId);
+  const next = await ticket(key(), first.roomId, first.pair);
   expect(await register(next.headers)).toBe(201);
-  expect(await first.ledger.remove(first.owner, first.roomId, first.slot)).toBe(
-    true,
-  );
+  expect(await first.ledger.remove(first.owner, first.roomId, first.slot)).toBe("removed");
   expect(await register(first.headers)).toBe(401);
   const contender = await ticket(key(), first.roomId);
   expect(await register(contender.headers)).toBe(409);
@@ -295,7 +294,7 @@ it("keeps a retry alarm when erasing the room fails after route removal", async 
   expect(state.deadline).toBeLessThanOrEqual(Date.now() + 60000);
   expect(
     await (await ownerRooms(a.owner)).remove(a.owner, a.roomId, a.slot),
-  ).toBe(true);
+  ).toBe("removed");
   expect((await (await inspect(a.roomId)).inspect()).deadline).toBeNull();
 });
 

@@ -25,4 +25,4 @@ export {
 export { AVATAR_SHAPE_ORDER, AvatarColorRow, AvatarShapeGrid, type AvatarColorRowProps, type AvatarShapeGridProps } from "./avatar-choices";
 export { AvatarCustomize, type AvatarCustomizeProps } from "./avatar-customize";
 export { BotAvatar, type BotAvatarProps } from "./bot-avatar";
-export type { AvatarMotion } from "./avatar-runtime";
+export { createAvatarMotionSource, type AvatarMotion, type AvatarMotionSource } from "./avatar-runtime";

@@ -12,7 +12,7 @@ import { getSetting, setSetting } from "../../platform/settings";
 /** Why a server's toast shows in a chat (B17). The engine records Local
  * chats' notices (`mcp.chatNotices.*`); a cloud chat's come from its
  * worker's coded notes in the transcript. */
-export type McpChatToastReason = "sign-in-expired" | "sign-in-needed" | "failed" | "removed";
+export type McpChatToastReason = "sign-in-expired" | "sign-in-needed" | "key-rejected" | "failed" | "removed" | "account-changed";
 
 export interface McpChatToast {
   /** `<server key>:<reason>`, unique in its chat. */
@@ -25,16 +25,20 @@ export interface McpChatToast {
   /** A removed This computer server Undo can bring back. */
   restoreId?: string;
   repoRoot?: string;
+  /** Local: the Zeros server a chat runs under a generated name (D49, B9). */
+  serverId?: string;
   /** A cloud chat's failure, for the same Customize recovery as its note. */
   cloud?: CloudMcpFailure;
   /** A removed Zeros server the person may restore (cloudMcpAddBackAllowed). */
   canAddBack?: boolean;
 }
 
-export type McpChatToastAction = "Sign in" | "Retry" | "Add back";
+export type McpChatToastAction = "Sign in" | "Fix" | "Retry" | "Add back";
 
-/** One line, and the one action that fixes it (Cust-MCP-Chat #2, #5; Scope-2 #4). */
-export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverName">): { text: string; action: McpChatToastAction } {
+/** One line, and the one action that fixes it (Cust-MCP-Chat #2, #5; Scope-2 #4).
+ * A server that left with the account or organization has none: a new chat
+ * brings what the account has now (D91). */
+export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverName">): { text: string; action?: McpChatToastAction } {
   const name = toast.serverName;
   switch (toast.reason) {
     case "sign-in-expired":
@@ -42,14 +46,19 @@ export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverNam
       return { text: `${name} needs you to sign in again. The chat waits for it.`, action: "Sign in" };
     case "sign-in-needed":
       return { text: `${name} needs you to sign in. The agent continued without it.`, action: "Sign in" };
+    case "key-rejected":
+      // Customize's Needs attention row for it reads "API key rejected" with Fix.
+      return { text: `${name}’s API key was rejected. The agent continued without it.`, action: "Fix" };
     case "removed":
       return { text: `${name} was removed in Customize, so the agent can’t use it here.`, action: "Add back" };
     case "failed":
       return { text: `${name} didn’t respond. The agent continued without it.`, action: "Retry" };
+    case "account-changed":
+      return { text: `${name} stopped when your account or organization changed. Start a new chat to use it.` };
   }
 }
 
-const REASONS = new Set<McpChatToastReason>(["sign-in-expired", "sign-in-needed", "failed", "removed"]);
+const REASONS = new Set<McpChatToastReason>(["sign-in-expired", "sign-in-needed", "key-rejected", "failed", "removed", "account-changed"]);
 
 /** A Local chat's notices as `mcp.chatNotices.list` returns them. */
 export function localMcpChatToasts(result: unknown): McpChatToast[] {
@@ -67,6 +76,7 @@ export function localMcpChatToasts(result: unknown): McpChatToast[] {
       key: `${notice.serverKey}:${reason}`, serverKey: notice.serverKey, reason, serverName, source: "local",
       ...(typeof payload.restoreId === "string" ? { restoreId: payload.restoreId } : {}),
       ...(typeof payload.repoRoot === "string" ? { repoRoot: payload.repoRoot } : {}),
+      ...(typeof payload.serverId === "string" && payload.serverId ? { serverId: payload.serverId } : {}),
     });
   }
   return toasts;

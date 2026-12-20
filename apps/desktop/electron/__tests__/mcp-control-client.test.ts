@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures } from "../mcp-control-client";
+import { GithubAccessError } from "../cloud-github-client";
 
 const organizationId = "11111111-1111-4111-8111-111111111111";
 const runtimeId = "22222222-2222-4222-8222-222222222222";
@@ -39,11 +40,11 @@ describe("main private MCP control courier", () => {
   });
 
   it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
-    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1"]);
-    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1"]);
+    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1", "mcp-tool-account-v1"]);
+    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1", "mcp-tool-account-v1"]);
     // Every channel's gateway asks before a tool set to Ask runs (B16), shows labels (D21), applies a member's own rules (U9)
     // and shows Off for this repository (U6).
-    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1"]);
+    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1", "mcp-tool-account-v1"]);
     const released = fixture();
     await released.client.receive(request());
     expect(Object.keys(released.fetcher.mock.calls[0]![1]!.headers as object)).toEqual(["authorization", "content-type"]);
@@ -52,7 +53,7 @@ describe("main private MCP control courier", () => {
     f.fetcher.mockImplementation(async () => Response.json({ headers: {} }));
     await f.client.receive({ ...request(), action: "authorization", serverId, accountId: session.accountId });
     expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"]))
-      .toEqual(Array.from({ length: 2 }, () => "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1,member-tool-rules-v1,member-choices-v1,mcp-owners-v1,mcp-editable-v1"));
+      .toEqual(Array.from({ length: 2 }, () => "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1,member-tool-rules-v1,member-choices-v1,mcp-owners-v1,mcp-editable-v1,mcp-tool-account-v1"));
     expect(f.output.map(message => message.error)).toEqual([undefined, undefined]);
   });
 
@@ -156,6 +157,19 @@ describe("main private MCP control courier", () => {
     await f.client.receive({ ...request(), repository: "fixture/other" }); expect(admit).toHaveBeenCalledTimes(3);
     await f.client.receive({ ...request(), runtimeId: randomUUID() }); expect(admit).toHaveBeenCalledTimes(4);
     f.account(session); await f.client.receive(request()); expect(admit).toHaveBeenCalledTimes(5);
+  });
+
+  it("names a repository GitHub couldn't confirm access to, and hides every other admission failure (B11)", async () => {
+    const admit = vi.fn<(input: { organizationId: string; repository: string }) => Promise<void>>()
+      .mockRejectedValueOnce(new GithubAccessError("Connect your GitHub account to choose cloud repositories."))
+      .mockRejectedValueOnce(new TypeError("fetch failed"));
+    const f = fixture(admit);
+    await f.client.receive(request());
+    await f.client.receive(request());
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.output.map(message => [message.error, message.code])).toEqual([
+      ["MCP request could not complete.", "github_access"], ["MCP request could not complete.", undefined]]);
+    expect(JSON.stringify(f.output)).not.toContain("Connect your GitHub");
   });
 
   it("fences account replacement while native repository admission is pending", async () => {

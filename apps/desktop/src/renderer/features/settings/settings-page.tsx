@@ -1878,6 +1878,7 @@ function InternalPanel() {
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
+  const [bots, setBots] = useInternalFeature("bots");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
     <div className="flex flex-col gap-8">
@@ -1910,6 +1911,16 @@ function InternalPanel() {
             checked={designGpuCanvas}
             onCheckedChange={setDesignGpuCanvas}
             aria-label="Draw Design frames from recordings"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Bots"
+          hint="Show Bots in the sidebar of Cloud organizations."
+        >
+          <Switch
+            checked={bots}
+            onCheckedChange={setBots}
+            aria-label="Show Bots"
           />
         </SettingsRow>
         {CHANNEL === "stable" ? (

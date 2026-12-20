@@ -176,6 +176,8 @@ export class AcpSession {
   private readonly gates = new Map<string, Gate>();
   private capabilities: Record<string, unknown> = {};
   private runtimeVersion?: string;
+  /** The MCP servers this session gave the agent, by name (AcpExtensionContext). */
+  private mcpServerNames: readonly string[] = [];
   private availableCommands: readonly AvailableCommand[] = [];
   private emptyPromptNotice?: ErrorNoticeUpdate;
   private early: string[] = [];
@@ -289,15 +291,17 @@ export class AcpSession {
       }
     }
     const sessionCaps = record(this.capabilities.sessionCapabilities);
+    const mcpServers = acpMcpServers(
+      servers,
+      env,
+      record(this.capabilities.mcpCapabilities),
+      this.descriptor.mcpSchemaDialect,
+      this.descriptor.name,
+    );
+    this.mcpServerNames = mcpServers.flatMap((server) => typeof server.name === "string" ? [server.name] : []);
     const params = {
       cwd,
-      mcpServers: acpMcpServers(
-        servers,
-        env,
-        record(this.capabilities.mcpCapabilities),
-        this.descriptor.mcpSchemaDialect,
-        this.descriptor.name,
-      ),
+      mcpServers,
     };
     if (fork && (!resumeId || !sessionCaps.fork))
       throw new Error("This ACP runtime does not support session fork.");
@@ -381,6 +385,7 @@ export class AcpSession {
       sessionId: this.executionId,
       nativeSessionId: this.nativeId!,
       runtimeVersion: this.runtimeVersion,
+      mcpServers: this.mcpServerNames,
       emit: (update) => this.emit(update, turnId),
       forwardChildUpdate: (sid, update) => {
         if (!sid || sid === this.nativeId) return;

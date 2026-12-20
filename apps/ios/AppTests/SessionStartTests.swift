@@ -27,17 +27,22 @@ struct SessionStartTests {
         #expect(SessionStartText.started(try fields(["createdAt": 0])) == nil)
     }
 
+    /// As on the Send board: "In the cloud · Claude Code · Opus 5.5", the agent by its full name and the model without
+    /// the agent's name in front.
     @Test func thePlaceUsesTheWorkspacesNamesForAgentAndModel() throws {
         let chat = try fields(["agentId": "claude", "agentName": "Claude Code", "model": "claude-opus-5-5"])
-        #expect(SessionStartText.place(chat, options: try options()) == "In the cloud · Claude · Claude Opus 5.5")
+        #expect(SessionStartText.place(chat, options: try options()) == "In the cloud · Claude Code · Opus 5.5")
         // A larger context window is the same model.
         let wide = try fields(["agentId": "claude", "model": "claude-opus-5-5[1m]"])
-        #expect(SessionStartText.place(wide, options: try options()) == "In the cloud · Claude · Claude Opus 5.5")
+        #expect(SessionStartText.place(wide, options: try options()) == "In the cloud · Claude Code · Opus 5.5")
     }
 
+    /// Without the workspace's list the chat's own words stand, and a model id is never shown raw.
     @Test func withoutTheWorkspacesListThePlaceUsesWhatTheChatSaved() throws {
         let chat = try fields(["agentId": "claude", "agentName": "Claude Code", "model": "claude-opus-5-5"])
-        #expect(SessionStartText.place(chat, options: nil) == "In the cloud · Claude Code · claude-opus-5-5")
+        #expect(SessionStartText.place(chat, options: nil) == "In the cloud · Claude Code · Opus 5.5")
+        let unknown = try fields(["agentId": "gemini", "agentName": "Gemini", "model": "gemini-3"])
+        #expect(SessionStartText.place(unknown, options: nil) == "In the cloud · Gemini · gemini-3")
         #expect(SessionStartText.place(try fields([:]), options: nil) == "In the cloud")
     }
 }

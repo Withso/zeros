@@ -120,13 +120,112 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
     if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
+
+    // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
+    // The preview mirrors the selected tile's motion, in the gallery and in Customize.
+    const gallery = creator.locator("[role='radiogroup'][aria-label='Shape']");
+    const tileCanvases = gallery.locator("[data-slot='avatar-tile'] canvas");
+    await expect(tileCanvases).toHaveCount(37);
+    await expect(gallery.locator("[data-slot='avatar-tile'] canvas:not([data-ambient])")).toHaveCount(0);
+    const preview = creator.locator("[data-bots-creator-stage] canvas");
+    const cogs = new Set(["droid", "mech", "bracket", "cog", "keycap", "key", "hexplate", "diamond", "arch", "chip",
+      "trigon", "shield", "mushroom", "cloudlet", "slant", "stepped", "blossom", "card", "capsule", "pentagon"]);
+    const sample = () => creator.evaluate((el) => {
+      const radios = [...el.querySelectorAll("[role='radiogroup'][aria-label='Shape'] [role='radio']")];
+      const selected = radios.find((radio) => radio.getAttribute("aria-checked") === "true");
+      const stage = el.querySelector("[data-bots-creator-stage] canvas");
+      return {
+        tiles: radios.map((radio) => [radio.dataset.value, radio.querySelector("canvas")?.dataset.pose]),
+        selected: selected?.dataset.value, selectedPose: selected?.querySelector("canvas")?.dataset.pose,
+        follow: stage?.dataset.follow, previewPose: stage?.dataset.pose,
+      };
+    });
+    const watch = async (ms) => {
+      const start = await sample();
+      expect(start.tiles.every(([, pose]) => pose !== undefined)).toBe(true);
+      const changed = new Set();
+      let samples = 0, covered = 0;
+      for (let at = 0; at < ms; at += 250) {
+        const now = await sample();
+        samples++;
+        if (special.every((state) => now.tiles.some(([, pose]) => pose === state))) covered++;
+        expect(now.follow).toBe(now.selected);
+        expect(now.previewPose).toBe(now.selectedPose);
+        expect(now.tiles.filter(([type, pose]) => pose === "sleeping" && cogs.has(type))).toEqual([]);
+        expect(now.tiles.filter(([, pose]) => pose === "sleeping").length).toBeLessThanOrEqual(1);
+        expect(now.tiles.filter(([, pose]) => pose === "failed").length).toBeLessThanOrEqual(1);
+        // Needs you never shows in New Bot, in the gallery or the preview.
+        expect(now.tiles.filter(([, pose]) => pose === "needs")).toEqual([]);
+        expect(now.previewPose).not.toBe("needs");
+        now.tiles.forEach(([type, pose], i) => { if (pose !== start.tiles[i][1]) changed.add(type); });
+        await page.waitForTimeout(250);
+      }
+      // Thinking and done stay in view.
+      expect(covered / samples).toBeGreaterThan(0.9);
+      return changed.size;
+    };
+    // The gallery opens with all six states: thinking and done in every dozen tiles, one sleeping and one blocked plush, never needs you.
+    const special = ["thinking", "done"];
+    const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
+    expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
+    for (const state of special) expect(opening.slice(0, 12)).toContain(state);
+    for (const state of special) expect(opening.slice(19)).toContain(state);
+    for (const rest of ["sleeping", "failed"]) {
+      expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
+      expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);
+    }
+    expect(await watch(4000)).toBeGreaterThan(5);
+    await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
+    expect(await watch(2000)).toBeGreaterThan(0);
+    await creator.locator("[data-bots-customize]").click();
+    expect(await watch(2000)).toBeGreaterThan(0);
+    await creator.locator("[data-bots-customize-back]").click();
+    // With reduced motion nothing moves, and a pick still shows the new tile's pose in the preview.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await gallery.locator("[role='radio'][aria-checked='false']").nth(5).click();
+    await expect.poll(async () => { const now = await sample(); return now.follow === now.selected && now.previewPose === now.selectedPose; }).toBe(true);
+    const still = await sample();
+    await page.waitForTimeout(1500);
+    expect((await sample()).tiles).toEqual(still.tiles);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const shapes = creator.locator("[role='radiogroup'][aria-label='Shape']");
+    const home = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
+    const swatch = creator.locator("[role='radiogroup'][aria-label='Colour'] [role='radio'][aria-checked='false']").first();
+    const color = await swatch.getAttribute("value");
+    await swatch.click();
+    await shapes.locator("[role='radio'][aria-checked='false']").first().click();
+    await shapes.locator(`[role='radio'][data-value='${home}']`).click();
+    await expect(shapes.locator("[role='radio'][aria-checked='true']")).toHaveAttribute("data-value", home);
     await creator.locator("[data-bots-create]").click();
     await expect(creator).toHaveCount(0);
     const created = writes.find(write => write.path === root + "/bots");
     expect(created?.body).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
     expect(Object.keys(created?.body ?? {}).filter(key => key.startsWith("project"))).toEqual([]);
+    expect(created?.body.avatar).toMatchObject({ type: home, color });
+    check("New Bot gallery shows every state, the preview follows its tile, and edits stay with their shape", true);
     check("New Bot is created without a project, a project read or a picker",
       !reads.some(read => read.includes("/cloud-projects")));
+
+    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
+    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+    await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
+    const showBots = on => page.evaluate(async value => {
+      const { setInternalFeatureEnabled } = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
+      setInternalFeatureEnabled("bots", value);
+    }, on);
+    try {
+      await showBots(false);
+      await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
+      await expect(page.locator("[data-bots-message]")).toContainText("Bots are turned off");
+      await expect(page.locator("[data-bot-user-message]")).toHaveCount(0);
+    } finally {
+      await showBots(true);
+    }
+    await expect(page.locator("[data-rail-bots]")).toBeVisible();
+    await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
+    check("An engineer's Internal switch hides Bots and brings them back", true);
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);

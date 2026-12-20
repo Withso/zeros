@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Notification, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, Notification, safeStorage, type IpcMainInvokeEvent } from "electron";
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../src/engine/cloud-workspace-capability";
 import { controlPlaneFetch } from "../control-plane-fetch";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
@@ -8,7 +8,10 @@ import { setCommand } from "../ipc/router";
 import { agentNotificationsEnabled, onAgentNotificationsDisabled } from "../notify-user/preference";
 import { IS_LOCAL_DEVELOPMENT } from "../runtime-mode";
 import { controlPlaneBaseUrl } from "../workos-desktop-account";
+import { safeStorageSealing } from "../remote-hosts/controller-identity";
+import { sealedApproverKeys } from "./approver-key";
 import { DeviceControl, parseEventStream } from "./control";
+import { AppDevicePairing } from "./device-pairing";
 import { deviceTopicEvents } from "./device-topic";
 import { accountStreamTopic } from "../cloud-account-stream/install";
 import { alwaysAllowFor, deviceIdFor, deviceNameFor, machineIdFor, setAlwaysAllowFor } from "./device-identity";
@@ -140,6 +143,44 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     if (!device || typeof args.workspaceId !== "string" || !UUID.test(args.workspaceId) || typeof args.deviceId !== "string" || !UUID.test(args.deviceId))
       throw new Error("This Mac is not ready for local commands.");
     return control.disconnect(device, args.workspaceId, args.deviceId);
+  });
+  // Pairing a device from a Cloud chat: main signs as this app's approver key; the renderer shows codes and relays choices.
+  let approverKeys: ReturnType<typeof sealedApproverKeys> | undefined;
+  const pairing = new AppDevicePairing({ control, keys: () => approverKeys ??= sealedApproverKeys(app.getPath("userData"), safeStorageSealing(safeStorage)),
+    session: () => { const user = enabled ? getSessionUserForMain() : null; return user ? { accountId: user.accountId, sessionId: user.sessionId } : null; },
+    device: () => service.currentDevice() });
+  const pairingArgs = (args: Record<string, unknown>) => {
+    if (typeof args.workspaceId !== "string" || !UUID.test(args.workspaceId)) throw new Error("Invalid device pairing request.");
+    const workspaceId = args.workspaceId.toLowerCase();
+    if (args.pairingId === undefined) return { workspaceId, pairingId: "" };
+    if (typeof args.pairingId !== "string" || !UUID.test(args.pairingId)) throw new Error("Invalid device pairing request.");
+    return { workspaceId, pairingId: args.pairingId.toLowerCase() };
+  };
+  setCommand("device_pairing_issue", async (args, event) => {
+    requireMainFrame(event);
+    const { workspaceId } = pairingArgs({ workspaceId: args.workspaceId });
+    if (typeof args.chatId !== "string" || !args.chatId || args.chatId.length > 256 || [...args.chatId].some(character => character.charCodeAt(0) < 32))
+      throw new Error("Invalid device pairing request.");
+    return pairing.issue(workspaceId, args.chatId);
+  });
+  setCommand("device_pairing_read", async (args, event) => {
+    requireMainFrame(event);
+    const { workspaceId, pairingId } = pairingArgs(args);
+    if (!pairingId) throw new Error("Invalid device pairing request.");
+    return pairing.read(workspaceId, pairingId);
+  });
+  setCommand("device_pairing_confirm", async (args, event) => {
+    requireMainFrame(event);
+    const { workspaceId, pairingId } = pairingArgs(args);
+    if (!pairingId || typeof args.comparisonCode !== "string" || !/^[0-9A-Z]{6}$/.test(args.comparisonCode)) throw new Error("Invalid device pairing request.");
+    return pairing.confirm(workspaceId, pairingId, args.comparisonCode);
+  });
+  setCommand("device_pairing_cancel", async (args, event) => {
+    requireMainFrame(event);
+    const { workspaceId, pairingId } = pairingArgs(args);
+    if (!pairingId) throw new Error("Invalid device pairing request.");
+    await pairing.cancel(workspaceId, pairingId);
+    return true;
   });
   return { enabled, control, device: () => service.currentDevice(),
     onSyncHint: listener => { syncHints.add(listener); return () => { syncHints.delete(listener); }; },

@@ -11,7 +11,14 @@ import { userSettingsDir } from "../../settings/files";
 import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostLedgerMarkerFile, hostProfileEnv, hostProfileLayout } from "../profile";
 import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
+import { groupWriteIsPrivate } from "../private-group";
 import { openHostProfile } from "../start";
+import { onWindows, posixOnly, profileRoot as privateRoot, windowsOnly, windowsTimeout } from "./profile-fixtures";
+
+vi.mock("../private-group", async load => {
+  const real = await load<typeof import("../private-group")>();
+  return { ...real, groupWriteIsPrivate: vi.fn(real.groupWriteIsPrivate) };
+});
 
 const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR"];
 let savedEnv: Record<string, string | undefined>;
@@ -31,8 +38,13 @@ afterEach(() => {
   }
 });
 
+const profileRoot = (root = path.join(temp(), "profile")) => privateRoot(root);
+
+/** A refused open left no trace: no root, or on Windows, where the root exists first, no runtime folder. */
+const untouched = (root: string) => !fs.existsSync(onWindows ? path.join(root, "runtime") : root);
+
 function temp(prefix = "zeros-host-profile-") {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   dirs.push(dir);
   return dir;
 }
@@ -129,7 +141,7 @@ describe("paths inside a host profile", () => {
   }
 
   it.each(["data", "runtime", "state", "logs", "workspaces"])("refuses a linked %s folder and leaves its target untouched", name => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const target = victim();
     const before = target.snapshot();
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -144,7 +156,7 @@ describe("paths inside a host profile", () => {
     ["a linked database", (from: string, to: string) => fs.symlinkSync(from, to), /is a link/],
     ["a hard-linked database", (from: string, to: string) => fs.linkSync(from, to), /another name/],
   ])("refuses %s and leaves the other database untouched", (_label, alias, message) => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const target = victim();
     fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
     alias(target.db, path.join(root, "data", "zeros.db"));
@@ -153,21 +165,46 @@ describe("paths inside a host profile", () => {
     expect(fs.existsSync(path.join(root, "runtime", "host.lock"))).toBe(false);
   });
 
-  it.each([["the profile root", ""], ["its data folder", "data"]])("refuses %s when other users can write it", (_label, relative) => {
-    const root = path.join(temp(), "profile");
+  // Mode bits and uids do not describe a Windows access list; Windows checks the list itself (windows-profile.ts).
+  posixOnly.each([["the profile root", ""], ["its data folder", "data"]])("refuses %s when other users can write it", (_label, relative) => {
+    const root = profileRoot();
     fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
     fs.chmodSync(path.join(root, relative), 0o777);
     expect(() => openHostProfile({ root })).toThrow(/writable by other users/);
     expect(fs.existsSync(path.join(root, "runtime"))).toBe(false);
   });
 
-  it("refuses a folder owned by another user", () => {
-    const root = path.join(temp(), "profile");
+  posixOnly("accepts group write only from the user's private group, and names the fix otherwise", () => {
+    const root = profileRoot();
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    fs.chmodSync(root, 0o770);
+    vi.mocked(groupWriteIsPrivate).mockReturnValue(false);
+    try {
+      expect(() => openHostProfile({ root })).toThrow(`The host profile path ${root} is writable by other users. Run chmod 700 ${root}, then try again.`);
+      vi.mocked(groupWriteIsPrivate).mockReturnValue(true);
+      openHostProfile({ root }).release();
+      // Write for everyone is refused whatever the group.
+      fs.chmodSync(path.join(root, "data"), 0o772);
+      expect(() => openHostProfile({ root })).toThrow(/data is writable by other users\. Run chmod 700 /);
+    } finally { vi.mocked(groupWriteIsPrivate).mockReset(); }
+  });
+
+  posixOnly("refuses a folder owned by another user", () => {
+    const root = profileRoot();
     fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
     expect(() => assertHostProfilePathsSafe(hostProfileLayout(root), { uid: (process.getuid?.() ?? 0) + 1 })).toThrow(/another user/);
   });
 
-  it("follows a link only at the root and owns the real folder", () => {
+  it("names the real path when the profile is checked under another name", () => {
+    const real = path.join(temp(), "profile");
+    fs.mkdirSync(real, { mode: 0o700 });
+    const link = path.join(temp(), "alias");
+    fs.symlinkSync(real, link, "junction");
+    expect(() => assertHostProfilePathsSafe(hostProfileLayout(link)))
+      .toThrow(`The host profile path ${link} must be given by its real path: use ${real}.`);
+  });
+
+  posixOnly("follows a link only at the root and owns the real folder", () => {
     const real = path.join(temp(), "profile");
     fs.mkdirSync(real, { mode: 0o700 });
     const link = path.join(temp(), "alias");
@@ -176,6 +213,23 @@ describe("paths inside a host profile", () => {
     expect(host.layout.root).toBe(real);
     expect(fs.existsSync(path.join(real, "data", "zeros.db"))).toBe(true);
     host.release();
+  });
+
+  windowsOnly("refuses a Windows profile reached through a link, and opens it by its real path", () => {
+    const real = profileRoot();
+    const link = path.join(temp(), "alias");
+    fs.symlinkSync(real, link, "junction");
+    expect(() => openHostProfile({ root: link })).toThrow(HostProfileError);
+    expect(fs.existsSync(path.join(real, "runtime"))).toBe(false);
+    openHostProfile({ root: real }).release();
+    expect(fs.existsSync(path.join(real, "data", "zeros.db"))).toBe(true);
+  });
+
+  windowsOnly("refuses a missing Windows root by name and makes nothing", () => {
+    const root = path.join(temp(), "missing");
+    expect(() => openHostProfile({ root })).toThrow(HostProfileError);
+    expect(() => openHostProfile({ root })).toThrow(`The host profile path ${root} does not exist.`);
+    expect(fs.existsSync(root)).toBe(false);
   });
 });
 
@@ -204,7 +258,7 @@ describe("opening a host profile", () => {
   }
 
   it("opens a fresh profile, then reopens it at the current schema", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const first = openHostProfile({ root });
     expect(first.db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get()).toEqual({ v: latestSchemaVersion() });
     expect(fs.existsSync(path.join(root, "data", "zeros.db"))).toBe(true);
@@ -219,7 +273,7 @@ describe("opening a host profile", () => {
   });
 
   it("migrates an older profile only after a backup", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = path.join(root, "data", "zeros.db");
     olderDatabase(file);
     const host = openHostProfile({ root });
@@ -229,7 +283,7 @@ describe("opening a host profile", () => {
   });
 
   it("stops before migrating when the required backup fails, and releases the profile", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = path.join(root, "data", "zeros.db");
     olderDatabase(file);
     occupyBackupTarget(file, 1);
@@ -252,7 +306,7 @@ describe("opening a host profile", () => {
   });
 
   it("never touches a profile another host owns", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const other = acquireHostProfileLock(hostProfileLayout(root));
     try {
       expect(() => openHostProfile({ root })).toThrow(HostProfileBusyError);
@@ -264,7 +318,7 @@ describe("opening a host profile", () => {
   });
 
   it("releases ownership and restores the environment when opening fails after the lock", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const failing = () => { throw new Error("disk gone"); };
     expect(() => openHostProfile({ root }, { openDb: failing })).toThrow("disk gone");
     expect(process.env.ZEROS_STATE_ROOT).toBe(savedEnv.ZEROS_STATE_ROOT);
@@ -272,7 +326,7 @@ describe("opening a host profile", () => {
   });
 
   it("opens the host database beside zeros.db and keeps the desktop schema unchanged", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const host = openHostProfile({ root });
     const table = (db: { prepare(sql: string): { get(...a: unknown[]): unknown } }, name: string) =>
       db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
@@ -291,7 +345,7 @@ describe("opening a host profile", () => {
   });
 
   it("closes zeros.db and releases the profile when the host database cannot open", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = path.join(root, "data", "host.db");
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const existing = openSqlite(file);
@@ -304,7 +358,7 @@ describe("opening a host profile", () => {
   });
 
   it("keeps the profile owned when zeros.db fails to close after the host database fails", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = path.join(root, "data", "host.db");
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const existing = openSqlite(file);
@@ -317,11 +371,11 @@ describe("opening a host profile", () => {
   });
 
   it("refuses to start a new ledger after a profile's initialized one is lost", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const first = openHostProfile({ root });
     const marker = hostLedgerMarkerFile(first.layout);
     expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toMatchObject({ version: 1, initializedBy: first.bootId, ledgerId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    expect(fs.statSync(marker).mode & 0o777).toBe(0o600);
+    if (!onWindows) expect(fs.statSync(marker).mode & 0o777).toBe(0o600);
     first.hostDb.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest,
       target_kind, repository_id, state, boot_id, accepted_at, recorded_at)
       VALUES ('00000000-0000-4000-8000-000000000020', '00000000-0000-4000-8000-000000000004',
@@ -343,7 +397,7 @@ describe("opening a host profile", () => {
   });
 
   it("refuses a lost data folder even though its ledger marker lives outside it", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     openHostProfile({ root }).release();
     fs.rmSync(path.join(root, "data"), { recursive: true, force: true });
     expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
@@ -353,7 +407,7 @@ describe("opening a host profile", () => {
   });
 
   it("refuses two profiles whose ledgers were exchanged, without writing either ledger", () => {
-    const a = path.join(temp(), "a"), b = path.join(temp(), "b");
+    const a = profileRoot(path.join(temp(), "a")), b = profileRoot(path.join(temp(), "b"));
     openHostProfile({ root: a }).release();
     openHostProfile({ root: b }).release();
     const db = (root: string) => path.join(root, "data", "host.db");
@@ -371,10 +425,10 @@ describe("opening a host profile", () => {
     expect([bytes(db(a)), bytes(db(b))]).toEqual(before);
     expect(isZerosDbOpen()).toBe(false);
     acquireHostProfileLock(hostProfileLayout(a)).release();
-  });
+  }, windowsTimeout(90_000));
 
   it("refuses a ledger marker that names no ledger", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     openHostProfile({ root }).release();
     const marker = hostLedgerMarkerFile(hostProfileLayout(root));
     fs.writeFileSync(marker, JSON.stringify({ version: 1, initializedBy: "x" }));
@@ -383,7 +437,7 @@ describe("opening a host profile", () => {
   });
 
   it("keeps the profile owned when the marker fails to publish and host.db fails to close", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     let handle: { close(): void } | undefined;
     const stuck = (db: { close(): void }) => { handle = db; throw new Error("close failed"); };
     const failWrite = () => { throw new Error("marker write failed"); };
@@ -395,7 +449,7 @@ describe("opening a host profile", () => {
   });
 
   it("releases the profile when only the marker fails to publish, and the next start finishes", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const failWrite = () => { throw new Error("marker write failed"); };
     expect(() => openHostProfile({ root }, { writeMarker: failWrite })).toThrow("marker write failed");
     expect(isZerosDbOpen()).toBe(false);
@@ -407,7 +461,7 @@ describe("opening a host profile", () => {
   });
 
   it("finishes an initialization that stopped before its marker was written", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const first = openHostProfile({ root });
     const marker = hostLedgerMarkerFile(first.layout);
     first.release();
@@ -419,7 +473,7 @@ describe("opening a host profile", () => {
   });
 
   it("refuses a linked ledger marker", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     openHostProfile({ root }).release();
     const marker = hostLedgerMarkerFile(hostProfileLayout(root));
     const target = path.join(temp(), "elsewhere.json");
@@ -431,7 +485,7 @@ describe("opening a host profile", () => {
   });
 
   it("refuses a linked host database", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const target = path.join(temp(), "other.db");
     fs.writeFileSync(target, "");
     fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
@@ -442,13 +496,14 @@ describe("opening a host profile", () => {
 
   it("refuses a desktop profile before taking any lock", () => {
     const home = path.join(temp(), "home");
-    const root = path.join(home, ".zeros", "host");
+    if (onWindows) fs.mkdirSync(path.join(home, ".zeros"), { recursive: true });
+    const root = profileRoot(path.join(home, ".zeros", "host"));
     expect(() => openHostProfile({ root }, { isolation: { home, platform: "darwin", env: {} } })).toThrow(HostProfileError);
-    expect(fs.existsSync(root)).toBe(false);
+    expect(untouched(root)).toBe(true);
   });
 
   it("refuses tables without a migration record instead of treating them as fresh", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = path.join(root, "data", "zeros.db");
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const existing = openSqlite(file);
@@ -477,7 +532,7 @@ describe("opening a host profile", () => {
   });
 
   it("refuses a schema newer than this engine", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = path.join(root, "data", "zeros.db");
     const first = openHostProfile({ root });
     first.db.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, 'from the future')").run(latestSchemaVersion() + 1);
@@ -487,7 +542,7 @@ describe("opening a host profile", () => {
   });
 
   it("keeps the profile owned while closing the database fails, then releases on retry", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     let fail = true;
     const host = openHostProfile({ root }, { closeDb: () => { if (fail) throw new Error("close failed"); closeZerosDbStrict(); } });
     expect(() => host.release()).toThrow("close failed");
@@ -527,7 +582,7 @@ describe("opening a host profile", () => {
     ["a text version", "'one'"],
     ["a missing version", "NULL"],
   ])("refuses a populated database whose migration record holds %s, before changing its journal", (_label, value) => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = existingDatabase(root, `CREATE TABLE schema_migrations (version, name TEXT); INSERT INTO schema_migrations VALUES (${value}, 'odd'); CREATE TABLE chats (id TEXT); INSERT INTO chats VALUES ('kept')`);
     expect(() => openHostProfile({ root })).toThrow(/version this engine cannot read/);
     expect(journalMode(file)).toBe("delete");
@@ -537,7 +592,7 @@ describe("opening a host profile", () => {
   });
 
   it("counts a table whose name only looks like SQLite's own as user data", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = existingDatabase(root, "CREATE TABLE sqliteX (id TEXT); INSERT INTO sqliteX VALUES ('kept')");
     expect(() => openHostProfile({ root })).toThrow(/no migration record/);
     expect(journalMode(file)).toBe("delete");
@@ -545,14 +600,14 @@ describe("opening a host profile", () => {
   });
 
   it("leaves an unversioned database's journal unchanged when it refuses it", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = existingDatabase(root, "CREATE TABLE chats (id TEXT)");
     expect(() => openHostProfile({ root })).toThrow(UnsupportedDatabaseSchemaError);
     expect(journalMode(file)).toBe("delete");
   });
 
   it("refuses a profile a desktop launch in this process points its data at", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const file = existingDatabase(root, "CREATE TABLE chats (id TEXT); INSERT INTO chats VALUES ('desktop')");
     const before = fs.readFileSync(file);
     process.env.ZEROS_DATA_DIR = path.join(root, "data");
@@ -570,15 +625,15 @@ describe("opening a host profile", () => {
     fs.writeFileSync(file, "desktop");
     fs.symlinkSync(external, path.join(base, "desktop-link"));
     process.env.ZEROS_DATA_DIR = path.join(base, "desktop-link");
-    const root = path.join(external, "host");
+    const root = profileRoot(path.join(external, "host"));
     expect(() => openHostProfile({ root })).toThrow(/overlaps a desktop root/);
     expect(fs.readFileSync(file, "utf8")).toBe("desktop");
-    expect(fs.existsSync(root)).toBe(false);
+    expect(untouched(root)).toBe(true);
   });
 
   it("resolves a relative desktop override against the working folder before refusing", () => {
     const base = temp();
-    const root = path.join(base, "profile");
+    const root = profileRoot(path.join(base, "profile"));
     const file = existingDatabase(root, "CREATE TABLE chats (id TEXT); INSERT INTO chats VALUES ('desktop')");
     const before = fs.readFileSync(file);
     process.env.ZEROS_WORKSPACES_DIR = path.join("profile", "workspaces");
@@ -597,11 +652,11 @@ describe("opening a host profile", () => {
     fs.mkdirSync(external, { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, "sibling");
     fs.symlinkSync(external, path.join(appData, "com.zeros.local.feature-x"));
-    const root = path.join(external, "host");
+    const root = profileRoot(path.join(external, "host"));
     expect(() => openHostProfile({ root }, { desktop: { cwd: base, profileRoots: [], appData } }))
       .toThrow(/overlaps a desktop root/);
     expect(fs.readFileSync(file, "utf8")).toBe("sibling");
-    expect(fs.existsSync(root)).toBe(false);
+    expect(untouched(root)).toBe(true);
   });
 
   it("accepts a profile when no desktop root or sibling overlaps it", () => {
@@ -614,7 +669,7 @@ describe("opening a host profile", () => {
   });
 
   it("keeps the profile owned when host.db fails to open and then to close", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     const uncertain = () => { throw new DatabaseCloseUncertainError(new Error("host.db refused"), new Error("close failed")); };
     expect(() => openHostProfile({ root }, { openHostDb: uncertain })).toThrow(DatabaseCloseUncertainError);
     expect(isZerosDbOpen()).toBe(false);
@@ -626,7 +681,7 @@ describe("opening a host profile", () => {
     const desktop = path.join(temp(), "zeros.db");
     setZerosDbPathForTesting(desktop);
     openZerosDb();
-    const root = path.join(temp(), "profile");
+    const root = profileRoot();
     expect(() => openHostProfile({ root })).toThrow(/needs its own process/);
     acquireHostProfileLock(hostProfileLayout(root)).release();
   });

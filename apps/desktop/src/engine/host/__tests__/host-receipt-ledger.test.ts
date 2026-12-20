@@ -22,7 +22,8 @@ import { openSqlite } from "../../db/sqlite";
 import { HostWorkspaceBindings, WorkspaceBindingConflictError } from "../bindings";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb, readHostLedgerId } from "../host-db";
 import { hostDbAtVersion1 } from "./host-db-fixtures";
-import { HostReceiptLedger, MAX_RECEIPT_OUTCOME_BYTES, ReceiptSettleConflictError } from "../receipt-ledger";
+import { madeProfileRoot, windowsTimeout } from "./profile-fixtures";
+import { HostReceiptLedger, MAX_RECEIPT_OUTCOME_BYTES, REDACTED_RECEIPT_DIGEST, ReceiptSettleConflictError } from "../receipt-ledger";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(3), ME = uuid(4), OTHER = uuid(5), WS = uuid(6), OP = uuid(20);
@@ -132,6 +133,62 @@ describe("host receipt ledger", () => {
       .toThrow(/settled remote receipt cannot change/);
     expect(() => host.db.prepare("DELETE FROM remote_receipts WHERE operation_id = ?").run(OP)).toThrow(/cannot be removed/);
     expect(host.db.prepare("SELECT * FROM remote_receipts WHERE operation_id = ?").get(OP)).toEqual(before);
+  });
+
+  it("redacts a settled receipt's digest from host.db and its log, and refuses a retry as changed", async () => {
+    const file = tempFile();
+    const host = open(file);
+    bound(host.bindings);
+    const digest = signed().payloadDigest;
+    expect((await accept(host)).action).toBe("execute");
+    host.ledger.settle(OP, "succeeded", NOW + 1, { result: { terminalId: "t" } });
+    const open2 = uuid(21);
+    host.ledger.claim(receipt({ operationId: open2, payloadDigest: "b".repeat(64) }));
+    const bytes = () => Buffer.concat([fs.readFileSync(file), ...(fs.existsSync(`${file}-wal`) ? [fs.readFileSync(`${file}-wal`)] : [])]);
+    expect(bytes().includes(digest)).toBe(true);
+
+    expect(host.ledger.redactDigests([OP, open2, uuid(22)])).toBe(true);
+    expect(host.ledger.get(OP)).toMatchObject({ payloadDigest: REDACTED_RECEIPT_DIGEST, state: "succeeded", outcome: { result: { terminalId: "t" } } });
+    // A receipt still open keeps its digest.
+    expect(host.ledger.get(open2)).toMatchObject({ payloadDigest: "b".repeat(64), state: "accepted" });
+    expect(bytes().includes(digest)).toBe(false);
+    expect(fs.existsSync(`${file}-wal`) ? fs.statSync(`${file}-wal`).size : 0).toBe(0);
+    // Its retry is refused, not run again, and it isn't recorded again either.
+    expect(await accept(host)).toEqual({ action: "reject", reason: "payload-changed" });
+    expect(host.ledger.redactDigests([OP])).toBe(true);
+
+    // Only the redaction marker may replace a digest, only once settled, and nothing else changes with it.
+    for (const sql of [
+      `UPDATE remote_receipts SET payload_digest = '${"c".repeat(64)}' WHERE operation_id = '${OP}'`,
+      `UPDATE remote_receipts SET payload_digest = '${REDACTED_RECEIPT_DIGEST}' WHERE operation_id = '${open2}'`,
+      `UPDATE remote_receipts SET payload_digest = '${REDACTED_RECEIPT_DIGEST}', outcome = NULL WHERE operation_id = '${OP}'`,
+      `UPDATE remote_receipts SET payload_digest = '${REDACTED_RECEIPT_DIGEST}', recorded_at = 1 WHERE operation_id = '${OP}'`,
+      `UPDATE remote_receipts SET payload_digest = '${REDACTED_RECEIPT_DIGEST}', controller_id = '${OTHER}' WHERE operation_id = '${OP}'`,
+      `DELETE FROM remote_receipts WHERE operation_id = '${OP}'`,
+    ]) expect(() => host.db.exec(sql), sql).toThrow(/cannot (change|be removed)/);
+    // The open setting (FAST) is back once the redaction is done.
+    expect(host.db.pragma("secure_delete", { simple: true })).toBe(2);
+  });
+
+  it("leaves no byte of a redacted digest in host.db or its log, after each write was claimed and settled as the adapter does", () => {
+    const file = tempFile();
+    const host = open(file);
+    // One key press is one write: a short burst of them, each settled with the outcome a terminal write gets.
+    const writes = Array.from({ length: 40 }, (_, n) => ({ operationId: uuid(100 + n), payloadDigest: sha256(`key ${n}`) }));
+    for (const write of writes) {
+      host.ledger.claim(receipt({ ...write, target: { kind: "repository", repositoryId: "web" } }));
+      host.ledger.settle(write.operationId, "succeeded", NOW + 1, { result: { terminalId: "8f1c2a7e-1d3b-4c5d-9e8f-0a1b2c3d4e5f" } });
+    }
+    host.db.pragma("wal_checkpoint(TRUNCATE)");
+    const stored = () => Buffer.concat([file, `${file}-wal`].filter(f => fs.existsSync(f)).map(f => fs.readFileSync(f)));
+    const found = () => writes.filter(({ payloadDigest }) =>
+      stored().includes(Buffer.from(payloadDigest)) || stored().includes(Buffer.from(payloadDigest, "hex")));
+    expect(found()).toHaveLength(writes.length);
+
+    expect(host.ledger.redactDigests(writes.map(write => write.operationId))).toBe(true);
+    expect(found()).toEqual([]);
+    host.db.close();
+    expect(found()).toEqual([]);
   });
 
   it("refuses a REPLACE of a settled receipt or a binding, from any connection", () => {
@@ -397,8 +454,8 @@ describe("host database migrations", () => {
 
   it("opens a new database at the latest version", () => {
     const host = open(tempFile());
-    expect(latestHostSchemaVersion()).toBe(14);
-    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    expect(latestHostSchemaVersion()).toBe(17);
+    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
     expect(tables(host.db)).toEqual(expect.arrayContaining(["host_controllers", "host_repositories", "remote_workspace_reservations"]));
   });
 
@@ -420,7 +477,7 @@ describe("host database migrations", () => {
     const db = openHostStateDb(file, { bootId: nextBoot, ledgerId, now: () => NOW + 5 });
     handles.push(db);
     const host = { db, bootId: nextBoot, ledger: new HostReceiptLedger(db, nextBoot), bindings: new HostWorkspaceBindings(db, () => NOW) };
-    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
     expect(readHostLedgerId(db)).toBe(ledgerId);
     expect(fs.readdirSync(path.dirname(file)).filter(name => /^host\.db\.pre-migration-v1-.*\.bak$/.test(name))).toHaveLength(1);
     expect(await accept(host)).toEqual({ action: "replay", receipt: settled });
@@ -468,8 +525,7 @@ describe("offline workspace retirement", () => {
     const { runInternalHost } = await import("../internal-launch");
     const { openHostProfile } = await import("../start");
     const { ensureHostIdentity } = await import("../host-db");
-    const root = fs.realpathSync(path.dirname(tempFile()));
-    fs.chmodSync(root, 0o700);
+    const root = madeProfileRoot(path.join(fs.realpathSync.native(path.dirname(tempFile())), "profile"));
     const out: string[] = [];
     const run = (...args: string[]) => runInternalHost(["workspaces", ...args, "--profile", root], {
       io: { out: line => out.push(line), err: () => {} },
@@ -504,5 +560,5 @@ describe("offline workspace retirement", () => {
       expect(bindings.get(WS)).toBeUndefined();
       expect(fs.readFileSync(sentinel, "utf8")).toBe("kept");
     } finally { reopened.release(); }
-  });
+  }, windowsTimeout(150_000));
 });

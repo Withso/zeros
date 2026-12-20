@@ -5,6 +5,7 @@ import {
   revokeWorkOSDesktopSessions,
 } from "./workos-desktop-revocation.js";
 import type { WorkOSDesktopProvider, WorkOSSessionPage } from "./workos-provider.js";
+import { KeySetUnavailable } from "./auth-key-set.js";
 
 function provider(
   overrides: Partial<WorkOSDesktopProvider> = {},
@@ -293,5 +294,24 @@ describe("Railway WorkOS desktop revocation", () => {
       body: JSON.stringify({ scope: "current" }),
     });
     expect(response.status).toBe(401);
+  });
+
+  it("reports a bearer it can't verify while signing keys are unavailable as unavailable, not signed out", async () => {
+    const revokeSession = vi.fn(async () => {});
+    const app = createWorkOSNativeRevocationRoutes(
+      provider({
+        revokeSession,
+        async verifyDesktopBearer() {
+          throw new KeySetUnavailable("ERR_JWKS_TIMEOUT", 30);
+        },
+      }),
+    );
+    const response = await app.request("/auth/desktop-revoke", {
+      method: "POST",
+      headers: { authorization: "Bearer signed-access-token", "content-type": "application/json" },
+      body: JSON.stringify({ scope: "current" }),
+    });
+    expect(response.status).toBe(503);
+    expect(revokeSession).not.toHaveBeenCalled();
   });
 });

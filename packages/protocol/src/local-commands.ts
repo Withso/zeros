@@ -6,6 +6,9 @@ import { NotifyUserEventSchema } from "./notify-user";
 export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 /** Wire v1.3: the worker may send, and a Mac may receive, `reason`. */
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
+/** A worker that can offer a paired computer as a target: RunLocalCommand's `device` and ListCommandTargets. It offers
+ * them only while its configuration also carries deviceCommands. */
+export const DEVICE_COMMANDS_FEATURE = "device-commands-v1";
 /** A capable registration uses stream liveness with the fallback interval named by ready. */
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 /** A stream opened with LOCAL_COMMAND_SYNC_HINTS_HEADER may name this in ready: each forwarded change of this Mac's
@@ -51,8 +54,12 @@ export const LocalCommandInputSchema = z.object({
   extendedTimeoutReason: text(LOCAL_COMMAND_LIMITS.textChars).optional(),
   /** Another connected Mac of the same person, by its name. */
   mac: text(LOCAL_COMMAND_LIMITS.macChars).optional(),
+  /** A computer the person paired with this workspace (`zeros connect`), by its name; never with `mac`. A control plane
+   * accepts it only with device commands on (CLOUD_V2_DEVICE_COMMANDS), and only a worker so configured sends it. */
+  device: text(LOCAL_COMMAND_LIMITS.macChars).optional(),
 }).strict().refine(value => value.timeoutMs === undefined || value.timeoutMs <= LOCAL_COMMAND_LIMITS.timeoutMs || value.extendedTimeoutReason !== undefined,
-  { message: "A timeout above 120 s needs extendedTimeoutReason.", path: ["extendedTimeoutReason"] });
+  { message: "A timeout above 120 s needs extendedTimeoutReason.", path: ["extendedTimeoutReason"] })
+  .refine(value => value.mac === undefined || value.device === undefined, { message: "Name a Mac or a device, not both.", path: ["device"] });
 export type LocalCommandInput = z.infer<typeof LocalCommandInputSchema>;
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
@@ -69,7 +76,12 @@ const resultFields = {
   stdoutTruncated: z.boolean().optional(),
   stderrTruncated: z.boolean().optional(),
   error: z.string().max(LOCAL_COMMAND_LIMITS.textChars).optional(),
+  /** A paired machine's `interrupted` only: true when it may have started the command before it restarted (its journal
+   * said running), false when it never started it (approved). Never on a Mac's result. */
+  mayHaveRun: z.boolean().optional(),
 };
+const mayHaveRunRule = (value: { outcome: string; mayHaveRun?: boolean }) => value.mayHaveRun === undefined || value.outcome === "interrupted";
+const mayHaveRunMessage = { message: "mayHaveRun belongs to interrupted only.", path: ["mayHaveRun"] };
 const failedRule = (value: { outcome: string; error?: string; code?: number | null }) =>
   value.outcome !== "failed" || ((LOCAL_COMMAND_FAILURE_REASONS as readonly string[]).includes(value.error ?? "") && value.code === undefined);
 const failedMessage = { message: "A failed command carries a closed reason and no code.", path: ["error"] };
@@ -81,13 +93,14 @@ export const LocalCommandResultSchema = z.object({
   mac: z.string().max(LOCAL_COMMAND_LIMITS.macChars).optional(),
   /** Recovery hint: the latest sender's eligible Macs, by name only. */
   connectedMacs: z.array(z.object({ name: z.string().min(1).max(LOCAL_COMMAND_LIMITS.macChars), isDefault: z.boolean() }).strict()).max(20).optional(),
-}).strict().refine(failedRule, failedMessage)
+}).strict().refine(failedRule, failedMessage).refine(mayHaveRunRule, mayHaveRunMessage)
   .refine(value => value.connectedMacs === undefined || value.outcome === "no_target" || value.outcome === "mac_not_connected",
     { message: "connectedMacs belongs to no_target and mac_not_connected only.", path: ["connectedMacs"] });
 export type LocalCommandResult = z.infer<typeof LocalCommandResultSchema>;
 
 /** What a Mac reports for its own run: no Mac name, no hints, only its outcomes. */
-export const LocalCommandMacResultSchema = z.object({ outcome: z.enum(MAC_OUTCOMES), ...resultFields }).strict().refine(failedRule, failedMessage);
+export const LocalCommandMacResultSchema = z.object({ outcome: z.enum(MAC_OUTCOMES), ...resultFields }).strict().refine(failedRule, failedMessage)
+  .refine(mayHaveRunRule, mayHaveRunMessage);
 export type LocalCommandMacResult = z.infer<typeof LocalCommandMacResultSchema>;
 
 const uuid = z.string().uuid();
@@ -130,9 +143,17 @@ export const WorkspaceSyncFlagReplySchema = z.object({ mac: LocalCommandMacSchem
 
 const workspaceLabel = z.object({ id: uuid, name: z.string().max(120), title: z.string().max(120).nullable() }).strict();
 const chatLabel = z.object({ id, title: z.string().max(4096) }).strict();
+/** A paired machine's request only: an approver's signed decision as the control plane stored it (device-commands.ts says
+ * what is signed). The machine verifies it against the request it holds and its own challenge; the control plane's own
+ * check of it grants nothing. */
+export const LocalCommandApprovalStatementSchema = z.object({ decision: z.enum(["approve", "approve_always", "deny"]), issuedAt: iso,
+  approverKeyId: z.string().regex(/^[0-9a-f]{64}$/), signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/) }).strict();
+export type LocalCommandApprovalStatement = z.infer<typeof LocalCommandApprovalStatementSchema>;
 export const LocalCommandPendingNoticeSchema = z.object({
   requestId: uuid, state: z.enum(["pending", "claimed"]), workspace: workspaceLabel, chat: chatLabel, input: LocalCommandInputSchema,
   mac: deviceName, defaultMac: deviceName.nullable(), isDefaultTarget: z.boolean(), createdAt: iso, approvalDeadline: iso, runDeadline: iso.nullable(),
+  /** A paired machine's request, once an approver decided it; never on a Mac's. */
+  approval: LocalCommandApprovalStatementSchema.optional(),
 }).strict();
 export type LocalCommandPendingNotice = z.infer<typeof LocalCommandPendingNoticeSchema>;
 export const LocalCommandTerminalNoticeSchema = z.object({ requestId: uuid, state: z.literal("terminal"), outcome: z.enum(LOCAL_COMMAND_OUTCOMES) }).strict();
@@ -163,3 +184,10 @@ export const LocalCommandOrganizationSettingSchema = z.object({ localCommandsEna
 
 /** Device routes except registration, and desktop prompt sends, carry this identity. */
 export const LOCAL_COMMAND_DEVICE_HEADERS = { deviceId: "X-Zeros-Device-Id", registrationId: "X-Zeros-Device-Registration", instanceId: "X-Zeros-Device-Instance" } as const;
+
+/** ListCommandTargets: what this chat's latest sender can run commands on, as the control plane sees it now. */
+export const LocalCommandTargetsRequestSchema = z.object({ chatId: id, contextId: uuid.optional() }).strict();
+export const LocalCommandTargetSchema = z.object({ kind: z.enum(["mac", "device"]), name: deviceName,
+  platform: z.enum(["darwin", "linux", "win32"]), shell: z.enum(["posix", "powershell"]), reachable: z.boolean(), isDefault: z.boolean() }).strict();
+export const LocalCommandTargetsReplySchema = z.object({ targets: z.array(LocalCommandTargetSchema).max(20) }).strict();
+export type LocalCommandTarget = z.infer<typeof LocalCommandTargetSchema>;

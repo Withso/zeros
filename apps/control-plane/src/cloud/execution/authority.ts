@@ -9,6 +9,7 @@ import { memberOnHoldSql } from "../../organization-seats.js";
 import { securityStreamAuthority } from "../../security-events.js";
 import type { CloudGithubConnectionStore } from "../github-connections-store.js";
 import { CLOUD_SOURCE_GRACE_MS, CloudSourceTargetSchema, type CloudViewerSourceProof, type CloudV2SourceAuthority } from "../source-authority.js";
+import { syncLinkLive } from "../local-commands/connection-window.js";
 import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
 import { executionSignatures, matchesExecutionSignature, type ExecutionSignatures, type VersionedExecutionAuthority } from "./signatures.js";
 import { actorChanged, executionUnavailable, executionWorkerRequired, memberAccessRevoked } from "./errors.js";
@@ -63,8 +64,7 @@ export class CloudExecutionAuthority {
             ON cm.workspace_id=w.id AND cm.user_id=d.user_id AND cm.device_id=d.device_id
           WHERE d.user_id=c.user_id AND d.device_id=c.sync_device_id AND d.revoked_at IS NULL
             AND d.provider_session_id=c.provider_session_id AND d.registration_id=c.sync_registration_id AND d.instance_id=c.sync_instance_id
-            AND cm.registration_id=c.sync_registration_id AND cm.connected_at=c.sync_connected_at AND cm.disconnected_at IS NULL
-            AND (cm.is_latest_sender OR greatest(cm.connected_at,cm.last_used_at)>clock_timestamp()-interval '12 hours'))))
+            AND cm.connected_at=c.sync_connected_at AND ${syncLinkLive("cm", "c.sync_registration_id")})))
         AND (c.parent_context_id IS NULL OR EXISTS(SELECT 1 FROM cloud_v2_execution_contexts parent WHERE parent.id=c.parent_context_id
           AND parent.workspace_id=w.id AND parent.user_id=$2 AND parent.state='active' AND parent.expires_at>clock_timestamp()
           AND (parent.client_token_expires_at IS NULL OR parent.client_token_expires_at>clock_timestamp())))

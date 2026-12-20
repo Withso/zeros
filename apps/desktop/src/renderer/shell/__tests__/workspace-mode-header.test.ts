@@ -32,6 +32,14 @@ const designPillSource = readFileSync(
   ),
   "utf8",
 );
+const designSurfaceSource = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-surface.tsx"),
+  "utf8",
+);
+const designPictureSource = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-picture-canvas.tsx"),
+  "utf8",
+);
 const designColumnSource = readFileSync(
   resolve(
     process.cwd(),
@@ -253,13 +261,12 @@ describe("workspace mode header row", () => {
     expect(designPillSource).toContain('data-design-directory-header=""');
     expect(designPillSource).toContain("<DesignDirectoryMenu");
     expect(designPillSource).not.toContain("<WorkspaceModeHeader");
-    const pill = designColumnSource.indexOf("<DesignDirectoryPill");
-    const panel = designColumnSource.indexOf("<DesignFloatingPanel");
+    const pill = designSurfaceSource.indexOf("<DesignDirectoryPill");
+    const panel = designSurfaceSource.indexOf("<DesignFloatingPanel");
     expect(pill).toBeGreaterThanOrEqual(0);
     expect(pill).toBeLessThan(panel);
-    expect(designColumnSource.indexOf("<DesignWorkspaceSidebarPanels")).toBeGreaterThan(
-      panel,
-    );
+    expect(designColumnSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: \(\s*<DesignWorkspaceSidebarPanels/);
+    expect(designPictureSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: layers && \([\s\S]*?<DesignFrameList/);
     expect(conversationPaneSource).not.toContain("<WorkspaceModeHeader");
     expect(conversationPaneSource).not.toContain("WorkspaceModeHeader }");
   });

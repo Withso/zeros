@@ -67,6 +67,48 @@ describe("BotCreator", () => {
     expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ projectId: null }));
   });
 
+  it("moves the gallery and keeps the preview on the selected tile's motion; Customize options stay still", async () => {
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
+      scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+    }))));
+    await settle();
+    const preview = () => document.querySelector("[data-bots-creator-stage] canvas")!;
+    expect(preview().hasAttribute("data-ambient")).toBe(false);
+    // The preview follows the selected tile's motion, and a pick moves it to the new tile.
+    const selected = () => document.querySelector<HTMLElement>("[role='radiogroup'][aria-label='Shape'] [role='radio'][aria-checked='true']")!;
+    expect(preview().getAttribute("data-follow")).toBe(selected().dataset.value);
+    const other = document.querySelector<HTMLElement>("[role='radiogroup'][aria-label='Shape'] [role='radio'][aria-checked='false']")!;
+    act(() => { other.click(); });
+    await settle();
+    expect(preview().getAttribute("data-follow")).toBe(other.dataset.value);
+    const tiles = () => [...document.querySelectorAll("[role='radiogroup'][aria-label='Shape'] [data-slot='avatar-tile'] canvas")];
+    expect(tiles()).toHaveLength(37);
+    expect(tiles().every((tile) => tile.hasAttribute("data-ambient"))).toBe(true);
+    expect(new Set(tiles().map((tile) => tile.getAttribute("data-motion")))).toEqual(new Set(["idle", "working"]));
+    act(() => { document.querySelector<HTMLButtonElement>("[data-bots-customize]")!.click(); });
+    await settle();
+    expect(preview().getAttribute("data-follow")).toBe(other.dataset.value);
+    expect(tiles().every((tile) => tile.hasAttribute("data-ambient"))).toBe(true);
+    const options = [...document.querySelectorAll("[data-view='customize'] [data-slot='avatar-tile'] canvas")];
+    expect(options.length).toBeGreaterThan(0);
+    expect(options.every((tile) => tile.getAttribute("data-motion") === "still")).toBe(true);
+  });
+
+  it("opens with a freshly shuffled gallery", async () => {
+    const order = async (random: number) => {
+      vi.spyOn(Math, "random").mockReturnValue(random);
+      act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
+        scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+      }))));
+      await settle();
+      const shapes = [...document.querySelectorAll<HTMLElement>("[role='radiogroup'][aria-label='Shape'] [role='radio']")].map((tile) => tile.dataset.value);
+      act(() => root.render(null));
+      vi.restoreAllMocks();
+      return shapes;
+    };
+    expect(await order(0.2)).not.toEqual(await order(0.7));
+  });
+
   it("explains an organization with no models instead of waiting on a project", async () => {
     client.getBotOptions.mockResolvedValue({ agents: [] });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {

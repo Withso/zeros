@@ -10,14 +10,15 @@ import { UPLOAD_LIMITS } from "../checkout-uploads";
 import { RealHostEnginePort } from "../engine-port";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
+import { profileRoot } from "./profile-fixtures";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const MiB = 1024 * 1024;
 
 async function checkout() {
-  const folder = mkdtempSync(join(realpathSync(tmpdir()), "ht-"));
+  const folder = mkdtempSync(join(realpathSync.native(tmpdir()), "ht-"));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-  const root = join(folder, "host");
+  const root = profileRoot(join(folder, "host"));
   const repo = join(folder, "web");
   mkdirSync(repo);
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",

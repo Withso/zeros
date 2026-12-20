@@ -15,17 +15,18 @@ export function signed(pair: ReturnType<typeof ed25519.keygen>) {
     sign: (bytes: Uint8Array) => encode(ed25519.sign(bytes, pair.secretKey)),
   };
 }
-export function request(path: string, proof: unknown) {
+export function request(path: string, proof: unknown, extra: Record<string, string> = {}) {
   return mf.dispatchFetch(base + path, {
     headers: {
+      ...extra,
       ...(path === "/certificate" ? {} : { upgrade: "websocket" }),
       Authorization:
         "Bearer " + Buffer.from(JSON.stringify(proof)).toString("base64url"),
     },
   });
 }
-export async function open(path: string, proof: unknown) {
-  const res = await request(path, proof);
+export async function open(path: string, proof: unknown, extra: Record<string, string> = {}) {
+  const res = await request(path, proof, extra);
   expect(res.status).toBe(101);
   const socket = res.webSocket!;
   const messages: (string | ArrayBuffer)[] = [];
@@ -47,12 +48,20 @@ export async function open(path: string, proof: unknown) {
     send: (v: unknown) => socket.send(JSON.stringify(v)),
   };
 }
-export async function setup() {
-  const registration = await ticket();
+/**
+ * `headers`: what the host sends on `/host`. `recovery`: the host asks for recovery passes, as a host
+ * that can restore them does.
+ */
+export async function setup(options: {
+  headers?: Record<string, string>;
+  recovery?: boolean;
+  registration?: Awaited<ReturnType<typeof ticket>>;
+} = {}) {
+  const registration = options.registration ?? await ticket();
   expect(await register(registration.headers)).toBe(201);
   const { pair, roomId, slot } = registration;
   const signer = signed(pair);
-  const connect = async () => {
+  const connect = async (recovery = options.recovery === true) => {
     const nonce = id(),
       at = Date.now();
     const signature = signer.sign(
@@ -61,8 +70,9 @@ export async function setup() {
       ),
     );
     const proof = { roomId, slot, at, nonce, signature };
-    const host = await open("/host", proof);
-    const { epoch, challenge } = await host.json();
+    const host = await open("/host", proof, recovery ? { "X-Relay-Features": "recovery" } : options.headers ?? {});
+    const ready = await host.json();
+    const { epoch, challenge } = ready;
     const publisher = new PassPublisher(signer, roomId, epoch, challenge);
     const pending = new WeakMap<Pass, ReturnType<typeof publisher.issue>>();
     const book = {
@@ -81,7 +91,7 @@ export async function setup() {
       });
       return pass;
     }
-    return { host, book, publish, proof, publication };
+    return { host, book, publish, proof, publication, ready, signer };
   };
   return { ...registration, connect, ...(await connect()) };
 }
@@ -92,12 +102,20 @@ export async function inspect(roomId: string) {
     impair(kind: string): Promise<void>;
     expireRun(): Promise<void>;
     age(ms: number): Promise<void>;
+    /** Stops the room's clock, so its buckets don't refill during a test. */
+    freeze(): Promise<void>;
+    /** Stores `count` recovery passes of an earlier registration, expiring a day apart from two days on. */
+    fill(count: number, revoked: boolean): Promise<void>;
+    /** Each stored pass ID and whether it is revoked. */
+    passes(): Promise<Record<string, boolean>>;
     inspect(): Promise<{
       binding?: unknown;
       passCount: number;
       deadline: number;
       connections: number;
       usage?: { messages: number; bytes: number };
+      /** The `X-Relay-Features` the room last received on each path, or `none`. */
+      features: Record<string, string>;
       sizes: number[];
       progress?: { messages: number; bytes: number };
     }>;

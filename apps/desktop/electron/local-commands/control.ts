@@ -6,8 +6,12 @@ import {
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
 import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE, DirectGrantLifeReplySchema,
-  SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
+  SyncGrantReplySchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema, type SyncRepository } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
+import {
+  DeviceApprovalsReplySchema, DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DeviceApprovalStatement, type DevicePairingConfirmRequest,
+  type DevicePairingIssueRequest, type DevicePairingNonceRequest,
+} from "@zeros/protocol/device-commands";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 import type { CloudControlRoute } from "../../shared/cloud-request-census";
 
@@ -113,9 +117,44 @@ export class DeviceControl {
     return response.body;
   }
 
+  /** Pairing a device from a Cloud chat (`zeros connect zc-…`), from this app as its approver. */
+  private pairing(workspaceId: string, pairingId?: string, action?: string) {
+    return `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/device-pairings${pairingId ? `/${encodeURIComponent(pairingId)}` : ""}${action ? `/${action}` : ""}`;
+  }
+  pairingIssue(device: LocalCommandDevice, workspaceId: string, body: DevicePairingIssueRequest) {
+    return this.send("POST", this.pairing(workspaceId), { route: "device_pairing", device, body, schema: DevicePairingIssueReplySchema });
+  }
+  pairingRead(device: LocalCommandDevice, workspaceId: string, pairingId: string) {
+    return this.send("GET", this.pairing(workspaceId, pairingId), { route: "device_pairing", device, schema: DevicePairingAppViewSchema });
+  }
+  pairingReveal(device: LocalCommandDevice, workspaceId: string, pairingId: string, body: DevicePairingNonceRequest) {
+    return this.send("POST", this.pairing(workspaceId, pairingId, "nonce"), { route: "device_pairing", device, body, schema: DevicePairingAppViewSchema });
+  }
+  pairingConfirm(device: LocalCommandDevice, workspaceId: string, pairingId: string, body: DevicePairingConfirmRequest) {
+    return this.send("POST", this.pairing(workspaceId, pairingId, "confirm"), { route: "device_pairing", device, body, schema: DevicePairingAppViewSchema });
+  }
+  pairingCancel(device: LocalCommandDevice, workspaceId: string, pairingId: string) {
+    return this.send<void>("DELETE", this.pairing(workspaceId, pairingId), { route: "device_pairing", device });
+  }
+
+  /** A paired machine's commands this app may decide as its approver (device-approvals.ts). */
+  deviceApprovals(device: LocalCommandDevice) {
+    return this.send("GET", "/v1/cloud-v2/device-approvals", { route: "device_approval", device, schema: DeviceApprovalsReplySchema });
+  }
+  deviceApprove(device: LocalCommandDevice, workspaceId: string, requestId: string, statement: DeviceApprovalStatement) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/device-approvals/${encodeURIComponent(requestId)}`,
+      { route: "device_approval", device, body: statement, schema: z.object({ requestId: z.string().uuid(), decision: z.string() }).strict() });
+  }
+  deviceApproverRevoke(device: LocalCommandDevice, keyId: string) {
+    return this.send<void>("DELETE", `/v1/cloud-v2/device-approvers/${encodeURIComponent(keyId)}`, { route: "device_approval", device });
+  }
+
   get(device: LocalCommandDevice, requestId: string) { return this.send("GET", this.request(device, requestId), { route: "command_get", device, schema: LocalCommandNoticeSchema }); }
-  received(device: LocalCommandDevice, requestId: string) { return this.send("POST", this.request(device, requestId, "received"), { route: "command_received", device, body: {}, schema: LocalCommandNoticeSchema }); }
-  claim(device: LocalCommandDevice, requestId: string, decision: "approve" | "deny") {
+  /** `challenge` and `approvedVia` are a paired machine's (its CLI sends them); this app never does. */
+  received(device: LocalCommandDevice, requestId: string, challenge?: string) {
+    return this.send("POST", this.request(device, requestId, "received"), { route: "command_received", device, body: challenge === undefined ? {} : { challenge }, schema: LocalCommandNoticeSchema });
+  }
+  claim(device: LocalCommandDevice, requestId: string, decision: "approve" | "deny", _approvedVia?: "terminal" | "app" | "always") {
     return this.send("POST", this.request(device, requestId, "claim"), { route: "command_claim", device, body: { decision }, schema: LocalCommandNoticeSchema });
   }
   result(device: LocalCommandDevice, requestId: string, result: LocalCommandMacResult) {
@@ -151,14 +190,29 @@ export class DeviceControl {
   setSyncWanted(device: LocalCommandDevice, workspaceId: string, targetDeviceId: string, wanted: boolean) {
     return this.send("PUT", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(targetDeviceId)}/sync`, { route: "sync_wanted", device, body: { wanted }, schema: WorkspaceSyncFlagReplySchema, syncField: true });
   }
-  /** Order 3: a single-use grant for this Mac's direct sync socket (never wakes the VM). */
-  syncGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`, { route: "sync_grant", device, body: {}, schema: SyncGrantReplySchema });
+  /** Order 3: a single-use grant for this Mac's direct sync socket (never wakes the VM). `repository`
+   * (sync-repositories-v1): that repository's socket, in a workspace of several; the reply must name it. */
+  async syncGrant(device: LocalCommandDevice, workspaceId: string, repository?: SyncRepository) {
+    const path = `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`;
+    if (!repository) return this.send("POST", path, { route: "sync_grant", device, body: {}, schema: SyncGrantReplySchema });
+    const reply = await this.send("POST", path, { route: "sync_grant", device, body: { repository }, schema: SyncRepositoryGrantReplySchema });
+    if (reply.repository.position !== repository.position || reply.repository.repositoryId !== repository.repositoryId || reply.repository.folder !== repository.folder)
+      throw new DeviceControlError(200, "invalid_response");
+    return reply;
+  }
+  /** sync-repositories-v1: a workspace of several repositories' repositories, whether or not it is running. */
+  syncRepositories(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
+    return this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/repositories`, { route: "sync_repositories", device, schema: SyncRepositoryListSchema, signal });
   }
   /** P3: a single-use grant for this Mac's direct terminal socket (one per workspace, renewed every minute). */
   terminalGrant(device: LocalCommandDevice, workspaceId: string) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { route: "terminal_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
   }
+  /** A short Design grant. No workspace content is sent to this endpoint. */
+  designGrant(device: LocalCommandDevice, workspaceId: string) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/design/grant`, { route: "design_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
+  }
+
   /** Direct reads: a single-use grant for this Mac's read socket, renewed only while it reads. */
   readGrant(device: LocalCommandDevice, workspaceId: string) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { route: "read_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
@@ -169,8 +223,10 @@ export class DeviceControl {
     if (workspace.id !== workspaceId) throw new DeviceControlError(200, "invalid_response");
     return { organizationId: workspace.organizationId, repository: workspace.repository };
   }
-  githubReadToken(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/github-read-token`, { route: "github_read_token", device, body: {}, schema: githubReadTokenReply, syncField: true, signal });
+  /** `repository` (sync-repositories-v1): that repository's read-only token, in a workspace of several. */
+  githubReadToken(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal, repository?: SyncRepository) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/github-read-token`, { route: "github_read_token", device,
+      body: repository ? { repository } : {}, schema: githubReadTokenReply, syncField: true, signal });
   }
   /** May name another of this person's Macs; H identifies the Mac asking. */
   disconnect(device: LocalCommandDevice, workspaceId: string, targetDeviceId: string) {

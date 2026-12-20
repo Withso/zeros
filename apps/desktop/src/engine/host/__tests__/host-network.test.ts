@@ -3,12 +3,13 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { callHostAdmin } from "../admin-channel";
 import { hostProfileLayout } from "../profile";
 import {
   cleanUpHostProcesses, connectController, createRequest, gitWorktrees, provisioned, remoteRequest, REPO_ROOT, spawnHostProcess, tempDir,
 } from "./host-process-fixtures";
+import { describeDirectHost } from "./profile-fixtures";
 
 const GUARD = path.join(__dirname, "fixtures", "network-guard.cjs");
 const CLI = path.join(REPO_ROOT, "apps", "desktop", "src", "cli.ts");
@@ -94,7 +95,7 @@ async function serveOneTurn(wrap: string[] = []): Promise<Run> {
   return { world, networkLog, procSockets, workspacePath };
 }
 
-describe("a host process makes no network attempt", () => {
+describeDirectHost("a host process makes no network attempt", () => {
   it("serves a create and a fixture turn through Unix sockets only, ignoring repository automation", async () => {
     const run = await serveOneTurn();
     const layout = hostProfileLayout(run.world.profile);

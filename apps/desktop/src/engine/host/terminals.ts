@@ -35,17 +35,35 @@ interface Active {
 export class HostTerminals {
   private readonly sessions = new Map<string, Active>();
   private readonly draining = new Set<Promise<void>>();
+  /** Each shell's folder until its process exits, closed or not. */
+  private readonly running = new Map<Promise<void>, string>();
   private stopped = false;
   constructor(private readonly spawn: IsolatedShell) {}
 
-  async open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean) {
-    if (this.stopped || this.draining.size >= 4 || !authorized()) throw unavailable();
+  /**
+   * `options.spawn` starts something other than this registry's shell (a
+   * provider's sign-in), `lifetimeMs` shortens its 30 minutes, and `exited`
+   * runs once its process has.
+   */
+  async open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean,
+    options: { spawn?: IsolatedShell; lifetimeMs?: number; exited?: () => void } = {}) {
+    if (this.stopped || this.draining.size >= 4 || !authorized()) {
+      options.exited?.();
+      throw unavailable();
+    }
     const terminalId = randomUUID();
-    const pty = this.spawn(directory, size, authorized);
+    let pty: IsolatedPty;
+    try {
+      pty = (options.spawn ?? this.spawn)(directory, size, authorized);
+    } catch {
+      options.exited?.();
+      throw unavailable();
+    }
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
     this.draining.add(ended);
-    const deadline = performance.now() + 30 * 60_000;
+    this.running.set(ended, directory);
+    const deadline = performance.now() + Math.min(options.lifetimeMs ?? 30 * 60_000, 30 * 60_000);
     const monitor = setInterval(() => session.live(), 1000);
     monitor.unref();
     const forget = () => {
@@ -72,7 +90,9 @@ export class HostTerminals {
     pty.onExit(() => {
       forget();
       this.draining.delete(ended);
+      this.running.delete(ended);
       finish();
+      options.exited?.();
     });
     pty.onData(chunk => {
       if (!session.live()) return;
@@ -127,6 +147,16 @@ export class HostTerminals {
     const offset = Math.max(start, after);
     const output = session.output.slice(offset - start, offset - start + 32_768);
     return { terminalId, output, next: offset + output.length, gap: after < start };
+  }
+
+  /** This registry holds the terminal, open or still exiting. */
+  has(terminalId: string): boolean {
+    return this.sessions.has(terminalId);
+  }
+
+  /** A shell started in this folder has not exited yet. */
+  usesDirectory(directory: string): boolean {
+    return [...this.running.values()].includes(directory);
   }
 
   async stop() {

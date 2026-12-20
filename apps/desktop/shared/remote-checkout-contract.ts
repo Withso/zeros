@@ -40,6 +40,8 @@ const names = z.strictObject({ names: z.array(ref).max(MAX_ENTRIES), truncated: 
 const file = z.strictObject({ path: checkoutPath, digest });
 
 const revisionFile = z.strictObject({ sha: oid, path: checkoutPath });
+/** One side of a conflicted file in the index: 1 the common ancestor, 2 this branch, 3 the incoming commit. */
+const stageFile = z.strictObject({ stage: z.union([z.literal(1), z.literal(2), z.literal(3)]), path: checkoutPath });
 const newRef = z.string().min(1).max(160).regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/).refine(value =>
   value !== "HEAD" && !value.includes("..") && value.split("/").every(part =>
     part && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock")));
@@ -51,7 +53,7 @@ const positive = z.int().min(1).max(1000000);
 export const checkoutReads = {
   "git.changeCounts": empty,
   "git.changeLineCounts": empty,
-  "git.show": revisionFile,
+  "git.show": z.union([revisionFile, stageFile]),
   "git.blame": revisionFile.extend({ start: positive.optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() }),
   "git.remoteBranches": empty,
   "git.listAllBranches": empty,
@@ -61,12 +63,15 @@ export const checkoutReads = {
     path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
     offset: z.int().min(0).max(MAX_RESUMABLE_BYTES).optional(),
   }).refine(params => (params.maxBytes === undefined && params.offset === undefined) || params.encoding === "base64"),
-  "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional() }),
+  "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
   "git.branches": empty,
   "git.tagList": empty,
 };
+
+const abortable = z.enum(["merge", "cherry-pick", "revert"]);
+const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
 const publishProject = z.string().max(140).regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/);
 const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
@@ -74,7 +79,15 @@ const remoteBranch = { branch: publishedBranch, project: publishProject };
 
 export const checkoutWrites = {
   "git.fetch": empty,
-  "git.merge": z.strictObject({ mode: z.literal("ff-only"), expectedHead: oid, expectedTarget: oid }),
+  // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
+  // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
+  // Older hosts refuse the field as invalid params, so a controller sends it only to a host whose protocol version accepts it.
+  "git.merge": z.strictObject({
+    mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, includeUntracked: z.literal(true).optional(),
+  }),
+  // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
+  "git.continue": z.strictObject({ kind: z.literal("merge"), expectedTarget: oid, expectedIndexFingerprint: digest }),
+  "git.abort": z.strictObject({ kind: abortable, expectedTarget: oid, expectedIndexFingerprint: digest }),
   "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
@@ -103,10 +116,15 @@ export const checkoutWrites = {
   }),
 };
 
+const status = z.strictObject({
+  indexFingerprint: digest, truncated: z.boolean(),
+  files: z.array(z.strictObject({ path: checkoutPath, index: z.string().length(1), worktree: z.string().length(1) })).max(MAX_ENTRIES),
+});
+
 export const checkoutReadResults = {
   "git.changeCounts": z.strictObject({ all: count, uncommitted: count, staged: count, unstaged: count }),
   "git.changeLineCounts": z.strictObject({ additions: count, deletions: count }),
-  "git.show": revisionFile.extend({ text: utf8, digest }),
+  "git.show": z.union([revisionFile.extend({ text: utf8, digest }), stageFile.extend({ text: utf8, digest })]),
   "git.blame": revisionFile.extend({
     lines: z.array(z.strictObject({ sha: oid, line: positive })).max(MAX_ENTRIES), truncated: z.boolean(),
   }),
@@ -117,10 +135,10 @@ export const checkoutReadResults = {
     file.extend({ text: utf8 }), file.extend({ encoding, base64 }),
     file.extend({ encoding, base64, offset: count, size: z.int().min(0).max(MAX_RESUMABLE_BYTES) }),
   ]),
-  "git.status": z.strictObject({
-    indexFingerprint: digest, truncated: z.boolean(),
-    files: z.array(z.strictObject({ path: checkoutPath, index: z.string().length(1), worktree: z.string().length(1) })).max(MAX_ENTRIES),
-  }),
+  "git.status": z.union([status, status.extend({
+    // Only when asked for. `target` is the commit being merged, picked or reverted, or the one a rebase stopped at.
+    operation: z.strictObject({ kind: z.enum(["merge", "rebase", "cherry-pick", "revert"]), target: oid.nullable() }).nullable(),
+  })]),
   "git.hasChanges": z.strictObject({ changed: z.boolean() }),
   "git.log": z.strictObject({
     commits: z.array(z.strictObject({ sha: oid, subject: z.string().max(1024) })).max(MAX_ENTRIES),
@@ -131,7 +149,18 @@ export const checkoutReadResults = {
 } satisfies Record<keyof typeof checkoutReads, z.ZodType>;
 
 export const checkoutWriteResults = {
-  "git.merge": z.strictObject({ state: z.enum(["merged", "dirty", "diverged"]), sha: oid }),
+  // `conflicted`: the merge stopped with HEAD unchanged and these paths unmerged.
+  // `untracked`: refused untouched, because it would overwrite these files Git does not track here, ignored ones included.
+  "git.merge": z.union([
+    z.strictObject({ state: z.enum(["merged", "dirty", "diverged"]), sha: oid }),
+    z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
+    z.strictObject({ state: z.literal("untracked"), sha: oid, paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
+  ]),
+  "git.continue": z.union([
+    z.strictObject({ state: z.literal("merged"), sha: oid }),
+    z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
+  ]),
+  "git.abort": z.strictObject({ state: z.literal("aborted"), kind: abortable, sha: oid }),
   "git.fetch": z.union([
     z.strictObject({ ...remoteBranch, state: z.literal("missing"), sha: z.null() }),
     z.strictObject({ ...remoteBranch, state: z.literal("fetched"), sha: oid }),
@@ -166,3 +195,14 @@ export type CheckoutRead = Command<typeof checkoutReads>;
 export type CheckoutWrite = Command<typeof checkoutWrites>;
 
 export class CheckoutUncertain extends Error {}
+
+/** Why the host refused a write before changing anything, when the person can fix it on the host. Recorded as its failure. */
+export const CHECKOUT_REFUSALS = {
+  "git-identity-missing": "This repository has no Git author on the host. Set user.name and user.email in its Git config there, then try again.",
+} as const;
+
+export class CheckoutRefused extends Error {
+  constructor(readonly code: keyof typeof CHECKOUT_REFUSALS) {
+    super(CHECKOUT_REFUSALS[code]);
+  }
+}

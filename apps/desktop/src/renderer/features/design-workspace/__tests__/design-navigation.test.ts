@@ -58,12 +58,14 @@ it("allows legacy/unsettled fallback, but transport loss never authorizes it", a
   await expect(readDesignNavigation("local")).rejects.toThrow(/disconnected/);
   expect(f.requestConnected).not.toHaveBeenCalled();
 });
-it("rejects a retired connection and sends no Cloud Design requests", async () => {
+it("rejects a retired connection, and reads a cloud checkout's navigation only from a VM that negotiates preparation", async () => {
   const f = fixture();
   f.request.mockImplementationOnce(async () => { f.status("disconnected"); return { type: "WORKSPACE_RESPONSE", result: f.bootstrap }; });
   await expect(readDesignNavigation("local")).rejects.toThrow();
   expect(f.requestConnected).not.toHaveBeenCalled();
   f.request.mockClear();
+  // The VM's Design socket lists what the cloud checkout's engine negotiates.
+  (active.bridge as unknown as { supportsEngineCapability: (capability: string) => boolean }).supportsEngineCapability = () => false;
   expect(await readDesignNavigation("cloud://org/workspace")).toBeNull();
   expect(f.request).not.toHaveBeenCalled();
 });

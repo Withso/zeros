@@ -7,6 +7,7 @@ import {
   openMeter,
   settle,
   spend,
+  untilReset,
   type Progress,
   type Ledger,
 } from "./meter";
@@ -38,7 +39,14 @@ type PassState = {
   replacements?: number[];
   upgrades?: number[];
   verifiedUntil?: number;
+  /** A recovery pass's own epoch: it may come from before the room was registered again. */
+  epoch?: number;
 };
+/** Whether a presented pass is the one stored: other scopes belong to this registration's epoch, a recovery pass to its own. */
+const current = (p: PassState, pass: { epoch: number }, r: { epoch: number }) =>
+  p.scope === "recovery" ? p.epoch === pass.epoch : pass.epoch === r.epoch;
+/** Recovery and re-entry passes only introduce a device: an hourly budget, never an admitted session. */
+const introduces = (scope: Pass["scope"]) => scope === "reentry" || scope === "recovery";
 type Base = { slot: string; policy: number; epoch: number };
 type Host = Base & {
   role: "host";
@@ -47,6 +55,10 @@ type Host = Base & {
   since: number;
   progress: Progress;
   rates: ReturnType<typeof buckets>;
+  /** Asked for `split-rates`: it may pace to its own buckets. */
+  split?: true;
+  /** The host asked for recovery passes, so it can restore them and accept their streams. */
+  recovery?: true;
 };
 type Client = Base & {
   role: "client";
@@ -59,20 +71,27 @@ type Client = Base & {
   generation: number;
   until: number;
   stage: "pending" | "pairing" | "admitted";
+  /** This socket's own buckets. Attachments from before they existed have none until their next record. */
+  rates?: ReturnType<typeof buckets>;
+  /** Asked for `split-rates`: it may pace to its own buckets and is told `quota-daily`. */
+  split?: true;
 };
 type Attachment = Host | Client;
 type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
 const minute = 60_000;
+/** Passes a room holds at once. Revoked recovery passes, kept until they expire, have their own limit. */
+const passLimit = 256;
+const revokedLimit = 256;
 const recent = (times: number[], now: number, span = minute) =>
   times.filter((t) => t > now - span);
 const send = (ws: WebSocket, value: unknown) => ws.send(JSON.stringify(value));
 function meta(ws: WebSocket): Attachment {
   return ws.deserializeAttachment();
 }
-function end(ws: WebSocket, code: string) {
+function end(ws: WebSocket, code: string, detail: Record<string, number> = {}) {
   if (ws.readyState !== WebSocket.OPEN) return;
   try {
-    send(ws, { kind: "relay-notice", code });
+    send(ws, { kind: "relay-notice", code, ...detail });
   } finally {
     ws.close(4000, code);
   }
@@ -115,6 +134,20 @@ export class Room extends DurableObject<Bindings> {
   }
   private allPasses() {
     return Array.from(this.kv.list<PassState>({ prefix: "pass:" }));
+  }
+  /**
+   * Drops expired passes and revoked ones of other scopes, and counts the rest. A revoked recovery pass
+   * stays until it expires, so its host cannot restore it again; those are kept apart, earliest expiry first.
+   */
+  private sweep(now: number) {
+    let live = 0;
+    const revoked: [string, number][] = [];
+    for (const [id, p] of this.allPasses()) {
+      if (p.exp <= now || (p.revoked && p.scope !== "recovery")) this.kv.delete(id);
+      else if (p.revoked) revoked.push([id, p.exp]);
+      else live++;
+    }
+    return { live, revoked: revoked.sort((a, b) => a[1] - b[1]) };
   }
   private lease?: Policy & { until: number };
   private async policy() {
@@ -167,6 +200,12 @@ export class Room extends DurableObject<Bindings> {
         roomKey: r.roomKey,
         slot: r.slot,
       });
+      if (publication === "conflict") {
+        // Another room key held this ID before it was removed.
+        if (existing) throw new Error("route conflict");
+        await this.ctx.storage.deleteAll();
+        return "conflict" as const;
+      }
       if (publication === "unpublished") {
         // No route was published. Undo only this attempt's fresh binding
         // and alarm. Never erase existing state on a retry or RPC error.
@@ -265,6 +304,10 @@ export class Room extends DurableObject<Bindings> {
         if (meta(ws).policy !== policy.epoch) end(ws, "paused");
       const path = new URL(req.url).pathname;
       const proof = JSON.parse(req.headers.get("X-Proof")!);
+      // Only a peer that asks gets the extra field and close code: older peers parse room messages strictly.
+      // The Worker forwards only the features this path honours, already parsed.
+      const asked = new Set(req.headers.get("X-Relay-Features")?.split(",") ?? []);
+      const split = asked.has("split-rates") ? { split: true as const } : {};
       const now = this.now();
       const base = { slot: r.slot, policy: policy.epoch, epoch: r.epoch };
       if (path === "/certificate") {
@@ -272,7 +315,7 @@ export class Room extends DurableObject<Bindings> {
         if (
           !p ||
           p.revoked ||
-          proof.epoch !== r.epoch ||
+          !current(p, proof, r) ||
           p.exp <= now ||
           proof.exp !== p.exp ||
           proof.scope !== p.scope
@@ -314,6 +357,8 @@ export class Room extends DurableObject<Bindings> {
           since: Date.now(),
           progress,
           rates,
+          ...split,
+          ...(asked.has("recovery") ? { recovery: true as const } : {}),
         };
       } else {
         const pass = proof as Pass;
@@ -321,7 +366,7 @@ export class Room extends DurableObject<Bindings> {
         if (
           !p ||
           p.revoked ||
-          pass.epoch !== r.epoch ||
+          !current(p, pass, r) ||
           p.exp <= now ||
           p.exp !== pass.exp ||
           p.scope !== pass.scope
@@ -340,6 +385,8 @@ export class Room extends DurableObject<Bindings> {
             headers: { "X-Relay-Notice": code },
           });
         }
+        // A host that did not ask for recovery passes could not read such a stream.
+        if (p.scope === "recovery" && !(meta(currentHost) as Host).recovery) return empty(403);
         const clients = this.clients();
         const duplicate = clients.find(
           (ws) => (meta(ws) as Client).passId === pass.passId,
@@ -347,9 +394,9 @@ export class Room extends DurableObject<Bindings> {
         const attempts = recent(
           p.attempts,
           now,
-          p.scope === "reentry" ? 60 * minute : minute,
+          introduces(p.scope) ? 60 * minute : minute,
         );
-        if (attempts.length >= (p.scope === "reentry" ? 6 : 10))
+        if (attempts.length >= (introduces(p.scope) ? 6 : 10))
           return empty(429);
         if (p.scope === "pairing" && p.opens >= 4) return empty(403);
         if (duplicate && p.scope !== "session") return empty(409);
@@ -388,14 +435,19 @@ export class Room extends DurableObject<Bindings> {
           generation: p.opens + 1,
           stage: "pending",
           until: Math.min(p.exp, now + 15000),
+          // Full, unlike a replaced host's: a client's first record is its handshake.
+          rates: buckets(now),
+          ...split,
         };
       }
       const [peer, ws] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(ws, [attachment.role]);
       ws.serializeAttachment(attachment);
       this.kv.put("binding", { ...r, lastUse: now });
+      const rates = attachment.split ? { rates: "split" } : {};
       if (attachment.role === "host")
-        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce });
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates,
+          ...(attachment.recovery ? { features: ["recovery"] } : {}) });
       else {
         const { stream, generation, passId, scope } = attachment;
         send(this.host()!, {
@@ -405,18 +457,19 @@ export class Room extends DurableObject<Bindings> {
           passId,
           scope,
         });
-        send(ws, { kind: "stream", stream, generation });
+        send(ws, { kind: "stream", stream, generation, ...rates });
       }
       await this.schedule();
       return new Response(null, { status: 101, webSocket: peer });
     });
   }
 
-  private closeStream(ws: WebSocket, code: string) {
+  /** `clientCode` replaces `code` for the client only, as for one that cannot read a newer code. */
+  private closeStream(ws: WebSocket, code: string, clientCode = code) {
     const state = meta(ws) as Client;
     const { stream, generation } = state;
     ws.serializeAttachment({ ...state, ended: true });
-    end(ws, code);
+    end(ws, clientCode, clientCode === "quota-daily" ? { resetIn: untilReset(this.now()) } : {});
     const host = this.host();
     if (host && state.hostNonce === (meta(host) as Host).nonce)
       send(host, { kind: "ended", stream, generation, code });
@@ -490,25 +543,54 @@ export class Room extends DurableObject<Bindings> {
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
       if (pass.passId !== encode(new Uint8Array(digest, 0, 16)) || this.pass(pass.passId))
         throw new Error("invalid publication");
-      let count = 0;
-      for (const [id, p] of this.allPasses()) {
-        if (p.exp <= now || p.revoked) this.kv.delete(id);
-        else count++;
-      }
-      if (count >= 256) throw new Error("limit");
+      if (this.sweep(now).live >= passLimit) throw new Error("limit");
       host.published = Number(input.sequence);
       ws.serializeAttachment(host);
       this.kv.put("pass:" + pass.passId, {
         exp: pass.exp, scope: pass.scope, opens: 0, attempts: [], revoked: false,
+        ...(pass.scope === "recovery" ? { epoch: pass.epoch } : {}),
       });
       send(ws, { kind: "published", passId: pass.passId });
+    } else if (input.kind === "restore" && exact(input, ["kind", "pass"]) && host.recovery) {
+      // After the room was registered again, its host brings back each recovery pass it still honours. Only
+      // recovery passes cross registrations, and only this way; every other scope stays bound to its publication.
+      // A well-formed pass the room won't take is refused by name and the host stays connected, so one stale
+      // pass doesn't end its other streams.
+      const pass = input.pass;
+      if (!exact(pass, ["roomId", "passId", "exp", "scope", "epoch", "signature"]) ||
+          typeof pass.passId !== "string" || !validId(pass.passId, 16))
+        throw new Error("invalid");
+      const refuse = (reason: "expired" | "invalid" | "conflict" | "revoked" | "limit") =>
+        send(ws, { kind: "restore-refused", passId: pass.passId, reason });
+      if (typeof pass.exp === "number" && Number.isSafeInteger(pass.exp) && pass.exp <= now) return refuse("expired");
+      if (!validPass(pass, r.roomId, r.roomKey, now) || pass.scope !== "recovery" || pass.epoch === r.epoch)
+        return refuse("invalid");
+      const stored = this.pass(pass.passId);
+      if (stored) {
+        // A host that reconnects restores again; the same pass is acknowledged once more.
+        if (stored.scope !== "recovery" || stored.epoch !== pass.epoch || stored.exp !== pass.exp)
+          return refuse("conflict");
+        if (stored.revoked) return refuse("revoked");
+      } else {
+        if (this.sweep(now).live >= passLimit) return refuse("limit");
+        this.kv.put("pass:" + pass.passId, {
+          exp: pass.exp, scope: "recovery", epoch: pass.epoch, opens: 0, attempts: [], revoked: false,
+        });
+      }
+      send(ws, { kind: "restored", passId: pass.passId });
     } else if (
       input.kind === "revoke" &&
       exact(input, ["kind", "passId"]) &&
       typeof input.passId === "string" &&
       validId(input.passId, 16)
     ) {
-      this.kv.delete("pass:" + input.passId);
+      const p = this.pass(input.passId);
+      if (p?.scope === "recovery" && !p.revoked && p.exp > now) {
+        // Kept until it expires, so a host restoring from an older list can't bring it back.
+        const { revoked } = this.sweep(now);
+        for (const [id] of revoked.slice(0, Math.max(0, revoked.length - revokedLimit + 1))) this.kv.delete(id);
+        this.kv.put("pass:" + input.passId, { scope: p.scope, epoch: p.epoch, exp: p.exp, opens: p.opens, attempts: [], revoked: true });
+      } else this.kv.delete("pass:" + input.passId);
       for (const client of this.clients())
         if ((meta(client) as Client).passId === input.passId)
           end(client, "pass-revoked");
@@ -611,14 +693,17 @@ export class Room extends DurableObject<Bindings> {
     if (now >= p.exp || now >= c.until)
       return this.closeStream(client, "pass-expired");
     const lane = advance(c.flow, a.role, c.stage, packet);
+    // Each socket spends its own buckets: a client's records never use up the host's, nor another client's.
+    const rates = a.role === "client" ? (c.rates ??= buckets(now)) : h.rates;
+    if (!lane || !spend(rates[lane], lane, now, packet.byteLength))
+      return this.closeStream(client, "quota");
+    // The room's daily allowance, shared by every socket. It returns at 00:00 UTC.
     if (
-      !lane ||
-      !spend(h.rates[lane], lane, now, packet.byteLength) ||
       !charge(this.usage(), h.progress, now, packet.byteLength, (next) =>
         this.kv.put("usage", next),
       )
     )
-      return this.closeStream(client, "quota");
+      return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
     host.serializeAttachment(h);
     client.serializeAttachment(c);
     (a.role === "client" ? host : client).send(packet);

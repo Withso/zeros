@@ -1,5 +1,5 @@
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,8 @@ class McpHttpLauncher extends Launcher {
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "zeros-mcp-launch-"));
+  // A child reports its physical cwd, and macOS keeps TMPDIR behind the /var symlink.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "zeros-mcp-launch-")));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const server = createServer(socket => socket.end());
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));

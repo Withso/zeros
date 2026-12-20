@@ -52,7 +52,7 @@ it("asks for prepared lint rows only from an engine that negotiates them, and dr
   await bridgeDesignPrepareFrames(old as unknown as RuntimeClient, { ...input, lintFiles: input.files });
   expect(old.request).toHaveBeenCalledWith({ type: "WORKSPACE_REQUEST", op: "design.frames.prepare", params: input }, 20_000);
 });
-it("asks for written frames' lint rows only from a Local engine that negotiates design.frames.lint, and admits only rows for the versions asked", async () => {
+it("asks for written frames' lint rows only from an engine that negotiates design.frames.lint, and admits only rows for the versions asked", async () => {
   const asked = { workspaceId: "local", directoryId: input.directoryId, frames: [{ file: frame.file, sourceVersion: frame.sourceVersion }] };
   const row = { ruleId: "unknown-token", severity: "warning", message: "Unknown", file: frame.file, line: 1, column: 1 };
   const value = { frames: asked.frames, checkedFiles: [frame.file], violations: [row] };
@@ -63,7 +63,10 @@ it("asks for written frames' lint rows only from a Local engine that negotiates 
   for (const foreign of [{ ...value, frames: [{ file: frame.file, sourceVersion: "c".repeat(24) }] },
     { ...value, frames: [] }, { ...value, checkedFiles: [], frames: [], violations: [row] }])
     await expect(bridgeDesignLintFrames(capable(foreign) as unknown as RuntimeClient, asked)).rejects.toThrow();
-  for (const [workspaceId, engine] of [["cloud://org/workspace", capable(value)], ["local", client(value)]] as const) {
+  // A cloud VM's Design socket that lists it is asked the same way.
+  const cloud = capable(value);
+  await expect(bridgeDesignLintFrames(cloud as unknown as RuntimeClient, { ...asked, workspaceId: "cloud://org/workspace" })).resolves.toEqual(value);
+  for (const [workspaceId, engine] of [["cloud://org/workspace", client(value)], ["local", client(value)]] as const) {
     await expect(bridgeDesignLintFrames(engine as unknown as RuntimeClient, { ...asked, workspaceId })).resolves.toBeNull();
     expect(engine.request).not.toHaveBeenCalled();
   }
@@ -79,8 +82,11 @@ it("is told a frame shows nothing only after negotiating it, and refuses such a 
   const old = client(value, true, false, true);
   await expect(bridgeDesignPrepareFrames(old as unknown as RuntimeClient, input)).resolves.toEqual(refused());
   expect(old.request).toHaveBeenCalledWith({ type: "WORKSPACE_REQUEST", op: "design.frames.prepare", params: { ...input, componentOptions: true } }, 20_000);
-  // Cloud Design stays unavailable: nothing is negotiated there.
-  await expect(bridgeDesignPrepareFrames(capable as unknown as RuntimeClient, { ...input, workspaceId: "cloud://org/workspace" })).rejects.toThrow(/Local engine/);
+  // A cloud VM's Design socket negotiates exactly what it lists.
+  const cloud = { workspaceId: "cloud://org/workspace" };
+  await expect(bridgeDesignPrepareFrames(capable as unknown as RuntimeClient, { ...input, ...cloud })).resolves.toEqual(value);
+  expect(capable.request).toHaveBeenLastCalledWith({ type: "WORKSPACE_REQUEST", op: "design.frames.prepare",
+    params: { ...input, ...cloud, componentOptions: true, [DESIGN_OPTIONS_SHOW_NOTHING_PARAM]: true } }, 20_000);
 });
 it("prepares an exact Local directory without retargeting to a later selection", async () => {
   const bridge = client(reply());
@@ -98,12 +104,14 @@ it("rejects foreign ownership and incomplete coverage, and admits no invalid pre
     { ...reply(), frames: [{ ...frame, sourceVersion: input.catalogRevision }] },
   ]) await expect(bridgeDesignPrepareFrames(client(value) as unknown as RuntimeClient, input)).resolves.toEqual(refused());
 });
-it("keeps Cloud Design disabled and leaves old engines on their compatibility path", async () => {
-  for (const [workspaceId, capable] of [["cloud://org/workspace", true], ["local", false]] as const) {
-    const bridge = client(reply(), capable);
+it("prepares on any engine that negotiates preparation and leaves old ones on their compatibility path", async () => {
+  for (const workspaceId of ["cloud://org/workspace", "local"]) {
+    const bridge = client(reply(), false);
     await expect(bridgeDesignPrepareFrames(bridge as unknown as RuntimeClient, { ...input, workspaceId })).rejects.toThrow(/Local engine/);
     expect(bridge.request).not.toHaveBeenCalled();
   }
+  const cloud = client({ ...reply() });
+  await expect(bridgeDesignPrepareFrames(cloud as unknown as RuntimeClient, { ...input, workspaceId: "cloud://org/workspace" })).resolves.toEqual(reply());
 });
 it("does not admit a reply from a retired connection", async () => {
   let status!: (value: string) => void;

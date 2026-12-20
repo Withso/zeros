@@ -12,6 +12,8 @@ import { createCloudV2Routes } from "../routes.js";
 import type { ProcessLease } from "../process-lease.js";
 import type { DeployDrain } from "../deploy-drain.js";
 import { CloudLocalDevices } from "./devices.js";
+import { CloudDeviceMachines } from "./machines.js";
+import { CloudDevicePairings } from "./pairings.js";
 import { CloudLocalCommandSignals } from "./signals.js";
 import type { LocalDevice } from "./contract.js";
 import { CloudLocalCommands } from "./requests.js";
@@ -19,12 +21,13 @@ import { CloudNotifyUser } from "../notify-user/store.js";
 
 /** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
 export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease;
-  tokenHandoff?: boolean; drain?: DeployDrain } = {}) {
+  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
   const requests = new CloudLocalCommands(pool,{ currentKeyVersion: 1, keys: { 1: Buffer.alloc(32,23).toString("base64url") } },devices);
-  const notifications = new CloudNotifyUser(pool,devices);
+  if (options.deviceCommands) requests.machineTargets = true;
+  const notifications = new CloudNotifyUser(pool,devices), machines = new CloudDeviceMachines(pool), pairings = new CloudDevicePairings(pool, devices);
   async function actor(): Promise<AuthedUser> {
     const id = randomUUID(), subject = `user_${id}`, sessionId = `session_${randomUUID()}`;
     const row = (await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture') RETURNING auth_revision", [id, `${id}@example.test`])).rows[0];
@@ -53,8 +56,11 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   /** One control-plane process's routes; another call is another process on the same database. */
   const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease, drain: DeployDrain | null | undefined = options.drain) => {
     const app = new Hono();
-    app.use("*", async (c, next) => { c.set("user", c.req.header("x-test-actor") === other.id ? other
-      : c.req.header("x-test-client") === "ios" ? ownerIos : owner); await next(); });
+    app.use("*", async (c, next) => {
+      const user = c.req.header("x-test-actor") === other.id ? other : c.req.header("x-test-client") === "ios" ? ownerIos : owner;
+      // `x-test-session`: another login of the same person on the same client (a suite creates its auth_sessions row).
+      const sessionId = c.req.header("x-test-session");
+      c.set("user", sessionId ? { ...user, authentication: { ...user.authentication!, sessionId } } : user); await next(); });
     app.onError((error, c) => {
       if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
       throw error;
@@ -62,7 +68,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
-      bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines } } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };
   const app = routes();
@@ -86,7 +92,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     await signInIos();
     return submit(input, { ...headers, "x-test-client": "ios" });
   };
-  return { pool, store, devices, signals, requests, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
+  return { pool, store, devices, machines, pairings, signals, requests, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
 }
 export type LocalCommandsFixture = Awaited<ReturnType<typeof localCommandsFixture>>;
 

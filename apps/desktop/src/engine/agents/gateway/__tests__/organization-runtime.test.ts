@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin, type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { checkoutOriginRepository, McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin,
+  type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
 import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-extensions/customize/customize-view-model";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
@@ -21,13 +27,14 @@ function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<str
     allowTool: vi.fn(async (_input: { organizationId: string; serverId: string; tool: string; readOnly?: boolean }, _accountId: string, _signal?: AbortSignal) => {}),
   };
   const removeGateway = vi.fn(async () => {});
+  const withdraw = vi.fn((_key: string, _names: readonly string[]) => {});
   let statuses: GatewayBackendStatus[] = [];
   const runtime = new OrganizationMcpRuntime({ host, workspace: () => workspace,
-    repository: async () => "example/repo", removeGateway,
+    repository: async () => "example/repo", removeGateway, withdraw,
     statuses: key => key === "organization:workspace" ? statuses : undefined,
     gateway: async (_key, values, force) => { backends = values; forced.push(force); return { url: "http://127.0.0.1:1234/mcp", authorization: `Bearer ${"a".repeat(43)}` }; },
   });
-  return { runtime, host, removeGateway, backends: () => backends, forced, setStatuses: (value: GatewayBackendStatus[]) => { statuses = value; },
+  return { runtime, host, removeGateway, withdraw, backends: () => backends, forced, setStatuses: (value: GatewayBackendStatus[]) => { statuses = value; },
     switchAccount: () => generation++, setWorkspace: (value: McpWorkspaceIdentity) => { workspace = value; } };
 }
 describe("organisation MCP admission on Local", () => {
@@ -55,6 +62,15 @@ describe("organisation MCP admission on Local", () => {
     const servers = await runtime.resolve("workspace", {});
     expect(backends()[0]!.toolPermissions).toEqual({ defaults: { write: "ask" }, tools: { delete_issue: "off" } });
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway"]);
+    await runtime.reset();
+  });
+  it("names the account each sign-in server signs in as, for the chat's Ask card (B10)", async () => {
+    const { runtime, backends } = setup([
+      { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth", account: "ada@acme.example" },
+      { id: two, name: "sentry", transport: "http", url: "https://example.test/sentry", auth: "header" },
+    ]);
+    await runtime.resolve("workspace", {});
+    expect(backends().map(backend => [backend.name, backend.account])).toEqual([["linear", "ada@acme.example"], ["sentry", undefined]]);
     await runtime.reset();
   });
   it("gives the gateway the member's own rules beside the admin's, and leaves out a command server with rules of theirs it can't apply (U9)", async () => {
@@ -146,6 +162,25 @@ describe("organisation MCP admission on Local", () => {
       expect(githubRepositoryOfRemote(origin), origin).toBeNull();
     }
   });
+  it("reads a checkout's origin as Customize does, before a mirror's insteadOf rewrite (B4)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-origin-"));
+    const repo = path.join(root, "repo");
+    const config = path.join(root, "gitconfig");
+    fs.writeFileSync(config, "");
+    // A developer's own insteadOf rules (global or system) would outrank the mirror rule this test sets.
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (args: string[]) => promisify(execFile)("git", args, { encoding: "utf8", env });
+    try {
+      await git(["init", "-q", repo]);
+      // No origin: no repository to resolve for.
+      await expect(checkoutOriginRepository(repo, git)).rejects.toBeInstanceOf(McpCheckoutNotOnGitHubError);
+      await git(["-C", repo, "remote", "add", "origin", "https://github.com/Acme/Widgets.git"]);
+      await git(["-C", repo, "config", "url.https://git-proxy.example.test/proxy/github.com/.insteadOf", "https://github.com/"]);
+      // What `git remote get-url` gives is the mirror, not GitHub.
+      expect((await git(["-C", repo, "remote", "get-url", "origin"])).stdout.trim()).toBe("https://git-proxy.example.test/proxy/github.com/Acme/Widgets.git");
+      await expect(checkoutOriginRepository(repo, git)).resolves.toBe("Acme/Widgets");
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
   it("re-reads This computer's servers into an open gateway, a turned-off name still shadowing the organization's (D91)", async () => {
     const fixture = setup([
       { id: one, name: "linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth" },
@@ -176,6 +211,87 @@ describe("organisation MCP admission on Local", () => {
     await fixture.runtime.refreshLocal(read, true);
     expect(fixture.forced).toHaveLength(calls);
   });
+  describe("a Personal workspace's chats across an organization switch or sign-out (D91)", () => {
+    const own = (name: string, url: string): GatewayBackend => ({ name, url, auth: "oauth", source: "user" });
+    const registry = (gatewayBackends: GatewayBackend[]) => organizationLocalServers({ servers: [], gatewayBackends, unavailable: [], disabled: [] });
+    const personal = (organizationId: string): McpWorkspaceIdentity => ({ organizationId, deviceOwned: true, placement: "local", repoRoot: "/repo", path: "/worktree" });
+    const fixtureFor = (bothRun = false) => {
+      const fixture = setup([{ id: two, name: "linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth", }], bothRun);
+      fixture.setWorkspace(personal(one));
+      return { ...fixture, names: () => fixture.backends().map(backend => [backend.name, backend.url]) };
+    };
+
+    it("keeps This computer's sign-in servers in the workspace's gateway when the organization changes, and the next chat brings the new one's", async () => {
+      const fixture = fixtureFor();
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("notes", "https://notes.test/mine")]));
+      expect(fixture.names()).toEqual([["notes", "https://notes.test/mine"], ["linear", "https://example.test/org-linear"]]);
+      const before = fixture.backends().find(backend => backend.name === "linear")!;
+
+      fixture.setWorkspace(personal(two));
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("notes", "https://notes.test/mine")]));
+      // The gateway the running chats use was never stopped.
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      expect(fixture.names()).toEqual([["notes", "https://notes.test/mine"], ["linear", "https://example.test/org-linear"]]);
+      // The first organization's copy can no longer sign in.
+      await expect(before.authorization!(false)).rejects.toThrow(/account or workspace/);
+      await fixture.runtime.reset();
+    });
+
+    it("keeps only This computer's sign-in servers, under the names the chats know, after the person signs out", async () => {
+      const fixture = fixtureFor(true);
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("linear", "https://linear.test/mine")]));
+      expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/mine"], ["linear", "https://example.test/org-linear"]]);
+      const organization = fixture.backends().find(backend => backend.name === "linear")!;
+
+      fixture.switchAccount();
+      await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/mine"]]);
+      // A chat that still calls the organization's server is told why.
+      expect(fixture.withdraw).toHaveBeenCalledWith("organization:workspace", ["linear"]);
+      await expect(organization.authorization!(false)).rejects.toThrow(/account or workspace/);
+
+      // This computer's changes still reach it, and removing the workspace stops it.
+      await fixture.runtime.refreshLocal(async () => registry([own("linear", "https://linear.test/work")]));
+      expect(fixture.names()).toEqual([["linear-this-computer", "https://linear.test/work"]]);
+      await fixture.runtime.remove("workspace");
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+      const calls = fixture.forced.length;
+      await fixture.runtime.refreshLocal(async () => registry([own("linear", "https://linear.test/work")]));
+      expect(fixture.forced).toHaveLength(calls);
+    });
+
+    it("keeps a gateway with no servers, so a running chat's call to the organization's server says why", async () => {
+      const fixture = fixtureFor();
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([]));
+      await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      expect(fixture.withdraw).toHaveBeenCalledWith("organization:workspace", ["linear"]);
+      expect(fixture.names()).toEqual([]);
+      // This computer's refresh keeps it, and removing the workspace stops it.
+      await fixture.runtime.refreshLocal(async () => registry([]));
+      expect(fixture.removeGateway).not.toHaveBeenCalled();
+      await fixture.runtime.remove("workspace");
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+    });
+
+    it("stops the gateway when neither the organization nor This computer ran a server in it", async () => {
+      const fixture = setup([]);
+      fixture.setWorkspace(personal(one));
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([]));
+      await fixture.runtime.accountChanged();
+      expect(fixture.withdraw).not.toHaveBeenCalled();
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+    });
+
+    it("stops an organization workspace's gateway when the account changes, as its chats end", async () => {
+      const fixture = fixtureFor();
+      fixture.setWorkspace({ organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" });
+      await fixture.runtime.resolve("workspace", {}, undefined, registry([own("notes", "https://notes.test/mine")]));
+      await fixture.runtime.accountChanged();
+      expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+    });
+  });
   it("turns a disabled This computer name into a shadowing name", () => {
     const local = organizationLocalServers({
       servers: [{ name: "notes", transport: "stdio", command: "notes" }],
@@ -197,7 +313,8 @@ describe("organisation MCP admission on Local", () => {
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway", "notes"]);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear-this-computer", "Linear"]);
     expect(delivery).toEqual({ bothRun: true, renamed: new Map([["linear", "linear-this-computer"], ["notes", "notes-this-computer-2"]]),
-      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]) });
+      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]),
+      ids: new Map([["Linear", one], ["notes", two]]) });
     await fixture.runtime.reset();
   });
   it("labels the organization's copy as the control plane names it, by the name it runs under (D21)", async () => {
@@ -208,6 +325,8 @@ describe("organisation MCP admission on Local", () => {
     const delivery: OrganizationMcpDelivery = {};
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }), delivery);
     expect(delivery.labels).toEqual(new Map([["Linear-acme", "Linear · Acme"]]));
+    // Each server's id by the name it runs under, for the chat's notices (B9).
+    expect(delivery.ids).toEqual(new Map([["Linear", one], ["Linear-acme", two]]));
     await fixture.runtime.reset();
   });
   it("names the servers Used in leaves out of the repository, not those turned off or delivered (U6)", async () => {
@@ -226,7 +345,7 @@ describe("organisation MCP admission on Local", () => {
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [],
       gatewayBackends: [{ name: "linear", url: "https://linear.test/mine", auth: "oauth", source: "user" }], unavailable: [], disabled: [] }), delivery);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear"]);
-    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map() });
+    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map(), ids: new Map([["linear", one]]) });
     await fixture.runtime.reset();
   });
   it("reports how each organization and Myself server runs on this computer, by its id, and only while its gateway runs it (U1)", async () => {

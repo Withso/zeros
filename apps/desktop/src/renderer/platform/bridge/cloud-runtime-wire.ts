@@ -180,7 +180,22 @@ export function cloudRequestTarget(
       throw new Error("A request cannot cross cloud workspace boundaries");
     target = next;
   }
+  assertCloudRelayOperation(message, target);
   return target;
+}
+
+/** A desktop Design request for a cloud checkout (direct-design-engine-v1): its VM answers it on the workspace's
+ * direct Design socket, never the relay. */
+export function isCloudDesignEngineRequest(message: WireRecord): boolean {
+  return message.type === "WORKSPACE_REQUEST" && typeof message.op === "string" && message.op.startsWith("design.") &&
+    isCloudWorkspace(record(message.params).workspaceId);
+}
+
+function assertCloudRelayOperation(message: WireRecord, target: CloudWorkspaceTarget | null = null): void {
+  // Direct source and preview or layer requests cannot enter either generic transport, even with an unscoped VM ID;
+  // no cloud Design request enters the relay: its VM answers it on the direct Design socket.
+  if (typeof message.op === "string" && (/^design\.(?:source|preview|layers)\./.test(message.op) || (target && message.op.startsWith("design."))))
+    throw new Error("Design requires a direct workspace connection.");
 }
 
 function nativeValue(
@@ -284,6 +299,7 @@ export function cloudOutgoing(
   scope: CloudRuntimeScope,
   message: WireRecord,
 ): WireRecord {
+  assertCloudRelayOperation(message, scope);
   const out = mapFields(scope, message, "out");
   if (message.params) {
     const original = record(message.params);

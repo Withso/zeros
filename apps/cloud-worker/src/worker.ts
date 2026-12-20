@@ -1,3 +1,7 @@
+import { DesignBoardStore } from "@zeros/design-runtime/board";
+import { ChromiumPreview } from "./design-chromium";
+import { DesignPreviews } from "./design-preview";
+import { designFiles } from "./design";
 import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP,
   MCP_SERVER_OUTPUT_CAPABILITY, MCP_SERVER_OUTPUT_OP, mcpServerOutputRequestSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { McpServerLogs } from "@zeros/protocol/mcp-server-logs";
@@ -10,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
 import { workspaceAgentInstructions } from "./workspace/agent-instructions";
 import { access, mkdir, lstat, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CloudV2ClientOperationSchema, CloudV2ControlFrameSchema, type CloudV2BootCleanRefusal, type CloudV2ClientLease, CLOUD_V2_RELAY_PROTOCOL, CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_PUSH_MS, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, ENVIRONMENT_RELOAD_WAIT_MS, PUSH_SIGNALS_REPORT_MS, type CloudV2ControlFrame, type CloudV2SetupStatus, type CloudV2WorkerFrame, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
@@ -37,6 +41,9 @@ import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
+import { SyncBudget } from "./workspace/sync-budget";
+import type { SyncLayout } from "./inbound-bridge";
+import type { SyncRepositoryClaim } from "./worker-auth";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
 import { FileService } from "./workspace/files";
@@ -57,6 +64,9 @@ import { PersonalEnvironments, unexportedLine } from "./sharing/personal-env";
 import { GitCommandError } from "./workspace/commands";
 import type { SweepSummary } from "./sharing/boot-clean";
 import { operationEnvironment } from "./sharing/operation-environment";
+import type { DesignEngine } from "./design-server/engine";
+import type { DesignHostConfig } from "./design-server/host-state";
+import { DESIGN_ENGINE_CAPABILITIES, designCheckoutsFor, isDesignEngineWrite } from "./design-server/checkouts";
 import { retireContext } from "./sharing/retire";
 import { removeLegacyMaterial } from "./sharing/legacy-material";
 import type { ModelDiscoveryOptions } from "./credentials/model-availability";
@@ -79,6 +89,8 @@ import { RecoveryQuiesce } from "./recovery-quiesce";
 import { openRecoveryTurnHold, releaseRecoveryTurnHold } from "./recovery-turn-hold";
 import type { RuntimePermit } from "./runtime-permit";
 import { ExecutionContexts } from "./sharing/execution-contexts";
+import { FILE_LINK_READ_OP, FILE_LINK_REFUSED, FILE_LINK_WRITE_OP, FileLinkReadParamsSchema, FileLinkWriteParamsSchema, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
+import { FileLinkFiles } from "./workspace/file-links";
 
 const ENVIRONMENT_POLL_MIN_MS = 1000;
 const ENVIRONMENT_REPOSITORY_LIMIT = 10;
@@ -129,6 +141,8 @@ interface WorkerOptions {
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
 interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+  /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
+  repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
   terminal?: true;
   /** direct-reads-v1: a Mac's direct read socket; read-list requests only. */
@@ -136,7 +150,9 @@ interface Client extends AppClient { rejected: boolean; passive?: boolean; devic
   /** Activated acting-user-v1: the control plane's person and client context for this connection. */
   userId?: string; contextId?: string;
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
-  authorityId?: string }
+  authorityId?: string;
+  /** file-link-v1: a link client (inbound bridge, verified grant); like passive, never activity and never in the census. */
+  link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; repository?: SyncRepositoryClaim; reads: number; writes: number } }
 
 const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
@@ -224,6 +240,10 @@ export class CloudWorker {
   /** Created-PR reports per repository (lowercase name): the newest one's context, and whether one is being delivered. */
   private readonly pullRequestReports = new Map<string, { revision: number; contextId?: string; running: boolean }>();
   private sync?: SyncService;
+  /** sync-repositories-v1, a workspace of several: each repository's sync service, by position, with the identity it
+   * was opened for; and the repositories the latest configuration names. */
+  private syncRepositories = new Map<number, { identity: SyncRepositoryClaim; service: SyncService }>();
+  private syncLayout?: SyncLayout;
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
   private watchdog?: MemoryWatchdog;
@@ -244,6 +264,7 @@ export class CloudWorker {
   private promptDeliveryEnabled = false;
   private localCommandsEnabled = false;
   private localCommandReason = false;
+  private deviceCommands = false;
   private notifyUserEnabled = false;
   private notifyUserService?: NotifyUserService;
   private readonly github: GithubBroker;
@@ -285,6 +306,9 @@ export class CloudWorker {
   private environmentPolling = false;
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
+  private readonly previews = new DesignPreviews(new ChromiumPreview());
+  private readonly designSources = new DesignBoardStore();
+  private designEngine?: Promise<DesignEngine>;
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
@@ -307,6 +331,89 @@ export class CloudWorker {
     if (transport.contextRequest) this.contexts = new ExecutionContexts({ post: (path, body) => transport.contextRequest!(path, body),
       ...(options.contextRenewMs ? { renewMs: options.contextRenewMs } : {}) });
     const contexts = this.contexts;
+    transport.setDesignHandler?.(async (frame, connected, signal) => {
+      const scope = this.scope;
+      const live = () => connected() && this.scope === scope && !this.acting && !this.stopping && !this.disposed &&
+        !this.configurations && this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished);
+      if (!scope || !this.workspace || !live()) throw new Error("Design unavailable.");
+      scope.assertId(frame.params.workspaceId);
+      const entry = scope.repositoryFor(frame.params);
+      const secondary = entry && entry !== scope.repositories[0];
+      const runtime = secondary ? this.repositories.get(entry.repository.toLowerCase()) : undefined;
+      const service = secondary ? runtime?.service : this.workspace;
+      if (!service) throw new Error("Design repository unavailable.");
+      const leave = await this.runtimeGate.admit();
+      const writing = (frame.op === "design.library" && frame.params.action.kind !== "styles") || frame.op === "design.canvas.apply" || frame.op === "design.source.write" || frame.op === "design.layers.apply";
+      if (writing) this.activeMutations++;
+      try {
+        if (writing) {
+          if (secondary) await runtime?.refresh?.touch();
+          else await this.touchCheckout();
+        }
+        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.live" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
+          return await this.previews.run(service.files, frame, live, signal);
+        if (frame.op === "design.library") return await this.designSources.library(designFiles(service, live), frame.params.action, live);
+        if (frame.op === "design.canvas.apply") return await this.designSources.board(designFiles(service, live), frame, live);
+        if (frame.op === "design.layers.read" || frame.op === "design.layers.apply")
+          return await this.designSources.layers(designFiles(service, live), frame, live,
+            optionsOnly => this.previews.inspect(service.files, frame.params, live, signal, optionsOnly));
+        return await this.designSources.run(designFiles(service, live), frame, live);
+      } finally {
+        if (writing) this.activeMutations--;
+        leave();
+      }
+    });
+    // direct-design-engine-v1: the desktop's own Design engine on this VM's checkouts, behind the same gates as the Design handler above.
+    const designService = (workspaceId: unknown) => {
+      const scope = this.scope;
+      const checkout = scope && designCheckoutsFor(scope).find(entry => entry.id === workspaceId);
+      const entry = checkout && scope.repositories.find(repository => resolve(repository.checkoutPath) === checkout.path);
+      if (!scope || !entry) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This request belongs to another workspace.");
+      const secondary = entry !== scope.repositories[0];
+      const runtime = secondary ? this.repositories.get(entry.repository.toLowerCase()) : undefined;
+      const service = secondary ? runtime?.service : this.workspace;
+      if (!service) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Design repository unavailable.");
+      return { scope, service, touch: () => secondary ? runtime?.refresh?.touch() ?? Promise.resolve() : this.touchCheckout() };
+    };
+    const host: DesignHostConfig = {
+      dataDir: join(options.directory, "design"),
+      checkouts: () => this.scope ? designCheckoutsFor(this.scope) : [],
+      commit: (workspaceId, message) => {
+        const { scope, service } = designService(workspaceId);
+        return service.git.handle("git.commit", { workspaceId: scope.workspace.id, message });
+      },
+      gitRead: (workspaceId, op, params) => {
+        const { scope, service } = designService(workspaceId);
+        return service.git.handle(op, { ...params, workspaceId: scope.workspace.id });
+      },
+    };
+    // Evaluated on the first Design request, so a VM whose Design tab never opens never loads it.
+    const designEngine = () => this.designEngine ??= Promise.all([import("./design-server/engine"), import("./design-server/host-state")])
+      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine(); })
+      .catch(error => { this.designEngine = undefined; throw error; });
+    transport.setDesignEngine?.({
+      organizationId: () => this.scope?.workspace.organizationId.toLowerCase(),
+      capabilities: () => DESIGN_ENGINE_CAPABILITIES,
+      retire: connectionId => { void this.designEngine?.then(engine => engine.retire(connectionId), () => {}); },
+      handle: async (request, connected, signal, connection) => {
+        const scope = this.scope;
+        const live = () => connected() && this.scope === scope && !this.acting && !this.stopping && !this.disposed &&
+          !this.configurations && this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished);
+        if (!scope || !this.workspace || !live()) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Design is unavailable while the workspace starts or stops.");
+        const target = designService(request.params.workspaceId);
+        const leave = await this.runtimeGate.admit();
+        const writing = isDesignEngineWrite(request.op);
+        if (writing) this.activeMutations++;
+        try {
+          if (writing) await target.touch();
+          signal.throwIfAborted();
+          return await (await designEngine()).handle(request.op, request.params, { connectionId: connection.id, authority: connection.authority, authorized: live });
+        } finally {
+          if (writing) this.activeMutations--;
+          leave();
+        }
+      },
+    });
     // sync-context-v1: an activated workspace's sync socket reads only while its person's handle lives.
     if (contexts) transport.setSyncContexts?.({ required: () => this.acting, admit: (contextId, userId) => contexts.admitHandle(contextId, userId),
       ended: (contextId, listener) => contexts.onEnd(contextId, listener), release: contextId => contexts.release(contextId), live: contextId => contexts.live(contextId) });
@@ -531,12 +638,13 @@ export class CloudWorker {
     this.resourceWatchers.clear();
     if (this.disposed) return;
     this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); clearInterval(this.heartbeat); this.tokens.dispose(); this.githubCredentials.invalidate();
+    void this.designEngine?.then(engine => engine.stop(), () => {});
     for (const flight of this.repositoryGithub.values()) { flight.tokens.dispose(); flight.recovery.invalidate(); }
     const workspaceTools = this.workspaceMcp.dispose();
     const agentsClosing = this.agents?.dispose();
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
-    await this.configuring.catch(() => {});
+    await Promise.all([this.configuring.catch(() => {}), this.previews.dispose()]);
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.promptInbox?.dispose();
@@ -563,8 +671,8 @@ export class CloudWorker {
     if (!parsed.success) return;
     const message = parsed.data;
     // A syncing Mac never admits work, holds a runtime update, or counts as activity.
-    const passive = message.t === "open" ? message.passive === true
-      : (message.t === "frame" || message.t === "close") && this.clients.get(message.clientId)?.passive === true;
+    const passive = message.t === "open" ? message.passive === true || !!message.link
+      : (message.t === "frame" || message.t === "close") && (this.clients.get(message.clientId)?.passive === true || !!this.clients.get(message.clientId)?.link);
     if (passive) return this.control(message);
     if (["stop", "close", "prompts"].includes(message.t)) this.runtimeGate.activity();
     if (["stop", "close", "prompts", "reply", "refusal", "revoke-context"].includes(message.t)) return this.control(message);
@@ -627,6 +735,7 @@ export class CloudWorker {
       this.pendingClients.delete(message.clientId);
       const client = this.clients.get(message.clientId); if (client) this.terminals?.detach(client);
       if (client?.passive) this.options.onSync?.(`sync served client=${client.id.slice(0, 8)} reads=${client.served ?? 0}`);
+      if (client?.link) this.options.log?.(`file link served client=${client.id.slice(0, 8)} role=${client.link.role} reads=${client.link.reads} writes=${client.link.writes}`);
       if (client?.contextId) this.contexts?.release(client.contextId);
       clearInterval(this.resourceWatchers.get(message.clientId)); this.resourceWatchers.delete(message.clientId);
       this.clients.delete(message.clientId); return;
@@ -649,6 +758,9 @@ export class CloudWorker {
       }
       const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
+        ...(message.passive && message.repository ? { repository: message.repository } : {}),
+        ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), reads: 0, writes: 0,
+          ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
         if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id, frame });
@@ -666,6 +778,7 @@ export class CloudWorker {
     if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
     const frame = safeParseClientBridgeMessage(message.frame);
     if (!frame) return;
+    if (client.link) return this.linkRequest(client, frame);
     if (client.terminal && !TERMINAL_CLIENT_TYPES.has(frame.type)) return;
     if (client.reader && this.directGithubEnabled && frame.type === "WORKSPACE_REQUEST" && isDirectGithubFrame(frame)) {
       await this.directGithubRead(client, frame);
@@ -695,8 +808,7 @@ export class CloudWorker {
     if (frame.type === "HEARTBEAT") return;
     if (frame.type === "WORKSPACE_REQUEST" && SyncService.ops.has(frame.op)) {
       try {
-        if (!this.sync) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Sync is not available.");
-        const result = await this.sync.handle(frame.op, frame.params ?? {});
+        const result = await this.syncFor(client).handle(frame.op, frame.params ?? {});
         if (client.passive && SYNC_TRANSFER_OPS.has(frame.op)) {
           client.served = (client.served ?? 0) + 1;
         }
@@ -890,6 +1002,9 @@ export class CloudWorker {
     // A public one needs no token and gets none: its fetch can't ask, and Git never names it here.
     this.submoduleRepositories = new Set(config.workspace.submodules?.filter(entry => !entry.public).map(entry => entry.repository.toLowerCase()));
     if (this.scope && (this.scope.key !== scope.key || this.scope.root !== scope.root || this.scope.workspace.repository !== scope.workspace.repository)) throw new Error("Workspace identity changed.");
+    // sync-repositories-v1: the repositories a sync grant may name now. A socket whose repository left closes.
+    this.syncLayout = syncLayoutOf(scope);
+    this.options.transport.setSyncLayout?.(this.syncLayout);
     if (this.scope && this.environmentVersion !== config.environment?.versionId) throw new EnvironmentSeedError("cloud_environment_pin_changed");
     if (this.reviews && !this.stopping) this.reviews.validateConfiguration(config.codeReview);
     this.acceptedConfigurationRevision = revision;
@@ -904,6 +1019,7 @@ export class CloudWorker {
     this.promptDeliveryEnabled = config.promptOutbox === 1;
     this.localCommandsEnabled = config.localCommands === 1;
     this.localCommandReason = config.localCommandReason === 1;
+    this.deviceCommands = config.deviceCommands === 1;
     this.notifyUserEnabled = config.notifyUser === 1;
     const planReviewChanged = this.planReviewAvailable !== (config.agentInteractions === 1);
     this.planReviewAvailable = config.agentInteractions === 1;
@@ -1109,9 +1225,11 @@ export class CloudWorker {
         commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));
       await reviewConfiguring;
       if (this.disposed || this.stopping) return false;
+      // sync-repositories-v1: a workspace of several shares one mirror's totals across its repositories, in position order.
+      const budget = scope.several ? new SyncBudget() : undefined;
       const sync = new SyncService(scope, (program, args, options) => run(program, args, options), () => this.syncHint(sync),
         { bundleDirectory: join(this.options.directory, "sync-bundles"), baseBranch: config.workspace.baseBranch, onActive: () => workspace?.refreshWatch(),
-          ...(this.options.onSync ? { log: this.options.onSync } : {}) });
+          ...(this.options.onSync ? { log: this.options.onSync } : {}), ...(budget ? { budget: { budget, position: 0 } } : {}) });
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
@@ -1133,7 +1251,7 @@ export class CloudWorker {
         publish: (frame) => { if (workspace && this.workspace === workspace) void this.broadcast(frame); },
       }), timing);
       if (this.disposed || this.stopping) return false;
-      const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1, config.checkoutUpstream === 1);
+      const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1, config.checkoutUpstream === 1, budget);
       for (const entry of scope.repositories.slice(1)) if (!this.acting && entry.environment) application.protectMaterial(entry.environment);
       // Agents start in the project folder; it names each repository's own instruction files.
       if (!config.botParent) await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
@@ -1179,7 +1297,11 @@ export class CloudWorker {
               // Activated: the active turn's context names whose Mac this may reach.
               const contextId = agents!.activeTurn(input.nativeExecutionId)?.contextId;
               return this.options.transport.localCommand!({ chatId: input.conversationId, executionId: input.nativeExecutionId, input: command, ...(contextId ? { contextId } : {}) }, signal);
-            } } } : {}),
+            },
+            ...(this.deviceCommands && this.options.transport.localCommandTargets ? { targets: (signal: AbortSignal) => {
+              const contextId = agents!.activeTurn(input.nativeExecutionId)?.contextId;
+              return this.options.transport.localCommandTargets!({ chatId: input.conversationId, ...(contextId ? { contextId } : {}) }, signal);
+            } } : {}) } } : {}),
           ...(this.notifyUserEnabled && this.notifyUserService ? { notifyUser: { notify: (request, signal) => this.notifyUserService!.notify(input.executionId, request, signal) } } : {}),
           ...(reviews!.enabled ? { review: reviews!.tools(input) } : {}) })), application, !!this.options.runtimeResume, workspaceApi,
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
@@ -1262,6 +1384,7 @@ export class CloudWorker {
       this.sync?.dispose(); this.sync = sync;
       for (const entry of this.repositories.values()) void entry.dispose();
       this.repositories = repositories;
+      this.syncRepositories = syncServicesOf(scope, sync, repositories);
       this.store = store; this.workspace = workspace; this.mcp = mcp; this.agents = agents; agents.setExecutionContexts(this.contexts, this.personal, this.options.log);
       agents.commitIdentity = (contextId, identity) => this.contextGit(contextId, identity); this.reviews = reviews;
       agents.turnsHeld = () => this.turnsHeld;
@@ -1516,7 +1639,8 @@ export class CloudWorker {
   /** The repositories after the first: each checkout prepared on its branch, its own
    * workspace service (state, Git, files, remote fix-up) and setup. One that cannot be
    * prepared stays unavailable without failing the workspace. */
-  private async openRepositories(scope: WorkspaceScope, asStarter: <T>(work: () => T) => T, timing?: StartupTimingObserver, pullRequests = false, reportUpstream = false): Promise<Map<string, RepositoryRuntime>> {
+  private async openRepositories(scope: WorkspaceScope, asStarter: <T>(work: () => T) => T, timing?: StartupTimingObserver, pullRequests = false, reportUpstream = false,
+    budget?: SyncBudget): Promise<Map<string, RepositoryRuntime>> {
     const opened = this.pendingRepositories = new Map<string, RepositoryRuntime>();
     for (const [position, entry] of scope.repositories.entries()) {
       if (!position || this.disposed || this.stopping) continue;
@@ -1536,7 +1660,12 @@ export class CloudWorker {
         runtime.checkoutRoot = await realpath(repositoryScope.root);
         await this.seedRepositoryEnvironment(repositoryScope, directory, entry);
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
+        // Its own mirror into its own subfolder (sync-repositories-v1), rooted at its own checkout.
+        const sync = runtime.sync = new SyncService(repositoryScope, (program, args, options) => run(program, args, options),
+          () => this.syncHint(sync), { bundleDirectory: join(directory, "sync-bundles"), baseBranch: entry.baseBranch, onActive: () => runtime.service?.refreshWatch(),
+            ...(this.options.onSync ? { log: this.options.onSync } : {}), ...(budget ? { budget: { budget, position } } : {}) });
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
+          onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
           createdBranch: checkout?.createdBranch, onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
           onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(runtime.setup)),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
@@ -1567,6 +1696,8 @@ export class CloudWorker {
           beforeRun: async () => { await runtime.refresh?.touch(); } });
       } catch {
         // Unavailable on its own; the workspace and the other repositories keep working. A closed line, never a path.
+        // Its sync too: it answers SYNC_REPOSITORY_UNAVAILABLE and counts nothing of the totals.
+        runtime.sync?.dispose(); delete runtime.sync;
         this.options.log?.(`[repositories] repository ${position} could not be prepared`);
       }
     }
@@ -1599,12 +1730,69 @@ export class CloudWorker {
     await Promise.race([this.options.transport.retireLocalCommandSender({ chatId, executionId }).catch(() => {}),
       new Promise<void>(resolve => { setTimeout(resolve, 5_000).unref(); })]);
   }
-  /** After a recorded batch: only syncing Macs need it, and they pull. */
+  /** After a recorded batch: only syncing Macs need it, and they pull. With several repositories, only the clients
+   * of that repository. */
   private syncHint(sync: SyncService): void {
-    if (this.sync !== sync || !this.scope) return;
+    if (!this.scope) return;
+    const position = [...this.syncRepositories].find(([, entry]) => entry.service === sync)?.[0];
+    if (this.scope.several ? position === undefined : this.sync !== sync) return;
     const hint = createMessage({ type: "DB_CHANGED", source: "engine", kinds: [SYNC_HINT_KIND], workspaceIds: [this.scope.workspace.id] });
-    for (const client of this.clients.values()) if (client.passive) void client.send(hint).catch(() => {});
+    for (const client of this.clients.values()) if (client.passive && client.repository?.position === position) void client.send(hint).catch(() => {});
   }
+
+  /** The sync a passive client's grant opened. With several repositories: exactly the repository it names, still the
+   * one at that position under that folder, never the first in its place. With one: the checkout, and no named one. */
+  private syncFor(client: Client): SyncService { return this.syncOf(client.repository); }
+  private syncOf(wanted: SyncRepositoryClaim | undefined): SyncService {
+    if (!this.sync || !this.scope) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Sync is not available.");
+    if (!this.scope.several) {
+      if (wanted) throw repositoryChanged();
+      return this.sync;
+    }
+    if (!wanted || !this.syncLayout?.repositories.some(current => sameRepository(current, wanted))) throw repositoryChanged();
+    const entry = this.syncRepositories.get(wanted.position);
+    // Its checkout could not be prepared this boot: the others keep syncing, and this one is asked again later.
+    if (!entry) throw new WorkspaceError("SYNC_REPOSITORY_UNAVAILABLE", "This repository is not available in the workspace right now.");
+    if (!sameRepository(entry.identity, wanted)) throw repositoryChanged();
+    return entry.service;
+  }
+  /** file-link-v1: a link client's one request. Only its role's operations on exactly its grant's paths; anything else
+   * answers FILE_LINK_REFUSED. Never activity: no admission, no checkout touch for reads, no mutation count. Errors are
+   * closed codes with fixed copy, never a path or content. */
+  private async linkRequest(client: Client, frame: NonNullable<ReturnType<typeof safeParseClientBridgeMessage>>): Promise<void> {
+    if (frame.type !== "WORKSPACE_REQUEST") return;
+    const link = client.link!, fail = (code: string, message: string) =>
+      client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code, message }));
+    const read = frame.op === FILE_LINK_READ_OP ? FileLinkReadParamsSchema.safeParse(frame.params ?? {}) : undefined;
+    const write = frame.op === FILE_LINK_WRITE_OP && link.role === "destination" ? FileLinkWriteParamsSchema.safeParse(frame.params ?? {}) : undefined;
+    const paths = read?.success ? read.data.paths : write?.success ? [write.data.path] : undefined;
+    if (!paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
+    try {
+      const { files, refresh } = this.linkCheckout(link);
+      let result: unknown;
+      if (read?.success) { result = await files.read(read.data); link.reads++; }
+      else {
+        // As every checkout write: no automatic fast-forward moves the checkout from under it. Not activity.
+        await refresh?.touch(); this.assertCheckoutActive();
+        result = await files.write(write!.data!); link.writes++;
+      }
+      await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
+    } catch (error) {
+      await fail(error instanceof WorkspaceError ? error.code : "WORKSPACE_ERROR",
+        error instanceof WorkspaceError ? error.message : "The file link request could not be completed.");
+    }
+  }
+
+  /** The checkout a link client's grant names, chosen exactly as a syncing client's (syncFor): with several repositories,
+   * the one still at that position under that folder; with one, the checkout. */
+  private linkCheckout(link: NonNullable<Client["link"]>): { files: FileLinkFiles; refresh?: CheckoutRefresh } {
+    this.syncOf(link.repository);
+    const scope = this.scope!, position = link.repository?.position ?? 0, entry = scope.repositories[position]!;
+    const root = resolve(entry.checkoutPath);
+    const refresh = position === 0 ? this.checkoutRefresh : this.repositories.get(entry.repository.toLowerCase())?.refresh;
+    return { files: new FileLinkFiles(root, commandRunner(root, {})), ...(refresh ? { refresh } : {}) };
+  }
+
   /** R1 push-not-poll: one pushed sample stream per watching client (bounded), stopped by watch:false, close or dispose. */
   private readonly resourceWatchers = new Map<string, ReturnType<typeof setInterval>>();
   private watchResources(client: Client, watch: boolean): void {
@@ -1714,7 +1902,7 @@ export class CloudWorker {
     const agentsClosing = this.agents?.dispose();
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
-    await this.configuring.catch(() => {});
+    await Promise.all([this.configuring.catch(() => {}), this.previews.dispose()]);
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.workspace?.stopAttachmentTransfers();
@@ -1742,7 +1930,7 @@ export class CloudWorker {
   }
   get runtimeCensus(): RuntimeCensus {
     return {
-      clients: [...this.clients.values()].some(client => !client.passive),
+      clients: [...this.clients.values()].some(client => !client.passive && !client.link),
       requests: this.activeMutations > 0,
       agents: this.agents?.runtimeBusy ?? null,
       terminals: this.terminals?.runtimeBusy ?? null,
@@ -1781,16 +1969,46 @@ export class CloudWorker {
   }
 }
 
+/** sync-repositories-v1: a repository is its position, GitHub repository id and folder together. */
+const sameRepository = (a: SyncRepositoryClaim, b: SyncRepositoryClaim) =>
+  a.position === b.position && a.repositoryId === b.repositoryId && a.folder === b.folder;
+const repositoryChanged = () => new WorkspaceError("SYNC_REPOSITORY_CHANGED", "This repository is no longer in that folder of the workspace.");
+
+/** The repositories a sync grant may name: with several, each one whose id and folder are known; with one, none. The
+ * folder is the checkout's last segment, which the control plane builds from the folder it signs into the grant
+ * (pinned by its repositories.integration and project-routes tests). */
+function syncLayoutOf(scope: WorkspaceScope): SyncLayout {
+  if (!scope.several) return { several: false, repositories: [] };
+  return { several: true, repositories: scope.repositories.flatMap((entry, position) => {
+    const repositoryId = entry.github?.repositoryId, folder = basename(entry.checkoutPath);
+    return repositoryId && /^[1-9][0-9]{0,15}$/.test(repositoryId) && /^[A-Za-z0-9_.-]{1,100}$/.test(folder) && ![".", "..", ".git"].includes(folder)
+      ? [{ position, repositoryId, folder }] : [];
+  }) };
+}
+
+/** Each repository's sync service, with the identity it was opened for (only for a workspace of several). */
+function syncServicesOf(scope: WorkspaceScope, first: SyncService, repositories: ReadonlyMap<string, RepositoryRuntime>) {
+  const services = new Map<number, { identity: SyncRepositoryClaim; service: SyncService }>();
+  if (!scope.several) return services;
+  for (const identity of syncLayoutOf(scope).repositories) {
+    const service = identity.position === 0 ? first : repositories.get(scope.repositories[identity.position]!.repository.toLowerCase())?.sync;
+    if (service) services.set(identity.position, { identity, service });
+  }
+  return services;
+}
+
 /** One repository after the first, in a workspace of several. */
 class RepositoryRuntime {
   readonly application = new ApplicationEnvironment();
   service?: WorkspaceService;
+  sync?: SyncService;
   setup?: WorkspaceSetup;
   refresh?: CheckoutRefresh;
   createdBranch = false;
   checkoutRoot: string;
   constructor(readonly scope: WorkspaceScope) { this.checkoutRoot = scope.root; }
   async dispose(): Promise<void> {
+    this.sync?.dispose();
     await Promise.allSettled([this.setup?.dispose(), this.refresh?.dispose(), this.service?.dispose()]);
   }
 }

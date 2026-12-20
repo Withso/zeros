@@ -10,6 +10,7 @@ import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
 import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
@@ -30,7 +31,7 @@ import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, E
 import type { RuntimeAdoption } from "./runtime-adoption.js";
 import type { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { CloudRuntimeUpdateRequestSchema } from "./runtime-update-contract.js";
-import { LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema } from "./local-commands/contract.js";
+import { DEVICE_COMMANDS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema, LocalCommandTargetsRequestSchema } from "./local-commands/contract.js";
 import { LocalCommandSubmissionSchema, localUnavailable, type CloudLocalCommands } from "./local-commands/requests.js";
 import { localBody, localUuid, localRouteError } from "./local-commands/routes.js";
 import { requestSignal, type CloudLocalCommandSignals } from "./local-commands/signals.js";
@@ -41,7 +42,7 @@ import type { RepositorySetupReport } from "./workspace-repository-setup.js";
 import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecoveryReplySchema,
   type CloudRecoveryHint, type CloudRecoveryRequest, type CloudRecoveryReply } from "./recovery-quiesce-contract.js";
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
-import { DIRECT_GRANT_LIFE_FEATURE, DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
+import { DIRECT_GRANT_LIFE_FEATURE, DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE, SYNC_REPOSITORIES_FEATURE } from "./workspace-sync/contract.js";
 import { heldOpen } from "../request-timing.js";
 import { credentialVerified } from "./credential-admission.js";
 
@@ -53,6 +54,10 @@ import { workerGitIdentity } from "./worker-git-identity.js";
 import { activityLoginRefresh } from "./activity-logins.js";
 import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey, workerSessionMismatch,
   type WorkerSessionCache } from "./worker-session-cache.js";
+
+/** ListCommandTargets reads per worker and chat in a minute; a worker token is keyed only by a process-private HMAC. */
+const TARGETS_PER_MINUTE = 20;
+const targetsKey = createPrivateRateLimitKey();
 
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
@@ -302,7 +307,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     if (!after || !sameMaterialAuthority(before, after)) throw unauthorized();
     const revision = active ? config.loginRevision ?? before.loginRevision : before.loginRevision;
     if (revision === after.loginRevision) {
-      const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser: _notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
+      const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, deviceCommands: _deviceCommands, notifyUser: _notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !features.has("workspace-environment-v1"))
         throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
       if (config.workspace.devFixture && !features.has(DEV_FIXTURE_GIT_FEATURE))
@@ -337,6 +342,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has("workspace-api-v1") && api ? { api } : {}),
         ...(localCommandsEnabled ? { localCommands: 1 } : {}),
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
+        ...(localCommandsEnabled && features.has(DEVICE_COMMANDS_FEATURE) && deps.localCommands?.requests.machineTargets ? { deviceCommands: 1 } : {}),
         ...(!before.botParent && features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
         ...(!before.botParent && !active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
@@ -513,8 +519,17 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       await next();
       if (c.res.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After","60");
     });
+    local.post(`${path}/targets`, async c => {
+      const auth = await authority(c), input = await localBody(c,LocalCommandTargetsRequestSchema);
+      if (!workerFeatures(c).has(DEVICE_COMMANDS_FEATURE)) throw new HttpError(404,"not_found","Not found");
+      // A model in a loop must not hammer it: per worker and chat, as fixed as the create budget.
+      await rateLimit("local-command-targets",TARGETS_PER_MINUTE,60_000,() => `${targetsKey(auth.token)}:${input.chatId}`)(c,async () => {});
+      return c.json(await requests.targets(auth.token,auth.bootId,input.chatId,input.contextId));
+    });
     local.post(path, async c => {
       const auth = await authority(c), input = await localBody(c,LocalCommandSubmissionSchema);
+      // Only a worker that offers paired computers may name one.
+      if (input.input.device !== undefined && !workerFeatures(c).has(DEVICE_COMMANDS_FEATURE)) throw new HttpError(400,"invalid_request","Invalid local command");
       const result = await requests.create(auth.token,auth.bootId,input);
       return c.json(result.receipt,result.replay ? 200 : 201);
     });
@@ -575,7 +590,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const advertise = async (handoff?: string, tx?: Tx) => {
       if (deps.workspaceSync && !await deps.workspaceSync.advertise(token, input.bootId, features.has(SYNC_FEATURE), handoff,
         features.has(SYNC_CONTEXT_FEATURE) && features.has(ACTING_USER_FEATURE), tx, features.has(DIRECT_TERMINALS_FEATURE),
-        features.has(DIRECT_READS_FEATURE), features.has(DIRECT_GRANT_LIFE_FEATURE))) throw unauthorized();
+        features.has(DIRECT_READS_FEATURE), features.has(DIRECT_GRANT_LIFE_FEATURE), features.has(SYNC_REPOSITORIES_FEATURE))) throw unauthorized();
       if (deps.store.chatEdits && !await deps.store.chatEdits.advertise(token, input.bootId, features.has("chat-edit-v1"), handoff, tx)) throw unauthorized();
       if (deps.localCommands && features.has(LOCAL_COMMANDS_FEATURE)
         && !await deps.localCommands.requests.advertise(token, input.bootId, true, handoff, tx)) throw unauthorized();

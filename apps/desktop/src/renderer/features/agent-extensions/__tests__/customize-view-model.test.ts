@@ -69,6 +69,12 @@ describe("Customize view ids", () => {
     expect(resolveCustomizeView(null, context())).toEqual({ view: "local", prune: false });
   });
 
+  it("opens This computer while the organization has no cloud, keeping the stored view for when it does (D90)", () => {
+    for (const view of ["user", "org", "gh:acme/app"] as const)
+      expect(resolveCustomizeView(view, context({ noCloud: true }))).toEqual({ view: "local", prune: false });
+    expect(resolveCustomizeView("repo:p1", context({ noCloud: true }))).toEqual({ view: "repo:p1", prune: false });
+  });
+
   it("keeps an unconfirmed repository instead of snapping away while lists load", () => {
     expect(resolveCustomizeView("repo:p2", context({ localRepoIds: new Set(), localReposConfirmed: false })))
       .toEqual({ view: "repo:p2", prune: false });

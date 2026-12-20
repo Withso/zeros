@@ -164,10 +164,10 @@ final class LaunchTests: XCTestCase {
         app.buttons["Organization"].tap()
         app.buttons["Personal"].tap()
         XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Load more"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["load-more"].exists)
         openAllAgents(app)
         XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Load more"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["load-more"].exists)
     }
 
     /// The View menu regroups and reshapes the rows already loaded: no row is lost, and the order inside a group stays.
@@ -179,8 +179,8 @@ final class LaunchTests: XCTestCase {
         let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         openAllAgents(app)
         XCTAssertTrue(earlier.waitForExistence(timeout: 5))
-        app.buttons["Load more"].tap()
-        XCTAssertTrue(revisited.waitForExistence(timeout: 5))
+        // The next page loads on its own as the list's end comes into view.
+        XCTAssertTrue(revisited.waitForExistence(timeout: 10))
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
         // Both fixture rows have a draft pull request: grouped by pull request they share one section, in the same order.
         XCTAssertTrue(earlier.label.contains("Draft"))
@@ -209,17 +209,14 @@ final class LaunchTests: XCTestCase {
         // Home's first fixture page holds no workspace you can send in; the next page lists one, whose agents a new
         // workspace offers too.
         openAllAgents(app)
-        let more = app.buttons["Load more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
-        XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
-        // The agents come from a workspace you made here, as the new one will offer.
-        expect(app.buttons["agent-chip"], label: "Claude Opus 5.5")
+        // The agents come from a workspace you made here, as the new one will offer: "Claude · Opus 5.5" on the board.
+        expect(app.buttons["agent-chip"], label: "Claude, Opus 5.5")
         // The agent chip arriving reflows the chips; an audit taken mid-animation fails their contrast.
         waitUntilStill(app.buttons["repository-chip"])
         let sheet = app.buttons["repository-chip"].frame.union(app.buttons["create-workspace"].frame)
@@ -555,6 +552,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(sent.label, "Run the parity tests")
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
         XCTAssertFalse(card.exists)
+        // While Stop shows, what you write next joins the queue, so the composer says so, as on the Send board.
+        XCTAssertEqual(composer.placeholderValue, "Queue a message…")
 
         type("Then open a PR", into: composer)
         app.buttons["send"].tap()
@@ -690,7 +689,8 @@ final class LaunchTests: XCTestCase {
         type("Plan the parity run", into: composer)
         let chip = app.buttons["agent-chip"]
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        expect(chip, label: "Claude Opus 5.5")
+        // A chat keeps its agent, so its chip names the model alone, as on the Chat board.
+        expect(chip, label: "Opus 5.5")
         chip.tap()
         XCTAssertTrue(app.buttons["model-claude-opus-5-5"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["model-claude-opus-5-5"].isSelected)
@@ -699,14 +699,16 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Agent"].waitForExistence(timeout: 5))
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Close"])
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
-        // The system navigation bar's Close caps its text size and offers the large content viewer instead.
-        try auditNamingIssues(app, dynamicTypeExcept: app.navigationBars["Agent"].frame, decorativeGlyphs: true)
+        // The system navigation bar's Close caps its text size and offers the large content viewer instead. The sheet
+        // opens short, as on the board, and iOS draws a short sheet inset and a little smaller, as with New Workspace.
+        let bar = app.navigationBars["Agent"].frame
+        let agentSheet = app.descendants(matching: .any)["agent-sheet"].firstMatch.frame.union(bar)
+        try auditNamingIssues(app, dynamicTypeExcept: bar, insetSheet: agentSheet, decorativeGlyphs: true)
         app.buttons["agent-codex"].tap()
         XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
-        XCTAssertTrue(reveal(app.buttons["effort-high"], in: app).isSelected)
-        reveal(app.buttons["mode-plan"], in: app).tap()
-        XCTAssertTrue(eventually { app.buttons["mode-plan"].isSelected })
+        // As on the board, the sheet offers agent and model only; effort and mode follow the chat's last run.
+        XCTAssertFalse(app.buttons["effort-high"].exists || app.buttons["mode-plan"].exists)
         app.buttons["Close"].tap()
         // A loaded runner takes over 4 s to read the screen once the sheet closes; the chip is right before then.
         expect(chip, label: "GPT-5.5", timeout: 20)
@@ -846,15 +848,6 @@ final class LaunchTests: XCTestCase {
     @MainActor private static func key(_ issue: XCUIAccessibilityAuditIssue) -> String {
         guard let element = issue.element else { return "\(issue.auditType.rawValue) \(issue.compactDescription)" }
         return "\(issue.auditType.rawValue) \(element.identifier) \(element.label)"
-    }
-
-    /// Scrolls the sheet's list until the row is on screen.
-    @MainActor @discardableResult private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> XCUIElement {
-        for _ in 0..<4 where !(element.exists && element.isHittable) {
-            app.descendants(matching: .any)["agent-sheet"].firstMatch.swipeUp(velocity: .slow)
-        }
-        XCTAssertTrue(element.isHittable)
-        return element
     }
 
     /// A slow drag; a fast swipe doesn't always pull far enough to refresh.

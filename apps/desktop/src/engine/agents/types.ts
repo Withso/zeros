@@ -287,6 +287,10 @@ export interface AgentGatewayOptions {
   sessionToolFactory?: import("./session-tools").AgentSessionToolFactory;
   /** See AgentAdapterContext.personAnswersPermissions. */
   personAnswersPermissions?: boolean;
+  /** Set only by a remote host running sessions for a controller; absent for Local. */
+  hostPolicy?: import("./host-policy").AgentHostPolicy;
+  /** See AgentAdapterContext.cursorHost. */
+  cursorHost?: import("./adapters/cursor-sdk/host/host-client").CursorHostFiles;
 }
 
 // ── AgentAdapter — the per-CLI contract ──────────────────
@@ -313,6 +317,13 @@ export interface AgentAdapterContext {
    * time out. Providers may then ask about calls their own safety check could
    * not judge. Hosts that answer prompts automatically leave this unset. */
   personAnswersPermissions?: boolean;
+  /** Set only for a remote host's sessions: what the provider's own sandbox
+   * must hide from its commands (AgentHostPolicy.sandboxDenied). Absent for
+   * Local, whose sessions keep each provider's ordinary sandbox modes. */
+  hostSandboxDenied?: () => readonly string[];
+  /** The files a Cursor session host runs, named by a remote host's package;
+   * unset, Cursor finds them as Local does. */
+  cursorHost?: import("./adapters/cursor-sdk/host/host-client").CursorHostFiles;
 }
 
 export type AgentRole = "code";

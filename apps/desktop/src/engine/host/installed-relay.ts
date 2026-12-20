@@ -5,10 +5,15 @@ import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
 import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
+import type { RelayPairingAdmin } from "./admin";
+import { describeHost, HostAdminChannel } from "./admin-channel";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
+import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
+import { HostSignIns } from "./agent-sign-in";
+import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
@@ -19,13 +24,14 @@ import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
-import { hostServeSteps, serveHost } from "./serve";
+import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
 const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
 const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !path.includes("\0"));
 const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
-const start = request.extend({
+/** What the private parent starts a Relay host with, over the inherited channel. */
+export const installedRelayStart = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
   terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
@@ -46,7 +52,7 @@ const command = z.discriminatedUnion("action", [
   }),
 ]);
 
-function checkRoot({ root, mode }: z.infer<typeof start>) {
+function checkRoot({ root, mode }: z.infer<typeof installedRelayStart>) {
   if (canonicalHostPath(root) !== root) throw new Error();
   const layout = hostProfileLayout(root);
   assertHostProfileIsolated(layout);
@@ -78,11 +84,15 @@ async function runChild() {
     process.once("disconnect", disconnect);
     process.once("message", received);
   });
-  const options = start.parse(input);
+  const options = installedRelayStart.parse(input);
   const { unlock } = options;
   const link = new RelayChildLink(process);
   try { return await serve(options, link); }
-  finally {
+  catch (error) {
+    // The parent shows this child's errors; this one names what the owner can do.
+    if (error instanceof HostPackageIncompleteError) process.stderr.write(`${error.message}\n`);
+    throw error;
+  } finally {
     if (options.publishing?.target.kind === "github") options.publishing.target.token.fill(0);
     unlock.fill(0);
     if (options.agent && "credential" in options.agent) options.agent.credential.fill(0);
@@ -90,8 +100,13 @@ async function runChild() {
   }
 }
 
-async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
+async function serve(options: z.infer<typeof installedRelayStart>, link: RelayChildLink) {
   const { id, root, mode, unlock, environment, token, roomId, roomKey } = options;
+  // Safeguard 3: a session turn that repeats one of these, or a provider login, is stopped.
+  const sessions = hostSessions();
+  sessions.tripwire.add("Relay token", token);
+  sessions.tripwire.add("Relay room key", roomKey);
+  if (options.publishing?.target.kind === "github") sessions.tripwire.add("publishing token", options.publishing.target.token);
   let ingress!: RelayIngress;
   const service = await serveHost(hostServeSteps({
     root, expectRoot: checkRoot(options),
@@ -102,24 +117,27 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
       const provider = cloud && signer
         ? devAgentLogin({ ...cloud, source: "cloud", signer, execute: requestCloudText }, emit)
         : agent && installedTurns(agent, emit);
+      const agents = hostAgentInventory(hostPrivateRoots(repos));
+      const signIns = new HostSignIns(agents);
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing);
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents, sessions, signIns);
       }
       if (process.platform === "win32") {
         if (options.agent?.commands) throw new Error("Agent commands unavailable");
         return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing);
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents, sessions, signIns);
       }
       if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing);
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns);
       const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
       return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing);
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns);
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
+      sessions.tripwire.addHostKeys({ unlock, store, invitationKey });
       return { store, relay: controllers => ingress = new RelayIngress({
         link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
       }) };
@@ -145,6 +163,30 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     }
     return {};
   };
+  const relay: RelayPairingAdmin = {
+    invite: async mode => ingress.authority.invite(await ingress.publish(), mode),
+    review: () => ingress.authority.review(),
+    approve(pairingId, code, input) {
+      const offer = ingress.authority.review();
+      if (offer?.state !== "connected" || offer.pairingId !== pairingId || !offer.confirmed) return "not-confirmed";
+      try { return ingress.authority.approve(pairingId, code, input); }
+      catch {
+        ingress.authority.cancel(offer.invitationId);
+        return "refused";
+      }
+    },
+    refuse: invitationId => ingress.authority.cancel(invitationId),
+  };
+  let requestStop!: () => void;
+  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
+  const startedAt = Date.now();
+  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
+  const channel = new HostAdminChannel({
+    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
+    status: () => describeHost({
+      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel.socketPath,
+    }),
+  });
   let active: Promise<void> | undefined;
   function receive(value: unknown) {
     if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;
@@ -165,12 +207,17 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     if (process.connected) {
       process.on("message", receive);
       const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
+      // The terminal still administers the host when the channel cannot open. The cause can name a path, so it is not shown.
+      await channel.start().catch(() => {
+        process.stderr.write("Commands from other terminals are unavailable for this host. Use this terminal, or stop the host first.\n");
+      });
       reply(id, { ok: true, identity: service.profile.identity });
-      await ended;
+      await Promise.race([ended, stopRequested]);
     }
     return 0;
   } finally {
     process.off("message", receive);
+    await channel.stop();
     link.close();
     await active;
     await service.stop();

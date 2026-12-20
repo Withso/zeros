@@ -15,6 +15,7 @@ export * from "./cloud-workspace-resources";
 import { MAX_BRIDGE_FRAME_BYTES } from "./schemas";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
 import { RepositorySetupPathSchema } from "./repository-setup";
+import { FileLinkPathListSchema, FileLinkRepositorySchema, FileLinkRoleSchema } from "./cloud-v2-file-links";
 export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./repository-setup";
 export { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage, mcpServerLabel, mcpServerNameFromNote } from "./cloud-failure";
 export type { CloudFailure, CloudProviderFailure, CloudMcpFailure } from "./cloud-failure";
@@ -339,6 +340,13 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     terminal: z.literal(true).optional(),
     /** The worker's own inbound bridge only: a Mac's direct read socket, limited to the read list (direct-reads-v1). */
     reader: z.literal(true).optional(),
+    /** The worker's own inbound bridge only (sync-repositories-v1): the one repository a syncing client's grant names. */
+    repository: z.object({ position: z.number().int().min(0).max(9), repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+      folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/) }).strict().optional(),
+    /** The worker's own inbound bridge only (file-link-v1): the link client a verified `link-open` grant opened, never sent by
+     * the control plane as an `open`. Served its role's operations on exactly these paths, and never activity. */
+    link: z.object({ id: z.uuid(), role: FileLinkRoleSchema, userId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+      epoch: z.string().regex(/^(0|[1-9][0-9]{0,19})$/), paths: FileLinkPathListSchema, repository: FileLinkRepositorySchema.optional() }).strict().optional(),
     /** The worker's own inbound bridge only: the control plane's id for this client, its lease authority, kept beside the per-carrier local routing id. */
     authorityClientId: clientId.optional(),
     /** Activated acting-user-v1 only: the CP-authored person and client context; a worker never trusts a client's claim. */
@@ -397,6 +405,9 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     localCommands: z.literal(1).optional(),
     /** Wire v1.3: RunLocalCommand offers and sends `reason`. */
     localCommandReason: z.literal(1).optional(),
+    /** device-commands-v1 workers with local commands, while paired-computer commands are on: RunLocalCommand offers
+     * `device` and ListCommandTargets joins it. */
+    deviceCommands: z.literal(1).optional(),
     /** notify-user-v1: NotifyUser on zeros_workspace (batch B1). */
     notifyUser: z.literal(1).optional(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),

@@ -145,6 +145,21 @@ database("active direct sync authority", () => {
     expect((await claims(await grant(device))).ctx).not.toBe(first.ctx);
   });
 
+  it("keeps the sync handle of a device that keeps syncing past the 12-hour command window", async () => {
+    const device = await mac(), first = await claims(await grant(device));
+    // Moves both clocks back together, so the connection fence sees an unchanged binding.
+    await withSystemTx(pool, async tx => {
+      await tx.query("UPDATE cloud_v2_execution_contexts SET sync_connected_at=sync_connected_at-interval '13 hours' WHERE id=$1", [first.ctx]);
+      await tx.query(`UPDATE cloud_v2_connected_macs SET connected_at=connected_at-interval '13 hours',last_used_at=last_used_at-interval '13 hours'
+        WHERE workspace_id=$1 AND device_id=$2`, [f.workspace.id, device.device.deviceId]);
+    });
+    const renewed = await f.worker("execution-leases/renew", { contextIds: [first.ctx] });
+    expect(await renewed.json()).toEqual({ leases: [{ contextId: first.ctx, expiresAt: expect.any(Number) }] });
+    expect((await claims(await grant(device))).ctx).toBe(first.ctx);
+    expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/macs/${device.device.deviceId}/disconnect`, "POST", {}, device.user, device.headers)).status).toBe(200);
+    expect(await (await f.worker("execution-leases/renew", { contextIds: [first.ctx] })).json()).toEqual({ leases: [{ contextId: first.ctx, refused: "access_revoked" }] });
+  });
+
   it("cuts an N-1 writer's removed sync handle without depending on its workspace visibility", async () => {
     await f.cp.loginChanges.stop();
     const removed = await mac(), peer = await mac(f.creator);

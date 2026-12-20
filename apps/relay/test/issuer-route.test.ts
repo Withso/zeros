@@ -108,9 +108,10 @@ it("keeps the owner's limits and removes only its current slot", async () => {
   const remove = (slot: string, who = owner) =>
     send("/issuer/remove", signed("remove", { owner: who, roomId: first!.roomId, slot }));
   expect((await remove(id())).status).toBe(409);
-  expect((await remove(first!.slot, key())).status).toBe(409);
+  // Another owner holds no room by that ID.
+  expect((await remove(first!.slot, key())).status).toBe(404);
   expect((await remove(first!.slot)).status).toBe(204);
-  expect((await remove(first!.slot)).status).toBe(409);
+  expect((await remove(first!.slot)).status).toBe(404);
   expect((await reserve(owner, id(), key())).status).toBe("issued");
 });
 

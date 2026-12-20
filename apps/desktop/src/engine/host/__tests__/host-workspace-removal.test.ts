@@ -4,15 +4,21 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeZerosDb, isZerosDbOpen } from "../../db/database";
 import { settleBackgroundRemovals } from "../../git/cleanup";
 import { getWorkspaceById } from "../../git/state";
 import { deleteWorkspace } from "../../git/worktree";
+import { callHostAdmin } from "../admin-channel";
 import { HostWorkspaceBindings } from "../bindings";
+import { HostControllers } from "../controllers";
 import { RealHostEnginePort } from "../engine-port";
 import { ensureHostIdentity } from "../host-db";
 import { runInternalHost } from "../internal-launch";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
+import { FULL } from "../../transport/__tests__/remote-host-fixtures";
+import { cleanUpHostProcesses, connectController, markFixtureProfile, remoteRequest, REPO_ROOT, spawnHostProcess } from "./host-process-fixtures";
+import { itDirectHost, profileRoot, windowsTimeout } from "./profile-fixtures";
 
 const trashRemoval = vi.hoisted(() => ({ fails: false }));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -23,9 +29,40 @@ vi.mock("node:fs/promises", async importOriginal => {
 });
 
 const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await cleanUpHostProcesses();
+  // A test that timed out may still hold its profile's database, which would refuse every later open in this process.
+  if (isZerosDbOpen()) closeZerosDb();
+  // Windows keeps a deleted file busy briefly after its last handle closes.
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
+
+const CLI = path.join(REPO_ROOT, "apps", "desktop", "src", "cli.ts");
+
+/** Serves the profile as a real `zeros host start` process, with one controller that may run the fixture agent. */
+async function serve(root: string) {
+  markFixtureProfile(root);
+  const profile = openHostProfile({ root });
+  let identity, issued;
+  try {
+    identity = ensureHostIdentity(profile.hostDb);
+    const repositories = new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots });
+    issued = new HostControllers(profile.hostDb, identity, { repositoryActive: id => repositories.isActive(id) })
+      .issue({ repositories: { "repo-1": [...FULL, "edit"] } });
+  } finally { profile.release(); }
+  const host = await spawnHostProcess([process.execPath, "--import", "tsx", CLI, "host", "start", "--profile", root],
+    line => line.startsWith("Zeros host is running"));
+  const status = await callHostAdmin(root, { op: "status" });
+  if (!status.ok || !("status" in status)) throw new Error("no status");
+  const { client, principal } = await connectController(status.status.controllerSocket!, identity, issued);
+  expect(await client.call("resume", {})).toMatchObject({ ok: true });
+  const stop = async () => {
+    client.close();
+    expect(await callHostAdmin(root, { op: "stop" })).toEqual({ ok: true, stopping: true });
+    expect(await host.exited).toBe(0);
+  };
+  return { client, principal, stop };
+}
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
@@ -36,7 +73,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** A host profile with one approved repository and one bound workspace, created by the engine's own path. */
 async function hostWithWorkspace() {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "host-removal-")));
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "host-removal-")));
   dirs.push(t);
   const repo = path.join(t, "repo");
   fs.mkdirSync(repo);
@@ -44,7 +81,7 @@ async function hostWithWorkspace() {
   fs.writeFileSync(path.join(repo, "README.md"), "one\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "one");
-  const root = path.join(t, "profile");
+  const root = profileRoot(path.join(t, "profile"));
   const profile = openHostProfile({ root });
   try {
     const { hostId, profileId } = ensureHostIdentity(profile.hostDb);
@@ -105,7 +142,7 @@ describe("removing a retired workspace's checkout", () => {
     expect(await run(...remove, "--discard-changes")).toBe(1);
     expect(err.at(-1)).toContain("already removed");
     expect(fs.readFileSync(path.join(w.repo, "README.md"), "utf8")).toBe("one\n");
-  });
+  }, windowsTimeout(240_000));
 
   it("deletes the branch only when another branch, tag or remote-tracking ref holds its commits", async () => {
     const w = await hostWithWorkspace();
@@ -245,6 +282,59 @@ describe("removing a retired workspace's checkout", () => {
     expect(await moved.run("remove", second.binding.workspaceId, "--generation", "1")).toBe(1);
     expect(moved.err.at(-1)).toContain("could not be verified");
     expect(fs.existsSync(second.checkout)).toBe(true);
+  });
+
+  itDirectHost("retires and removes through the running host, never while a turn still runs in the checkout", async () => {
+    const w = await hostWithWorkspace();
+    let host = await serve(w.root);
+    const { run, out, err, listed } = cli(w.root);
+    const destination = { kind: "workspace" as const, hostId: host.principal.hostId, workspaceId: w.binding.workspaceId };
+    const chatId = randomUUID();
+    expect(await host.client.call("operate", remoteRequest(host.principal, "chats.upsert", destination, { chat: { chatId } })))
+      .toMatchObject({ ok: true });
+    // The fixture agent waits on its permission prompt: the turn outlives the retirement.
+    expect(await host.client.call("operate", remoteRequest(host.principal, "AGENT_PROMPT", destination, { chatId, prompt: "fix it" })))
+      .toMatchObject({ ok: true });
+    await host.client.waitFor(() => host.client.events().some(frame => frame.event.kind === "permission"), 10_000);
+    const remove = ["remove", w.binding.workspaceId, "--generation", "1"];
+    expect(await run(...remove)).toBe(1);
+    expect(err.at(-1)).toContain("Retire it first");
+    expect(await run("retire", w.binding.workspaceId, "--generation", "1")).toBe(0);
+    expect((await listed())[0]).toMatchObject({ workspaceId: w.binding.workspaceId, retired: true, removal: null });
+    expect(await run(...remove)).toBe(1);
+    expect(err.at(-1)).toBe("A turn, terminal or another removal is still using this workspace. Nothing was removed. Try again once it ends.");
+    expect(fs.existsSync(w.checkout)).toBe(true);
+    expect((await listed())[0]).toMatchObject({ removal: null });
+    await host.stop();
+
+    host = await serve(w.root);
+    fs.writeFileSync(path.join(w.checkout, "notes.txt"), "unsaved\n");
+    expect(await run(...remove)).toBe(1);
+    expect(err.at(-1)).toContain("uncommitted or untracked changes");
+    expect(await run(...remove, "--discard-changes")).toBe(0);
+    expect(out.at(-1)).toBe("Checkout removed. The branch was kept. Receipts, transcripts and the retired workspace ID remain on this host.");
+    expect(fs.existsSync(w.checkout)).toBe(false);
+    expect(fs.readdirSync(path.dirname(w.checkout)).filter(name => name.startsWith(".zeros-trash-"))).toEqual([]);
+    expect(branches(w.repo)).toContain(w.branch);
+    expect((await listed())[0]).toMatchObject({ removal: "complete" });
+    expect(await callHostAdmin(w.root, { op: "status" })).toMatchObject({ ok: true, status: { profileRoot: w.root } });
+    await host.stop();
+    expect((await listed())[0]).toMatchObject({ removal: "complete" });
+    expect(await run(...remove, "--discard-changes")).toBe(1);
+    expect(err.at(-1)).toContain("already removed");
+  });
+
+  itDirectHost("names a running host that has no admin channel, such as a Relay host, and changes nothing", async () => {
+    const w = await hostWithWorkspace();
+    markFixtureProfile(w.root);
+    const host = await spawnHostProcess(
+      [process.execPath, "--import", "tsx", path.join(__dirname, "fixtures", "host-crash-child.ts"), w.root, "settled"], line => line.startsWith("{"));
+    const { run, err } = cli(w.root);
+    expect(await run("retire", w.binding.workspaceId, "--generation", "1")).toBe(1);
+    expect(err.at(-1)).toBe("Another host process holds this profile without an admin channel, such as an older Relay host. Stop it, then rerun this command.");
+    host.child.kill("SIGKILL");
+    await host.exited;
+    expect((await cli(w.root).listed())[0]).toMatchObject({ retired: false });
   });
 
   it("refuses unknown and repeated flags", async () => {

@@ -10,11 +10,12 @@ import { repositoryScriptEnv } from "./git/setup-hooks";
 import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
+import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
+import { mcpGatewayChatView } from "./agents/gateway/chat-tools";
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
@@ -862,15 +863,7 @@ export class ZerosEngine {
       const organizationId = row.organizationId ?? (deviceOwned ? getLocalChatMcpOrganizationId() : null);
       return { organizationId, ...(deviceOwned ? { deviceOwned } : {}), placement: row.placement, repoRoot: row.repoRoot, path: row.path };
     },
-    repository: async repoRoot => {
-      let origin: string;
-      try {
-        ({ stdout: origin } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 }));
-      } catch {
-        throw new McpCheckoutNotOnGitHubError();
-      }
-      return organizationRepositoryOfOrigin(origin.trim());
-    },
+    repository: repoRoot => checkoutOriginRepository(repoRoot, args => runFile("git", args, { maxBufferBytes: 4096 })),
     gateway: async (key, backends, force) => {
       const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
@@ -878,6 +871,7 @@ export class ZerosEngine {
     },
     removeGateway: key => this.scopedMcpGateways.remove(key),
     statuses: key => this.scopedMcpGateways.statuses(key),
+    withdraw: (key, names) => this.scopedMcpGateways.withdraw(key, names),
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
@@ -2369,6 +2363,11 @@ export class ZerosEngine {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
     });
+    // A chat's Tools list names the servers its gateway fronts and signs in to them.
+    this.agents.setMcpGatewayLookup((url) => {
+      const gateway = this.scopedMcpGateways.byUrl(url) ?? (this.mcpGateway?.running && this.mcpGateway.url === url ? this.mcpGateway : undefined);
+      return gateway ? mcpGatewayChatView(gateway) : undefined;
+    });
     this.agents.setMcpSecretResolver((servers, env) => this.fillSavedMcpValues(servers, env));
     this.loadMcpRegistry(); // boot-load; re-run by the settings watcher on edit
 
@@ -2512,6 +2511,8 @@ export class ZerosEngine {
       }
       // An organization's Local workspace gateway also fronts This computer's sign-in servers (D91).
       await this.organizationMcp.refreshLocal(async root => organizationLocalServers(await resolveMcpServersForRepo(root)), force);
+      // And a removed direct server leaves running chats' routes (D39).
+      await this.agents.refreshLocalMcpRoutes().catch(() => {});
     };
     this.gatewayReloadChain = this.gatewayReloadChain.then(refresh, refresh);
   }
@@ -7871,7 +7872,8 @@ export class ZerosEngine {
       if (changed.length === 0) return;
       // Recorded before the renderer can ask: it lists the chat's notices
       // when it sees this failed row (or a script's failed MCP call).
-      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m);
+      const names = changed.some((m) => m.kind === "tool" && (m.status === "failed" || m.status === "completed")) ? this.agents?.mcpNoticeNames(sessionId) : undefined;
+      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m, names);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,
@@ -10326,7 +10328,8 @@ export class ZerosEngine {
   }
 
   private async retireOrganizationMcp(): Promise<void> {
-    const retire = this.organizationMcp.reset();
+    // Chats in a workspace this Mac owns keep This computer's sign-in servers (D91).
+    const retire = this.organizationMcp.accountChanged();
     const stopProcesses = this.launchedMcp.removeWhere(entry => entry.organization);
     const sessions = new Set<string>();
     for (const [sessionId, workspaceId] of this.sessionWorkspace) {

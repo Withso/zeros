@@ -79,3 +79,24 @@ it("mirrors the direct-terminals feature and keeps the terminal grant reply the 
   expect(DIRECT_TERMINALS_FEATURE).toBe(terminal.DIRECT_TERMINALS_FEATURE);
   expect(terminal.TerminalGrantReplySchema).toBe(protocol.SyncGrantReplySchema);
 });
+
+it("mirrors the repository identity, the grant request and both replies of sync-repositories-v1", async () => {
+  const local = await import("./contract.js");
+  expect(local.SYNC_REPOSITORIES_FEATURE).toBe(protocol.SYNC_REPOSITORIES_FEATURE);
+  const repository = { position: 1, repositoryId: "43", folder: "api" };
+  const reply = { url: "https://route.example.test/", portAuth: "synthetic-port-credential", grant: "v1.eA.eA", expiresAt: "2026-11-11T01:00:00.000Z" };
+  const requests: unknown[] = [{}, { repository }, { repository: { ...repository, folder: ".." } }, { repository: { ...repository, position: 10 } },
+    { repository: { ...repository, repositoryId: "0" } }, { repository: { ...repository, folder: null } }, { repository, extra: 1 }, null];
+  const replies: unknown[] = [reply, { ...reply, repository }, { ...reply, repository, extra: 1 }, { ...reply, repository: { ...repository, folder: "a/b" } }];
+  const listed = { position: 0, repository: "example/project", repositoryId: null, folder: null };
+  const lists: unknown[] = [{ repositories: [listed] }, { repositories: [{ ...listed, later: true }] }, { repositories: [] },
+    { repositories: [{ ...listed, folder: ".git" }] }, { repositories: Array.from({ length: 11 }, () => listed) }];
+  for (const [mine, shared, values] of [[local.SyncGrantRequestSchema, protocol.SyncGrantRequestSchema, requests],
+    [local.SyncRepositoryGrantReplySchema, protocol.SyncRepositoryGrantReplySchema, replies],
+    [local.SyncRepositoryListSchema, protocol.SyncRepositoryListSchema, lists]] as const)
+    for (const value of values) {
+      const a = mine.safeParse(value), b = shared.safeParse(value);
+      expect(a.success, JSON.stringify(value)).toBe(b.success);
+      if (a.success) expect(a.data).toEqual(b.data);
+    }
+});

@@ -22,6 +22,7 @@ import {
   cloudIncoming,
   cloudOutgoing,
   cloudRequestTarget,
+  isCloudDesignEngineRequest,
   record,
   assertNoRemoteIdentity,
   remoteUnavailableError,
@@ -96,6 +97,12 @@ export interface WorkspaceRuntimeOptions {
   /** Direct reads: whether this workspace may open (and keep) its read socket now, as its revision; undefined when it
    * may not. Without this option every request goes over the relay. */
   directReads?: (target: CloudWorkspaceTarget) => string | undefined;
+  /** direct-design-engine-v1: a cloud checkout's Design requests and capabilities, from its VM's direct Design socket.
+   * Without this option a cloud Design request fails; it is never sent over the relay. */
+  designEngine?: {
+    request(message: WireRecord, options: number | RequestOptions): Promise<WireRecord>;
+    capabilities(key: string): ReadonlySet<string> | undefined;
+  };
 }
 interface WakeOwner { account: string; generation: number; stopVersion: number; lifecyclePending?: boolean; retargetVersion?: number }
 /** A reader's request that needs the worker is refused here, never sent (the control plane would answer 409 workspace_read_only). */
@@ -1034,10 +1041,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return entry;
   }
 
+  private designEngine(message: WireRecord, options: number | RequestOptions): Promise<WireRecord> {
+    if (!this.routing.designEngine) return Promise.reject(new Error("Design requires a direct workspace connection."));
+    return this.routing.designEngine.request(message, options);
+  }
+
   override supportsEngineCapability(capability: string, workspaceId?: string): boolean {
     if (isRemoteDestinationValue(workspaceId)) return false;
     const target = parseCloudWorkspaceKey(workspaceId);
     if (!target) return super.supportsEngineCapability(capability);
+    // A cloud checkout's Design capabilities are its VM's Design socket's, not the relay's.
+    if (capability.startsWith("design.")) return this.routing.designEngine?.capabilities(workspaceId!)?.has(capability) === true;
     return this.passivePeer(target)?.client.supportsEngineCapability(capability) === true;
   }
 
@@ -1048,6 +1062,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const routed = remoteRouter();
     if (routed?.claims(message as unknown as WireRecord)) return await routed.request(message as unknown as WireRecord) as unknown as T;
     assertNoRemoteIdentity(message as unknown as WireRecord);
+    if (isCloudDesignEngineRequest(message as unknown as WireRecord)) return await this.designEngine(message as unknown as WireRecord, options) as unknown as T;
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) return super.requestConnected<T>(message, options);
     const entry = this.passivePeer(target);
@@ -1835,6 +1850,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     // The whole envelope, every batch row included, is checked before any
     // grouping, so a remote row cannot ride along with a valid Local or Cloud batch.
     assertNoRemoteIdentity(wire);
+    // A cloud checkout's Design is served by its VM's own Design engine on the direct Design socket, never the relay.
+    if (isCloudDesignEngineRequest(wire)) return await this.designEngine(wire, options) as unknown as T;
     const params = record(wire.params);
     if (
       wire.type === "WORKSPACE_REQUEST" &&

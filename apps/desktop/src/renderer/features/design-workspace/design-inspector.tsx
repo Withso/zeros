@@ -16,9 +16,7 @@ import {
   Frame as FrameIcon,
   Image as ImageIcon,
   Layers,
-  Play,
   Spline,
-  Square,
   Type,
 } from "lucide-react";
 import React, {
@@ -64,7 +62,6 @@ import {
   SelectValue,
   Tabs,
   TabsContent,
-  TabsList,
   TabsTrigger,
   Tooltip,
   toast,
@@ -81,8 +78,6 @@ import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
   designAutoLayoutFlow,
-  designAutoLayoutUpdates,
-  designInferredAutoLayoutFlow,
   designFrameRootFixedStyles,
   designHugFrameSize,
   designSizingMode,
@@ -175,6 +170,7 @@ import {
 import { DesignFrameLintBadge } from "./design-frame-lint-badge";
 import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesignLintErrors } from "./design-lint-summary";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
@@ -264,8 +260,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { PanelHeader, PanelHeaderActions } from "@/renderer/shared/ui/primitives/panel-header";
-import { designLayersTabIds } from "./design-floating-panel";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -1229,7 +1224,7 @@ function InspectorFrameGeometryField({
   return <InspectorEditField {...field} value={shown} />;
 }
 
-const InspectorStyleField = React.memo(function InspectorStyleField({
+export const InspectorStyleField = React.memo(function InspectorStyleField({
   workspaceId,
   frame,
   nodeId,
@@ -1271,11 +1266,11 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
   revalidating?: boolean;
   active: boolean;
   applied: boolean;
-  onPreviewStyles: (
+  onPreviewStyles?: (
     styles: Record<string, string | null>,
     perNode?: (nodeId: string) => Record<string, string | null>,
   ) => void | Promise<void>;
-  onCancelPreview: () => void | Promise<void>;
+  onCancelPreview?: () => void | Promise<void>;
   onCommitStyles: (
     styles: Record<string, string | null>,
     perNode?: (nodeId: string) => Record<string, string | null>,
@@ -1417,9 +1412,9 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
         stepping: (on) => {
           steppingRef.current = on;
         },
-        preview: (styles, perNode) => void Promise.resolve(onPreviewStyles(styles, perNode)).catch(() => {}),
+        preview: (styles, perNode) => void Promise.resolve(onPreviewStyles?.(styles, perNode)).catch(() => {}),
         previewLayout: (action) => void Promise.resolve(onPreviewLayoutAction?.(action)).catch(() => {}),
-        cancel: () => void Promise.resolve(onCancelPreview()).catch(() => {}),
+        cancel: () => void Promise.resolve(onCancelPreview?.()).catch(() => {}),
         commit: (styles, perNode) =>
           void onCommitStyles(styles, perNode, undefined, { gesture: true }).catch((error) =>
             toast.error(`Couldn’t update ${label.toLowerCase()}`, { description: errorMessage(error) }),
@@ -1465,7 +1460,7 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
         steppingRef.current = false;
         return options?.geometry && onPreviewLayoutAction
           ? onPreviewLayoutAction(layoutAction(next))
-          : onPreviewStyles(styleUpdate(next));
+          : onPreviewStyles?.(styleUpdate(next));
       }}
       onCancelPreview={onCancelPreview}
       onCommit={(next) => {
@@ -1906,7 +1901,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
     : "design-style-panel";
-  const layersTabIds = designLayersTabIds(workspaceId);
   const backgroundOwner = useMemo(() => workspaceId ? { workspaceId, directoryId: previewDirectoryId, pageId: activePageId } : undefined,
     [workspaceId, previewDirectoryId, activePageId]);
 
@@ -3111,12 +3105,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           // lay out, exactly as they are.
           if (action.type === "auto-layout" && action.infer &&
             (liveChildren.length === 0 || details.some((node) => designAutoLayoutFlow(node) !== "none"))) return null;
-          updates =
-            action.type === "auto-layout"
-              ? designAutoLayoutUpdates(details, liveChildren,
-                  action.infer ? designInferredAutoLayoutFlow(liveChildren) : action.flow,
-                  { drawnSpacing: action.infer === true })
-              : designLayoutChildUpdates(details, liveChildren, action);
+          updates = designContainerUpdates(details, liveChildren, action);
         } else if (action.type === "sizing" && action.mode === "relative") {
           // A percentage resolves against the parent, so each layer reads its
           // own parent's padding.
@@ -3802,44 +3791,12 @@ export const DesignInspector = React.memo(function DesignInspector({
       }
     : null;
   const playbackButton = (file: string, label: string, stop: boolean) => (
-    <Tooltip label={stop ? "Stop playback" : "Play frame"} shortcut={stop ? "Esc" : undefined}>
-      <IconButton
-        size="compact"
-        data-design-frame-play={file}
-        label={label}
-        aria-pressed={stop}
-        disabled={!stop && playback?.disabled}
-        onClick={(event) => {
-          const focused = document.activeElement === event.currentTarget;
-          // The header stays mounted across the Play/Stop swap; a hidden
-          // retained workspace may show the same file in its own header.
-          const header = event.currentTarget.closest("[data-design-inspector-header]");
-          playback?.toggle(file);
-          // Play and Stop are different headers: the playing frame's, and the
-          // frame's again once Stop selects it. Keyboard focus follows the
-          // toggle to its other side once that header has rendered.
-          if (!focused || !header) return;
-          const selector = `[data-design-frame-play="${CSS.escape(file)}"][aria-pressed="${!stop}"]`;
-          const follow = (frames: number) => requestAnimationFrame(() => {
-            const next = header.querySelector<HTMLButtonElement>(selector);
-            if (next) next.focus({ preventScroll: true });
-            else if (frames > 1) follow(frames - 1);
-          });
-          follow(10);
-        }}
-      >
-        {stop ? <Square className="fill-current" /> : <Play />}
-      </IconButton>
-    </Tooltip>
+    <DesignPlaybackButton file={file} label={label} stop={stop} disabled={playback?.disabled} toggle={file => playback?.toggle(file)} />
   );
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
-      <div
-        data-design-inspector-header=""
-        data-design-selection-type={selectionName}
-        data-design-component-of={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}
-        className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3"
-      >
+      <DesignSelectionHeader type={selectionName}
+        component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
         {playing ? (
           <>
             <FrameIcon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
@@ -3930,7 +3887,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-      </div>
+      </DesignSelectionHeader>
       {/* The frame's findings: one quiet row, not a chip beside the name. */}
       {!playing && frame && workspaceId && folder ? (
         <DesignFrameLintBadge
@@ -4172,28 +4129,25 @@ export const DesignInspector = React.memo(function DesignInspector({
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
         {onLayersShownChange || inspectorTabs.length > 1 ? (
-          <PanelHeader data-design-style-panel-header="" size="window">
-            <TabsList aria-label="Properties" className="h-7">
-              {inspectorTabs.includes("options") ? <TabsTrigger value="options">Controls</TabsTrigger> : null}
-              {inspectorTabs.includes("style") ? <TabsTrigger value="style">Design</TabsTrigger> : null}
-              {onLayersShownChange ? (
-                <TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>
-              ) : null}
-              {inspectorTabs.includes("css") ? !styleContext && !cssActive ? (
-                // A disabled tab says why; the span takes the hover the
-                // disabled button does not.
-                <Tooltip label="No CSS to show for this selection">
-                  <span data-design-code-tab-reason="" className="inline-flex">
-                    <TabsTrigger value="css" disabled className="disabled:pointer-events-none">Code</TabsTrigger>
-                  </span>
-                </Tooltip>
-              ) : (
-                <TabsTrigger value="css">Code</TabsTrigger>
-              ) : null}
-            </TabsList>
-            {/* Layers puts Collapse all and its selection count here (S4). */}
-            {layersShown ? <PanelHeaderActions id={layersTabIds.actions} data-design-layers-actions="" /> : null}
-          </PanelHeader>
+          <DesignInspectorTabs
+            workspaceId={workspaceId}
+            options={inspectorTabs.includes("options")}
+            styleTab={inspectorTabs.includes("style")}
+            layers={!!onLayersShownChange}
+            layersShown={layersShown}
+          >
+            {inspectorTabs.includes("css") ? !styleContext && !cssActive ? (
+              // A disabled tab says why; the span takes the hover the
+              // disabled button does not.
+              <Tooltip label="No CSS to show for this selection">
+                <span data-design-code-tab-reason="" className="inline-flex">
+                  <TabsTrigger value="css" disabled className="disabled:pointer-events-none">Code</TabsTrigger>
+                </span>
+              </Tooltip>
+            ) : (
+              <TabsTrigger value="css">Code</TabsTrigger>
+            ) : null}
+          </DesignInspectorTabs>
         ) : null}
         {/* A shown state changes what Options and Style both display. */}
         {shownState && frame && workspaceId && !layersShown ? (
@@ -4379,12 +4333,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           data-design-style-panel-css-mode="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           {styleContext && elementDetails ? (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div data-design-base-css-context="" className="border-border1 text-fg2 flex shrink-0 items-center gap-2 border-b px-3 py-2 text-3xxs leading-4">
-                <div className="min-w-0 flex-1">
-                  <div className="text-fg1 font-medium">Base CSS</div>
-                  <div className="truncate">{cssTargetLabel}</div>
-                </div>
-              </div>
+              <DesignBaseCssContext label={cssTargetLabel} />
               <DesignComputedCssEditor
                 key={`${styleOwner.key}:css`}
                 details={elementDetails}

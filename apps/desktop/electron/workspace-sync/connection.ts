@@ -1,13 +1,19 @@
 import { createMessage } from "@zeros/protocol/messages";
-import { SYNC_BATCH_CAPABILITY, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_HINT_KIND, SYNC_LIMITS, SyncBootstrapReplySchema, SyncReadBatchReplySchema,
-  SyncReadReplySchema, SyncSnapshotReplySchema, type SyncGrantReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
+import { retryAfterMs, SYNC_BATCH_CAPABILITY, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_HINT_KIND, SYNC_LIMITS, SyncBootstrapReplySchema, SyncReadBatchReplySchema,
+  SyncReadReplySchema, SyncSnapshotReplySchema, type SyncGrantReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncRepositoryList,
+  type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
 import { SyncChangedError, type SyncSource } from "./engine";
 import type { GitHave } from "./git";
 
-/** Why a sync socket could not be opened. Paused waits for the VM. */
+/** Why a sync socket could not be opened. Paused waits for the VM. sync-repositories-v1: `several`, a grant naming no
+ * repository on a workspace of several; `repository_changed`, a grant for a repository that is no longer the
+ * workspace's at that position under that folder. */
 export class SyncConnectError extends Error {
   /** `detail`: a closed code for the log (dial_<status>, dial_timeout, close_<code>, reply_<CODE>, timeout). */
-  constructor(readonly kind: "paused" | "update_required" | "not_connected" | "unavailable" | "signed_out" | "access_revoked", readonly detail?: string) { super(`Sync connection: ${kind}`); }
+  /** `retryAfter`: a refused upgrade's Retry-After in ms (retryAfterMs). */
+  constructor(readonly kind: "paused" | "update_required" | "not_connected" | "unavailable" | "signed_out" | "access_revoked" | "several" | "repository_changed",
+    readonly detail?: string,
+    readonly retryAfter?: number) { super(`Sync connection: ${kind}`); }
 }
 
 /** What a refused sync grant (D+H) means for the run. Team sharing 3A: this person lost access (removed, Hold, no
@@ -19,8 +25,25 @@ export function syncGrantRefusal(error: unknown): SyncConnectError {
   if (refusal.code === "member_access_revoked" || refusal.status === 404) return new SyncConnectError("access_revoked");
   if (refusal.code === "worker_update_required") return new SyncConnectError("update_required");
   if (refusal.code === "cloud_workspace_not_running") return new SyncConnectError("paused");
+  if (refusal.status === 409 && refusal.code === "sync_unsupported") return new SyncConnectError("several");
+  if (refusal.status === 409 && refusal.code === "sync_repository_changed") return new SyncConnectError("repository_changed");
   if (refusal.code === "mac_not_connected" || refusal.status === 403) return new SyncConnectError("not_connected");
   return new SyncConnectError("unavailable");
+}
+
+/**
+ * sync-repositories-v1: the workspace's repositories, or null when it syncs as one folder. Only a 404 `not_found` (a
+ * control plane without the list) or 409 `sync_repositories_single` says so: any other refusal or failure, a workspace
+ * hidden from this person (404 `sync_workspace_unavailable`) too, is thrown as the grant's would be, so it never settles
+ * a folder's layout.
+ */
+export async function listedRepositories(list: () => Promise<SyncRepositoryList>): Promise<SyncRepositoryList["repositories"] | null> {
+  try { return (await list()).repositories; }
+  catch (error) {
+    const refusal = error as { status?: unknown; code?: unknown } | null;
+    if (refusal && (refusal.status === 404 && refusal.code === "not_found" || refusal.status === 409 && refusal.code === "sync_repositories_single")) return null;
+    throw syncGrantRefusal(error);
+  }
 }
 
 export interface SyncSocket {
@@ -28,7 +51,7 @@ export interface SyncSocket {
   on(event: "open" | "close" | "error", listener: () => void): unknown;
   on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
   on(event: "close", listener: (code?: number) => void): unknown;
-  on(event: "unexpected-response", listener: (request: unknown, response: { statusCode?: number }) => void): unknown;
+  on(event: "unexpected-response", listener: (request: unknown, response: { statusCode?: number; headers?: Record<string, string | string[] | undefined> }) => void): unknown;
 }
 export interface DirectDeps {
   /** Cancel a pending handshake. Once open, the caller owns the socket. */
@@ -75,7 +98,9 @@ export class DirectSyncConnection implements SyncSource {
       // upgrade must not turn into a retryable timeout.
       ws.on("unexpected-response", (_request, response) => {
         cleanup();
-        reject(new SyncConnectError("unavailable", `dial_${response.statusCode ?? "refused"}`));
+        const after = response.headers?.["retry-after"];
+        reject(new SyncConnectError("unavailable", `dial_${response.statusCode ?? "refused"}`,
+          retryAfterMs(typeof after === "string" ? after : undefined)));
         ws.terminate();
       });
       ws.on("error", () => { cleanup(); reject(new SyncConnectError("unavailable", "dial_error")); });
