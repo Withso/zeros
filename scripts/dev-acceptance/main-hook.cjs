@@ -143,8 +143,16 @@ const server = net.createServer(socket => {
     );
   });
 });
+let releaseSocket;
 listenOnSocket(server, path.join(root, `${slug.at(-1)}.sock`)).then(
-  () => server.on("error", () => app.exit(1)),
+  release => {
+    releaseSocket = release;
+    server.on("error", () => app.exit(1));
+  },
   () => app.exit(1),
 );
-app.on("will-quit", () => server.close());
+// Release the slot only after closing the server, which removes its socket file.
+app.on("will-quit", () => {
+  server.close();
+  releaseSocket?.();
+});
