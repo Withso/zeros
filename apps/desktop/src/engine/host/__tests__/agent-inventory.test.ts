@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -178,6 +179,38 @@ describe("host agent inventory", () => {
     expect(rows.cursor).toMatchObject({ runtime: { source: "packaged", version: null, supported: true }, actsWithoutAsking: true, signIn: "configured", unavailable: [] });
     // Antigravity on Windows comes with its own sandboxing change.
     expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
+    // The packaged Cursor SDK entry is pinned alone: it runs under the host's own Node.
+    const cursor = { provider: "cursor", source: "packaged", executable: __filename, sha256: createHash("sha256").update(readFileSync(__filename)).digest("hex"), version: null };
+    expect(inventory.runtime("cursor")).toEqual(cursor);
+    expect(inventory.signInTarget("cursor")?.runtime).toEqual(cursor);
+  });
+});
+
+describe.runIf(posix)("a packaged Cursor", () => {
+  it("is signed in when the SDK's own store holds a login, can be signed in to while allowed, and is pinned again when it changes", async () => {
+    const { inventory, home } = harness({});
+    const entry = join(home, "package", "cursor.cjs");
+    folder(dirname(entry));
+    writeFileSync(entry, "first");
+    const options = (inventory as unknown as { options: HostAgentInventoryOptions }).options;
+    let allowed = true;
+    Object.assign(options, { packaged: { cursor: entry }, cursorSandbox: join(home, "package", "cursor-sandbox"), policy: () => ({ allowed: { cursor: allowed }, cursorActsWithoutAsking: true }) });
+    const row = async () => (await inventory.list({ refresh: true })).agents.find(agent => agent.provider === "cursor")!;
+    const later = async () => { (inventory as unknown as { cached: null }).cached = null; return row(); };
+    expect(await row()).toMatchObject({ signIn: "not-configured", unavailable: ["signed-out"] });
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(inventory.signInTarget("cursor")).toMatchObject({ runtime: { executable: entry, sha256: sha("first"), version: null }, homes: { HOME: home } });
+
+    folder(join(home, ".cursor", "sdk"));
+    writeFileSync(join(home, ".cursor", "sdk", "auth.json"),
+      JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: 1 }), { mode: 0o600 });
+    writeFileSync(entry, "second");
+    expect(await later()).toMatchObject({ signIn: "configured", unavailable: [] });
+    expect(inventory.runtime("cursor")).toMatchObject({ sha256: sha("second") });
+
+    allowed = false;
+    expect(await later()).toMatchObject({ allowed: false, unavailable: ["not-allowed"] });
+    expect(inventory.signInTarget("cursor")).toBeUndefined();
     expect(inventory.runtime("cursor")).toBeUndefined();
   });
 

@@ -15,8 +15,9 @@ import {
 } from "@zeros/protocol/remote-agents";
 import { resolveCodexBinary } from "../../agents/adapters/codex/binary-resolver";
 import type { HostSignInTarget } from "../agent-inventory";
-import { codexDeviceCode, type LinkDriver } from "../agent-link-sign-in";
+import { codexDeviceCode, cursorSdkLogin, type LinkDriver } from "../agent-link-sign-in";
 import { HostSignIns, type SignInInventory, type SignInPty } from "../agent-sign-in";
+import type { HostLinkSignInProvider } from "../operation-params";
 import type { HostTerminalScope } from "../terminals";
 
 const scope = (controllerId: string): HostTerminalScope => ({ controllerId, grantEpoch: 1, workspaceId: "ws-1", bindingGeneration: 1 });
@@ -77,19 +78,20 @@ function folder(prefix: string): string {
   return dir;
 }
 
-/** An inventory whose Codex is signed in once its CODEX_HOME holds a login. */
+/** An inventory whose Codex is signed in once its CODEX_HOME holds a login, and whose Cursor once its SDK store does. */
 function inventory(target: HostSignInTarget) {
   const recorded: Array<{ provider: string; outcome: RemoteAgentSignInOutcome }> = [];
-  const home = target.homes.CODEX_HOME!;
+  const { provider } = target.runtime;
+  const login = provider === "cursor" ? join(target.homes.HOME!, ".cursor", "sdk", "auth.json") : join(target.homes.CODEX_HOME!, "auth.json");
   const value: SignInInventory = {
     list: async () => ({
       checkedAt: 0,
       agents: [{
-        provider: "codex", installed: null, runtime: null, allowed: true, unavailable: [],
-        signIn: (existsSync(join(home, "auth.json")) ? "signed-in" : "signed-out") as RemoteAgentSignIn,
+        provider, installed: null, runtime: null, allowed: true, unavailable: [],
+        signIn: (existsSync(login) ? provider === "cursor" ? "configured" : "signed-in" : provider === "cursor" ? "not-configured" : "signed-out") as RemoteAgentSignIn,
       }],
     }) as RemoteAgentsList,
-    signInTarget: provider => provider === "codex" ? target : undefined,
+    signInTarget: wanted => wanted === provider ? target : undefined,
     invalidate: () => {},
     recordSignIn: (provider, outcome) => { recorded.push({ provider, outcome }); },
   };
@@ -110,7 +112,7 @@ function fakeCodex(mode = "ok") {
   return { target, home, calls, approve: () => writeFileSync(join(home, "approve"), "") };
 }
 
-function registry(target: HostSignInTarget, options: { platform?: NodeJS.Platform; links?: Partial<Record<"codex", LinkDriver>>;
+function registry(target: HostSignInTarget, options: { platform?: NodeJS.Platform; links?: Partial<Record<HostLinkSignInProvider, LinkDriver>>;
   verify?: (file: { executable: string; sha256: string }) => void; spawn?: () => SignInPty } = {}) {
   const fake = inventory(target);
   const log: string[] = [];
@@ -245,6 +247,179 @@ describe("link sign-ins", () => {
     const ok = registry(codex.target);
     expect(started(await ok.signIns.openLink(ME, "codex", () => true)).signInId).toMatch(/^[0-9a-f-]{36}$/);
   }, 30_000);
+});
+
+const CHALLENGE = "Zc0-_Zc0-_Zc0-_Zc0-_Zc0-_Zc0-_Zc0-_Zc0-_Zc0";
+const LOGIN_ID = "0b6f3a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+const CURSOR_LINK = { provider: "cursor", url: `https://cursor.com/loginDeepControl?challenge=${CHALLENGE}&uuid=${LOGIN_ID}&mode=login&redirectTarget=sdk` } as const;
+
+/**
+ * A Cursor SDK entry whose `Cursor.auth.login` gives a link at the website it
+ * is pointed at, and saves a login as the SDK does once `approve` appears in
+ * its HOME. It also prints the link to stderr, which the host must not read.
+ */
+const FAKE_CURSOR_SDK = String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const home = process.env.HOME;
+const mode = process.env.FAKE_CURSOR_MODE;
+const log = line => fs.appendFileSync(path.join(home, "calls.log"), line + "\n");
+log("argv " + process.argv.slice(1).join(" "));
+log("execArgv " + process.execArgv.filter(arg => arg !== "-e" && !arg.includes("Cursor.auth.login")).join(" "));
+log("cwd " + process.cwd());
+log("env " + Object.keys(process.env).sort().join(","));
+exports.Cursor = { auth: { login: options => new Promise((resolve, reject) => {
+  log("options " + JSON.stringify({ ...options, signal: !!options.signal, onLoginUrl: typeof options.onLoginUrl }));
+  const site = process.env.CURSOR_WEBSITE_URL || "https://cursor.com";
+  const link = mode === "elsewhere" ? "https://example.invalid/loginDeepControl?challenge=${CHALLENGE}&uuid=${LOGIN_ID}&mode=login&redirectTarget=sdk"
+    : site + "/loginDeepControl?challenge=${CHALLENGE}&uuid=${LOGIN_ID}&mode=login&redirectTarget=" + (mode === "cli" ? "cli" : "sdk") + (mode === "extra" ? "&next=x" : "");
+  if (mode === "exit") process.exit(3);
+  process.stderr.write("Open " + link + "\n");
+  if (mode === "long") process.stdout.write("x".repeat(5000));
+  else options.onLoginUrl(link);
+  options.signal.addEventListener("abort", () => { log("aborted"); reject(new Error("Login was cancelled.")); });
+  const timer = setInterval(() => {
+    if (!fs.existsSync(path.join(home, "approve"))) return;
+    clearInterval(timer);
+    fs.mkdirSync(path.join(home, ".cursor", "sdk"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".cursor", "sdk", "auth.json"), JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: 1 }));
+    resolve({ apiKey: "synthetic-test-only", apiKeyExpiresAtMs: 2 });
+  }, 20);
+}) } };
+`;
+
+function fakeCursor(mode = "ok") {
+  const pkg = folder("zeros-link-cursor-pkg-");
+  const home = folder("zeros-link-cursor-home-");
+  const entry = join(pkg, "cursor.cjs");
+  writeFileSync(entry, FAKE_CURSOR_SDK);
+  const target: HostSignInTarget = {
+    runtime: { provider: "cursor", source: "packaged", executable: entry, sha256: "2".repeat(64), version: null },
+    path: "/usr/bin:/bin", homes: { HOME: home, FAKE_CURSOR_MODE: mode },
+  };
+  const calls = () => existsSync(join(home, "calls.log")) ? readFileSync(join(home, "calls.log"), "utf8").trim().split("\n") : [];
+  return { target, home, entry, calls, approve: () => writeFileSync(join(home, "approve"), "") };
+}
+
+describe.skipIf(process.platform === "win32")("Cursor link sign-ins", () => {
+  it("gives the person Cursor's own link alone, keeps it out of every log line, and reports the login its SDK saved", async () => {
+    vi.stubEnv("ZEROS_TEST_PRIVATE_VALUE", "ambient");
+    vi.stubEnv("CURSOR_API_KEY", "must-not-be-inherited");
+    const cursor = fakeCursor();
+    const verified: string[] = [];
+    const { signIns, recorded, log } = registry(cursor.target, { verify: file => { verified.push(file.executable); } });
+    const { signInId } = started(await signIns.openLink(ME, "cursor", () => true));
+    const state = () => signIns.linkState(ME, signInId);
+    const waiting = await until(state, "waiting");
+    expect(waiting).toEqual({ state: "waiting", expiresAt: 1_000 + 10 * 60_000, link: CURSOR_LINK });
+    expect(RemoteAgentSignInStateSchema.parse(waiting)).toEqual(waiting);
+    expect(signIns.linkState(OTHER, signInId)).toEqual({ state: "ended", outcome: null });
+    // The pinned SDK entry, checked again just before it ran.
+    expect(verified).toEqual([cursor.entry]);
+
+    cursor.approve();
+    expect(await until(state, "ended")).toEqual({ state: "ended", outcome: "signed-in" });
+    expect(recorded).toEqual([{ provider: "cursor", outcome: "signed-in" }]);
+    const calls = cursor.calls();
+    // The SDK's own login under the host's Node, kept out of the account's global modules, with no browser here.
+    expect(calls).toContain(`argv ${cursor.entry}`);
+    expect(calls).toContain("execArgv --no-global-search-paths");
+    expect(JSON.parse(calls.find(line => line.startsWith("options "))!.slice(8)))
+      .toEqual({ openBrowser: false, signal: true, apiKeyName: "Zeros host", onLoginUrl: "function" });
+    const cwd = calls.find(line => line.startsWith("cwd "))!.slice(4);
+    expect(cwd).toMatch(/zeros-sign-in-/);
+    expect(existsSync(cwd)).toBe(false);
+    const env = calls.find(line => line.startsWith("env "))!.slice(4).split(",");
+    expect(env).toEqual(expect.arrayContaining(["HOME", "PATH", "BROWSER"]));
+    for (const name of ["ZEROS_TEST_PRIVATE_VALUE", "CURSOR_API_KEY", "CURSOR_WEBSITE_URL", "CURSOR_BACKEND_URL"]) expect(env).not.toContain(name);
+    // The link is the secret: its challenge and id reach no log line, and it is dropped once the login is over.
+    expect(log).toEqual(["Host sign-in started: cursor, controller controller-me, link", "Host sign-in ended: cursor, controller controller-me, signed-in"]);
+    for (const secret of [CHALLENGE, LOGIN_ID]) expect(log.join("\n")).not.toContain(secret);
+    expect(JSON.stringify(state())).not.toContain(CHALLENGE);
+  }, 30_000);
+
+  it("never shows a link that isn't Cursor's own, and ends that login", async () => {
+    for (const mode of ["elsewhere", "extra", "cli", "long", "exit"]) {
+      const cursor = fakeCursor(mode);
+      const { signIns, recorded, log } = registry(cursor.target);
+      const { signInId } = started(await signIns.openLink(ME, "cursor", () => true));
+      const seen: string[] = [];
+      const state = () => {
+        const current = signIns.linkState(ME, signInId);
+        seen.push(current.state);
+        return current;
+      };
+      expect(await until(state, "ended"), mode).toEqual({ state: "ended", outcome: "signed-out" });
+      expect(seen, mode).not.toContain("waiting");
+      expect(recorded, mode).toEqual([{ provider: "cursor", outcome: "signed-out" }]);
+      if (mode !== "long" && mode !== "exit") expect(cursor.calls(), mode).toContain("aborted");
+      for (const secret of [CHALLENGE, LOGIN_ID]) expect(log.join("\n"), mode).not.toContain(secret);
+    }
+  }, 60_000);
+
+  it("is the controller's own to cancel, which gives the SDK's login up and saves nothing", async () => {
+    const cursor = fakeCursor();
+    const { signIns, recorded } = registry(cursor.target);
+    const { signInId } = started(await signIns.openLink(ME, "cursor", () => true));
+    const state = () => signIns.linkState(ME, signInId);
+    await until(state, "waiting");
+    expect(signIns.cancelLink(OTHER, signInId)).toBe(false);
+    expect(signIns.cancelLink(ME, signInId)).toBe(true);
+    expect(await until(state, "ended")).toEqual({ state: "ended", outcome: "signed-out" });
+    expect(cursor.calls()).toContain("aborted");
+    expect(existsSync(join(cursor.home, ".cursor"))).toBe(false);
+    expect(recorded).toEqual([{ provider: "cursor", outcome: "signed-out" }]);
+  }, 30_000);
+
+  it("starts nothing when its SDK entry fails its check", async () => {
+    const cursor = fakeCursor();
+    const refused = registry(cursor.target, { verify: () => { throw new Error("changed"); } });
+    expect(await refused.signIns.openLink(ME, "cursor", () => true)).toBeNull();
+    expect(cursor.calls()).toEqual([]);
+  });
+});
+
+const cursorSdk = (() => { try { return require.resolve("@cursor/sdk"); } catch { return null; } })();
+
+/** A synthetic Cursor backend whose login is never finished: it answers every poll with "not yet". */
+async function cursorBackend(): Promise<{ url: string; requests: string[] }> {
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url?.split("?")[0]}`);
+    request.resume();
+    response.statusCode = 404;
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => server.close());
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+}
+
+describe.skipIf(!cursorSdk || process.platform === "win32")("link sign-ins with the installed Cursor SDK", () => {
+  it("answers its login as Cursor's own link, and gives the login up on cancel", async () => {
+    const backend = await cursorBackend();
+    const home = folder("zeros-link-cursor-sdk-");
+    const target: HostSignInTarget = {
+      runtime: { provider: "cursor", source: "packaged", executable: cursorSdk!, sha256: "2".repeat(64), version: null },
+      path: "/usr/bin:/bin", homes: { HOME: home, HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1" },
+    };
+    const { signIns, recorded, log } = registry(target, { links: { cursor: cursorSdkLogin({ website: "http://127.0.0.1:9", backend: backend.url }) } });
+    const { signInId } = started(await signIns.openLink(ME, "cursor", () => true));
+    const state = () => signIns.linkState(ME, signInId);
+    const waiting = await until(state, "waiting", 20_000);
+    expect(RemoteAgentSignInStateSchema.parse(waiting)).toMatchObject({ link: { provider: "cursor" } });
+    const url = new URL((waiting as Extract<RemoteAgentSignInState, { state: "waiting" }>).link.url);
+    expect(url.origin + url.pathname).toBe("https://cursor.com/loginDeepControl");
+    await vi.waitFor(() => expect(backend.requests).toContain("POST /auth/poll"), { timeout: 10_000 });
+    expect(signIns.cancelLink(ME, signInId)).toBe(true);
+    expect(await until(state, "ended", 20_000)).toEqual({ state: "ended", outcome: "signed-out" });
+    const polled = backend.requests.length;
+    await new Promise(resolve => setTimeout(resolve, 2_500));
+    expect(backend.requests.length).toBe(polled);
+    expect(existsSync(join(home, ".cursor", "sdk", "auth.json"))).toBe(false);
+    for (const secret of [url.searchParams.get("challenge")!, url.searchParams.get("uuid")!]) expect(log.join("\n")).not.toContain(secret);
+    expect(recorded).toEqual([{ provider: "cursor", outcome: "signed-out" }]);
+  }, 60_000);
 });
 
 const binary = await resolveCodexBinary({});

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -96,44 +96,56 @@ it.skipIf(process.platform === "win32")("reports saved OpenCode connections with
   }
 });
 
-it("uses only the selected Cursor SDK store and returns no identity or credential fields", async () => {
-  const { discoverHostCursorLogin } = await import("../host-cli-login");
-  const { InMemoryCredentialStore } = await import("@cursor/sdk");
-  const store = new InMemoryCredentialStore();
-  const other = new InMemoryCredentialStore();
-  const record = { version: 1 as const, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: Date.now() };
-  await store.save(record);
-  expect(await discoverHostCursorLogin(store)).toEqual({ provider: "cursor", status: "configured" });
-  expect(await discoverHostCursorLogin(other)).toEqual({ provider: "cursor", status: "not-configured" });
-  await store.save({ ...record, apiKeyExpiresAtMs: 1 });
-  expect(await discoverHostCursorLogin(store)).toEqual({ provider: "cursor", status: "not-configured" });
-  const read = vi.spyOn(store, "load").mockRejectedValue(new Error("private"));
-  expect(await discoverHostCursorLogin(store, AbortSignal.abort())).toEqual({ provider: "cursor", status: "unverified" });
-  expect(read).not.toHaveBeenCalled();
-  expect(await discoverHostCursorLogin(store)).toEqual({ provider: "cursor", status: "unverified" });
-});
-
-it("ends a held Cursor probe on cancellation without returning a late account", async () => {
-  const { discoverHostCursorLogin } = await import("../host-cli-login");
-  const { InMemoryCredentialStore } = await import("@cursor/sdk");
-  const store = new InMemoryCredentialStore();
-  await store.save({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: Date.now() });
-  const load = store.load.bind(store);
-  let release!: () => void;
-  const gate = new Promise<void>(r => { release = r; });
-  const called = vi.spyOn(store, "load").mockImplementationOnce(async () => {
-    await gate;
-    return load();
-  });
-  const abort = new AbortController();
-  const check = discoverHostCursorLogin(store, abort.signal);
-  try {
-    await vi.waitFor(() => expect(called).toHaveBeenCalledOnce());
-    abort.abort();
-    expect(await check).toEqual({ provider: "cursor", status: "unverified" });
-  } finally {
-    release();
+it.skipIf(process.platform === "win32")("reads the Cursor SDK's own saved login as its SDK would, and returns nothing of it", async () => {
+  const { cursorSdkLoginStatus } = await import("../host-cli-login");
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-cursor-login-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, ".cursor", "sdk");
+  const file = join(dir, "auth.json");
+  const saved = { version: 1, backendUrl: "https://api2.cursor.sh/", apiKey: "synthetic-test-only", createdAtMs: 1, apiKeyExpiresAtMs: 2_000 };
+  const save = (value: unknown) => writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value), { mode: 0o600 });
+  // No folder, then no file.
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("not-configured");
+  mkdirSync(dir, { recursive: true });
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("not-configured");
+  save(saved);
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("configured");
+  // Its old API name is the same backend; a key that never expires is fine.
+  save({ ...saved, backendUrl: "https://api.cursor.com", apiKeyExpiresAtMs: undefined });
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("configured");
+  // Expired, minted for another backend, the wrong shape, not JSON: what its SDK reads as signed out.
+  save(saved);
+  expect(await cursorSdkLoginStatus(home, 2_000)).toBe("not-configured");
+  expect(await cursorSdkLoginStatus(home, 1_000, "http://127.0.0.1:9")).toBe("not-configured");
+  for (const value of [{ ...saved, version: 2 }, { ...saved, apiKey: "" }, { ...saved, createdAtMs: "1" }, "{", "null"]) {
+    save(value);
+    expect(await cursorSdkLoginStatus(home, 1_000), JSON.stringify(value)).toBe("not-configured");
   }
+  // A link to a login elsewhere isn't the store's own file.
+  rmSync(file);
+  const elsewhere = join(home, "elsewhere.json");
+  writeFileSync(elsewhere, JSON.stringify(saved));
+  symlinkSync(elsewhere, file);
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("not-configured");
+  // Nor is one reached through a linked folder.
+  rmSync(file);
+  const moved = join(home, "moved-sdk");
+  renameSync(dir, moved);
+  writeFileSync(join(moved, "auth.json"), JSON.stringify(saved), { mode: 0o600 });
+  symlinkSync(moved, dir);
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("not-configured");
+  rmSync(dir);
+  renameSync(moved, dir);
+  // A file there that can't be read now is unknown, not signed out.
+  rmSync(file);
+  save(saved);
+  chmodSync(file, 0o000);
+  // An account that can read any file (root, or one with that capability) can't test this.
+  const unreadable = (() => { try { readFileSync(file); return false; } catch { return true; } })();
+  if (unreadable) expect(await cursorSdkLoginStatus(home, 1_000)).toBe("unverified");
+  chmodSync(file, 0o600);
+  save(" ".repeat(64 * 1024 + 1));
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("unverified");
 });
 
 it("builds a private Windows login environment only for the selected provider's native executable", async () => {

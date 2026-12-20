@@ -10,7 +10,7 @@ import type { HostSignInTarget } from "../agent-inventory";
 import {
   HOST_SIGN_IN_ARGS, HostSignIns, hostSignInEnvironment, noBrowserProgram, prepareHostSignIn, withoutEscapes, type SignInInventory, type SignInPty, type SignInSpawn,
 } from "../agent-sign-in";
-import type { HostSignInProvider } from "../operation-params";
+import type { HostLinkSignInProvider, HostSignInProvider } from "../operation-params";
 import type { HostTerminalScope } from "../terminals";
 
 const scope = (controllerId: string, workspaceId = "ws-1"): HostTerminalScope => ({ controllerId, grantEpoch: 1, workspaceId, bindingGeneration: 1 });
@@ -41,7 +41,7 @@ function fakeSpawn() {
 
 /** An inventory with one runtime per provider, reporting `signIn` after each sign-in. */
 function fakeInventory(signIn: Partial<Record<HostSignInProvider, RemoteAgentSignIn>> = {}, version: Partial<Record<HostSignInProvider, string>> = {}) {
-  const recorded: Array<{ provider: HostSignInProvider; outcome: RemoteAgentSignInOutcome }> = [];
+  const recorded: Array<{ provider: HostSignInProvider | HostLinkSignInProvider; outcome: RemoteAgentSignInOutcome }> = [];
   let checks = 0;
   const inventory: SignInInventory & { status: typeof signIn } = {
     status: signIn,
@@ -53,7 +53,7 @@ function fakeInventory(signIn: Partial<Record<HostSignInProvider, RemoteAgentSig
     },
     signInTarget: (provider): HostSignInTarget => ({
       runtime: { provider, source: "installed", executable: `/opt/${provider}`, sha256: "0".repeat(64),
-        version: version[provider] ?? (provider === "opencode" ? openCodeRuntime.version : "1.0.0") },
+        version: version[provider as HostSignInProvider] ?? (provider === "opencode" ? openCodeRuntime.version : "1.0.0") },
       path: "/usr/bin:/bin", homes: { HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work" },
     }),
     invalidate: () => {},
