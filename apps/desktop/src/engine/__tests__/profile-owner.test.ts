@@ -40,6 +40,23 @@ describe("one writer per physical data directory", () => {
     }
   });
 
+  it("leaves the previous engine and its manifest alone even for a different project", () => {
+    const data = fixture();
+    const dir = join(data, "engines", "other-project");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "engine.json"), JSON.stringify({ pid: process.pid }));
+    expect(() => claimProfile(data, "sidecar").release()).toThrow(ProfileOwnerError);
+    expect(inspectProfileOwner(data)).toBeNull();
+  });
+
+  it.each(["wal", "shm", "journal"])("does not rebuild a missing database beside a surviving %s", suffix => {
+    const data = fixture();
+    const file = join(data, "zeros.db-" + suffix);
+    writeFileSync(file, "pending");
+    expect(() => claimProfile(data, "service").release()).toThrow(ProfileOwnerError);
+    expect(readFileSync(file, "utf8")).toBe("pending");
+  });
+
   it("does not release the replacement's lock after a storage change", () => {
     const root = fixture();
     const data = join(root, "data");

@@ -232,6 +232,7 @@ import {
 } from "./git/credential-broker";
 import {
   engineGithubTokenStore,
+  detachGithubCredential,
   seedGithubCredential,
   seedGithubToken,
   setGithubCredentialChangeNotifier,
@@ -872,6 +873,8 @@ export class ZerosEngine {
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => this.writeHostControl(line));
   private vaultTransactionCount = 0;
+  private vaultRevision = 0;
+  private pendingVaultRevision?: number;
   private readonly launchedMcp: LaunchedMcpServers;
   /** Start failures and masked output of This computer's MCP servers, for Customize. */
   private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
@@ -2588,6 +2591,7 @@ export class ZerosEngine {
   /** Coalesce a burst of vault writes (e.g. a refresh that rotates several
    *  tokens) into one control-fd message. */
   private scheduleVaultPersist(): void {
+    if (this.independent) this.pendingVaultRevision = ++this.vaultRevision;
     if (this.vaultPersistTimer || this.vaultTransactionCount) return;
     this.vaultPersistTimer = setTimeout(() => {
       this.vaultPersistTimer = null;
@@ -2602,6 +2606,14 @@ export class ZerosEngine {
    *  standalone / CLI engine has no safeStorage host to persist to). */
   private flushVaultPersist(): void {
     if (!this.mcpVault || this.vaultTransactionCount) return;
+    if (this.independent) {
+      const revision = this.pendingVaultRevision;
+      if (revision === undefined || !this.desktopWrite) return;
+      void this.vaultConfirmation.persist(this.mcpVault.snapshot()).then(() => {
+        if (this.pendingVaultRevision === revision) this.pendingVaultRevision = undefined;
+      }, () => { /* retain the working copy for the next attachment */ });
+      return;
+    }
     this.publishPrivateHostControl(vaultControlLine(this.mcpVault.snapshot()));
   }
 
@@ -2641,7 +2653,7 @@ export class ZerosEngine {
           this.mcpHost.reset();
           this.vaultConfirmation.close();
           clearDesktopCredentials();
-          seedGithubCredential(null);
+          detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
         };
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
@@ -10445,6 +10457,13 @@ export class ZerosEngine {
       return;
     }
     if (msg.type === MCP_VAULT_SEED_TYPE) {
+      if (this.independent && (this.pendingVaultRevision !== undefined || this.vaultTransactionCount)) {
+        // The last desktop may have left before confirming its encrypted write.
+        // Only an acknowledgement for this exact revision makes its seed authoritative.
+        if (!this.vaultPersistTimer) this.flushVaultPersist();
+        this.markMcpVaultSeeded();
+        return;
+      }
       // The host's durable OAuth vault (safeStorage), pushed at boot. Apply now if
       // the vault exists; otherwise buffer until ensureMcpVault() creates it (the
       // seed can arrive before the gateway starts). Never echoed back — restore is

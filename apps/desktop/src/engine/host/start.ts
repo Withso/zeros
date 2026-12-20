@@ -4,7 +4,7 @@ import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
 import { hostGitEnvironment, setHostGitEnvironment } from "../git/host-git-environment";
-import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, readHostLedgerId } from "./host-db";
+import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, preflightHostLedger, readHostLedgerId } from "./host-db";
 import { localWindowsPath, publishWindowsLedger } from "./windows-profile";
 import { acquireHostProfileLock } from "./profile-lock";
 import { claimProfile, type ProfileOwnership } from "../profile-owner";
@@ -182,6 +182,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     applyHostProfile(layout, env);
     setHostGitEnvironment({ ...git, workspacesRoot: canonicalHostPath(layout.workspacesRoot) });
     if (!deps.openDb) assertEffectiveRoots(layout);
+    if (!deps.openHostDb && existsSync(hostDbFile)) preflightHostLedger(hostDbFile, ledgerId ?? undefined);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
     const closeHostDb = deps.closeHostDb ?? ((handle: Database.Database) => handle.close());

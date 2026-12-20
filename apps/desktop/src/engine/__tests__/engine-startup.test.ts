@@ -44,6 +44,8 @@ vi.mock("../design/workspace-lock", async original => ({ ...await original<objec
   legacyDesignAclCleanupDue: maintenance.cleanupDue }));
 
 import { ZerosEngine } from "../zeros-engine";
+import { McpVaultConfirmation } from "../agents/gateway/vault-confirmation";
+import { engineGithubTokenStore, seedGithubCredential } from "../git/engine-token-store";
 import { McpGateway } from "../agents/gateway/server";
 import * as registry from "../agents/mcp-registry";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
@@ -93,6 +95,54 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("engine startup readiness", () => {
+  it("drops Git secrets on detach while keeping the actor selected against ambient helpers", async () => {
+    const engine = fixture();
+    Object.assign(engine, { independent: true, running: true, mcpHost: { reset: vi.fn() } });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const controller = engine.desktopEndpoint().attach(vi.fn(), {});
+    try {
+      seedGithubCredential({ method: "pat", gitHost: "github.com", gitHttpUsername: "x-access-token", accessToken: "fixture-a" });
+      controller.detach();
+      expect(await engineGithubTokenStore.get()).toBeNull();
+      expect(await engineGithubTokenStore.ownsGitHost?.("github.com")).toBe(true);
+    } finally { seedGithubCredential(null); }
+  });
+
+  it("resends a vault rotation interrupted by detach before trusting the next seed", async () => {
+    const engine = fixture();
+    const writes: string[] = [];
+    const attach = () => engine.desktopEndpoint().attach((line: string) => writes.push(line), {});
+    Object.assign(engine, {
+      independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0,
+      mcpHost: { reset: vi.fn(), accept: () => false }, markMcpVaultSeeded: vi.fn(),
+      vaultConfirmation: new McpVaultConfirmation(line => engine.writeHostControl(line)),
+    });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const seed = JSON.stringify({ type: "host.mcpVault", data: { test: { header: { name: "test", value: "old" } } } });
+    let controller = attach();
+    try {
+      controller.accept(seed);
+      const vault = engine.ensureMcpVault();
+      vault.setHeader("test", { name: "test", value: "rotated" });
+      controller.detach();
+      controller = attach();
+      controller.accept(seed);
+      expect(vault.snapshot().test.header.value).toBe("rotated");
+      await vi.waitFor(() => expect(writes.some(line => JSON.parse(line).type === "mcp.vault")).toBe(true));
+      const save = JSON.parse(writes.at(-1)!);
+      expect(save.requestId).toEqual(expect.any(String));
+      controller.accept(JSON.stringify({ type: "host.mcpVaultPersisted", requestId: save.requestId, ok: true }));
+      await Promise.resolve();
+      controller.detach();
+      controller = attach();
+      controller.accept(seed);
+      expect(vault.snapshot().test.header.value).toBe("old");
+    } finally {
+      controller.detach();
+      clearTimeout(engine.vaultPersistTimer);
+    }
+  });
+
   it("keeps cloud rows out of Local transition and filesystem maintenance", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "zeros-startup-placement-"));
     const localPath = path.join(root, "local");

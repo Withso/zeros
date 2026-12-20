@@ -110,6 +110,13 @@ export function seedGithubCredential(
   }
 }
 
+/** Losing the desktop is not an instruction to switch to an ambient account. */
+export function detachGithubCredential(): void {
+  const host = selectedGitHost;
+  seedGithubCredential(null, selectedMethod);
+  selectedGitHost = host;
+}
+
 /** Compatibility seed for an older local host bridge. */
 export function seedGithubToken(token: string | null): void {
   seedGithubCredential(

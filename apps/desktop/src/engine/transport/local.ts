@@ -491,7 +491,13 @@ export class LocalTransport implements Transport {
         res.end(JSON.stringify({ error: "forbidden" }));
         return;
       }
+      const admitted = this.token;
       const result = await this.handleHttp({ method: req.method, url });
+      if (this.token !== admitted) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
       if (!result) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Not found.");

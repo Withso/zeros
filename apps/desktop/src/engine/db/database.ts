@@ -73,10 +73,8 @@ export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}):
   const handle = openSqlite(file);
   try {
     // Admission reads the schema before any persistent change such as WAL.
-    if (options.requireMigrationBackup) {
-      const schema = classifyDatabaseSchema(handle, latestSchemaVersion());
-      if (schema.kind === "unrecognized") throw unsupportedSchema(schema);
-    }
+    const schema = classifyDatabaseSchema(handle, latestSchemaVersion());
+    if (schema.kind === "unrecognized") throw unsupportedSchema(schema);
     // WAL lets readers coexist with the writer; NORMAL can lose recent commits on a power loss.
     handle.pragma("journal_mode = WAL");
     handle.pragma("synchronous = NORMAL");

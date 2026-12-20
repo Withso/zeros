@@ -14,6 +14,22 @@ import { openHostProfile } from "../start";
 import { hostDbAtVersion1 } from "./host-db-fixtures";
 import { madeProfileRoot, windowsTimeout } from "./profile-fixtures";
 
+it("refuses a newer operational ledger before creating the workspace database", ({ onTestFinished }) => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "zh-mixed-")));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const root = madeProfileRoot(join(dir, "profile"));
+  const layout = hostProfileLayout(root);
+  mkdirSync(layout.dataDir, { mode: 0o700 });
+  const db = hostDbAtVersion1(hostStateDbFile(layout), randomUUID(), 1);
+  try { db.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, 'future')").run(latestHostSchemaVersion() + 1); }
+  finally { db.close(); }
+  expect(() => openHostProfile({ root }, {
+    isolation: { home: join(dir, "home") },
+    desktop: { profileRoots: [], appData: join(dir, "desktop") },
+  }).release()).toThrow(/newer/);
+  expect(() => openSqlite(join(layout.dataDir, "zeros.db"), { fileMustExist: true }).close()).toThrow();
+});
+
 it("resumes a failed host migration without replaying interrupted work or losing later receipts", ({ onTestFinished }) => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "zh-adopt-")));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));

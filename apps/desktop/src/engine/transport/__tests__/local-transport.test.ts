@@ -300,6 +300,21 @@ describe("LocalTransport — C1 HTTP route gate", () => {
     expect(res.status).toBe(403);
   });
 
+  it("drops an admitted read if the desktop detached before delivery", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const handleHttp = vi.fn(async () => {
+      await gate;
+      return { status: 200, headers: { "Content-Type": "text/html" }, body: Buffer.from("private") };
+    });
+    const t = await startTransport({ token: TOKEN, handleHttp });
+    const read = httpRequest(t.actualPort, { path: "/design/ws-a/home.html", engineToken: TOKEN });
+    await vi.waitFor(() => expect(handleHttp).toHaveBeenCalledOnce());
+    t.replaceDesktopAuthority("d".repeat(64), []);
+    finish();
+    expect((await read).status).toBe(403);
+  });
+
   it("keeps design resources behind the host-only launch token", async () => {
     const t = await startTransport({
       token: TOKEN,

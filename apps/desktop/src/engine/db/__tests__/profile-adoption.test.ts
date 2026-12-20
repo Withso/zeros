@@ -183,6 +183,9 @@ it("refuses a newer database before changing its journal in strict mode", () => 
   closeZerosDbStrict();
   const bytes = readFileSync(file);
   expect(openStrict).toThrow(UnsupportedDatabaseSchemaError);
+  expect(() => openZerosDb()).toThrow(UnsupportedDatabaseSchemaError);
+  sealZerosDbForRuntimeHandoff();
+  expect(resumeZerosDbAfterRuntimeHandoff).toThrow("could not resume");
   expect(isZerosDbOpen()).toBe(false);
   expect(readFileSync(file).equals(bytes)).toBe(true);
 });

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { acquireExclusiveLock, LockBusyError, ownerAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
+import { acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
 
 const ownerFile = "engine-owner.lock";
 const record = z.strictObject({
@@ -12,7 +12,7 @@ const record = z.strictObject({
   device: z.string().regex(/^\d+$/),
   inode: z.string().regex(/^\d+$/),
   pid: z.int().positive(), at: z.int().positive(), token: z.uuid(), bootId: z.uuid(),
-  started: z.string().nullable(), machineBoot: z.string().nullable(),
+  started: z.string().regex(/^\d+$/).nullable(), machineBoot: z.uuid().nullable(),
 });
 type OwnerRecord = z.infer<typeof record>;
 
@@ -51,6 +51,23 @@ export function inspectProfileOwner(data: string) {
   }
 }
 
+/** Pre-service builds publish per-project discovery files but hold no
+ * profile lock. Require positive evidence of exit before first adoption. */
+function checkLegacyOwners(data: string): void {
+  const engines = path.join(data, "engines");
+  const dir = lstatSync(engines, { throwIfNoEntry: false });
+  if (!dir) return;
+  if (!dir.isDirectory()) throw new Error("Unknown engine discovery directory.");
+  for (const item of readdirSync(engines, { withFileTypes: true })) {
+    if (item.isSymbolicLink()) throw new Error("Ambiguous engine directory.");
+    if (!item.isDirectory()) continue;
+    const raw = readRegularFile(path.join(engines, item.name, "engine.json"));
+    if (raw === null) continue;
+    const manifest = z.object({ pid: z.int().positive() }).parse(JSON.parse(raw));
+    if (pidAlive(manifest.pid)) throw new ProfileOwnerError("busy");
+  }
+}
+
 export interface ProfileOwnership {
   bootId: string;
   verify(): void;
@@ -82,9 +99,15 @@ export function claimProfile(data: string, mode: OwnerRecord["mode"]): ProfileOw
   };
   try {
     verify();
-    for (const name of ["zeros.db", "zeros.db-wal", "zeros.db-shm", "zeros.db-journal"]) {
-      const file = lstatSync(path.join(directory, name), { throwIfNoEntry: false });
-      if (file && (!file.isFile() || file.nlink !== 1)) throw new ProfileOwnerError("ambiguous");
+    checkLegacyOwners(directory);
+    for (const name of mode === "host" ? ["zeros.db", "host.db"] : ["zeros.db"]) {
+      const file = path.join(directory, name);
+      const main = lstatSync(file, { throwIfNoEntry: false });
+      if (main && (!main.isFile() || main.nlink !== 1)) throw new ProfileOwnerError("ambiguous");
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const side = lstatSync(file + suffix, { throwIfNoEntry: false });
+        if (side && (!main || !side.isFile() || side.nlink !== 1)) throw new ProfileOwnerError("ambiguous");
+      }
     }
     if (mode !== "host" && (lstatSync(path.join(directory, "host.db"), { throwIfNoEntry: false }) ||
         (path.basename(directory) === "data" && lstatSync(path.join(directory, "../runtime/ledger.json"), { throwIfNoEntry: false }))))
