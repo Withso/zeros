@@ -13,11 +13,11 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { SyncRepositorySchema } from "@zeros/protocol/workspace-sync";
 import {
   MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, mirrorRunLock, STOP_ON_STDIN_CLOSE,
 } from "../../cli-cloud";
 import { removeVaultKey, storedVaultKey, vaultRoot } from "../../cli-vault";
+import { PROJECT_INDEX, ProjectIndexSchema } from "../../../electron/workspace-sync/project-index";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 import { mirrorServiceFolder, mirrorServicesRoot } from "./mirror-service-paths";
@@ -216,12 +216,6 @@ function readMarker(file: string, limit = 65_536): string {
   }
 }
 
-/** sync-repositories-v1: a mirror of several repositories names its workspace and account in this index at its top level
- * (cli-cloud.ts writes it), where a mirror of one repository has `.zeros-sync/root.json`. */
-const PROJECT_INDEX = ".zeros-sync-project.json";
-const ProjectIndex = z.strictObject({ version: z.literal(1), workspaceId: z.uuid(), accountId: z.string().min(1).max(256),
-  repositories: z.array(SyncRepositorySchema).max(1000) });
-
 /** The workspace and account a mirror folder's own metadata names, in either layout; "both" when it holds both, which
  * no mirror ever does; null when it names none. */
 function mirrorIdentity(folder: string): { workspaceId: string; accountId: string } | "both" | null {
@@ -230,7 +224,7 @@ function mirrorIdentity(folder: string): { workspaceId: string; accountId: strin
     const index = lstatSync(path.join(folder, PROJECT_INDEX), { throwIfNoEntry: false });
     if (meta && index) return "both";
     if (index) {
-      const parsed = ProjectIndex.safeParse(JSON.parse(readMarker(path.join(folder, PROJECT_INDEX), 1024 * 1024)));
+      const parsed = ProjectIndexSchema.safeParse(JSON.parse(readMarker(path.join(folder, PROJECT_INDEX), 1024 * 1024)));
       return parsed.success ? { workspaceId: parsed.data.workspaceId, accountId: parsed.data.accountId } : null;
     }
     if (!meta?.isDirectory()) return null;
