@@ -15,6 +15,7 @@ export const workerSupportsCreatorCommitIdentity = (socket: WebSocket): boolean 
 export const workerSupportsApi = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("workspace-api-v1") ?? false;
 export const workerSupportsLocalCommands = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("local-commands-v1") ?? false;
 export const workerSupportsLocalCommandReason = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("local-commands-reason-v1") ?? false;
+export const workerSupportsDeviceCommands = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("device-commands-v1") ?? false;
 export const workerSupportsNotifyUser = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("notify-user-v1") ?? false;
 export const workerSupportsMcp = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("mcp-v1") ?? false;
 export const workerSupportsMcpKeepRunning = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(MCP_KEEP_RUNNING_FEATURE) ?? false;

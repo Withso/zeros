@@ -2,7 +2,7 @@ import type { BotReply, BotSource } from "./bot-parent";
 import type { NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import type { CloudV2CheckoutFailure, CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming } from "@zeros/protocol/cloud-v2-relay";
-import type { LocalCommandInput, LocalCommandResult } from "@zeros/protocol/local-commands";
+import type { LocalCommandInput, LocalCommandResult, LocalCommandTarget } from "@zeros/protocol/local-commands";
 import type { McpAuthorizationRequest } from "./mcp/gateway";
 import type { ReportGithubCheckout } from "./workspace/github-checkout";
 import type { EnvironmentReloadReply } from "@zeros/protocol/cloud-v2-relay";
@@ -48,6 +48,8 @@ export interface Transport {
   /** local-commands-v1: one RunLocalCommand through the control plane to the
    * requester's Mac. The control plane chooses the Mac; the worker only names the chat. */
   localCommand?(request: { chatId: string; executionId: string; input: LocalCommandInput; contextId?: string }, signal: AbortSignal): Promise<{ result: LocalCommandResult; acknowledge(): Promise<void> }>;
+  /** device-commands-v1: the chat's command targets (the control plane lists them for the chat's latest sender). */
+  localCommandTargets?(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]>;
   /** Before dispatching a legacy relay prompt or steer: a narrow secondary fence; never restores authority. */
   retireLocalCommandSender?(request: { chatId: string; executionId: string }): Promise<void>;
   /** Pending local commands fence runtime replacement until they settle. */

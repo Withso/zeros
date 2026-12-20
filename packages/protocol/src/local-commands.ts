@@ -6,6 +6,9 @@ import { NotifyUserEventSchema } from "./notify-user";
 export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 /** Wire v1.3: the worker may send, and a Mac may receive, `reason`. */
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
+/** A worker that can offer a paired computer as a target: RunLocalCommand's `device` and ListCommandTargets. It offers
+ * them only while its configuration also carries deviceCommands. */
+export const DEVICE_COMMANDS_FEATURE = "device-commands-v1";
 /** A capable registration uses stream liveness with the fallback interval named by ready. */
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 /** A stream opened with LOCAL_COMMAND_SYNC_HINTS_HEADER may name this in ready: each forwarded change of this Mac's
@@ -181,3 +184,10 @@ export const LocalCommandOrganizationSettingSchema = z.object({ localCommandsEna
 
 /** Device routes except registration, and desktop prompt sends, carry this identity. */
 export const LOCAL_COMMAND_DEVICE_HEADERS = { deviceId: "X-Zeros-Device-Id", registrationId: "X-Zeros-Device-Registration", instanceId: "X-Zeros-Device-Instance" } as const;
+
+/** ListCommandTargets: what this chat's latest sender can run commands on, as the control plane sees it now. */
+export const LocalCommandTargetsRequestSchema = z.object({ chatId: id, contextId: uuid.optional() }).strict();
+export const LocalCommandTargetSchema = z.object({ kind: z.enum(["mac", "device"]), name: deviceName,
+  platform: z.enum(["darwin", "linux", "win32"]), shell: z.enum(["posix", "powershell"]), reachable: z.boolean(), isDefault: z.boolean() }).strict();
+export const LocalCommandTargetsReplySchema = z.object({ targets: z.array(LocalCommandTargetSchema).max(20) }).strict();
+export type LocalCommandTarget = z.infer<typeof LocalCommandTargetSchema>;

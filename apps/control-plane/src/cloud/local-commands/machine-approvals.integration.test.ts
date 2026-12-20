@@ -43,7 +43,7 @@ database("approving a paired machine's commands from the app (CLOUD_V2_DEVICE_CO
     await f.store.acceptWorkerHello(token, boot);
     await pool.query("UPDATE cloud_v2_workspaces SET local_command_boot_ids=ARRAY[$2::uuid] WHERE id=$1", [f.workspaceId, boot]);
     const worker = (suffix = "", method = "GET", body?: unknown) => f.call(`/v2/cloud/worker/local-commands${suffix}`, method, body,
-      { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": "local-commands-v1" });
+      { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": "local-commands-v1,device-commands-v1" });
     const approver = ed25519();
     await pool.query("INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id) VALUES($1,$2,$3,$4)",
       [f.owner.id, approver.keyId, approver.publicKey, mac.device.deviceId]);

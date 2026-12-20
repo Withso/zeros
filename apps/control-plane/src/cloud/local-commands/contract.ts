@@ -4,6 +4,8 @@ import { z } from "zod";
 // keeps this mirror aligned with local-commands.ts and the frozen wire.
 export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
+/** A worker that can offer paired computers as targets (`device`, ListCommandTargets); see the configuration's deviceCommands. */
+export const DEVICE_COMMANDS_FEATURE = "device-commands-v1";
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
 /** On the device topic's `topic.subscribed`: the socket proves the Mac live, so it sends no heartbeat POST. */
@@ -70,6 +72,10 @@ export type LocalDevice = LocalDeviceBinding & { name: string; capabilities: Loc
 export type LocalDevicePresence = { presenceRequired: boolean; reachableUntil: string | null };
 export type ConnectedMac = { deviceId: string; name: string; connected: boolean; active: boolean; reachable: boolean; expiresAt: string | null; syncing?: boolean; syncWanted?: boolean;
   machineId?: string | null; online?: boolean };
+/** One ListCommandTargets entry (protocol LocalCommandTargetSchema). */
+export type LocalCommandTarget = { kind: "mac" | "device"; name: string; platform: "darwin" | "linux" | "win32"; shell: "posix" | "powershell";
+  reachable: boolean; isDefault: boolean };
+export const LocalCommandTargetsRequestSchema = z.object({ chatId: LocalCommandIdSchema, contextId: z.uuid().optional() }).strict();
 export type LocalCommandReceipt = { requestId: string; state: "pending" | "claimed" | "terminal"; approvalDeadline: string;
   runDeadline: string | null; mac: string | null; result: LocalCommandResult | null; outputAvailable: boolean };
 export type LocalCommandNotice = { requestId: string; state: "terminal"; outcome: LocalCommandOutcome } | {
