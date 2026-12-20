@@ -61,6 +61,7 @@ const VALID_EFFORTS = new Set<ChatEffort>([
   "xhigh",
   "max",
   "ultracode",
+  "persistent",
 ]);
 function preferenceOwner(agentId: string | null | undefined): string {
   const family = agentFamily(agentId ?? null);

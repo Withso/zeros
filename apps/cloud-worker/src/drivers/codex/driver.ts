@@ -688,7 +688,7 @@ function validateModel(model: string): void {
 
 // Local's mapCodexEffortFromEnv, copied here to keep the VM runtime standalone.
 // The native schema accepts a string; never forward an unrecognized value.
-function codexEffort(value: string | undefined): "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined {
+function codexEffort(value: string | undefined): "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent" | undefined {
   switch (value?.trim().toLowerCase()) {
     case "minimal": return "minimal";
     case "low": return "low";
@@ -697,6 +697,7 @@ function codexEffort(value: string | undefined): "minimal" | "low" | "medium" | 
     case "xhigh": return "xhigh";
     case "max": return "max";
     case "ultracode": case "ultra": return "ultra";
+    case "persistent": return "persistent";
     default: return undefined;
   }
 }

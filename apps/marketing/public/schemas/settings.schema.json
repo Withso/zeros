@@ -860,6 +860,14 @@
           "type": "string",
           "description": "Model used for code reviews."
         },
+        "review_effort": {
+          "type": "string",
+          "description": "Effort for code reviews with the review model; absent = the chat's."
+        },
+        "review_fast": {
+          "type": "boolean",
+          "description": "Fast mode for code reviews with the review model."
+        },
         "default_fast_mode": {
           "type": "boolean",
           "description": "Legacy global Fast default (migration input for the selected model)."
@@ -904,7 +912,8 @@
                       "high",
                       "xhigh",
                       "max",
-                      "ultracode"
+                      "ultracode",
+                      "persistent"
                     ],
                     "description": "Last reasoning effort selected for this exact model."
                   },
@@ -954,7 +963,8 @@
                       "high",
                       "xhigh",
                       "max",
-                      "ultracode"
+                      "ultracode",
+                      "persistent"
                     ],
                     "description": "Last reasoning effort selected for this exact model."
                   },
@@ -1004,7 +1014,8 @@
                       "high",
                       "xhigh",
                       "max",
-                      "ultracode"
+                      "ultracode",
+                      "persistent"
                     ],
                     "description": "Last reasoning effort selected for this exact model."
                   },
@@ -1054,7 +1065,8 @@
                       "high",
                       "xhigh",
                       "max",
-                      "ultracode"
+                      "ultracode",
+                      "persistent"
                     ],
                     "description": "Last reasoning effort selected for this exact model."
                   },
@@ -1126,7 +1138,8 @@
                 "high",
                 "xhigh",
                 "max",
-                "ultracode"
+                "ultracode",
+                "persistent"
               ],
               "description": "Legacy Claude-family effort (migration input for the selected model)."
             },
@@ -1206,7 +1219,8 @@
                 "high",
                 "xhigh",
                 "max",
-                "ultracode"
+                "ultracode",
+                "persistent"
               ],
               "description": "Legacy Codex-family effort (migration input for the selected model)."
             }

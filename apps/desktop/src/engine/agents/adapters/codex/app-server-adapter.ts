@@ -4583,6 +4583,7 @@ export function modePolicyFor(modeId: CodexModeId): CodexModePolicy { return cod
  *    • `max`    — native on current Codex models (including GPT-5.6), and must
  *                 remain distinct from `xhigh` so a provider settings echo
  *                 cannot rewrite the user's Max selection as Extra High.
+ *    • `persistent` — the long-running tier only GPT-6.3 Astra advertises.
  *  Unknown / empty values stay unset so Codex picks its own default
  *  (typically "medium"). */
 export function mapCodexEffortFromEnv(
@@ -4595,6 +4596,7 @@ export function mapCodexEffortFromEnv(
   | "xhigh"
   | "max"
   | "ultra"
+  | "persistent"
   | undefined {
   switch (value?.trim().toLowerCase()) {
     case "minimal":
@@ -4612,6 +4614,8 @@ export function mapCodexEffortFromEnv(
     case "ultracode":
     case "ultra":
       return "ultra";
+    case "persistent":
+      return "persistent";
     default:
       return undefined;
   }
@@ -4628,6 +4632,7 @@ export function mapCodexAdvertisedEffort(
     case "xhigh":
     case "max":
     case "ultracode":
+    case "persistent":
       return value.trim().toLowerCase();
     case "ultra":
       return "ultracode";

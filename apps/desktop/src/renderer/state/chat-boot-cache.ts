@@ -31,6 +31,7 @@ const VALID_EFFORTS = new Set<ChatEffort>([
   "xhigh",
   "max",
   "ultracode",
+  "persistent",
 ]);
 
 /** Normalize persisted additional working directories at every hydration

@@ -69,7 +69,7 @@ export function advertisedSessionModels(option: SelectSessionOption, selectedMod
     selectedModelIds, option.currentValue);
 }
 
-const CHAT_EFFORTS = new Set<string>(["low", "medium", "high", "xhigh", "max", "ultracode"]);
+const CHAT_EFFORTS = new Set<string>(["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"]);
 
 /** Levels an account-listed model reports for itself, as Zeros efforts. */
 function chatEfforts(levels: readonly string[] | undefined): NonNullable<ModelOption["effortLevels"]> {
