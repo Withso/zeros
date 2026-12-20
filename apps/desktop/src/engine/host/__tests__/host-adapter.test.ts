@@ -24,6 +24,8 @@ import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 
+import type { HostAccessDirectory } from "../workspace-access";
+
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
 const NOW = 1_800_000_000_000;
@@ -208,6 +210,7 @@ function setup(
   grants: Record<string, RemoteGrant | undefined> = { [ME]: grantFor(ME, { web: ALL }) },
   reuse?: { dir: string; port: FakePort; sink: { adapter?: HostAdapter } },
   script?: readonly FixtureStep[],
+  access?: HostAccessDirectory,
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -223,7 +226,7 @@ function setup(
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
-    hostId: HOST, profileId: PROFILE, ledger, bindings, port,
+    hostId: HOST, profileId: PROFILE, ledger, bindings, port, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
     diagnostic: entry => diagnostics.push(entry),
@@ -2016,5 +2019,62 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(reloaded).toEqual({ ok: true, result: { chatId, hasOlder: false, entries: [
       ...allEntries, { seq: allEntries.length + 1, turnId, kind: "gap", missing: 1, recordedAt: NOW },
     ] } });
+  });
+});
+
+describe("account-bound host access", () => {
+  function paired() {
+    const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
+    const member = { accountId: "Priya", epoch: 1, projectId: "p", otherWorkspaces: false,
+      trustedMachine: true, capabilities: ALL };
+    const directory: HostAccessDirectory = {
+      machine: { kind: "organization", id: "org" },
+      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, epoch: 1, accountId: "Arun", trustedMachine: true, projectId: "p" } : member,
+      creatorAccount: id => id === ME ? "Arun" : "Priya",
+      sharing: () => ({ projectId: "p", ownerId: "Arun", visibility: "project" }),
+    };
+    return { ...setup(grants, undefined, undefined, directory), member, directory };
+  }
+
+  it("keeps private work off another device with the same repository grant, including receipts", async () => {
+    const host = paired();
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    host.port.calls = [];
+    expect(await host.adapter.read(other, { principal: other, operation: "workspace.list" }))
+      .toEqual({ ok: true, result: { workspaces: [] } });
+    const hidden = { ok: false, reason: "unknown-workspace" };
+    expect(await host.adapter.read(other, { principal: other, operation: "workspace.get", destination: ws(id) })).toEqual(hidden);
+    const send = request("AGENT_PROMPT", ws(id), { chatId, prompt: "test" }, other);
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
+    expect(host.port.calls).toEqual([]);
+    host.member.otherWorkspaces = true;
+    expect(await host.adapter.status(other, send.input, send.params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+    host.member.trustedMachine = false;
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    host.member.trustedMachine = true;
+    host.member.projectId = "different";
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
+  });
+
+  it("serializes teammates through completion and rechecks queued work after revocation", async () => {
+    const host = paired();
+    host.member.otherWorkspaces = true;
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    const send = (principal: RemotePrincipal) => {
+      const op = request("AGENT_PROMPT", ws(id), { chatId, prompt: "test" }, principal);
+      return host.adapter.operate(principal, op.input, op.params);
+    };
+    const first = await send(me) as { result: { turnId: string } };
+    const second = send(other);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
+    host.member.epoch++;
+    const stop = request("AGENT_CANCEL", ws(id), { chatId, turnId: first.result.turnId });
+    expect(await host.adapter.operate(me, stop.input, stop.params)).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false });
+    expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
   });
 });

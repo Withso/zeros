@@ -20,6 +20,7 @@ import {
   type RemoteOperationLedger,
   type RemoteReceiptReader,
   type RemoteOperationOutcome,
+  type RemoteOperationRequest,
   type RemotePendingAnswer,
   type RemotePrincipal,
   type RemoteResolvedTarget,
@@ -34,6 +35,7 @@ import {
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
+import { permitsHostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
@@ -294,7 +296,9 @@ export interface HostAdapterDeps {
   profileId: string;
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
+  access?: HostAccessDirectory;
   bindings: {
+    creator?(binding: RemoteWorkspaceBinding): string | undefined;
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
     list(hostId: string, profileId: string): RemoteWorkspaceBinding[];
     reserve(reservation: Omit<WorkspaceReservation, "reservedAt">): WorkspaceReservation;
@@ -418,6 +422,9 @@ const workspaceTarget = (binding: RemoteWorkspaceBinding): RemoteResolvedTarget 
 });
 
 export class HostAdapter {
+  private readonly slots = new Map<string, string>();
+  private readonly waiting = new Map<string, Array<(start: boolean) => void>>();
+  private queueClosed = false;
   private readonly turns = new Map<string, Turn>();
   private readonly pending = new Map<string, Pending>();
   private readonly starting = new Map<string, Array<() => void>>();
@@ -511,6 +518,41 @@ export class HostAdapter {
     }
   }
 
+  /** Account policy can only narrow the existing paired grant. */
+  private permits(session: RemotePrincipal, repository: string, capability: RemoteCapability, binding?: RemoteWorkspaceBinding): boolean {
+    if (!this.deps.access) return true;
+    try {
+      return permitsHostAccess(this.deps.access, session, repository, capability, binding,
+        binding && this.deps.bindings.creator?.(binding));
+    } catch {
+      return false;
+    }
+  }
+
+  private visibleBinding(session: RemotePrincipal, id: string): RemoteWorkspaceBinding | undefined {
+    const binding = this.trustedBinding(id);
+    return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
+  }
+
+  eventAllowed(session: RemotePrincipal, scope: RemoteEventScope, workspaceId: string): boolean {
+    if (!this.deps.access) return true;
+    const binding = this.visibleBinding(session, workspaceId);
+    if (!binding || binding.repositoryId !== scope.repositoryId) return false;
+    if (scope.kind === "permission" || scope.kind === "question")
+      return this.permits(session, scope.repositoryId, "run-agent", binding);
+    return scope.kind !== "terminal" || this.permits(session, scope.repositoryId, "terminal", binding);
+  }
+
+  private operationGrant(session: RemotePrincipal, request: RemoteOperationRequest): RemoteGrant | undefined {
+    const grant = this.deps.grant(session.controllerId);
+    if (!this.deps.access || !grant) return grant;
+    const { destination } = request;
+    const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
+    const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
+    const capability = remoteOperationCapability(request.operation);
+    return repository && capability && this.permits(session, repository, capability, binding) ? grant : undefined;
+  }
+
   private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
     const parsed = RemoteOperationRequestSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
@@ -531,8 +573,8 @@ export class HostAdapter {
       input,
       params,
       authenticated: session,
-      grant: () => this.deps.grant(session.controllerId),
-      binding: workspaceId => this.deps.bindings.get(workspaceId),
+      grant: () => this.operationGrant(session, request),
+      binding: workspaceId => this.visibleBinding(session, workspaceId),
       digest: this.digest,
       now: this.now,
     });
@@ -561,13 +603,22 @@ export class HostAdapter {
     }
 
     const { target, capability } = decision;
+    const queued = this.deps.access && request.operation === "AGENT_PROMPT";
     let outcome: RemoteOperationOutcome;
     let changed: HostRefusal | undefined;
     try {
+      if (queued) {
+        this.assertAccess(session, capability, target, workspaceId);
+        const { chatId } = checked.data as { chatId: string };
+        if (target.kind !== "workspace") throw new HostFailure("chat-not-in-workspace");
+        await this.takeSlot(JSON.stringify([target.nativeWorkspaceId, chatId]), request.operationId);
+        if (this.queueClosed) throw new HostFailure("host-operation-failed");
+      }
       outcome = {
         result: await this.execute(request.operationId, request.operation, checked.data, target, session, workspaceId, capability) as RemoteOperationOutcome["result"],
       };
     } catch (error) {
+      if (queued) this.releaseSlot(request.operationId);
       if (error instanceof OutcomeUnknown || error instanceof CheckoutUncertain) {
         await this.deps.ledger.settle(request.operationId, "unknown", this.now());
         return refuse("outcome-unknown");
@@ -604,8 +655,8 @@ export class HostAdapter {
       input,
       params,
       authenticated: session,
-      grant: () => this.deps.grant(session.controllerId),
-      binding: workspaceId => this.deps.bindings.get(workspaceId),
+      grant: () => this.operationGrant(session, request),
+      binding: workspaceId => this.visibleBinding(session, workspaceId),
       digest: this.digest,
       now: this.now,
     });
@@ -651,7 +702,7 @@ export class HostAdapter {
     if (("decision" in response) !== (pending.kind === "permission")) return refuse("wrong-kind");
     const decision = authorizeRemoteAnswer(
       this.deps.grant(session.controllerId), session, pending, answer,
-      this.deps.bindings.get(answer.destination.workspaceId), this.now(),
+      this.visibleBinding(session, answer.destination.workspaceId), this.now(),
     );
     if (!decision.ok) return refuse(decision.reason);
     if (pending.expiresAt <= this.now()) {
@@ -662,13 +713,14 @@ export class HostAdapter {
     // Verification can take seconds: the grant and the deadline are read again, last, before anything is forwarded.
     const last = authorizeRemoteAnswer(
       this.deps.grant(session.controllerId), session, pending, answer,
-      this.deps.bindings.get(answer.destination.workspaceId), this.now(),
+      this.visibleBinding(session, answer.destination.workspaceId), this.now(),
     );
     if (!last.ok) return refuse(last.reason);
     if (pending.expiresAt <= this.now()) {
       await this.expire(pending);
       return refuse("expired");
     }
+    if (this.deps.access && !this.promptOffered(session, pending, () => true)) return refuse("unknown-workspace");
     this.pending.delete(answer.requestId);
     let delivered: boolean;
     try {
@@ -961,6 +1013,17 @@ export class HostAdapter {
    */
   async expirePending(): Promise<number> {
     const now = this.now();
+    if (this.deps.access) {
+      for (const turn of [...this.turns.values()]) {
+        const owner = { hostId: this.deps.hostId, profileId: this.deps.profileId,
+          controllerId: turn.ownerId, grantEpoch: turn.grantEpoch };
+        const target: RemoteResolvedTarget = { kind: "workspace", repositoryId: turn.repositoryId,
+          nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration };
+        if (!this.finalCheck(owner, "run-agent", target, turn.workspaceId).ok ||
+            !this.finalCheck(owner, "read", target, turn.workspaceId).ok)
+          await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
+      }
+    }
     const expired = [...this.pending.values()].filter(pending => pending.expiresAt <= now);
     for (const pending of expired) await this.expire(pending);
     return expired.length;
@@ -1146,7 +1209,7 @@ export class HostAdapter {
     const grant = this.deps.grant(session.controllerId);
     const standing = remoteGrantStanding(grant, session, this.now());
     if (!standing.ok) return standing.reason;
-    return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).length ? null : "capability-not-granted";
+    return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
 
   private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown): Promise<HostResult> {
@@ -1184,7 +1247,7 @@ export class HostAdapter {
 
     if (destination?.kind !== "workspace") return refuse("invalid-request");
     if (destination.hostId !== session.hostId) return refuse("wrong-host");
-    const binding = this.trustedBinding(destination.workspaceId);
+    const binding = this.visibleBinding(session, destination.workspaceId);
     if (!binding) return refuse("unknown-workspace");
     const target = workspaceTarget(binding);
     const before = this.recheck(session, "read", target, binding.workspaceId);
@@ -1275,15 +1338,18 @@ export class HostAdapter {
   ): Allowed {
     const authorized = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
     if (!authorized.ok) return authorized;
+    const binding = workspaceId ? this.visibleBinding(session, workspaceId) : undefined;
     if (target.kind === "workspace") {
-      const binding = workspaceId ? this.trustedBinding(workspaceId) : undefined;
       if (!binding) return { ok: false, reason: "unknown-workspace" };
       if (binding.repositoryId !== target.repositoryId || binding.nativeWorkspaceId !== target.nativeWorkspaceId ||
         binding.generation !== target.bindingGeneration)
         return { ok: false, reason: "binding-changed" };
     }
+    if (!this.permits(session, target.repositoryId, capability, binding)) return { ok: false, reason: "capability-not-granted" };
     if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
     // Approval can run Git for seconds: the grant, and with it its expiry, is read again last.
+    if (this.deps.access && (!this.permits(session, target.repositoryId, capability, binding) ||
+      (binding && !this.permits(session, target.repositoryId, "read", binding)))) return { ok: false, reason: "capability-not-granted" };
     return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
   }
 
@@ -1341,7 +1407,34 @@ export class HostAdapter {
     void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => this.forgetTurn(turn.turnId));
   }
 
-  private forgetTurn(turnId: string): void {
+  /** Only the first accepted operation can enter the provider. A receipt replay never joins the queue. */
+  private async takeSlot(chatId: string, operationId: string): Promise<void> {
+    if (this.queueClosed) throw new HostFailure("host-operation-failed");
+    const waiting = this.waiting.get(chatId);
+    if (!waiting) this.waiting.set(chatId, []);
+    else if (waiting.length >= 32 || !await new Promise<boolean>(resolve => waiting.push(resolve)))
+      throw new HostFailure("host-operation-failed");
+    this.slots.set(operationId, chatId);
+  }
+
+  private releaseSlot(operationId: string): void {
+    const chatId = this.slots.get(operationId);
+    if (!chatId) return;
+    this.slots.delete(operationId);
+    const next = this.waiting.get(chatId)?.shift();
+    if (next) next(true);
+    else this.waiting.delete(chatId);
+  }
+
+  stopQueuedTurns(): void {
+    this.queueClosed = true;
+    for (const waiting of this.waiting.values()) for (const resume of waiting) resume(false);
+    this.waiting.clear();
+  }
+
+  private forgetTurn(turnId: string, release = true): void {
+    const turn = this.turns.get(turnId);
+    if (turn && release) this.releaseSlot(turn.operationId);
     for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
     this.turns.delete(turnId);
   }
@@ -1490,7 +1583,7 @@ export class HostAdapter {
         throw new AccessChanged(reading.reason);
       }
       const terminalAtStart = this.terminalAllowed(session, target, workspaceId);
-      const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
+      const editAtStart = this.finalCheck(session, "edit", target, workspaceId).ok;
       // Recorded before the provider starts: a provider may raise its first
       // prompt synchronously, and that prompt belongs to this turn's owner.
       this.turns.set(turnId, {
@@ -1521,7 +1614,9 @@ export class HostAdapter {
         // A provider that fails after it started may still be running the turn:
         // end it, so the chat is not left with a turn nobody can reach.
         this.starting.delete(turnId);
-        this.forgetTurn(turnId);
+        // Ignore cancellation events from the failed start. The outer receipt
+        // handler releases the chat only after cancellation returns.
+        this.forgetTurn(turnId, false);
         await this.endTurnQuietly(turnId, chatId, native);
         // Nothing it reported was published or recorded: its transcript is whole.
         try {

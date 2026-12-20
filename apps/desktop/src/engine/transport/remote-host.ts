@@ -234,7 +234,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot">;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -511,6 +511,7 @@ export class RemoteHostTransport {
       if (!grant) continue;
       const principal = principalOf(grant);
       if (!remoteEventVisible(grant, principal, scope, now).ok) continue;
+      if (this.deps.adapter.eventAllowed?.(principal, scope, routing.workspaceId) === false) continue;
       if (isPrompt(scope) && routing.turnGrantEpoch !== grant.epoch) continue;
       const stream = this.stream(controllerId, grant.epoch);
       const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope, event, routing };
@@ -1070,10 +1071,12 @@ export class RemoteHostTransport {
     if (entry.grantEpoch !== principal.grantEpoch) return false;
     if (isPrompt(entry.scope) && entry.routing.turnGrantEpoch !== principal.grantEpoch) return false;
     // Checked before verification too, so an event this controller can't see never costs a Git probe.
+    if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, this.now()).ok) return false;
     if (!this.stillApplies(entry.scope, entry.event, entry.routing, approved)) return false;
     // Grant and prompt expiry are read after verification, immediately before the send, never once per pass.
     const now = this.now();
+    if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, now).ok) return false;
     if (!this.promptCurrent(entry.event, now)) return false;
     // A content-free hint can overtake a stalled read. Only the ordered
