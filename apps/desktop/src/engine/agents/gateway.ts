@@ -1569,6 +1569,7 @@ export class AgentGateway {
   private readonly sessionTools: AgentSessionToolRegistry;
   private readonly personAnswersPermissions: boolean;
   private readonly hostPolicy: AgentHostPolicy | undefined;
+  private readonly cursorHost: AgentGatewayOptions["cursorHost"];
 
   /** The raw MCP registry (may hold dupes; deduped into the view below). */
   private readonly mcpServers: McpServerRegistration[] = [];
@@ -4233,6 +4234,7 @@ export class AgentGateway {
     this.sessionTools = new AgentSessionToolRegistry(opts.sessionToolFactory);
     this.personAnswersPermissions = opts.personAnswersPermissions === true;
     this.hostPolicy = opts.hostPolicy;
+    this.cursorHost = opts.cursorHost;
   }
 
   /** Replace the MCP server registry. The engine boot-loads this from the
@@ -7859,6 +7861,7 @@ export class AgentGateway {
       emit: this.events,
       ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
       ...(this.hostPolicy ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
+      ...(this.cursorHost ? { cursorHost: this.cursorHost } : {}),
     };
     const adapter = entry.createAdapter(ctx);
     this.adapters.set(agentId, adapter);

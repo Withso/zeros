@@ -1790,7 +1790,9 @@ export class CursorSdkAdapter implements AgentAdapter {
       );
     }
     const env = { ...opts.env };
-    if (process.env.CURSOR_RIPGREP_PATH && !env.CURSOR_RIPGREP_PATH) {
+    const files = this.ctx.cursorHost;
+    if (files) env.CURSOR_RIPGREP_PATH = files.ripgrep;
+    else if (process.env.CURSOR_RIPGREP_PATH && !env.CURSOR_RIPGREP_PATH) {
       env.CURSOR_RIPGREP_PATH = process.env.CURSOR_RIPGREP_PATH;
     }
     // Local stores retain their exact serialized location.
@@ -1800,6 +1802,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       executionBoundary: opts.executionBoundary,
       cwd: opts.cwd,
       env,
+      ...(files ? { files } : {}),
     });
     return {
       sdk: runtime.module,
@@ -3617,7 +3620,8 @@ export class CursorSdkAdapter implements AgentAdapter {
       settingSources: [...settingSources],
     };
     if (env?.CURSOR_SANDBOX === "1") {
-      local.sandboxOptions = { enabled: true };
+      const helper = this.ctx.cursorHost?.sandbox;
+      local.sandboxOptions = helper ? { enabled: true, binaryPath: helper } : { enabled: true };
     }
     return local;
   }

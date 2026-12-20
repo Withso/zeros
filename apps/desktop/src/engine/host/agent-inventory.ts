@@ -14,9 +14,10 @@ import { antigravityRuntime } from "../agents/adapters/antigravity/runtime";
 import { acpRuntimeLocation } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { cliVersionIn, compareVersions } from "../agents/probes";
-import { internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
+import { internalHostCursorFiles, internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
+import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
@@ -67,6 +68,8 @@ export type HostAgentInventoryOptions = {
   now?: () => number;
   /** Runtimes this host package ships, as absolute paths. */
   packaged?: Partial<Record<Provider, string>>;
+  /** Cursor's sandbox helper in this host package, where it has one. Cursor sessions run only inside it. */
+  cursorSandbox?: string;
   /** The pinned download in the host profile, for providers the Local engine manages. */
   managed?: (provider: Provider) => string | undefined;
   policy?: () => HostAgentPolicy;
@@ -328,7 +331,9 @@ export class HostAgentInventory {
     const supported = (value: string | null) => provider === "cursor" ||
       (value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
     const installedVersion = usable(installed) ? installed.pin.version : null;
-    const platformRefused = provider === "antigravity" && platform === "win32";
+    // A packaged Cursor without its sandbox helper can't run a session here.
+    const platformRefused = (provider === "antigravity" && platform === "win32") ||
+      (provider === "cursor" && runtime?.source === "packaged" && !options.cursorSandbox);
 
     if (usable(observed)) this.runtimes.set(provider, {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
@@ -418,7 +423,7 @@ export function packagedAgentRuntimes(): HostAgentInventoryOptions["packaged"] {
   return {
     ...(typeof __ZEROS_INTERNAL_CLAUDE__ !== "undefined" && __ZEROS_INTERNAL_CLAUDE__ ? { claude: join(__dirname, internalHostRuntimeFile("claude")) } : {}),
     ...(typeof __ZEROS_INTERNAL_CODEX__ !== "undefined" && __ZEROS_INTERNAL_CODEX__ ? { codex: join(__dirname, internalHostRuntimeFile("codex")) } : {}),
-    ...(typeof __ZEROS_INTERNAL_CURSOR__ !== "undefined" && __ZEROS_INTERNAL_CURSOR__ ? { cursor: join(__dirname, "cursor.cjs") } : {}),
+    ...(typeof __ZEROS_INTERNAL_CURSOR__ !== "undefined" && __ZEROS_INTERNAL_CURSOR__ ? { cursor: join(__dirname, internalHostCursorFiles().sdkEntry) } : {}),
   };
 }
 
@@ -431,5 +436,6 @@ export function hostPrivateRoots(repositories: Pick<HostRepositories, "profileRo
 
 /** The inventory a running host serves: the host account's own logins and the runtimes its package ships. */
 export function hostAgentInventory(privateRoots: () => readonly string[] = () => [], packaged = packagedAgentRuntimes(), home = homedir()) {
-  return new HostAgentInventory({ home, packaged, privateRoots, log: line => console.error(line) });
+  const cursorSandbox = packaged?.cursor ? hostCursorFiles()?.sandbox : undefined;
+  return new HostAgentInventory({ home, packaged, privateRoots, ...(cursorSandbox ? { cursorSandbox } : {}), log: line => console.error(line) });
 }

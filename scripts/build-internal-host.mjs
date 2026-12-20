@@ -2,10 +2,10 @@ import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
+import { internalHostCursorFiles, internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
 
 const require = createRequire(import.meta.url);
 if (process.versions.node.split(".")[0] !== "24" || process.argv.length !== 3) {
@@ -51,6 +51,7 @@ if (claude) {
   assets[internalHostRuntimeFile("claude")] = readFileSync(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`));
 }
 const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
+const cursorFiles = internalHostCursorFiles();
 if (cursor) {
   // The SDK uses relative requires for numbered chunks. Stage only its
   // runtime files so esbuild's require glob cannot include declarations.
@@ -67,6 +68,13 @@ if (cursor) {
     });
     assets["cursor.cjs"] = result.outputFiles[0].contents;
   } finally { rmSync(runtime, { recursive: true, force: true }); }
+  // Each Cursor session runs the SDK in this host script, which imports only Node built-ins and the SDK.
+  assets[cursorFiles.script] = readFileSync("apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs");
+  // The SDK's own platform helpers: its ripgrep and, where Cursor ships one, its sandbox.
+  const bin = join(dirname(createRequire(source).resolve(`@cursor/sdk-${process.platform}-${process.arch}/package.json`)), "bin");
+  const exe = name => process.platform === "win32" ? `${name}.exe` : name;
+  assets[cursorFiles.ripgrep] = readFileSync(join(bin, exe("rg")));
+  if (existsSync(join(bin, exe("cursorsandbox")))) assets[cursorFiles.sandbox] = readFileSync(join(bin, exe("cursorsandbox")));
 }
 const built = await build({
   entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
@@ -74,7 +82,7 @@ const built = await build({
   // jsonc-parser's main entry is a UMD build whose internal requires the bundler can't follow, so use its ESM entry.
   alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",
@@ -99,6 +107,7 @@ const built = await build({
 const inputs = Object.keys(built.metafile.inputs);
 if (inputs.some(file => /\/__tests__\/|\/remote-hosts\/driver\//.test(file))) throw Error("Unexpected test module");
 const runtimeFiles = ["claude", "codex"].map(name => internalHostRuntimeFile(name));
+const executables = [...runtimeFiles, cursorFiles.ripgrep, cursorFiles.sandbox];
 const app = built.outputFiles[0].contents;
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 assets["host.cjs"] = app;
@@ -125,6 +134,6 @@ require("./host.cjs");
 `;
 mkdirSync(out, { mode: 0o700 });
 for (const [name, bytes] of Object.entries({ ...assets, "zeros.cjs": launcher })) {
-  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || runtimeFiles.includes(name) || name === "spawn-helper" ? 0o700 : 0o600 });
+  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || executables.includes(name) || name === "spawn-helper" ? 0o700 : 0o600 });
 }
 console.log("Internal host launcher SHA-256", sha(launcher));

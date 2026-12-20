@@ -168,7 +168,7 @@ describe("host agent inventory", () => {
 
   it("applies the host owner's choices", async () => {
     const { inventory } = harness({}, {
-      packaged: { cursor: __filename }, policy: () => ({ allowed: { codex: false }, cursorActsWithoutAsking: true }),
+      packaged: { cursor: __filename }, cursorSandbox: __filename, policy: () => ({ allowed: { codex: false }, cursorActsWithoutAsking: true }),
       signIn: async () => "configured", platform: "win32",
       search: async name => ({ filename: name === "agy" ? __filename : null, untrusted: false }),
       trusted: async () => true, version: async () => "1.5.23",
@@ -179,6 +179,14 @@ describe("host agent inventory", () => {
     // Antigravity on Windows comes with its own sandboxing change.
     expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
     expect(inventory.runtime("cursor")).toBeUndefined();
+  });
+
+  it("shows a packaged Cursor as unavailable where the package has no sandbox helper for it", async () => {
+    const { inventory } = harness({}, {
+      packaged: { cursor: __filename }, policy: () => ({ cursorActsWithoutAsking: true }), signIn: async () => "configured",
+    });
+    const cursor = (await inventory.list()).agents.find(row => row.provider === "cursor")!;
+    expect(cursor).toMatchObject({ runtime: { source: "packaged" }, unavailable: ["unsupported-platform"] });
   });
 });
 
