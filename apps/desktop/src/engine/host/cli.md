@@ -348,6 +348,8 @@ These Linux and macOS checks use the real packaged binaries with synthetic local
 ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_CODEX_CLI=1 pnpm test:git installed-agent.test.ts installed-codex.test.ts claude-command.test.ts
 ```
 
+`ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git host-claude-plan.test.ts` runs a host chat's plan through the pinned Claude Code in the same way. The test approves the plan and denies the edit that follows it. It checks that Claude itself returns to Default, that the edit still asks, and that the checkout stays unchanged.
+
 ### Internal Antigravity check
 
 The parent pins an Antigravity CLI the owner installed, by absolute path and SHA-256, and sends the owner's Gemini API key over the inherited startup channel. The host never uses a Google sign-in, a Keychain item or the owner's Antigravity profile. Each turn gets a private home and profile and an empty working directory marked as its own repository, so rules, skills and hooks from folders above it never load. A hook in that profile refuses all of Antigravity's own tools, including web search and schedules. A permission request, a completed tool or a reply that repeats the key ends the turn unanswered. Workspace commands go only through the host's isolated command backend, one per launch, with the same grants as Claude and Codex. macOS and Linux only. Live calls require owner approval.
