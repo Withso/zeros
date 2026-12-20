@@ -410,6 +410,70 @@ describe("typed remote reads", () => {
     await expect(read).rejects.toMatchObject({ reason: "host-changed" });
   });
 
+  it("isolates A → B → A across a new pairing while Connect, a read and a write are pending", async () => {
+    const a = hostView({ grant: { repositories: { web: ["read", "run-agent"] } } });
+    const b = hostView({ hostId: HOST_B, name: a.name, pairing: "b".repeat(32) });
+    const pairedAgain = { ...a, pairing: "c".repeat(32) };
+    const destinationB = { ...destination, hostId: HOST_B };
+    const keyB = remoteWorkspaceKey(destinationB);
+    const params = { chatId: CHAT, prompt: "fix it" };
+    const uncertain = { ok: false, reason: "uncertain", operationId: WS2 };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let listing!: () => void;
+    const refreshing = new Promise<void>(resolve => { listing = resolve; });
+    const fake = commands({
+      list: vi.fn(async () => {
+        listing();
+        await held;
+        return { enabled: true, hosts: [a, b] };
+      }),
+      operate: vi.fn(async () => {
+        await held;
+        return { ...uncertain, result: { detail: "old pairing" } };
+      }),
+    });
+    vi.mocked(fake.read).mockImplementationOnce(async () => {
+      await held;
+      return { ok: true, result: hostRead("workspace.get", 0) };
+    });
+    const { instance } = bridge({ hosts: [{ ...a, connected: false }, b], commands: fake });
+    const { runtime, untouched } = client();
+    setRemoteRouter(instance);
+    try {
+      const connecting = instance.connect(HOST_A);
+      instance.apply({ kind: "hosts", enabled: true, hosts: [a, b] });
+      await refreshing;
+      const oldRead = instance.workspace(remoteKey);
+      const write = instance.operate(destination, "AGENT_PROMPT", params);
+      expect(fake.operate).toHaveBeenCalledExactlyOnceWith(HOST_A, "AGENT_PROMPT", destination, params);
+
+      const readB = instance.workspace(keyB);
+      instance.apply({ kind: "hosts", enabled: true, hosts: [pairedAgain, b] });
+      const newRead = instance.workspace(remoteKey);
+      expect(await readB).toMatchObject({ key: keyB, hostId: HOST_B, workspaceId: WS, branch: "zeros/1" });
+      expect(await newRead).toMatchObject({ key: remoteKey, hostId: HOST_A, workspaceId: WS, branch: "zeros/2" });
+
+      release();
+      await expect(oldRead).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
+      expect(await write).toEqual(uncertain);
+      await connecting;
+      expect(instance.host(HOST_A)).toEqual(pairedAgain);
+      expect(instance.host(HOST_B)).toEqual(b);
+      await expect(bridgeWorkspaceGet(runtime, remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      expect(fake.connect).toHaveBeenCalledExactlyOnceWith(HOST_A);
+      expect(fake.list).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(fake.read).mock.calls).toEqual([
+        [HOST_A, "workspace.get", destination, {}],
+        [HOST_B, "workspace.get", destinationB, {}],
+        [HOST_A, "workspace.get", destination, {}],
+      ]);
+      expect(fake.operate).toHaveBeenCalledTimes(1);
+      expect(fake.retry).not.toHaveBeenCalled();
+      untouched();
+    } finally { runtime.dispose(); }
+  });
+
   it("keeps a read whose host report did not change, while another host's did", async () => {
     let release: (value: { ok: boolean; result?: unknown }) => void = () => {};
     const { instance } = bridge({
