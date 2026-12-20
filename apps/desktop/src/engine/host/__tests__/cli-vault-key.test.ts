@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   accountVault, CliVaultBusyError, loadStoredVaultKey, removeVaultKey, storedVaultKey, StoredVaultKey, storeVaultKey, VAULT_KEY_PROTECTION,
 } from "../../../cli-vault";
@@ -10,6 +10,29 @@ import { VAULT_V2_MAGIC } from "../../../cli-vault-slots";
 import type { SealedKeyStoreDeps } from "../sealed-key-store";
 
 if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000 });
+
+// PROBE ONLY (not for merge): where each test's time goes.
+const probe = vi.hoisted(() => ({ ps: { n: 0, ms: 0 }, scrypt: { n: 0, ms: 0 }, start: 0 }));
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: ((...args: Parameters<typeof actual.execFileSync>) => {
+    const t = performance.now();
+    try { return actual.execFileSync(...args); } finally { probe.ps.n++; probe.ps.ms += performance.now() - t; }
+  }) as typeof actual.execFileSync };
+});
+vi.mock("node:crypto", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, scryptSync: ((...args: Parameters<typeof actual.scryptSync>) => {
+    const t = performance.now();
+    try { return actual.scryptSync(...args); } finally { probe.scrypt.n++; probe.scrypt.ms += performance.now() - t; }
+  }) as typeof actual.scryptSync };
+});
+beforeEach(() => { probe.ps = { n: 0, ms: 0 }; probe.scrypt = { n: 0, ms: 0 }; probe.start = performance.now(); });
+afterEach(context => {
+  const total = performance.now() - probe.start;
+  console.log(`F-TIMING ${JSON.stringify({ test: context.task.name.slice(0, 40), totalMs: Math.round(total),
+    powershell: { calls: probe.ps.n, ms: Math.round(probe.ps.ms) }, scrypt: { calls: probe.scrypt.n, ms: Math.round(probe.scrypt.ms) } })}`);
+});
 
 const lease = "zd-1234abcd-12345678abcd";
 const other = "zd-1234abcd-12345678abce";
