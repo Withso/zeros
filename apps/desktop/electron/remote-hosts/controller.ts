@@ -1,3 +1,5 @@
+import type { StoredPromptQueue } from "./workspace-storage";
+import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
@@ -69,8 +71,8 @@ import type { UncertainNotice, UncertainSendStore } from "./uncertain-sends";
  *
  * Every state comes from evidence (connection-state.ts). Nothing the host
  * sends is persisted: the event cursor and any snapshot stay in memory, so a
- * restarted controller resyncs from the host. The only thing kept about a
- * request is a sealed notice that a send may have run.
+ * restarted controller resyncs from the host. Ordinary requests keep only
+ * a sealed notice. Opt-in queued prompts have their own sealed store.
  */
 
 /** A byte stream to one host's attach helper, and what its end proves. */
@@ -124,7 +126,10 @@ export interface ControllerRelay {
   }): Promise<boolean>;
 }
 
+type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
+
 export interface RemoteControllerDeps {
+  account?: string;
   relay?: ControllerRelay;
   profile: ControllerProfile;
   store: PairedHostStore;
@@ -677,6 +682,11 @@ export class RemoteHostController {
   constructor(private readonly deps: RemoteControllerDeps) {
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  /** @internal A queued prompt must belong to this signed-in account. */
+  ownsAccount(id: string): boolean {
+    return this.deps.account === id;
   }
 
   /** @internal */
@@ -2066,6 +2076,81 @@ export class RemoteHostSession {
       sent.controllerId !== principal.controllerId || sent.grantEpoch !== principal.grantEpoch)
       return refuse("identity-changed");
     return null;
+  }
+
+  private readonly delivering = new Set<string>();
+
+  /**
+   * Main process only. The current scope comes from the active attachment.
+   * An uncertain head blocks later drafts until a terminal receipt. A retry
+   * names that exact head and performs a fresh status check before sending.
+   */
+  async deliverQueuedPrompt(
+    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
+  ): Promise<RemoteCallResult> {
+    const key = workspaceScopeKey(scope);
+    const operation = "AGENT_PROMPT";
+    const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
+    const check = () => {
+      const active = current();
+      if (!active || workspaceScopeKey(active) !== key || workspaceScopeKey(scope) !== key ||
+          !this.controller.ownsAccount(scope.accountId) || scope.deviceId !== this.principal.controllerId ||
+          scope.hostId !== this.principal.hostId || scope.profileId !== this.principal.profileId ||
+          scope.grantEpoch !== this.principal.grantEpoch || scope.pairingId !== this.host.pairingAlias ||
+          scope.repositoryId !== this.controller.repositoryOf(scope.hostId, scope.workspaceId)) return refuse("identity-changed");
+      return this.refusal() ?? this.authorizeLocally(operation, destination);
+    };
+    if (this.delivering.has(key)) return refuse("superseded");
+    this.delivering.add(key);
+    try {
+      const blocked = check();
+      if (blocked) return blocked;
+      const [head] = await queue.list(scope);
+      const changed = check();
+      if (changed) return changed;
+      if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
+        return refuse("unknown-operation");
+      const draft = head.state === "unsent" ? await queue.claimUnsent(scope, head.operationId) : head;
+      if (!draft) return refuse("superseded");
+      const { operationId } = draft;
+      const params = { chatId: scope.chatId, prompt: draft.text };
+      if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
+      const unsigned = { operationId, principal: { ...this.principal }, destination, operation };
+      const request = { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) };
+      const before = check();
+      if (before) return before;
+      if (head.state === "uncertain") {
+        const reply = await this.call("status", { request, params });
+        const stale = check();
+        if (stale) return stale;
+        if (!reply?.ok) return reply ?? refuse("uncertain");
+        const status = statusSchema(operation).safeParse(reply.result);
+        if (!status.success || (status.data.state === "unconfirmed" && status.data.operationId !== operationId))
+          return this.malformed() ?? refuse("invalid-response");
+        if (status.data.state !== "unconfirmed") {
+          await queue.noteReceipt(scope, operationId);
+          if (status.data.state === "failed" || status.data.state === "succeeded") await queue.settle(scope, operationId);
+          return check() ?? reply;
+        }
+        if (!await queue.canRetry(scope, operationId)) return refuse("not-unconfirmed");
+        const revoked = check();
+        if (revoked || retryId === undefined) return revoked ?? reply;
+      }
+      const reply = await this.call("operate", { request, params });
+      const stale = check();
+      if (stale) return stale;
+      if (!reply) return refuse("uncertain");
+      if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
+        return this.malformed() ?? refuse("invalid-response");
+      if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
+      if (reply.ok || (reply.reason === "failed" && reply.error)) {
+        await queue.noteReceipt(scope, operationId);
+        await queue.settle(scope, operationId);
+      }
+      return check() ?? reply;
+    } finally {
+      this.delivering.delete(key);
+    }
   }
 
   /**

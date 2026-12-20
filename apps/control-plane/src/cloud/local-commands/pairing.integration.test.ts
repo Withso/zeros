@@ -74,11 +74,11 @@ database("pairing a device from a Cloud chat", () => {
     expect((await machineNonce(pairingId)).status).toBe(200);
     expect((await reveal(pairingId)).status).toBe(200);
   }
-  function redeemBody(value: string, user = cli, key = machine, fields: { requestId?: string; name?: string; machineId?: string | null } = {}) {
-    const { requestId = randomUUID(), name = "Build box", machineId = null } = fields;
-    const body = { code: value, requestId, machineKey: key.publicKey, name, platform: "linux", shell: "posix", hardwareHash: null, machineId };
+  function redeemBody(value: string, user = cli, key = machine, fields: { requestId?: string; name?: string; machineId?: string | null; platform?: string; shell?: string } = {}) {
+    const { requestId = randomUUID(), name = "Build box", machineId = null, platform = "linux", shell = "posix" } = fields;
+    const body = { code: value, requestId, machineKey: key.publicKey, name, platform, shell, hardwareHash: null, machineId };
     return { ...body, signature: machineSigned(key, { action: "redeem", userId: user.id, sessionId: user.authentication.sessionId,
-      code: normalizeDevicePairingCode(value)!, requestId, machineKey: key.publicKey, name, platform: "linux", shell: "posix", hardwareHash: null, machineId }) };
+      code: normalizeDevicePairingCode(value)!, requestId, machineKey: key.publicKey, name, platform, shell, hardwareHash: null, machineId }) };
   }
   const redeem = (body: object, user = cli, ip?: string) => f.call("/v1/cloud-v2/device-pairings/redeem", "POST", body, as(user, ip));
   const deviceConfirm = (pairingId: string, key = machine, approverKey = approver.publicKey, user = cli) => f.call(`/v1/cloud-v2/device-pairings/${pairingId}/confirm`, "POST",
@@ -199,6 +199,7 @@ database("pairing a device from a Cloud chat", () => {
     const second = await issued("chat-2");
     // Another key cannot claim the machine.
     expect(await (await redeem(redeemBody(second.code, cli, newKey(), { machineId }))).json()).toEqual(code("machine_proof_invalid"));
+    expect((await redeem(redeemBody(second.code, cli, machine, { machineId, platform: "win32", shell: "powershell" }))).status).toBe(409);
     expect((await redeem(redeemBody(second.code, cli, machine, { machineId }))).status).toBe(200);
     await exchange(second.pairingId); await deviceConfirm(second.pairingId); await appConfirm(second.pairingId, approver, machine.publicKey, "chat-2");
     expect(await appView(second.pairingId)).toMatchObject({ state: "confirmed", machineId });

@@ -467,6 +467,60 @@ describe("remote host transport: events", () => {
     expect(h.port.answers).toEqual([]);
   });
 
+  it("still accepts Stop when the ordinary request window is full", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const { client, principal } = await admit(h, a.controllerId, a.secret);
+    const { chatId, turnId, workspaceId } = await startTurn(client, principal, "web");
+    const { release } = h.port.holdGets();
+    const destination = workspaceDestination(workspaceId);
+    const reads = Promise.allSettled(Array.from({ length: 32 }, () =>
+      client.call("read", { request: { principal, operation: "workspace.get", destination } })));
+    try {
+      expect(await client.call("operate", operation(principal, "AGENT_CANCEL", destination, { chatId, turnId })))
+        .toEqual({ ok: true, result: { cancelled: true } });
+    } finally {
+      release();
+      await reads;
+    }
+  });
+
+  it("never buffers hidden events or replays a shared workspace after its owner makes it private", async () => {
+    let visibility: "project" | "private" = "project";
+    let owner = "";
+    const h = await host({ access: {
+      machine: { kind: "organization", id: "org" },
+      member: id => ({ accountId: id, projectId: "project", epoch: 1, trustedMachine: true,
+        otherWorkspaces: true, capabilities: FULL }),
+      creatorAccount: id => id,
+      sharing: () => ({ ownerId: owner, projectId: "project", visibility }),
+    } });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    owner = a.controllerId;
+    const b = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    const B = await admit(h, b.controllerId, b.secret);
+    await B.client.call("resume", {});
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "visible");
+    const first = await B.client.waitFor<EventFrame>(frame => frame.type === "event");
+    await B.client.close();
+    h.port.text(turn.turnId, "buffered");
+    visibility = "private";
+    h.port.text(turn.turnId, "private");
+    const again = await admit(h, b.controllerId, b.secret);
+    const resume = { bootId: h.bootId, cursor: first.cursor };
+    expect(await again.client.call("resume", resume)).toMatchObject({ ok: true, result: { replayed: 0 } });
+    h.port.text(turn.turnId, "still private");
+    await again.client.call("read", { request: { principal: again.principal, operation: "workspace.list" } });
+    expect(again.client.events()).toEqual([]);
+    await again.client.close();
+    visibility = "project";
+    const shared = await admit(h, b.controllerId, b.secret);
+    expect(await shared.client.call("resume", resume)).toMatchObject({ ok: true, result: { replayed: 1 } });
+    expect(shared.client.events()[0]?.event).toMatchObject({ text: "buffered" });
+  });
+
   it("revalidates repository approval and the workspace binding at delivery and at replay", async () => {
     const h = await host();
     const a = h.controllers.issue({ repositories: { web: FULL } });

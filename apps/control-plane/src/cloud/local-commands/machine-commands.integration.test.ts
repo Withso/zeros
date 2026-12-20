@@ -45,15 +45,16 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
   }
 
   /** A machine of `user` with its command registration, over a fresh challenge. */
-  async function machine(user: AuthedUser = f.owner, name = "Build box") {
+  async function machine(user: AuthedUser = f.owner, name = "Build box", platform: "linux" | "win32" | "darwin" = "linux") {
+    const shell = platform === "win32" ? "powershell" : "posix";
     const key = machineKey();
-    const machineId = await f.machines.create(user, { publicKey: key.publicKey, name, platform: "linux", shell: "posix", hardwareHash: null });
+    const machineId = await f.machines.create(user, { publicKey: key.publicKey, name, platform, shell, hardwareHash: null });
     const register = async () => {
       const { challenge } = await (await f.call(`/v1/cloud-v2/machines/${machineId}/challenge`, "POST", {}, as(user))).json() as { challenge: string };
       const requestId = randomUUID();
-      const reply = await f.call(`/v1/cloud-v2/machines/${machineId}/registration`, "PUT", { requestId, name, platform: "linux", shell: "posix",
+      const reply = await f.call(`/v1/cloud-v2/machines/${machineId}/registration`, "PUT", { requestId, name, platform, shell,
         signature: signed(key, { action: "register", userId: user.id, machineId, sessionId: user.authentication.sessionId, requestId, name,
-          platform: "linux", shell: "posix", challenge }) }, as(user));
+          platform, shell, challenge }) }, as(user));
       expect(reply.status).toBe(200);
       return (await reply.json() as { device: Binding; presence: { presenceRequired: boolean } });
     };
@@ -71,8 +72,10 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
   const input = (target: Record<string, string>) => ({ requestId: randomUUID(), chatId: "chat", executionId: "native-execution",
     input: { command: "printf fixture", ...target } });
 
-  it("runs a command on a linked machine once, claimed only by the machine's own key", async () => {
-    const { worker } = await setup(), m = await machine();
+  it.each(["linux", "darwin", "win32"] as const)("claims a linked %s command once with the machine's own key", async platform => {
+    const { worker } = await setup(), m = await machine(f.owner, "Build box", platform);
+    const { rows } = await pool.query("SELECT platform,shell FROM cloud_v2_device_machines WHERE id=$1", [m.machineId]);
+    expect(rows).toEqual([{ platform, shell: platform === "win32" ? "powershell" : "posix" }]);
     // Not linked: not reachable through presence, and not a target.
     expect(m.presence.presenceRequired).toBe(false);
     const unlinked = await worker("", "POST", input({ device: "Build box" }));

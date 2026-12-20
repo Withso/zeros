@@ -1984,6 +1984,31 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     }
   });
 
+  it("refuses choices and provider detection when access ends during chat lookup", async () => {
+    const w = world();
+    w.repositories.approve("repo-1", w.repo);
+    const list = vi.fn(async () => ({ agents: [], checkedAt: Date.now() }));
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
+      { list, runtime: () => undefined } as unknown as HostAgentInventory,
+      { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1");
+    const chatId = randomUUID();
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude" });
+    expect(await port.setChatMode!(native, chatId, "plan")).toBe("saved");
+    let allowed = true;
+    const start = port.startTurn({
+      scope: { hostId: HOST, profileId: PROFILE, controllerId: randomUUID(), grantEpoch: 1, repositoryId: "repo-1" },
+      nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", authorize: () => allowed, mayRunCommand: () => true,
+    });
+    const mode = port.setChatMode!(native, chatId, "default", () => allowed);
+    const model = port.setChatModel!(native, chatId, null, () => allowed);
+    allowed = false;
+    expect(await Promise.all([mode, model])).toEqual(["not-available", "not-available"]);
+    expect(getChat(chatId)?.lastModeId).toBe("plan");
+    expect(await start).toBe(false);
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("saves a chat's mode and model for its next turn, keeps them through a rename, and lists what may be chosen", async () => {
     const w = world();
     const fake = fakeGateway();

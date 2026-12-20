@@ -12,7 +12,12 @@ import { openMachineStore } from "../../../cli-machine-store";
 
 const preview = "zd-1234abcd/12345678abcd", lease = "zd-1234abcd-12345678abcd";
 const code = "zc-abcde-fghij-kmnpq-rstuv-wxyz23";
-const machineStore = { platform: "linux" as const, exists: () => false };
+const onWindows = process.platform === "win32";
+// The real Windows vault checks its ACL in PowerShell. Only key sealing is simulated.
+if (onWindows) vi.setConfig({ testTimeout: 120_000 });
+const machineStore = onWindows
+  ? { platform: "win32" as const, dpapi: (_method: "Protect" | "Unprotect", data: Buffer) => Buffer.from(data.map(byte => byte ^ 0x5a)) }
+  : { platform: "linux" as const, exists: () => false };
 const SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const raw = (key: KeyObject) => key.export({ format: "der", type: "spki" }).subarray(SPKI.length).toString("base64url");
 const keyOf = (value: string) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(value, "base64url")]), format: "der", type: "spki" });
@@ -201,6 +206,15 @@ it("pairs only after the person compares codes, and pins the app's key after ver
   expect(files).toEqual(expect.arrayContaining([`${lease}.machine-key`, `${lease}.machine.json`]));
 });
 
+it("shows the Windows shell signed during pairing", async () => {
+  const t = setup();
+  t.answers.push("yes");
+  expect(await runMachineCli(["connect", code, "--preview", preview], { ...t.deps, platform: "win32" })).toBe(0);
+  expect(t.login.deviceRequest).toHaveBeenCalledWith("POST", "/v1/cloud-v2/device-pairings/redeem",
+    expect.objectContaining({ platform: "win32", shell: "powershell" }));
+  expect(t.lines.join("\n")).toContain("Windows (PowerShell)");
+});
+
 it("pins nothing when the app confirmed a different machine key than this one", async () => {
   const t = setup({ swapMachineKey: true });
   t.answers.push("yes");
@@ -211,20 +225,22 @@ it("pins nothing when the app confirmed a different machine key than this one", 
   expect(read.record).toMatchObject({ machineId: null, boundSessionId: null, approvers: [] });
 });
 
-it("never shows matching codes to a relay that substitutes keys and a pairing id, however it grinds within its budget", async () => {
-  for (let trial = 0; trial < 8; trial++) {
-    const t = setup({ mitm: { budget: 4096 }, personCompares: true });
-    expect(await t.run("connect", code, "--preview", preview)).toBe(1);
-    // Both screens showed a code; they differ, so the person refused, and nothing was pinned.
-    expect(t.printed()).toMatch(/^[0-9A-Z]{6}$/);
-    expect(t.shown).toHaveLength(1);
-    expect(t.printed()).not.toBe(t.shown[0]);
-    expect(t.pairing().state).toBe("cancelled");
-    const read = await t.record();
-    if (read.kind !== "ready") throw new Error(read.kind);
-    expect(read.record.approvers).toEqual([]);
-  }
-  // The same person, honestly relayed, sees the same code on both screens and pairs.
+// Each case creates a private home and verifies its ACLs in PowerShell on Windows.
+// Give each independent vault its own test lifetime and teardown.
+it.each(Array.from({ length: 8 }, (_, i) => i + 1))("refuses a substituted pairing in a fresh vault (case %i)", async () => {
+  const t = setup({ mitm: { budget: 4096 }, personCompares: true });
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  // Both screens showed a code; they differ, so the person refused, and nothing was pinned.
+  expect(t.printed()).toMatch(/^[0-9A-Z]{6}$/);
+  expect(t.shown).toHaveLength(1);
+  expect(t.printed()).not.toBe(t.shown[0]);
+  expect(t.pairing().state).toBe("cancelled");
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  expect(read.record.approvers).toEqual([]);
+});
+
+it("pairs when both screens show the same code", async () => {
   const honest = setup({ personCompares: true });
   expect(await honest.run("connect", code, "--preview", preview)).toBe(0);
   expect(honest.printed()).toBe(honest.shown[0]);

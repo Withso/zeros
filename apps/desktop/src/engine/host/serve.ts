@@ -51,7 +51,7 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits">;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
 }
 
@@ -110,6 +110,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // Admission stops and accepted work drains before anything the work uses
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
+    services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
     await services?.port?.stopTurns?.();
     // A controlled edit runs on after the request that raised it: it settles
@@ -244,6 +245,7 @@ export function composeHostServices(
   options: {
     hostId: string;
     profileId: string;
+    access?: import("./workspace-access").HostAccessDirectory;
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
       signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
     now?: () => number;
@@ -268,6 +270,7 @@ export function composeHostServices(
   );
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
+    ...(options.access ? { access: options.access } : {}),
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,

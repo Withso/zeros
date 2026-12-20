@@ -89,6 +89,20 @@ const reservationOf = (row: ReservationRow): WorkspaceReservation => ({
 export class HostWorkspaceBindings {
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
 
+  /** A reservation and its immutable receipt survive restart. Never inherit a creator on rebind. */
+  creator(binding: RemoteWorkspaceBinding): string | undefined {
+    if (binding.generation !== 1) return undefined;
+    const row = this.db.prepare(`
+      SELECT r.controller_id FROM remote_workspace_reservations w
+      JOIN remote_receipts r ON r.operation_id = w.operation_id AND r.host_id = w.host_id
+        AND r.profile_id = w.profile_id AND r.repository_id = w.repository_id AND r.target_kind = 'repository'
+      WHERE w.workspace_id = ? AND w.host_id = ? AND w.profile_id = ? AND w.repository_id = ?
+        AND w.native_workspace_id = ? AND w.abandoned_at IS NULL
+    `).get(binding.workspaceId, binding.hostId, binding.profileId, binding.repositoryId,
+      binding.nativeWorkspaceId) as { controller_id: string } | undefined;
+    return row?.controller_id;
+  }
+
   create(binding: Omit<RemoteWorkspaceBinding, "generation">): RemoteWorkspaceBinding {
     const next = RemoteWorkspaceBindingSchema.parse({ ...binding, generation: 1 });
     try {

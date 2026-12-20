@@ -85,9 +85,10 @@ const ALWAYS_ALLOW_BYTES = 4096;
  */
 export function alwaysAllowFile(root: string, lease: string, deps: { uid?: number; platform?: NodeJS.Platform } = {}) {
   const name = `${lease}.always-allow.json`, file = join(root, name);
+  // Windows ACLs cannot establish the POSIX owner and mode required by this file format.
+  const windows = (deps.platform ?? process.platform) === "win32";
   const read = (machineId: string | null): AlwaysAllow | null => {
-    // Serving refuses Windows for now; its ACLs are not this check's modes, so it is off there.
-    if ((deps.platform ?? process.platform) === "win32" || !machineId) return null;
+    if (windows || !machineId) return null;
     let fd: number;
     try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
     try {
@@ -103,6 +104,7 @@ export function alwaysAllowFile(root: string, lease: string, deps: { uid?: numbe
   return {
     read,
     enable(state: Omit<AlwaysAllow, "version">): void {
+      if (windows) throw new Error("Always allow is unavailable on Windows.");
       writePrivateFile(root, name, JSON.stringify(AlwaysAllowSchema.parse({ version: 1, ...state })), { exclusive: false });
     },
     /** True when it was on. */

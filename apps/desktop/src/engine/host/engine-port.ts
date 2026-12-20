@@ -124,8 +124,8 @@ export class RealHostEnginePort implements HostEnginePort {
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
-  readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string) => Promise<"saved" | "invalid" | "not-available">;
-  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
    * provider's own login outside any workspace sandbox. They need no terminal
@@ -157,13 +157,13 @@ export class RealHostEnginePort implements HostEnginePort {
       : null;
     const chooser = this.sessions;
     if (chooser) {
-      this.setChatMode = async (native, chatId, modeId) => {
+      this.setChatMode = async (native, chatId, modeId, authorize) => {
         const provider = await this.sessionChatProvider(native, chatId);
-        return provider ? chooser.chooseMode(chatId, provider, modeId) : "not-available";
+        return provider ? chooser.chooseMode(chatId, provider, modeId, authorize) : "not-available";
       };
-      this.setChatModel = async (native, chatId, modelId) => {
+      this.setChatModel = async (native, chatId, modelId, authorize) => {
         const provider = await this.sessionChatProvider(native, chatId);
-        return provider ? chooser.chooseModel(chatId, provider, modelId) : "not-available";
+        return provider ? chooser.chooseModel(chatId, provider, modelId, authorize) : "not-available";
       };
     }
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
@@ -592,13 +592,15 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!repositoryId || !input.mayRunCommand) return false;
     const proof = await this.ownedCheckout(input.nativeWorkspaceId, repositoryId);
     if (!proof) return false;
-    // Detection is cached; it runs here only when it never has, or is due again.
-    try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     const mayRunCommand = input.mayRunCommand;
+    const authorize = () => input.authorize() && mayRunCommand() && this.stillInPlace(proof);
+    // A cache miss probes installed providers before the session starts.
+    if (!authorize()) return false;
+    try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
-      authorize: () => input.authorize() && mayRunCommand() && this.stillInPlace(proof),
+      authorize,
     });
   }
 

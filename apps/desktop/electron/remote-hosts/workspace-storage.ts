@@ -1,0 +1,290 @@
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import {
+  WorkspaceReplySchema, WorkspaceRequestSchema, workspaceScopeKey,
+  type RemotePromptQueue, type WorkspaceHistoryCache, type WorkspaceScope,
+} from "@zeros/protocol/workspace-client";
+import { acquireExclusiveLock, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
+import {
+  changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, readPrivateFile,
+  writeNewPrivateFile, type DeviceKeySealing,
+} from "./controller-identity";
+
+const HISTORY_LIMIT = 32;
+const historyName = /^workspace-history-[a-f0-9]{64}\.sealed$/;
+const unavailable = () => new Error("Workspace storage unavailable.");
+
+// Reuse the portable validators without inventing a connection or request ID.
+function promptFields() {
+  for (const option of WorkspaceRequestSchema.options) {
+    const shape = option.shape;
+    if ("text" in shape && shape.method.value === "prompt")
+      return { operationId: shape.operationId, text: shape.text };
+  }
+  throw unavailable();
+}
+const draft = z.strictObject(promptFields());
+const row = draft.extend({ state: z.enum(["unsent", "uncertain"]), receiptHeld: z.literal(true).optional() })
+  .refine(item => !item.receiptHeld || item.state === "uncertain");
+type Row = z.infer<typeof row>;
+const rows = z.array(row).refine(items =>
+  new Set(items.map(item => item.operationId)).size === items.length &&
+  items.every((item, index) => !index || item.state === "unsent"));
+const history = WorkspaceReplySchema.shape.result;
+
+function page(value: unknown) {
+  const result = history.parse(value);
+  if (result.method !== "history") throw unavailable();
+  return result;
+}
+
+async function protect<T>(operation: () => Promise<T>): Promise<T> {
+  try { return await operation(); }
+  catch { throw unavailable(); } // Neither schema errors nor sealing errors may echo content.
+}
+
+function replace(file: string, value: string) {
+  // All writers hold the lock. A fixed sibling lets purge or the next write
+  // retire a sealed temp left by a crash before rename.
+  const temp = file + ".tmp";
+  remove(temp);
+  writeNewPrivateFile(temp, value);
+  try { renameSync(temp, file); }
+  catch (error) { unlinkSync(temp); throw error; }
+}
+
+function remove(file: string) {
+  try { unlinkSync(file); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+function lock(file: string) {
+  return acquireExclusiveLock({
+    file: file + ".lock",
+    record: { kind: "zeros.workspace.storage.v1" },
+    classify: ({ owner }) => {
+      if (owner?.kind !== "zeros.workspace.storage.v1" || !Number.isSafeInteger(owner.pid) || owner.pid! <= 0)
+        throw unavailable();
+      return ownerAlive(owner) ? "live" : "stale";
+    },
+  });
+}
+
+// Calls through separate windows and store handles keep invocation order. The
+// filesystem lock excludes a second process throughout the read/seal/replace.
+const pending = new Map<string, Promise<void>>();
+async function serialize<T>(file: string, operation: () => Promise<T>) {
+  const previous = pending.get(file);
+  let done!: () => void;
+  const current = new Promise<void>(resolve => { done = resolve; });
+  pending.set(file, current);
+  try {
+    if (previous) await previous;
+    const release = lock(file);
+    try { return await operation(); }
+    finally { release(); }
+  } finally {
+    done();
+    if (pending.get(file) === current) pending.delete(file);
+  }
+}
+
+/** Host receipt knowledge survives a controller restart and can only advance. */
+export interface StoredPromptQueue extends RemotePromptQueue {
+  noteReceipt(scope: Extract<WorkspaceScope, { placement: "remote" }>, operationId: string): Promise<void>;
+  canRetry(scope: Extract<WorkspaceScope, { placement: "remote" }>, operationId: string): Promise<boolean>;
+}
+
+export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): {
+  queue: StoredPromptQueue;
+  cache: WorkspaceHistoryCache;
+} {
+  const root = realpathSync(ensurePrivateDirectory(dir));
+  const initial = lstatSync(root, { bigint: true });
+  function record(scope: WorkspaceScope, kind: "queue" | "history") {
+    const scopeKey = workspaceScopeKey(scope);
+    if (kind === "queue" && scope.placement !== "remote") throw unavailable();
+    const key = createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, scopeKey])).digest("hex");
+    const file = path.join(root, `workspace-${kind}-${key}.sealed`);
+    function verify() {
+      const stat = lstatSync(root, { bigint: true });
+      if (stat.dev !== initial.dev || stat.ino !== initial.ino || stat.uid !== initial.uid ||
+          (stat.mode & 0o077n) !== 0n ||
+          realpathSync(dir) !== root || workspaceScopeKey(scope) !== scopeKey) throw unavailable();
+    }
+    verify();
+    async function encode(data: unknown) {
+      if (!await sealing.available()) throw unavailable();
+      const text = JSON.stringify({ version: 1, key, data });
+      if (Buffer.byteLength(text) > CONTROLLER_FILE_LIMIT) throw unavailable();
+      const encrypted = await sealing.seal(text);
+      const value = encrypted.toString("base64");
+      if (!value || value.length > CONTROLLER_FILE_LIMIT || (await sealing.unseal(encrypted)).plainText !== text)
+        throw unavailable();
+      return value;
+    }
+    async function decode(value: string) {
+      if (!await sealing.available()) throw unavailable();
+      const bytes = Buffer.from(value, "base64");
+      if (!value || bytes.toString("base64") !== value) throw unavailable();
+      const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
+      const envelope = z.strictObject({ version: z.literal(1), key: z.literal(key), data: z.unknown() })
+        .parse(JSON.parse(plainText));
+      return { data: envelope.data, shouldReEncrypt };
+    }
+    return { file, verify, encode, decode };
+  }
+
+  async function update<T>(scope: WorkspaceScope, edit: (items: Row[]) => T) {
+    const entry = record(scope, "queue");
+    return serialize(entry.file, async () => {
+      entry.verify();
+      const original = readPrivateFile(entry.file);
+      const items = original === null ? [] : rows.parse((await entry.decode(original)).data);
+      const before = JSON.stringify(items);
+      const result = edit(items);
+      const changed = before !== JSON.stringify(items);
+      const next = changed && items.length ? await entry.encode(items) : null;
+      entry.verify();
+      if (readPrivateFile(entry.file) !== original) throw unavailable();
+      if (changed) changeDirectory(root, () => {
+        if (next) replace(entry.file, next);
+        else {
+          remove(entry.file + ".tmp");
+          remove(entry.file);
+        }
+      });
+      return result;
+    });
+  }
+
+  // Only the head can leave. Its durable uncertain state blocks later
+  // deliveries until the caller reconciles that exact operation ID.
+  const queue: StoredPromptQueue = {
+    list: scope => protect(async () => {
+      const entry = record(scope, "queue");
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const value = readPrivateFile(entry.file);
+        if (value === null) return [];
+        const opened = await entry.decode(value);
+        const items = rows.parse(opened.data);
+        const rotated = opened.shouldReEncrypt ? await entry.encode(items) : null;
+        entry.verify();
+        if (readPrivateFile(entry.file) !== value) continue;
+        if (rotated) {
+          await serialize(entry.file, async () => {
+            entry.verify();
+            if (readPrivateFile(entry.file) === value) changeDirectory(root, () => replace(entry.file, rotated));
+          });
+          entry.verify();
+          if (readPrivateFile(entry.file) !== rotated) continue;
+        }
+        return items;
+      }
+      throw unavailable();
+    }),
+    putUnsent: (scope, input) => protect(async () => {
+      const item = draft.parse(input);
+      return update(scope, items => {
+        const existing = items.find(row => row.operationId === item.operationId);
+        if (existing?.state === "uncertain") throw unavailable();
+        if (existing) existing.text = item.text;
+        else items.push({ ...item, state: "unsent" });
+      });
+    }),
+    cancelUnsent: (scope, id) => protect(() => update(scope, items => {
+      const index = items.findIndex(item => item.operationId === id && item.state === "unsent");
+      if (index < 0) return false;
+      items.splice(index, 1);
+      return true;
+    })),
+    claimUnsent: (scope, id) => protect(() => update(scope, items => {
+      const head = items[0];
+      if (!head || head.operationId !== id || head.state !== "unsent") return null;
+      head.state = "uncertain";
+      return Object.freeze({ operationId: head.operationId, text: head.text });
+    })),
+    noteReceipt: (scope, id) => protect(() => update(scope, items => {
+      const head = items[0];
+      if (head?.operationId === id && head.state === "uncertain") head.receiptHeld = true;
+    })),
+    canRetry: (scope, id) => protect(() => update(scope, items => {
+      const head = items[0];
+      return head?.operationId === id && head.state === "uncertain" && !head.receiptHeld;
+    })),
+    settle: (scope, id) => protect(() => update(scope, items => {
+      if (items[0]?.operationId === id && items[0].state === "uncertain") items.shift();
+    })),
+  };
+
+  function changeHistory<T>(operation: () => T): T {
+    const release = lock(path.join(root, "workspace-history"));
+    try { return changeDirectory(root, operation); }
+    finally { release(); }
+  }
+
+  function trim(keep: string) {
+    const names = readdirSync(root);
+    for (const name of names) {
+      if (name.endsWith(".tmp") && historyName.test(name.slice(0, -4))) remove(path.join(root, name));
+    }
+    const older = names.filter(name => historyName.test(name))
+      .map(name => path.join(root, name)).filter(file => file !== keep)
+      .map(file => ({ file, time: lstatSync(file, { bigint: true }).mtimeNs }))
+      .sort((a, b) => Number(b.time - a.time));
+    for (const { file } of older.slice(HISTORY_LIMIT - 1)) remove(file);
+  }
+
+  // Only explicitly stored history is cached. Purge needs no Keychain and
+  // invalidates even a first write still waiting for encryption.
+  const cache: WorkspaceHistoryCache = {
+    read: scope => protect(async () => {
+      const entry = record(scope, "history");
+      const value = readPrivateFile(entry.file);
+      if (value === null) return null;
+      const opened = await entry.decode(value);
+      const result = page(opened.data);
+      const rotated = opened.shouldReEncrypt ? await entry.encode(result) : null;
+      entry.verify();
+      if (readPrivateFile(entry.file) !== value) return null;
+      if (rotated) changeHistory(() => {
+        if (readPrivateFile(entry.file) !== value) throw unavailable();
+        replace(entry.file, rotated);
+      });
+      return result;
+    }),
+    store: (scope, input) => protect(async () => {
+      const data = page(input);
+      const entry = record(scope, "history");
+      const ticket = entry.file + ".pending";
+      const nonce = randomUUID();
+      changeHistory(() => replace(ticket, nonce));
+      let value: string | undefined;
+      try { value = await entry.encode(data); }
+      finally {
+        entry.verify();
+        changeHistory(() => {
+          if (readPrivateFile(ticket) !== nonce) return;
+          remove(ticket);
+          if (value) {
+            readPrivateFile(entry.file);
+            replace(entry.file, value);
+            trim(entry.file);
+          }
+        });
+      }
+    }),
+    purge: scope => protect(async () => {
+      const { file } = record(scope, "history");
+      changeHistory(() => {
+        remove(file + ".pending");
+        remove(file + ".pending.tmp");
+        remove(file + ".tmp");
+        remove(file);
+      });
+    }),
+  };
+  return { queue, cache };
+}

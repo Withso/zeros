@@ -1,0 +1,303 @@
+import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
+import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { createWorkspaceStorage } from "../workspace-storage";
+import { fixtureSealing } from "./controller-fixtures";
+
+const identity = {
+  accountId: "account-one", deviceId: randomUUID(), owner: "personal", ownerId: randomUUID(),
+  projectId: "project", repositoryId: "repository", workspaceId: randomUUID(), chatId: "chat-one", accessRevision: "v1",
+} as const;
+const remote = {
+  ...identity, placement: "remote", pairingId: randomUUID(), hostId: randomUUID(), profileId: randomUUID(),
+  grantEpoch: 1, bindingGeneration: 1,
+} as const;
+const draft = { operationId: randomUUID(), text: "private draft" };
+const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "private answer" }], before: null };
+
+const dirs: string[] = [];
+function fixture(sealing = fixtureSealing()) {
+  const dir = tempDir("zws-");
+  dirs.push(dir);
+  const open = () => createWorkspaceStorage(dir, sealing);
+  const files = () => readdirSync(dir).map(name => join(dir, name));
+  return { dir, files, open, sealing, ...open() };
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function gate() {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const ready = new Promise<void>(resolve => { entered = resolve; });
+  return { ready, release, pause: () => { entered(); return held; } };
+}
+
+describe("device prompt queue", () => {
+  it("edits in order, durably cancels and claims once across competing clients and restart", async () => {
+    const { queue, open } = fixture();
+    const next = { operationId: randomUUID(), text: "second" };
+    const edited = { ...draft, text: "edited" };
+    await queue.putUnsent(remote, draft);
+    await queue.putUnsent(remote, next);
+    await queue.putUnsent(remote, edited);
+    expect(await open().queue.list(remote)).toEqual([{ ...edited, state: "unsent" }, { ...next, state: "unsent" }]);
+    expect(await queue.claimUnsent(remote, next.operationId)).toBeNull();
+    expect(await queue.cancelUnsent(remote, draft.operationId)).toBe(true);
+    const other = open().queue;
+    expect(await other.claimUnsent(remote, draft.operationId)).toBeNull();
+    const claims = await Promise.all([queue.claimUnsent(remote, next.operationId), other.claimUnsent(remote, next.operationId)]);
+    expect(claims.filter(Boolean)).toEqual([next]);
+    const resumed = open().queue;
+    expect(await resumed.cancelUnsent(remote, next.operationId)).toBe(false);
+    await expect(resumed.putUnsent(remote, { ...next, text: "overwrite" })).rejects.toThrow();
+    expect(await resumed.claimUnsent(remote, next.operationId)).toBeNull();
+    expect(await resumed.list(remote)).toEqual([{ ...next, state: "uncertain" }]);
+    await resumed.settle(remote, next.operationId);
+    expect(await open().queue.list(remote)).toEqual([]);
+  });
+
+  it("blocks later delivery behind an uncertain send until its original ID settles", async () => {
+    const { queue, open } = fixture();
+    const later = { operationId: randomUUID(), text: "later" };
+    await queue.putUnsent(remote, draft);
+    await queue.putUnsent(remote, later);
+    await queue.claimUnsent(remote, draft.operationId);
+    const restarted = open().queue;
+    await restarted.settle({ ...remote, deviceId: randomUUID() }, draft.operationId);
+    expect(await restarted.claimUnsent(remote, later.operationId)).toBeNull();
+    await restarted.settle(remote, draft.operationId);
+    expect(await restarted.claimUnsent(remote, later.operationId)).toEqual(later);
+  });
+
+  it("never treats an unreadable queue as empty or overwrites it", async () => {
+    const { dir, queue, files } = fixture();
+    await queue.putUnsent(remote, draft);
+    const original = readFileSync(files()[0]!);
+    const foreign = createWorkspaceStorage(dir, fixtureSealing()).queue;
+    await expect(foreign.list(remote)).rejects.toThrow();
+    await expect(foreign.putUnsent(remote, { ...draft, text: "replacement" })).rejects.toThrow();
+    expect(readFileSync(files()[0]!).equals(original)).toBe(true);
+    expect(await queue.claimUnsent(remote, draft.operationId)).toEqual(draft);
+  });
+
+  it("does not settle an unsent draft or lose concurrent writes", async () => {
+    const { open, queue } = fixture();
+    const drafts = Array.from({ length: 5 }, (_, i) => ({ operationId: randomUUID(), text: String(i) }));
+    await Promise.all(drafts.map(item => open().queue.putUnsent(remote, item)));
+    await queue.settle(remote, drafts[0]!.operationId);
+    expect((await queue.list(remote)).map(row => row.text)).toEqual(["0", "1", "2", "3", "4"]);
+    const [cancel, claim] = await Promise.all([
+      queue.cancelUnsent(remote, drafts[0]!.operationId), open().queue.claimUnsent(remote, drafts[0]!.operationId),
+    ]);
+    expect([cancel, claim]).toEqual([true, null]);
+  });
+
+  it("separates all scope dimensions and refuses non-Remote or malformed drafts", async () => {
+    const { queue, cache } = fixture();
+    await queue.putUnsent(remote, draft);
+    await cache.store(remote, page);
+    for (const change of [
+      { accountId: "other" }, { deviceId: randomUUID() }, { owner: "organization" as const }, { ownerId: randomUUID() },
+      { projectId: "p2" }, { repositoryId: "r2" }, { workspaceId: randomUUID() }, { chatId: "second" },
+      { accessRevision: "v2" }, { pairingId: randomUUID() }, { hostId: randomUUID() }, { profileId: randomUUID() },
+      { grantEpoch: 2 }, { bindingGeneration: 2 },
+    ]) {
+      const other = { ...remote, ...change };
+      expect(await queue.list(other)).toEqual([]);
+      expect(await queue.claimUnsent(other, draft.operationId)).toBeNull();
+      expect(await cache.read(other)).toBeNull();
+      await cache.purge(other);
+    }
+    const local = { ...identity, placement: "local", profileId: remote.profileId } as const;
+    // @ts-expect-error The runtime boundary must also reject Local drafts.
+    await expect(queue.putUnsent(local, draft)).rejects.toThrow();
+    await expect(queue.putUnsent(remote, { ...draft, text: "  " })).rejects.toThrow();
+    await expect(queue.putUnsent(remote, { ...draft, operationId: "../invalid" })).rejects.toThrow();
+    expect(await queue.list(remote)).toEqual([{ ...draft, state: "unsent" }]);
+    expect(await cache.read(remote)).toEqual(page);
+  });
+
+  it("does not return a claim or destroy the prior draft if the sealed save fails", async () => {
+    const { queue, open, sealing } = fixture();
+    await queue.putUnsent(remote, draft);
+    vi.spyOn(sealing, "seal").mockRejectedValueOnce(new Error(draft.text));
+    await expect(queue.claimUnsent(remote, draft.operationId)).rejects.toThrow(/^Workspace storage unavailable/);
+    expect(await open().queue.list(remote)).toEqual([{ ...draft, state: "unsent" }]);
+    vi.mocked(sealing.seal).mockResolvedValueOnce(Buffer.from("unreadable"));
+    await expect(queue.claimUnsent(remote, draft.operationId)).rejects.toThrow();
+    expect(await queue.claimUnsent(remote, draft.operationId)).toEqual(draft);
+  });
+
+  it("rejects a claim if its access changes while sealing", async () => {
+    const { queue, sealing, open } = fixture();
+    const current = { ...remote, grantEpoch: 1 };
+    await queue.putUnsent(current, draft);
+    const wait = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return encrypt(text); });
+    const claim = queue.claimUnsent(current, draft.operationId);
+    await wait.ready;
+    current.grantEpoch++;
+    wait.release();
+    await expect(claim).rejects.toThrow();
+    expect(await open().queue.list(remote)).toEqual([{ ...draft, state: "unsent" }]);
+    expect(await queue.list(current)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("keeps the prior state if the directory cannot be synced", async () => {
+    const { queue, sealing, dir, open } = fixture();
+    await queue.putUnsent(remote, draft);
+    const encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => {
+      chmodSync(dir, 0o300);
+      return encrypt(text);
+    });
+    try { await expect(queue.claimUnsent(remote, draft.operationId)).rejects.toThrow(); }
+    finally { chmodSync(dir, 0o700); }
+    expect(await open().queue.list(remote)).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it("reseals on key rotation without making an uncertain send eligible again", async () => {
+    const { queue, cache, sealing, open } = fixture();
+    await queue.putUnsent(remote, draft);
+    await queue.claimUnsent(remote, draft.operationId);
+    await cache.store(remote, page);
+    const seals = sealing.seals;
+    sealing.rotate = true;
+    expect(await queue.list(remote)).toEqual([{ ...draft, state: "uncertain" }]);
+    expect(await cache.read(remote)).toEqual(page);
+    expect(sealing.seals).toBe(seals + 2);
+    expect(await open().queue.claimUnsent(remote, draft.operationId)).toBeNull();
+  });
+
+  it("never publishes a stale queue read after cancellation", async () => {
+    const { open, queue, sealing } = fixture();
+    await queue.putUnsent(remote, draft);
+    const wait = gate(), decrypt = sealing.unseal.bind(sealing);
+    vi.spyOn(sealing, "unseal").mockImplementationOnce(async bytes => { await wait.pause(); return decrypt(bytes); });
+    const read = queue.list(remote);
+    await wait.ready;
+    try { await open().queue.cancelUnsent(remote, draft.operationId); } finally { wait.release(); }
+    expect(await read).toEqual([]);
+  });
+});
+
+describe("encrypted history", () => {
+  it("stores only explicitly supplied pages and purges history independently even with a locked keychain", async () => {
+    const { queue, cache, sealing, files, open } = fixture();
+    await queue.putUnsent(remote, draft);
+    expect(await cache.read(remote)).toBeNull();
+    await cache.store(remote, page);
+    expect(files()).toHaveLength(2);
+    for (const file of files()) {
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      let record: string;
+      try {
+        expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        record = file + readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      for (const secret of [remote.accountId, remote.chatId, remote.profileId, draft.operationId, draft.text, page.messages[0]!.text])
+        expect(record).not.toContain(secret);
+    }
+    const fresh = open();
+    expect(await fresh.cache.read(remote)).toEqual(page);
+    sealing.setAvailable(false);
+    await expect(fresh.cache.read(remote)).rejects.toThrow();
+    await expect(fresh.queue.list(remote)).rejects.toThrow();
+    await fresh.cache.purge(remote);
+    sealing.setAvailable(true);
+    expect(await cache.read(remote)).toBeNull();
+    expect(await queue.list(remote)).toHaveLength(1);
+  });
+
+  it("keeps a bounded set of pages across Local, historical organization-local, Cloud and Remote scopes", async () => {
+    const { cache, open, files } = fixture();
+    const local = { ...identity, placement: "local", accountId: null, profileId: remote.profileId } as const;
+    const scopes: WorkspaceScope[] = [local, { ...local, owner: "organization", accountId: "member" },
+      { ...identity, placement: "cloud", owner: "organization" }, remote];
+    for (const scope of scopes) await cache.store(scope, page);
+    await cache.purge(local);
+    for (const scope of scopes.slice(1)) expect(await cache.read(scope)).toEqual(page);
+    for (let i = 0; i < 34; i++) await cache.store({ ...remote, chatId: "chat" + i }, page);
+    expect(files().length).toBeLessThanOrEqual(32);
+    expect(await open().cache.read(remote)).toBeNull();
+    expect(await open().cache.read({ ...remote, chatId: "chat33" })).toEqual(page);
+  });
+
+  it("discards a late decrypted page after purge and blocks a late first save", async () => {
+    const { open, cache, sealing } = fixture();
+    await cache.store(remote, page);
+    const wait = gate(), decrypt = sealing.unseal.bind(sealing);
+    vi.spyOn(sealing, "unseal").mockImplementationOnce(async bytes => { await wait.pause(); return decrypt(bytes); });
+    const reading = cache.read(remote);
+    await wait.ready;
+    try { await open().cache.purge(remote); } finally { wait.release(); }
+    expect(await reading).toBeNull();
+    const saving = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await saving.pause(); return encrypt(text); });
+    const pending = cache.store(remote, page);
+    await saving.ready;
+    try { await open().cache.purge(remote); } finally { saving.release(); }
+    await pending;
+    expect(await open().cache.read(remote)).toBeNull();
+  });
+
+  it("keeps the newer save if an earlier one finishes last and refuses oversized replacements", async () => {
+    const { cache, open, sealing } = fixture();
+    const wait = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return encrypt(text); });
+    const older = cache.store(remote, page);
+    await wait.ready;
+    const latest = { ...page, before: "previous" };
+    try { await open().cache.store(remote, latest); } finally { wait.release(); }
+    await older;
+    const huge = Array.from({ length: 100 }, (_, i) => ({ ...page.messages[0]!, id: "m" + i, text: "x".repeat(16_384) }));
+    await expect(cache.store(remote, { ...page, messages: huge })).rejects.toThrow();
+    expect(await open().cache.read(remote)).toEqual(latest);
+  });
+
+  it("purges a crash remnant for this page and leaves other entries alone", async () => {
+    const { cache, files } = fixture();
+    await cache.store(remote, page);
+    const file = files()[0]!;
+    const other = { ...remote, chatId: "other" };
+    await cache.store(other, page);
+    copyFileSync(file, file + ".tmp");
+    await cache.purge(remote);
+    expect(files()).toHaveLength(1);
+    expect(await cache.read(other)).toEqual(page);
+  });
+
+  it("refuses mismatched ciphertext and preserves the last good page on a failed replacement", async () => {
+    const { dir, cache, sealing, files } = fixture();
+    await cache.store(remote, page);
+    const file = files()[0]!;
+    const other = fixture(sealing);
+    await other.cache.store(remote, page);
+    copyFileSync(file, other.files()[0]!);
+    await expect(other.cache.read(remote)).rejects.toThrow();
+    const alternate = { ...remote, accountId: "other" };
+    await cache.store(alternate, page);
+    copyFileSync(file, files().find(name => name !== file)!);
+    await expect(cache.read(alternate)).rejects.toThrow();
+    vi.spyOn(sealing, "seal").mockRejectedValueOnce(new Error("secret"));
+    await expect(cache.store(remote, { ...page, messages: [] })).rejects.toThrow();
+    expect(await cache.read(remote)).toEqual(page);
+    rmSync(file);
+    const target = join(dir, "outside");
+    writeFileSync(target, "untouched", { mode: 0o600 });
+    symlinkSync(target, file);
+    await expect(cache.store(remote, page)).rejects.toThrow();
+    expect(readFileSync(target, "utf8")).toBe("untouched");
+    chmodSync(dir, 0o755);
+    await expect(cache.read(remote)).rejects.toThrow();
+  });
+});

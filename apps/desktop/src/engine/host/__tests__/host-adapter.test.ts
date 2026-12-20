@@ -23,6 +23,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixtu
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
+import type { HostAccessDirectory } from "../workspace-access";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
@@ -208,6 +209,7 @@ function setup(
   grants: Record<string, RemoteGrant | undefined> = { [ME]: grantFor(ME, { web: ALL }) },
   reuse?: { dir: string; port: FakePort; sink: { adapter?: HostAdapter } },
   script?: readonly FixtureStep[],
+  access?: HostAccessDirectory,
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -223,7 +225,7 @@ function setup(
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
-    hostId: HOST, profileId: PROFILE, ledger, bindings, port,
+    hostId: HOST, profileId: PROFILE, ledger, bindings, port, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
     diagnostic: entry => diagnostics.push(entry),
@@ -405,6 +407,23 @@ describe("host adapter", () => {
       .toEqual({ ok: false, reason: "invalid-params" });
   });
 
+  it("refuses a choice when chat ownership resolution outlives the grant", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: [...ALL, "edit", "terminal"] }) });
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    const set = vi.fn(async () => "saved" as const);
+    Object.assign(host.port, { setChatMode: set });
+    const gate = deferred();
+    host.port.hold.chatWorkspace = gate.promise;
+    const op = request("AGENT_SET_MODE", ws(id), { chatId, modeId: "plan" });
+    const result = host.adapter.operate(me, op.input, op.params);
+    await flush();
+    host.grants[ME] = undefined;
+    gate.release();
+    expect(await result).toMatchObject({ ok: false });
+    expect(set).not.toHaveBeenCalled();
+  });
+
   it("saves a chat's mode or model only with every grant a real agent turn takes, for its next turn", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
@@ -431,13 +450,13 @@ describe("host adapter", () => {
     host.grants[ME] = grantFor(ME, { web: AGENT });
     const set = request("AGENT_SET_MODE", destination, mode);
     expect(await host.adapter.operate(me, set.input, mode)).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
-    expect(setChatMode.mock.calls[0]!.slice(1)).toEqual([chatId, "plan"]);
+    expect(setChatMode.mock.calls[0]!.slice(1, 3)).toEqual([chatId, "plan"]);
     const chosen = request("AGENT_SET_MODEL", destination, model);
     expect(await host.adapter.operate(me, chosen.input, model)).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
     const fallback = { chatId, modelId: null };
     const back = request("AGENT_SET_MODEL", destination, fallback);
     expect(await host.adapter.operate(me, back.input, fallback)).toEqual({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
-    expect(setChatModel.mock.calls.map(call => call.slice(1))).toEqual([[chatId, "claude-opus"], [chatId, null]]);
+    expect(setChatModel.mock.calls.map(call => call.slice(1, 3))).toEqual([[chatId, "claude-opus"], [chatId, null]]);
 
     for (const [answer, code] of [["invalid", "agent-choice-invalid"], ["not-available", "agent-choice-unavailable"]] as const) {
       setChatMode.mockResolvedValueOnce(answer);
@@ -2016,5 +2035,131 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(reloaded).toEqual({ ok: true, result: { chatId, hasOlder: false, entries: [
       ...allEntries, { seq: allEntries.length + 1, turnId, kind: "gap", missing: 1, recordedAt: NOW },
     ] } });
+  });
+});
+
+describe("account-bound host access", () => {
+  function paired() {
+    const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
+    const member = { accountId: "Priya", epoch: 1, projectId: "p", otherWorkspaces: false,
+      trustedMachine: true, capabilities: ALL };
+    const directory: HostAccessDirectory = {
+      machine: { kind: "organization", id: "org" },
+      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, epoch: 1, accountId: "Arun", trustedMachine: true, projectId: "p" } : member,
+      creatorAccount: id => id === ME ? "Arun" : "Priya",
+      sharing: () => ({ projectId: "p", ownerId: "Arun", visibility: "project" }),
+    };
+    return { ...setup(grants, undefined, undefined, directory), member, directory };
+  }
+
+  it("keeps private work off another device with the same repository grant, including receipts", async () => {
+    const host = paired();
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    host.port.calls = [];
+    expect(await host.adapter.read(other, { principal: other, operation: "workspace.list" }))
+      .toEqual({ ok: true, result: { workspaces: [] } });
+    const hidden = { ok: false, reason: "unknown-workspace" };
+    expect(await host.adapter.read(other, { principal: other, operation: "workspace.get", destination: ws(id) })).toEqual(hidden);
+    const send = request("AGENT_PROMPT", ws(id), { chatId, prompt: "test" }, other);
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
+    expect(host.port.calls).toEqual([]);
+    host.member.otherWorkspaces = true;
+    expect(await host.adapter.status(other, send.input, send.params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+    host.member.trustedMachine = false;
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    host.member.trustedMachine = true;
+    host.member.projectId = "different";
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
+  });
+
+  it("rechecks snapshots, receipt replay and pending questions after owner and list changes", async () => {
+    const host = paired();
+    host.member.otherWorkspaces = true;
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    const prompt = request("AGENT_PROMPT", ws(id), { chatId, prompt: "shared" }, other);
+    const send = () => host.adapter.operate(other, prompt.input, prompt.params);
+    host.directory.sharing = () => ({ projectId: "p", ownerId: "Arun", visibility: "shared", accounts: ["Priya"] });
+    expect(await send()).toMatchObject({ ok: true });
+    const prepared = await host.adapter.prepareSnapshot(other);
+    if (!("capture" in prepared)) throw new Error("snapshot failed");
+    host.directory.sharing = () => ({ projectId: "p", ownerId: "Arun", visibility: "shared", accounts: [] });
+    expect(prepared.capture()).toMatchObject({ ok: true, result: { workspaces: [], transcripts: [], requests: [] } });
+    expect(await send()).toEqual({ ok: false, reason: "unknown-workspace" });
+    host.directory.sharing = () => ({ projectId: "p", ownerId: "Priya", visibility: "private" });
+    expect(await send()).toMatchObject({ ok: true, replayed: true });
+    host.directory.creatorAccount = () => undefined;
+    expect(await send()).toEqual({ ok: false, reason: "unknown-workspace" });
+    expect(host.port.calls.filter(name => name === "startTurn")).toHaveLength(1);
+  });
+
+  it("retains the chat through expiry until cancellation finishes and ignores a stale Stop", async () => {
+    const host = paired();
+    host.member.otherWorkspaces = true;
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    const first = request("AGENT_PROMPT", ws(id), { chatId, prompt: "one" });
+    const result = await host.adapter.operate(me, first.input, first.params) as { result: { turnId: string } };
+    const { turnId } = result.result;
+    const second = request("AGENT_PROMPT", ws(id), { chatId, prompt: "two" }, other);
+    const waiting = host.adapter.operate(other, second.input, second.params);
+    await flush();
+    const abort = vi.spyOn(host.port, "cancelTurn").mockResolvedValueOnce({ cancelled: true });
+    clock.now += 24 * 60 * 60 * 1000;
+    expect(await host.adapter.expirePending()).toBe(1);
+    await flush();
+    expect(host.port.calls.filter(name => name === "startTurn")).toHaveLength(1);
+    expect(host.port.provider.cancel(chatId, turnId)).toBe(true);
+    expect(await waiting).toMatchObject({ ok: true });
+    const stale = request("AGENT_CANCEL", ws(id), { chatId, turnId });
+    expect(await host.adapter.operate(me, stale.input, stale.params)).toEqual({ ok: true, result: { cancelled: false } });
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(host.events.some(({ event }) => event.kind === "done" && event.turnId === turnId)).toBe(true);
+  });
+
+  it("holds the next turn until an early completion has been recorded", async () => {
+    const host = paired();
+    host.member.otherWorkspaces = true;
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    const start = deferred();
+    host.port.hold.startTurn = start.promise;
+    const spy = vi.spyOn(host.port, "startTurn");
+    const first = request("AGENT_PROMPT", ws(id), { chatId, prompt: "one" });
+    const running = host.adapter.operate(me, first.input, first.params);
+    await flush();
+    expect(host.port.provider.cancel(chatId, spy.mock.calls[0]![0].turnId)).toBe(true);
+    const second = request("AGENT_PROMPT", ws(id), { chatId, prompt: "two" }, other);
+    const waiting = host.adapter.operate(other, second.input, second.params);
+    await flush();
+    const count = spy.mock.calls.length;
+    start.release();
+    expect(await running).toMatchObject({ ok: true });
+    expect(await waiting).toMatchObject({ ok: true });
+    expect(count).toBe(1);
+    expect(host.events.findIndex(({ event }) => event.kind === "done")).toBeLessThan(
+      host.events.findIndex(({ event }) => event.turnId === spy.mock.calls[1]![0].turnId));
+  });
+
+  it("serializes teammates through completion and rechecks queued work after revocation", async () => {
+    const host = paired();
+    host.member.otherWorkspaces = true;
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    const send = (principal: RemotePrincipal) => {
+      const op = request("AGENT_PROMPT", ws(id), { chatId, prompt: "test" }, principal);
+      return host.adapter.operate(principal, op.input, op.params);
+    };
+    const first = await send(me) as { result: { turnId: string } };
+    const second = send(other);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
+    host.member.epoch++;
+    const stop = request("AGENT_CANCEL", ws(id), { chatId, turnId: first.result.turnId });
+    expect(await host.adapter.operate(me, stop.input, stop.params)).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false });
+    expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
   });
 });

@@ -78,6 +78,9 @@ export const REMOTE_REPLAY_LIMIT = 1024;
 /** Linux allows 108 bytes in sun_path and macOS 104, both with a terminating NUL. */
 const MAX_SOCKET_PATH_BYTES = 103;
 const MAX_IN_FLIGHT = 32;
+// Permission answers and Stop must still get through when queued turns
+// occupy every ordinary slot. Control traffic is bounded too.
+const CONTROL_RESERVE = 2;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
 /** How many times a snapshot is prepared again when membership moved before its capture. */
@@ -234,7 +237,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot">;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -520,6 +523,7 @@ export class RemoteHostTransport {
       if (!grant) continue;
       const principal = principalOf(grant);
       if (!remoteEventVisible(grant, principal, scope, now).ok) continue;
+      if (this.deps.adapter.eventAllowed?.(principal, scope, routing.workspaceId) === false) continue;
       if (isPrompt(scope) && routing.turnGrantEpoch !== grant.epoch) continue;
       const stream = this.stream(controllerId, grant.epoch);
       const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope, event, routing };
@@ -804,7 +808,9 @@ export class RemoteHostTransport {
     if (session.ended) return;
     const parsed = ControllerFrameSchema.safeParse(frame);
     // A frame outside the protocol, an administration request included, ends the connection.
-    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT) {
+    const urgent = parsed.success && (parsed.data.type === "answer" ||
+      (parsed.data.type === "operate" && (parsed.data.request as { operation?: string } | null)?.operation === "AGENT_CANCEL"));
+    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT + (urgent ? CONTROL_RESERVE : 0)) {
       session.socket.destroy();
       return;
     }
@@ -851,8 +857,6 @@ export class RemoteHostTransport {
       .then(result => {
         session.inFlight -= 1;
         // The work settles whatever became of the session; an ended one hears nothing after its last frame.
-        const urgent = request.type === "answer" ||
-          (request.type === "operate" && (request.request as { operation?: string } | null)?.operation === "AGENT_CANCEL");
         if (!session.ended) this.send(session, { type: "result", id: request.id, result }, urgent);
       })
       .finally(() => this.outstanding.delete(work));
@@ -1083,10 +1087,12 @@ export class RemoteHostTransport {
     if (entry.grantEpoch !== principal.grantEpoch) return false;
     if (isPrompt(entry.scope) && entry.routing.turnGrantEpoch !== principal.grantEpoch) return false;
     // Checked before verification too, so an event this controller can't see never costs a Git probe.
+    if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, this.now()).ok) return false;
     if (!this.stillApplies(entry.scope, entry.event, entry.routing, approved)) return false;
     // Grant and prompt expiry are read after verification, immediately before the send, never once per pass.
     const now = this.now();
+    if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, now).ok) return false;
     if (!this.promptCurrent(entry.event, now)) return false;
     // A content-free hint can overtake a stalled read. Only the ordered
