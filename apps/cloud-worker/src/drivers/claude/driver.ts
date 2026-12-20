@@ -28,7 +28,7 @@ import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditI
 import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 import { WorkspaceError } from "../../workspace/scope";
 
-export const CLAUDE_VERSION = "0.3.341";
+export const CLAUDE_VERSION = "0.3.353";
 interface NativeQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
   applyFlagSettings: Query["applyFlagSettings"];
@@ -462,6 +462,8 @@ export class ClaudeDriver implements Driver {
         }] }],
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
+      // Stdin keeps settings.env off the command line; an injected executable's version is unknown.
+      settingsDelivery: this.options.executable ? "argv" : "initialize",
     };
     if (session.botParent) {
       requireBotGrant({ ...session, modeId: this.modeId });

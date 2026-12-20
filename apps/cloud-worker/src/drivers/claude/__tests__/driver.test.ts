@@ -176,6 +176,15 @@ it("resolves the pinned SDK's platform executable without a PATH fallback", asyn
   query.push(result(sent.uuid)); await prompt;
 });
 
+it("sends inline settings over stdin only to the pinned runtime", async () => {
+  const pinned = harness(), configured = setup(), pinnedDriver = new ClaudeDriver({ query: pinned.query, environment: {} }); drivers.push(pinnedDriver);
+  for (const [driver, queries, delivery] of [[pinnedDriver, pinned.queries, "initialize"], [configured.driver, configured.queries, "argv"]] as const) {
+    await driver.open(input); const prompt = driver.prompt(text("hello")), query = queries[0], sent = await query.read();
+    expect(query.args.options.settingsDelivery).toBe(delivery);
+    query.push(result(sent.uuid)); await prompt;
+  }
+});
+
 it("accounts cumulative usage by turn and ignores a replayed result during the next turn", async () => {
   const { driver, queries } = setup(); await driver.open(input); const first = driver.prompt(text("one")), query = queries[0], one = await query.read();
   const usage = (cost: number, tokens: number) => ({ total_cost_usd: cost, modelUsage: { "claude-sonnet-4-6": { inputTokens: tokens, outputTokens: tokens / 2, costUSD: cost } } });

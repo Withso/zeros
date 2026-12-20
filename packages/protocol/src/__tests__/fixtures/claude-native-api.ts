@@ -8,7 +8,23 @@ import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 
 export const nativeQuestionInput = { questions: [{ question: "Which color?", header: "Color", multiSelect: false,
   options: [{ label: "Red", description: "First" }, { label: "Blue", description: "Second" }] }] };
-type Tool = { name: string; input: Record<string, unknown> };
+type ApiRequestLog = readonly unknown[];
+type Tool = { name: string; input: Record<string, unknown> | ((requests: ApiRequestLog) => Record<string, unknown>) };
+
+/** Claude Code 2.1.352+ approves only a plan saved to the file its plan-mode
+ * prompt names; it then adds `plan` and `planFilePath` to ExitPlanMode's
+ * permission input. A plan sent in the tool input alone is refused. */
+export function nativePlanSteps(plan: string): Tool[] {
+  const planFile = (requests: ApiRequestLog) => {
+    const path = JSON.stringify(requests[0] ?? {}).match(/\/[^"\\\s]*\/plans\/[a-z0-9-]+\.md/)?.[0];
+    if (!path) throw new Error("Plan mode prompt named no plan file");
+    return path;
+  };
+  return [
+    { name: "Write", input: requests => ({ file_path: planFile(requests), content: plan }) },
+    { name: "ExitPlanMode", input: {} },
+  ];
+}
 type ToolResult = { type: "tool_result"; tool_use_id: string; content: unknown; is_error?: boolean };
 type ApiRequest = { model: string; stream?: boolean; tools?: Array<{ name: string }>;
   messages: Array<{ content: string | Array<{ type: string }> }> };
@@ -40,7 +56,8 @@ export async function claudeNativeApi(steps: (directory: string) => Tool[]) {
       if (!Array.isArray(message.content)) continue;
       for (const block of message.content) if (block.type === "tool_result") results.set((block as ToolResult).tool_use_id, block as ToolResult);
     }
-    const step = tools[requests.length]; requests.push(body);
+    const tool = tools[requests.length]; requests.push(body);
+    const step = tool && { ...tool, input: typeof tool.input === "function" ? tool.input(requests) : tool.input };
     const block = step ? { type: "tool_use", id: `toolu_fixture_${requests.length}`, name: step.name, input: step.input }
       : { type: "text", text: "Offline fixture complete." };
     const message = { id: `msg_fixture_${requests.length}`, type: "message", role: "assistant", model: body.model, content: [block],

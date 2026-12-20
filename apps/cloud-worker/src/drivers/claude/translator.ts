@@ -1,5 +1,5 @@
 import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
-import { CLAUDE_AUTO_UNCHECKED_CODE, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
+import { claudeUncheckedAutoCode, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
 
 // Ported from apps/desktop/src/engine/agents/adapters/claude/translator.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
@@ -296,7 +296,9 @@ export type ClaudeTerminalReason =
   | "budget_exhausted"
   | "structured_output_retry_exhausted"
   | "tool_deferred_unavailable"
-  | "turn_setup_failed";
+  | "turn_setup_failed"
+  | "five_hour_line_reached"
+  | "conversation_ended";
 
 export function mapClaudeTerminalReason(
   reason: string | null | undefined,
@@ -304,6 +306,7 @@ export function mapClaudeTerminalReason(
   switch (reason as ClaudeTerminalReason | undefined) {
     case "blocking_limit":
     case "rapid_refill_breaker":
+    case "five_hour_line_reached":
       return "blocking_limit";
     case "prompt_too_long":
       return "prompt_too_long";
@@ -326,6 +329,7 @@ export function mapClaudeTerminalReason(
     case "structured_output_retry_exhausted":
     case "tool_deferred_unavailable":
     case "turn_setup_failed":
+    case "conversation_ended":
       return "refusal";
     default:
       return null;
@@ -3121,7 +3125,7 @@ export class ClaudeStreamTranslator {
       this.uncheckedAutoNoticed = true;
       this.emit({ sessionId: this.sessionId, update: {
         sessionUpdate: "error_notice", noticeId: `claude-auto-unchecked-${event.uuid ?? randomUUID()}`,
-        severity: "warning", code: CLAUDE_AUTO_UNCHECKED_CODE, recoverable: true, message: uncheckedMessage,
+        severity: "warning", code: claudeUncheckedAutoCode(uncheckedAuto), recoverable: true, message: uncheckedMessage,
       } });
     }
 
