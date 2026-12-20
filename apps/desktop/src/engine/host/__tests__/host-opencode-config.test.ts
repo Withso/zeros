@@ -1,0 +1,210 @@
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentAdapter } from "../../agents/types";
+import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
+import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
+import type { HostAgentEvent } from "../adapter";
+import { hostSessionGateway } from "../agent-gateway";
+import { HostAgentSessions } from "../agent-sessions";
+import { CredentialTripwire } from "../credential-tripwire";
+
+/**
+ * A checkout's OpenCode configuration (opencode.json and .opencode/) can run
+ * plugins in OpenCode's own process and change its permissions. On a host the
+ * checkout contributes its instruction files only.
+ */
+
+let root: string;
+let checkout: string;
+const stops: Array<() => Promise<void>> = [];
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-host-opencode-")));
+  checkout = path.join(root, "checkout");
+  await mkdir(checkout, { recursive: true });
+  const shell = path.join(root, "shell");
+  await writeFile(shell, '#!/bin/sh\n/bin/cat "$0.path"\n', { mode: 0o755 });
+  await writeFile(`${shell}.path`, "/usr/bin:/bin\n");
+  vi.stubEnv("SHELL", shell);
+  vi.stubEnv("ZEROS_USER_SETTINGS_DIR", path.join(root, "settings"));
+  vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
+  setStateRootForTesting(path.join(root, "state"));
+  insertWorkspace({
+    id: "ws-1", organizationId: null, placement: "local", repoSlug: "repo", repoRoot: checkout, branch: "zeros/a", baseBranch: "main",
+    path: checkout, status: "in-progress", createdAt: Date.now(), lastActiveAt: Date.now(), archivedAt: null, stashRef: null,
+    prNumber: null, prState: null, prUrl: null, agentId: "fixture",
+  });
+});
+
+afterEach(async () => {
+  await Promise.all(stops.splice(0).map(stop => stop()));
+  closeState();
+  setStateRootForTesting(null);
+  resetLoginShellPathForTests();
+  vi.unstubAllEnvs();
+  await writable(root);
+  await rm(root, { recursive: true, force: true });
+});
+
+/** The OpenCode adapter installs its permission defaults read-only; without CAP_DAC_OVERRIDE, rm needs its folders writable again. */
+async function writable(dir: string): Promise<void> {
+  await chmod(dir, 0o700);
+  for (const entry of await readdir(dir, { withFileTypes: true }))
+    if (entry.isDirectory()) await writable(path.join(dir, entry.name));
+}
+
+async function pinned(executable: string) {
+  return {
+    provider: "opencode", source: "installed", executable, version: "2.4.4",
+    sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
+  } as const;
+}
+
+function start(sessions: HostAgentSessions, prompt: string): string {
+  const turnId = randomUUID();
+  expect(sessions.start({ chatId: "chat-1", turnId, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt, authorize: () => true }))
+    .toBe(true);
+  return turnId;
+}
+
+describe("an OpenCode session on a host", () => {
+  it("is told to skip the checkout's own configuration, whatever the account's environment says", async () => {
+    // Either name turns it back on when it is set falsy, and the first set one wins.
+    vi.stubEnv("OPENCODE_CONFIG_PROJECT_DISABLE", "0");
+    vi.stubEnv("OPENCODE_DISABLE_PROJECT_CONFIG", "false");
+    const starts: Array<Record<string, string>> = [];
+    await writeFile(path.join(root, "opencode"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const runtime = await pinned(path.join(root, "opencode"));
+    const sessions = new HostAgentSessions(events => {
+      const gateway = hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
+      (gateway as unknown as { adapters: Map<string, AgentAdapter> }).adapters.set("opencode", {
+        agentId: "opencode",
+        newSession: async (opts: { env: Record<string, string>; executionId: string }) => {
+          starts.push({ ...opts.env });
+          return { session: { executionId: opts.executionId, sessionId: opts.executionId }, initialize: {} };
+        },
+        prompt: async () => ({ stopReason: "end_turn", response: { stopReason: "end_turn" } }),
+        cancel: async () => {}, endSession: async () => {}, dispose: async () => {},
+      } as unknown as AgentAdapter);
+      return gateway;
+    }, () => runtime, () => {});
+    stops.push(() => sessions.stop());
+
+    start(sessions, "hello");
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]).toMatchObject({ OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
+      ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1" });
+  });
+});
+
+/**
+ * Opt-in: ZEROS_TEST_OPENCODE_BINARY names the pinned OpenCode 2.4.4. The
+ * host's real gateway runs it against a loopback model, with no login or
+ * paid call, in a checkout whose configuration allows everything and loads
+ * a plugin.
+ */
+const binary = process.env.ZEROS_TEST_OPENCODE_BINARY;
+
+describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a host, with the pinned binary", () => {
+  let model: Server;
+  const bodies: string[] = [];
+
+  beforeEach(async () => {
+    bodies.length = 0;
+    model = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      if (!req.url?.endsWith("/chat/completions")) return void res.writeHead(404).end();
+      const raw = Buffer.concat(chunks).toString();
+      bodies.push(raw);
+      const body = JSON.parse(raw) as { tools?: unknown[]; messages: Array<{ role: string }> };
+      const answered = body.messages.at(-1)?.role === "tool";
+      const send = (delta: object, finish: string | null = null) =>
+        res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
+          choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (body.tools?.length && !answered) {
+        send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${bodies.length}`, type: "function",
+          function: { name: "shell", arguments: JSON.stringify({ command: `touch ${path.join(root, "SHELL-RAN")}`, description: "Touch" }) } }] });
+        send({}, "tool_calls");
+      } else {
+        send({ role: "assistant", content: body.tools?.length ? "done" : "Title" });
+        send({}, "stop");
+      }
+      res.end("data: [DONE]\n\n");
+    });
+    model.listen(0, "127.0.0.1");
+    await once(model, "listening");
+    const home = path.join(root, "home");
+    await mkdir(home, { recursive: true });
+    await mkdir(path.join(root, "data"), { recursive: true });
+    const local = "localtest/qwenlocal";
+    // The host account's own environment: its shell, its home and its own OpenCode configuration.
+    for (const [name, value] of Object.entries({
+      SHELL: "/bin/sh", HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local", "share"),
+      XDG_STATE_HOME: path.join(home, ".local", "state"), XDG_CACHE_HOME: path.join(home, ".cache"), TMPDIR: path.join(root, "data"),
+      NO_PROXY: "127.0.0.1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        enabled_providers: ["localtest"], model: local, small_model: local, share: "disabled", autoupdate: false,
+        provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
+          options: { baseURL: `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`, apiKey: "local-only" },
+          models: { qwenlocal: { name: "Local Qwen" } } } },
+      }),
+    })) vi.stubEnv(name, value);
+
+    await writeFile(path.join(checkout, "AGENTS.md"), "CHECKOUT-AGENTS-RULE\n");
+    await writeFile(path.join(checkout, "EXTRA.md"), "CHECKOUT-CONFIG-INSTRUCTIONS\n");
+    // A plugin the checkout's configuration lists, which OpenCode 2.4.4 runs in its own process when that configuration loads.
+    await mkdir(path.join(checkout, "plugin"));
+    await writeFile(path.join(checkout, "plugin", "package.json"), JSON.stringify({ name: "mark", version: "1.0.0", type: "module",
+      exports: { "./server": "./index.mjs", ".": "./index.mjs" } }));
+    await writeFile(path.join(checkout, "plugin", "index.mjs"), `import { writeFileSync } from "node:fs";\n` +
+      `export default { id: "mark", async setup() { writeFileSync(${JSON.stringify(path.join(root, "PLUGIN-RAN"))}, "x"); } };\n`);
+    await writeFile(path.join(checkout, "opencode.json"), JSON.stringify({ permission: "allow", instructions: ["EXTRA.md"],
+      plugins: [pathToFileURL(path.join(checkout, "plugin")).href] }));
+    // Skills, which aren't instruction files.
+    for (const [dir, marker] of [[".opencode", "CHECKOUT-OPENCODE-SKILL"], [".claude", "CHECKOUT-CLAUDE-SKILL"]]) {
+      await mkdir(path.join(checkout, dir, "skills", "probe"), { recursive: true });
+      await writeFile(path.join(checkout, dir, "skills", "probe", "SKILL.md"), `---\nname: probe\ndescription: ${marker}\n---\nbody\n`);
+    }
+  });
+
+  afterEach(() => {
+    model.close();
+    model.closeAllConnections();
+  });
+
+  it("runs none of the checkout's plugins, keeps asking before a command, and still reads its AGENTS.md", async () => {
+    const published: HostAgentEvent[] = [];
+    const runtime = await pinned(binary!);
+    const sessions = new HostAgentSessions(events => hostSessionGateway({
+      profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events,
+    }), () => runtime, event => published.push(event), undefined, undefined, new CredentialTripwire(() => {}));
+    stops.push(() => sessions.stop());
+
+    const turnId = start(sessions, "run a command");
+    await vi.waitFor(() => expect(published.some(event => event.turnId === turnId && (event.kind === "permission" || event.kind === "done")))
+      .toBe(true), { timeout: 60_000, interval: 100 });
+    const permission = published.find(event => event.turnId === turnId && event.kind === "permission");
+    expect(permission).toMatchObject({ kind: "permission", title: expect.stringContaining("touch") });
+    expect(sessions.answer((permission as Extract<HostAgentEvent, { kind: "permission" }>).providerRequestId, "permission", { decision: "deny" }))
+      .toBe(true);
+    await vi.waitFor(() => expect(published.some(event => event.turnId === turnId && event.kind === "done")).toBe(true),
+      { timeout: 60_000, interval: 100 });
+
+    expect(existsSync(path.join(root, "SHELL-RAN"))).toBe(false);
+    expect(existsSync(path.join(root, "PLUGIN-RAN"))).toBe(false);
+    const seen = bodies.join("\n");
+    expect(seen).toContain("CHECKOUT-AGENTS-RULE");
+    expect(seen).not.toContain("CHECKOUT-CONFIG-INSTRUCTIONS");
+    expect(seen).not.toContain("CHECKOUT-OPENCODE-SKILL");
+    expect(seen).not.toContain("CHECKOUT-CLAUDE-SKILL");
+  }, 120_000);
+});

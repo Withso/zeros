@@ -16,6 +16,7 @@ import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
 import { verifiedExecutable } from "./pinned-executable";
 import { permissionText } from "./permission-text";
 import { HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 export const isHostSessionProvider = (value: unknown): value is HostSessionProvider =>
@@ -35,15 +36,31 @@ const modeChoosable = (provider: HostSessionProvider, modeId: string): boolean =
   (HOST_SESSION_MODES[provider] as readonly { id: string }[]).some(mode => mode.id === modeId);
 
 /**
+ * OpenCode 2.4.4 on a host loads no project files from the checkout: a
+ * checkout's opencode.json and .opencode/ could run a plugin in OpenCode's
+ * own process or allow every tool without asking. It reads the first set of
+ * OPENCODE_CONFIG_PROJECT_DISABLE and OPENCODE_DISABLE_PROJECT_CONFIG, so both
+ * are set, over any value in the account's environment. The checkout's
+ * AGENTS.md, which then doesn't load, is read by the host and given to
+ * OpenCode as instructions. Updates stay off: the host runs its pinned copy.
+ */
+const OPENCODE_HOST_ENV = {
+  OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
+  [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1",
+} as const;
+
+/**
  * What else differs by provider. `modelEnv`: the variable its Local adapter
  * reads a session's model from when the session opens; none, no model is
  * chosen on a host. `planExit`: its prompt to leave planning.
  */
-const PROVIDER_SESSIONS: Record<HostSessionProvider, { modelEnv: string | null; planExit?: (request: RequestPermissionRequest) => boolean }> = {
+const PROVIDER_SESSIONS: Record<HostSessionProvider, {
+  modelEnv: string | null; planExit?: (request: RequestPermissionRequest) => boolean; env?: Readonly<Record<string, string>>;
+}> = {
   claude: { modelEnv: "ANTHROPIC_MODEL", planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { modelEnv: "OPENAI_MODEL" },
   // Its models are a per-session ACP option rather than a variable: not chosen on a host yet.
-  opencode: { modelEnv: null },
+  opencode: { modelEnv: null, env: OPENCODE_HOST_ENV },
 };
 
 /** How a host opens a provider session, new or resumed: always under the host's own policy and ask mode. */
@@ -783,6 +800,7 @@ export class HostAgentSessions {
     const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
+        ...PROVIDER_SESSIONS[turn.provider].env,
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(modelEnv && choice.modelId ? { [modelEnv]: choice.modelId } : {}),
       },

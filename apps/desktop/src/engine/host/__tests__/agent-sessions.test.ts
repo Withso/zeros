@@ -226,13 +226,15 @@ describe("host agent sessions", () => {
     expect(h.created).toHaveBeenCalledTimes(1);
   });
 
-  it("starts Codex in Ask and OpenCode in its own asking defaults", async () => {
+  it("starts Codex in Ask and OpenCode in its own asking defaults, without the checkout's OpenCode configuration", async () => {
     const h = harness();
     h.start({ provider: "codex" });
     h.start({ provider: "opencode", chatId: "chat-2" });
     await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(2));
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
-    expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {} });
+    expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {
+      OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1",
+    } });
   });
 
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
