@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
-import { chmodSync, linkSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, linkSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -331,6 +331,11 @@ async function asked(s: Awaited<ReturnType<typeof serving>>, command = "make tes
   await settle(() => expect(s.requests.get(id)?.challenge).toMatch(/^[A-Za-z0-9_-]{43}$/));
   return id;
 }
+/** Rewrites a file through one descriptor, so nothing checked about the path can change between the open and the write. */
+function writeThrough(path: string, text: string) {
+  const fd = openSync(path, "w", 0o600);
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+}
 const alwaysFile = (home: string) => join(home, ".zeros-cli-dev", `${lease}.always-allow.json`);
 
 it("runs a command the Zeros app approved once, without a y here, and withdraws the prompt here", async () => {
@@ -477,8 +482,8 @@ it("counts Always allow as on only for this account's private regular file namin
   renameSync(path, join(root, "real")); symlinkSync(join(root, "real"), path);
   expect(file.read(machineId)).toBeNull();
   unlinkSync(path); renameSync(join(root, "real"), path);
-  writeFileSync(path, "{", { mode: 0o600 }); expect(file.read(machineId)).toBeNull();
-  writeFileSync(path, JSON.stringify({ version: 1, ...state, extra: true }), { mode: 0o600 }); expect(file.read(machineId)).toBeNull();
+  writeThrough(path, "{"); expect(file.read(machineId)).toBeNull();
+  writeThrough(path, JSON.stringify({ version: 1, ...state, extra: true })); expect(file.read(machineId)).toBeNull();
   // Another owner (a uid that is not this process's) is off too.
   file.enable(state);
   expect(alwaysAllowFile(root, lease, { uid: (process.getuid?.() ?? 0) + 1 }).read(machineId)).toBeNull();
