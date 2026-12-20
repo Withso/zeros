@@ -320,6 +320,66 @@ describe.runIf(posix)("after a sign-in", () => {
     expect(inventory.runtime("claude")).toBeUndefined();
   });
 
+  it("withdraws an earlier launch and sign-in target after a failed refresh", async () => {
+    let failed = false;
+    const { inventory, clock } = harness({ claude }, {
+      policy: () => { if (failed) throw new Error("temporary policy failure"); return {}; },
+    });
+    await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+    failed = true;
+    clock.now += AGENT_INVENTORY_REFRESH_MS;
+    await expect(inventory.list({ refresh: true })).rejects.toThrow();
+    expect(inventory.runtime("claude")).toBeUndefined();
+    expect(inventory.signInTarget("claude")).toBeUndefined();
+    failed = false;
+    await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+  });
+
+  it("waits for a fresh launch snapshot if another provider changes login during a check", async () => {
+    let waiting = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { inventory } = harness({ claude }, {
+      signIn: async () => { waiting = true; await gate; return "signed-in"; },
+    });
+    const ready = inventory.list({ forLaunch: true });
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    inventory.invalidate();
+    release();
+    await ready;
+    expect(inventory.runtime("claude")).toBeDefined();
+  });
+
+  it("does not use a different login directory with a previous check", async () => {
+    let login = "/original";
+    const { inventory } = harness({ codex }, {
+      homes: () => ({ CODEX_HOME: login }), signIn: async () => "signed-in",
+    });
+    await inventory.list();
+    login = "/replacement";
+    expect(inventory.signInTarget("codex")).toBeUndefined();
+    expect(inventory.runtime("codex")).toBeUndefined();
+    await inventory.list();
+    expect(inventory.signInTarget("codex")?.homes.CODEX_HOME).toBe(login);
+  });
+
+  it("rechecks a configured CLI replaced during the installed version probe", async () => {
+    let changed = false;
+    const { inventory, write, bin } = harness({ claude }, {
+      settings: async () => ({ version: 1, executables: { claude: join(bin, "claude") } }),
+      version: async () => {
+        if (changed) return "2.1.342";
+        changed = true;
+        write("claude", claude.replace("2.1.341", "2.1.342") + " ");
+        return "2.1.341";
+      },
+    });
+    await inventory.list();
+    expect(inventory.runtime("claude")?.version).toBe("2.1.342");
+  });
+
   it("can sign in to a provider that isn't signed in yet", async () => {
     const { inventory } = harness({ codex }, { signIn: async () => "signed-out" });
     await inventory.list();

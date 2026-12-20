@@ -593,7 +593,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const proof = await this.ownedCheckout(input.nativeWorkspaceId, repositoryId);
     if (!proof) return false;
     // Detection is cached; it runs here only when it never has, or is due again.
-    await this.agents?.list().catch(() => undefined);
+    try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     const mayRunCommand = input.mayRunCommand;
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
