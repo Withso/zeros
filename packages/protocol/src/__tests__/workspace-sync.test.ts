@@ -139,4 +139,16 @@ describe("sync-repositories-v1", () => {
     expect(at("api", ["web", "Api"])).toBe("duplicate_name");
     expect(at("api", ["web"])).toBeUndefined();
   });
+  it("compares names in time linear in their length, however many trailing dots and spaces they hold", async () => {
+    const { syncRepositoryRefusal } = await import("../workspace-sync");
+    for (const name of [" ".repeat(100_000) + "x", ".".repeat(100_000) + "x", "a" + " .".repeat(50_000) + "x"]) {
+      const started = performance.now();
+      expect(syncRepositoryRefusal({ repositoryId: "43", folder: name }, [name, "api"])).toBe("unportable_name");
+      expect(isSyncPath(name)).toBe(false);
+      expect(performance.now() - started, JSON.stringify(name.slice(0, 4))).toBeLessThan(50);
+    }
+    // Trailing dots and spaces still drop as NTFS drops them.
+    expect(syncRepositoryRefusal({ repositoryId: "43", folder: "api" }, ["API. . "])).toBe("duplicate_name");
+    expect(isSyncPath(".git. ./x")).toBe(false);
+  });
 });

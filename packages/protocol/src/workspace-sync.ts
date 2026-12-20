@@ -133,7 +133,13 @@ export function syncRepositoryRefusal(entry: { repositoryId: string | null; fold
 const HFS_IGNORABLE = /[\u200C-\u200F\u202A-\u202E\u206A-\u206F\uFEFF]/g;
 /** A name as a case-insensitive, normalizing volume (APFS, HFS+, NTFS) sees it: NFC, ignorables stripped,
  * lowercased, NTFS's trailing dots and spaces dropped. */
-const volumeName = (part: string) => part.normalize("NFC").replace(HFS_IGNORABLE, "").toLowerCase().replace(/[. ]+$/, "");
+const volumeName = (part: string) => trimTrailingDotsAndSpaces(part.normalize("NFC").replace(HFS_IGNORABLE, "").toLowerCase());
+/** Linear in the name's length, whatever it holds (a `/[. ]+$/` replace backtracks quadratically on long runs of spaces). */
+function trimTrailingDotsAndSpaces(name: string): string {
+  let end = name.length;
+  while (end > 0 && (name[end - 1] === "." || name[end - 1] === " ")) end--;
+  return name.slice(0, end);
+}
 /** `.git` in any spelling such a volume or Git treats as the same, including NTFS's short name `git~1`. */
 const isGitName = (part: string) => { const name = volumeName(part); return name === ".git" || name === "git~1"; };
 const isSyncMetaName = (part: string) => volumeName(part) === ".zeros-sync";
