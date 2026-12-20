@@ -14,6 +14,7 @@ import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import {
   Client, FULL, HOST, PROFILE, ScriptedPort, helloFrame, operation, repoDestination, settle, tempDir,
 } from "../../transport/__tests__/remote-host-fixtures";
+import { itDirectHost } from "./profile-fixtures";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -97,7 +98,7 @@ function steps(dir: string, log: string[], change: Partial<HostServeSteps<Profil
 }
 
 describe("host serve", () => {
-  it("opens, installs the resolver, recovers lifecycles and reconciles before it admits a controller", async () => {
+  itDirectHost("opens, installs the resolver, recovers lifecycles and reconciles before it admits a controller", async () => {
     const dir = tempDir();
     dirs.push(dir);
     const log: string[] = [];
@@ -154,7 +155,7 @@ describe("host serve", () => {
     }
   });
 
-  it("drains an accepted create whose controller left before releasing the profile, and settles its receipt", async () => {
+  itDirectHost("drains an accepted create whose controller left before releasing the profile, and settles its receipt", async () => {
     const dir = tempDir();
     dirs.push(dir);
     const built = steps(dir, []);
@@ -198,7 +199,7 @@ describe("host serve", () => {
     }
   });
 
-  it("waits for an expiry pass before releasing, and lets a failed release be retried", async () => {
+  itDirectHost("waits for an expiry pass before releasing, and lets a failed release be retried", async () => {
     const dir = tempDir();
     dirs.push(dir);
     const sweeping = gate();
@@ -239,7 +240,7 @@ describe("host serve", () => {
     expect(attempts).toBe(2);
   });
 
-  it("selects only the controller socket: no TCP listener, MCP gateway, Cloud or relay", async () => {
+  itDirectHost("selects only the controller socket: no TCP listener, MCP gateway, Cloud or relay", async () => {
     expect(HOST_SERVICES).toEqual({ controllerSocket: true, localTransport: false, mcpGateway: false, cloudTransport: false, legacyRelay: false });
     const sources = ["../serve.ts", "../../transport/remote-host.ts"].map(file => fs.readFileSync(path.join(__dirname, file), "utf8"));
     for (const source of sources) {
