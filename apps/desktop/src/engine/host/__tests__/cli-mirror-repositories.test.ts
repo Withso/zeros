@@ -26,7 +26,7 @@ async function fixture(initial: Listed[], options: { list?: "missing"; stopped?:
   const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
   const login = [Response.json({ device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 }),
     Response.json({ fixture: true })];
-  const state = { layout: initial, round: 0, grants: [] as unknown[], closing: new Set<string>() };
+  const state = { layout: initial, round: 0, grants: [] as unknown[], closing: new Set<string>(), busy: new Set<string>() };
   const send = vi.fn(async (url: string, init: RequestInit) => {
     expect(init.redirect).toBe("error");
     if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
@@ -66,7 +66,9 @@ async function fixture(initial: Listed[], options: { list?: "missing"; stopped?:
         const req = JSON.parse(raw);
         if (state.closing.has(name)) { queueMicrotask(() => events.emit("close", 4009)); return; }
         const result = req.op === "sync.snapshot" ? (options.stopped === name ? { stopped: "too_many_files", seq: 0, epoch: randomUUID() }
-          : { full: [entry], seq: state.round, epoch: randomUUID() }) : { bytes: bytes.length, base64: bytes.toString("base64") };
+          : { full: [entry], seq: state.round, epoch: randomUUID() })
+          // A repository an agent keeps writing to: each read returns newer bytes than its inventory named.
+          : { bytes: bytes.length, base64: (state.busy.has(name) ? Buffer.from(`${name} ${state.round}`.replace(/.$/, "x")) : bytes).toString("base64") };
         queueMicrotask(() => events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: req.id, source: "engine", result }), false));
       },
     });
@@ -122,7 +124,9 @@ it("stops only the subfolder whose repository changed, keeps it, and mirrors the
   } });
   expect(await code).toBe(0);
   expect(f.lines).toContain('Stopped mirroring: "web", the repository changed in the workspace; its folder is kept.');
-  expect(f.lines).toContain('Stopped mirroring: "web", no longer in the workspace; its folder is kept.');
+  // It moved, and is not reported as gone.
+  expect(f.lines).toContain('Stopped mirroring: "web", the repository moved to "web-app"; its folder is kept.');
+  expect(f.lines.join("\n")).not.toContain("no longer in the workspace");
   // api kept syncing every round; web keeps what it had; web-app is the repository's new subfolder.
   expect(f.read("api", "readme.txt")).toBe("api 3");
   expect(f.read("web", "readme.txt")).toBe("web 0");
@@ -224,4 +228,28 @@ it("keeps a single repository's mirror exactly as before: no index, no subfolder
   expect(f.read("readme.txt")).toBe("single 1");
   expect((await f.sealed()).metadata).toBe(mainDigest(f.folder));
   expect(f.state.grants.every(body => JSON.stringify(body) === "{}")).toBe(true);
+});
+
+it("keeps syncing the other repositories while one keeps changing under its pull", async () => {
+  const f = await fixture([api, web]);
+  f.state.busy.add("api");
+  const stop = new AbortController(), webAfter: string[] = [];
+  expect(await runCloudCli(f.args(), { ...f.deps, signal: stop.signal, wait: async () => {
+    webAfter.push(f.read("web", "readme.txt"));
+    f.state.round++;
+    if (f.state.round === 3) f.state.busy.clear();
+    if (f.state.round >= 5) stop.abort();
+  } })).toBe(0);
+  // web reached each round's file in that round's pass, also while api was busy.
+  expect(webAfter.slice(0, 3)).toEqual(["web 0", "web 1", "web 2"]);
+  expect(f.read("api", "readme.txt")).toBe("api 4");
+  expect(f.lines).not.toContain("Cloud mirror stopped. It stays connected for its next start.");
+});
+
+it("finishes the other repositories of a one-time snapshot before it exits for a busy one", async () => {
+  const f = await fixture([api, web]);
+  f.state.busy.add("api");
+  expect(await runCloudCli(f.args("--once"), f.deps)).toBe(1);
+  expect(f.read("web", "readme.txt")).toBe("web 0");
+  expect(existsSync(join(f.folder, "api", "readme.txt"))).toBe(false);
 });

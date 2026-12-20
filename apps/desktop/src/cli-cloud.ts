@@ -69,6 +69,8 @@ const refusedBy = (message: string, status: number, code?: string) => new Mirror
 class RetryablePull extends Error {
   constructor(readonly after?: number, readonly asleep = false) { super(); }
 }
+/** One repository changed while it was pulled: it is pulled again, after the others in its pass. */
+class RepositoryBusy extends RetryablePull {}
 /** sync-repositories-v1: the workspace has several repositories, each mirrored into its own subfolder. */
 class SeveralRepositories extends Error {}
 /** That repository is no longer the workspace's at that position under that folder: its subfolder stops. */
@@ -76,12 +78,13 @@ class RepositoryChanged extends Error {}
 const sameRepository = (a: SyncRepository, b: SyncRepository) =>
   a.position === b.position && a.repositoryId === b.repositoryId && a.folder === b.folder;
 /** Why a subfolder is not mirrored now, as the terminal names it once per change. */
-type RepositoryState = SyncRepositoryRefusal | "held" | "in_the_way" | "changed" | "removed" | "unavailable" | "too_many_files" | "too_many_bytes";
+type RepositoryState = SyncRepositoryRefusal | "held" | "in_the_way" | "changed" | "removed" | "moved" | "unavailable" | "too_many_files" | "too_many_bytes";
 const repositoryText: Record<RepositoryState, string> = {
   no_folder: "it has no folder in the workspace yet", reserved_name: "its folder name is reserved", unportable_name: "its folder name is not portable",
   duplicate_name: "its folder name matches another repository's on this computer", held: "the folder holds another repository's files",
   in_the_way: "a local file or folder is in the way", changed: "the repository changed in the workspace; its folder is kept",
-  removed: "no longer in the workspace; its folder is kept", unavailable: "not available in the workspace right now",
+  removed: "no longer in the workspace; its folder is kept", moved: "the repository moved; its folder is kept",
+  unavailable: "not available in the workspace right now",
   too_many_files: "the workspace's mirror is over its file limit", too_many_bytes: "the workspace's mirror is over its size limit",
 };
 const retryMs = [1_000, 3_000, 10_000, 30_000, 60_000];
@@ -632,12 +635,14 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       } finally { rmSync(temporary, { force: true }); }
     };
     /** Names a subfolder's state once per change; a repository that syncs again clears it. */
-    const announce = (name: string, state: RepositoryState | undefined) => {
-      const key = "\0repository:" + name;
+    /** `to`: where a moved repository is mirrored now. */
+    const announce = (name: string, state: RepositoryState | undefined, to?: string) => {
+      const key = "\0repository:" + name, value = to ? `${state}:${to}` : state;
       if (!state) { reported.delete(key); return; }
-      if (reported.get(key) === state) return;
-      reported.set(key, state);
-      out(`${state === "changed" || state === "removed" ? "Stopped mirroring" : "Not mirrored"}: ${quoted(name)}, ${repositoryText[state]}.`);
+      if (reported.get(key) === value) return;
+      reported.set(key, value!);
+      const text = state === "moved" && to ? `the repository moved to ${quoted(to)}; its folder is kept` : repositoryText[state];
+      out(`${state === "changed" || state === "removed" || state === "moved" ? "Stopped mirroring" : "Not mirrored"}: ${quoted(name)}, ${text}.`);
     };
     /** One repository's pull into its subfolder; true when it is in sync. A problem only this repository has is named,
      * and the others keep syncing. */
@@ -688,7 +693,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         throw error;
       }
       if (result === "held") { announce(repository.folder, "held"); return false; }
-      if (result.state === "retry") throw new RetryablePull();
+      if (result.state === "retry") throw new RepositoryBusy();
       if (result.state === "stopped") { announce(repository.folder, result.stopped === "too_many_files" ? "too_many_files" : "too_many_bytes"); return false; }
       announce(repository.folder, undefined);
       notice(result, repository.folder);
@@ -717,11 +722,26 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       }
       // A repository that left, or moved, stops; its subfolder stays as it is.
       for (const [position, slot] of engines) if (!wanted.some(repository => sameRepository(repository, slot.repository))) engines.delete(position);
-      for (const entry of index) if (!wanted.some(repository => repository.folder === entry.folder) && !listed.some(other => other.folder === entry.folder))
-        announce(entry.folder, "removed");
-      let complete = wanted.length === listed.length;
-      for (const repository of wanted) complete = await pullRepository(repository, index) && complete;
+      for (const entry of index) {
+        if (wanted.some(repository => repository.folder === entry.folder) || listed.some(other => other.folder === entry.folder)) continue;
+        // Still in the workspace under another folder: it moved, and is mirrored there.
+        const moved = listed.find(other => other.repositoryId === entry.repositoryId && other.folder);
+        if (moved) announce(entry.folder, "moved", moved.folder!);
+        else announce(entry.folder, "removed");
+      }
+      let complete = wanted.length === listed.length, busy: RepositoryBusy | undefined;
+      for (const repository of wanted) {
+        try { complete = await pullRepository(repository, index) && complete; }
+        catch (error) {
+          // A repository that keeps changing waits its turn again after the others; a stopped workspace, the network
+          // or the login still ends the pass, since every repository shares them.
+          if (!(error instanceof RepositoryBusy)) throw error;
+          complete = false;
+          if (!busy || (error.after ?? 0) < (busy.after ?? 0)) busy = error;
+        }
+      }
       settle();
+      if (busy) throw busy;
       if (once && !complete) throw attention("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
     };
     const pull = async () => {
