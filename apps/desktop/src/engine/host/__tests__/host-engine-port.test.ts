@@ -72,7 +72,7 @@ import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { HostRecoveryError, recoverHostWorkspaceCreates } from "../recovery";
 import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
-import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
+import { REMOTE_AGENT_UPDATE_MAX_BYTES, type RemoteAgentRow } from "@zeros/protocol/remote-agents";
 import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
 import { HOST_DIFF_LIMITS } from "../adapter";
 import type { HostGatewayFactory } from "../agent-gateway";
@@ -1796,6 +1796,9 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       answers: [] as unknown[],
       cancels: 0,
       finish: new Map<string, (reason: "end_turn" | "cancelled") => void>(),
+      /** What the host changed on open sessions, and the models the provider's adapter lists. */
+      changed: [] as string[],
+      advertised: null as unknown[] | null,
     };
     const gateway: HostSessionGateway = {
       async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
@@ -1811,13 +1814,16 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       async endSession() {},
       answerPermission(_id, response) { state.answers.push(response); return true; },
       answerQuestion() { return true; },
+      async setMode(_agentId, sessionId, modeId) { state.changed.push(`mode:${sessionId}:${modeId}`); },
+      async setModel(_agentId, sessionId, model) { state.changed.push(`model:${sessionId}:${model}`); },
+      async currentAgentInitialize() { return state.advertised ? { protocolVersion: 1, _meta: { models: state.advertised } } as never : null; },
       async dispose() {},
     };
     const factory: HostGatewayFactory = ({ events }) => { state.events = events; return gateway; };
     return { state, factory };
   }
 
-  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway()) {
+  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = []) {
     host?.release();
     host = null;
     // The pinned runtime: checked against its digest before each session opens.
@@ -1827,7 +1833,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       provider: "claude", source: "installed", executable, version: "2.1.341",
       sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
     };
-    const inventory = { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: () => runtime } as unknown as HostAgentInventory;
+    const inventory = { list: async () => ({ agents: rows, checkedAt: Date.now() }), runtime: () => runtime } as unknown as HostAgentInventory;
     const running = await serveHost({
       ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
       composeServices: profile => composeHostServices(profile, {
@@ -1945,6 +1951,71 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await a.client.close();
     } finally {
       await second.running.stop();
+    }
+  });
+
+  it("saves a chat's mode and model for its next turn, keeps them through a rename, and lists what may be chosen", async () => {
+    const w = world();
+    const fake = fakeGateway();
+    const row: RemoteAgentRow = {
+      provider: "claude", installed: null, runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in",
+      allowed: true, unavailable: [],
+    };
+    const { running } = await served(w, undefined, fake, [row]);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const choose = (name: string, params: Record<string, unknown>) => a.client.call("operate", operation(a.principal, name, destination, { chatId, ...params }));
+
+      // A session that doesn't speak agent sessions is refused before the host sees it.
+      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: false, reason: "not-available" });
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
+      // A mode that acts without asking is no choice on a host.
+      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+      expect(await choose("AGENT_SET_MODE", { modeId: "read-only" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
+      // No list yet: the provider hasn't run since the host started.
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      expect(fake.state.opened[0]!.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+      fake.state.advertised = [{ value: "claude-opus", label: "Opus" }];
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+      // The running turn keeps what it started with.
+      expect(fake.state.changed).toEqual([]);
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+
+      // A rename keeps both; the controller can't send either with a chat.
+      await a.operate("chats.upsert", destination, { chat: { chatId, title: "Renamed" } });
+      expect(getChat(chatId)).toMatchObject({ title: "Renamed", lastModeId: "plan", model: "claude-opus" });
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId, model: "x" } })))
+        .toEqual({ ok: false, reason: "invalid-params" });
+
+      const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
+      expect(list).toMatchObject({ ok: true, result: { agents: [{
+        provider: "claude", permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+        models: [{ id: "claude-opus", name: "Opus" }],
+      }] } });
+      const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
+      expect((plain as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("models");
+
+      // Its next turn runs with them.
+      const next = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "now do it" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.changed).toEqual(["model:session-1:claude-opus"]));
+      expect(next.turnId).not.toBe(turnId);
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.close();
+    } finally {
+      await running.stop();
     }
   });
 

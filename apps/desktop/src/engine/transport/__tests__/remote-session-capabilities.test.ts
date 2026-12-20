@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import {
   admitted, Client, FULL, operation, startHarness, startTurn, tempDir, workspaceDestination, type EventFrame, type Harness,
@@ -37,6 +37,8 @@ const capabilities = (principal: RemotePrincipal, announce: unknown) =>
 const AGENT = [...FULL, "read", "edit", "terminal"] as typeof FULL;
 const SIGN_IN_ID = "00000000-0000-4000-8000-000000000001";
 const LINK_OPERATIONS = [["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId: SIGN_IN_ID }]] as const;
+/** A chat's mode and model. */
+const CHOICE_OPERATIONS = [["AGENT_SET_MODE", { chatId: SIGN_IN_ID, modeId: "plan" }], ["AGENT_SET_MODEL", { chatId: SIGN_IN_ID, modelId: null }]] as const;
 
 /** What a session is shown of a turn whose provider reported a tool call and then failed. */
 async function failedTurn(h: Harness, client: Client, principal: RemotePrincipal) {
@@ -60,8 +62,12 @@ describe("session capabilities", () => {
     const destination = workspaceDestination(events[0]!.workspaceId);
     expect(await client.call("operate", operation(principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })))
       .toEqual({ ok: false, reason: "not-available" });
-    for (const [name, params] of LINK_OPERATIONS)
+    // A host that could save a chat's mode or model still doesn't hear of them.
+    const chose = vi.fn(async () => "saved" as const);
+    Object.assign(h.port, { setChatMode: chose, setChatModel: chose });
+    for (const [name, params] of [...LINK_OPERATIONS, ...CHOICE_OPERATIONS])
       expect(await client.call("operate", operation(principal, name, destination, params)), name).toEqual({ ok: false, reason: "not-available" });
+    expect(chose).not.toHaveBeenCalled();
     expect(await client.call("read", { request: { principal, operation: "agents.signIn", destination, params: { signInId: SIGN_IN_ID } } }))
       .toEqual({ ok: false, reason: "not-available" });
   });

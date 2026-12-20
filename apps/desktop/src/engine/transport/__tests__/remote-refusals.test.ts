@@ -50,7 +50,7 @@ describe("what each session's version is shown", () => {
   });
 
   it("refuses a provider sign-in to a session without agent sessions, and leaves its result out of the agents it lists", () => {
-    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]) {
+    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL"]) {
       expect(operationForSession({ operation }, false), operation).toEqual({ ok: false, reason: "not-available" });
       expect(operationForSession({ operation }, true), operation).toBeNull();
     }

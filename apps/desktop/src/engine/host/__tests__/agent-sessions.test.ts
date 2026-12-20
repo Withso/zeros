@@ -9,7 +9,7 @@ import type { HostAgentEvent } from "../adapter";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
-  questionAnswer, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
+  HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, questionAnswer, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
@@ -37,13 +37,18 @@ class FakeGateway implements HostSessionGateway {
   /** Fails a load with this error; otherwise runs `onLoad` (the provider replaying) before the load settles. */
   failLoad?: Error;
   onLoad?: (sessionId: string) => void;
+  /** The modes a session reports it offers, and runs in, when it opens; none reported when unset. */
+  modes?: (opts: HostSessionOpen) => { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
+  /** The models the provider's adapter lists, as `_meta.models`; null when it lists none yet. */
+  advertised: unknown[] | null = null;
+  failMode = false;
 
   async newSession(agentId: string, opts: HostSessionOpen) {
     if (this.failNewSession) throw new Error("spawn failed");
     const sessionId = randomUUID();
     opts.onExecutionCreated?.(sessionId);
     this.sessions.push({ agentId, sessionId, opts });
-    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}) };
+    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}), ...(this.modes ? { modes: this.modes(opts) } : {}) };
   }
   async loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen) {
     this.calls.push(`load:${binding.resumeId}`);
@@ -52,7 +57,17 @@ class FakeGateway implements HostSessionGateway {
     if (this.failLoad) throw this.failLoad;
     this.onLoad?.(executionId);
     this.sessions.push({ agentId, sessionId: executionId, opts, loaded: binding });
-    return { executionId, providerBinding: binding };
+    return { executionId, providerBinding: binding, ...(this.modes ? { modes: this.modes(opts) } : {}) };
+  }
+  /** As the Local adapters do, a mode change is reported as the session's mode. */
+  async setMode(agentId: string, sessionId: string, modeId: string) {
+    this.calls.push(`mode:${sessionId}:${modeId}`);
+    if (this.failMode) throw new Error("mode refused");
+    this.events.onSessionUpdate(agentId, { sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
+  }
+  async setModel(_agentId: string, sessionId: string, model: string) { this.calls.push(`model:${sessionId}:${model}`); }
+  async currentAgentInitialize() {
+    return this.advertised ? { protocolVersion: 1, _meta: { models: this.advertised } } as never : null;
   }
   prompt(_agentId: string, sessionId: string, _prompt: unknown, turnId?: string) {
     this.calls.push(`prompt:${sessionId}:${turnId}`);
@@ -125,8 +140,19 @@ function bindingStore() {
   return store;
 }
 
+/** Chats' chosen modes and models, as the host profile keeps them. */
+function choiceStore(initial: Record<string, { modeId?: string | null; modelId?: string | null }> = {}) {
+  const rows = new Map(Object.entries(initial).map(([chatId, choice]) => [chatId, { modeId: choice.modeId ?? null, modelId: choice.modelId ?? null }]));
+  const store: HostChatChoices & { rows: typeof rows } = {
+    rows,
+    get: chatId => rows.get(chatId) ?? { modeId: null, modelId: null },
+    set: (chatId, choice) => { rows.set(chatId, { ...(rows.get(chatId) ?? { modeId: null, modelId: null }), ...choice }); },
+  };
+  return store;
+}
+
 function harness(options: { runtime?: boolean; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
-  tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway } = {}) {
+  tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices } = {}) {
   const gateway = options.gateway ?? new FakeGateway();
   const events: HostAgentEvent[] = [];
   const log: string[] = [];
@@ -141,6 +167,7 @@ function harness(options: { runtime?: boolean; verify?: (file: { executable: str
     options.tripwire,
     options.bindings,
     line => log.push(line),
+    options.choices,
   );
   const start = (patch: Partial<Parameters<HostAgentSessions["start"]>[0]> = {}) => {
     const turnId = patch.turnId ?? randomUUID();
@@ -729,7 +756,7 @@ describe("host session activity and the credential tripwire", () => {
       sessionUpdate: "tool_call", toolCallId: "plan", title: "Updating plan", kind: "other",
       rawInput: { todos: [{ content: "Read", status: "completed", activeForm: "Reading" }, { content: "Fix", status: "in_progress" }, { content: "?", status: "odd" }] },
     } as SessionUpdate);
-    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "acceptEdits" } as SessionUpdate);
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" } as SessionUpdate);
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 1, size: 2 } as unknown as SessionUpdate);
     h.gateway.finish(sessionId);
     await h.done(turnId);
@@ -741,7 +768,7 @@ describe("host session activity and the credential tripwire", () => {
         content: [{ type: "text", text: "export const a = 1;" }, { type: "diff", path: "src/a.ts", oldText: "1", newText: "2" }] },
       { sessionUpdate: "tool_call", toolCallId: "plan", title: "Updating plan", kind: "other",
         todos: [{ content: "Read", status: "completed" }, { content: "Fix", status: "in_progress" }] },
-      { sessionUpdate: "current_mode_update", currentModeId: "acceptEdits" },
+      { sessionUpdate: "current_mode_update", currentModeId: "plan" },
     ]);
   });
 
@@ -1016,5 +1043,248 @@ describe("host session activity and the credential tripwire", () => {
     expect(h.texts(turnId).join("")).toBe("Short and done");
     await h.sessions.stop();
     expect(zero).toHaveBeenCalled();
+  });
+});
+
+describe("host session modes and models", () => {
+  const CLAUDE_MODES = { currentModeId: "default", availableModes: ["default", "plan", "accept-edits", "auto", "bypass"].map(id => ({ id, name: id })) };
+  const opened = (opts: HostSessionOpen) => ({ ...CLAUDE_MODES, currentModeId: opts.env.ZEROS_PERMISSION_MODE ?? "default" });
+  /** Runs one turn of the chat to its end and gives its session. */
+  async function turn(h: ReturnType<typeof harness>, patch: Partial<Parameters<HostAgentSessions["start"]>[0]> = {}) {
+    const { turnId, started } = h.start(patch);
+    expect(started).toBe(true);
+    await vi.waitFor(() => expect(h.gateway.calls.some(call => call.endsWith(`:${turnId}`))).toBe(true));
+    const sessionId = h.gateway.calls.find(call => call.endsWith(`:${turnId}`))!.split(":")[1]!;
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    return { turnId, sessionId };
+  }
+
+  it("opens and resumes a session in the chat's chosen mode and model, once each is checked", async () => {
+    const choices = choiceStore({ "chat-1": { modeId: "plan", modelId: "claude-opus" } });
+    const bindings = bindingStore();
+    const gateway = new FakeGateway();
+    gateway.modes = opened;
+    gateway.advertised = [{ value: "claude-opus", label: "Opus" }, { value: "claude-haiku", label: "Haiku" }];
+    gateway.newBinding = () => binding("native-1");
+    const h = harness({ choices, bindings, gateway });
+    const one = await turn(h);
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
+    // Opened as chosen: nothing is changed again before the prompt, and nothing is said.
+    expect(h.gateway.calls.filter(call => call.startsWith("mode:") || call.startsWith("model:"))).toEqual([]);
+    expect(h.texts(one.turnId)).toEqual([]);
+    await h.sessions.stop();
+
+    const again = harness({ choices, bindings, gateway: Object.assign(new FakeGateway(), { modes: opened, advertised: gateway.advertised }) });
+    await turn(again);
+    expect(again.gateway.calls).toContain("load:native-1");
+    expect(again.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
+  });
+
+  it("replaces a saved mode or model the host can't use, says so once, and never passes it on", async () => {
+    const choices = choiceStore({ "chat-1": { modeId: "bypass", modelId: "claude-retired" } });
+    const gateway = new FakeGateway();
+    gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
+    const h = harness({ choices, gateway });
+    const one = await turn(h);
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
+    expect(h.texts(one.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
+    expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: null });
+    const two = await turn(h);
+    expect(h.texts(two.turnId)).toEqual([]);
+
+    // Each provider's own host modes, and none of another's.
+    choices.set("chat-2", { modeId: "read-only" });
+    const codex = await turn(h, { chatId: "chat-2", provider: "codex" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "read-only" });
+    expect(h.texts(codex.turnId)).toEqual([]);
+    choices.set("chat-3", { modeId: "plan" });
+    const wrong = await turn(h, { chatId: "chat-3", provider: "codex" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "ask" });
+    expect(h.texts(wrong.turnId)).toEqual([HOST_MODE_RESET_TEXT]);
+  });
+
+  it("runs on the provider's default model until its list is known, says so once, and applies the choice once it is", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "claude-opus" } });
+    const h = harness({ choices });
+    const one = await turn(h);
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
+    expect(h.texts(one.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
+    // Kept for when the provider lists its models.
+    expect(choices.rows.get("chat-1")?.modelId).toBe("claude-opus");
+    const two = await turn(h);
+    expect(h.texts(two.turnId)).toEqual([]);
+    h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
+    const three = await turn(h);
+    expect(three.sessionId).toBe(one.sessionId);
+    const calls = h.gateway.calls;
+    expect(calls.indexOf(`model:${one.sessionId}:claude-opus`)).toBeLessThan(calls.indexOf(`prompt:${one.sessionId}:${three.turnId}`));
+    expect(calls.indexOf(`model:${one.sessionId}:claude-opus`)).toBeGreaterThan(calls.indexOf(`prompt:${one.sessionId}:${two.turnId}`));
+  });
+
+  it("saves a choice for the chat's next turn: the running turn keeps its mode, and the next one is changed before its prompt", async () => {
+    const choices = choiceStore();
+    const bindings = bindingStore();
+    const gateway = new FakeGateway();
+    gateway.modes = opened;
+    gateway.newBinding = sessionId => binding(`native-${sessionId}`);
+    gateway.advertised = [{ value: "claude-opus", label: "Opus" }, { value: "hidden", label: "Hidden", selectable: false }];
+    const h = harness({ choices, bindings, gateway });
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    expect(h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("saved");
+    expect(await h.sessions.chooseModel("chat-1", "claude", "claude-opus")).toBe("saved");
+    expect(h.gateway.calls.filter(call => call.startsWith("mode:") || call.startsWith("model:"))).toEqual([]);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    const next = await turn(h);
+    expect(next.sessionId).toBe(sessionId);
+    const calls = h.gateway.calls;
+    const prompt = calls.indexOf(`prompt:${sessionId}:${next.turnId}`);
+    expect(calls.indexOf(`mode:${sessionId}:plan`)).toBeGreaterThan(-1);
+    expect(calls.indexOf(`mode:${sessionId}:plan`)).toBeLessThan(prompt);
+    expect(calls.indexOf(`model:${sessionId}:claude-opus`)).toBeLessThan(prompt);
+
+    // Back to the provider's default model: a live session can't take that, so it is resumed without one.
+    expect(await h.sessions.chooseModel("chat-1", "claude", null)).toBe("saved");
+    const back = await turn(h);
+    expect(h.gateway.calls).toContain(`end:${sessionId}`);
+    expect(back.sessionId).not.toBe(sessionId);
+    expect(h.gateway.calls).toContain(`load:native-${sessionId}`);
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+
+    // Refused: a mode a host never offers, a model the provider doesn't list or hides.
+    expect(h.sessions.chooseMode("chat-1", "claude", "bypass")).toBe("invalid");
+    expect(h.sessions.chooseMode("chat-1", "claude", "accept-edits")).toBe("invalid");
+    expect(h.sessions.chooseMode("chat-1", "codex", "plan")).toBe("invalid");
+    expect(h.sessions.chooseMode("chat-1", "opencode", "build")).toBe("not-available");
+    expect(await h.sessions.chooseModel("chat-1", "claude", "hidden")).toBe("invalid");
+    expect(await h.sessions.chooseModel("chat-1", "claude", "claude-unknown")).toBe("invalid");
+    expect(await h.sessions.chooseModel("chat-1", "opencode", "any")).toBe("not-available");
+    expect(choices.rows.get("chat-1")).toEqual({ modeId: "plan", modelId: null });
+  });
+
+  it("refuses a mode the open session's provider doesn't offer, and ends a reopened one the provider can't put in its mode", async () => {
+    const choices = choiceStore();
+    const gateway = new FakeGateway();
+    gateway.modes = () => ({ currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] });
+    const h = harness({ choices, gateway });
+    await turn(h);
+    expect(h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("invalid");
+
+    // Saved before the provider stopped offering it: the next session says so and runs in the ask mode.
+    choices.set("chat-2", { modeId: "plan" });
+    const two = await turn(h, { chatId: "chat-2" });
+    expect(h.texts(two.turnId)).toEqual([HOST_MODE_RESET_TEXT]);
+    expect(h.gateway.calls).not.toContain(`mode:${two.sessionId}:plan`);
+    expect(choices.rows.get("chat-2")?.modeId).toBeNull();
+
+    gateway.modes = () => ({ currentModeId: "plan", availableModes: CLAUDE_MODES.availableModes });
+    gateway.failMode = true;
+    const { turnId } = h.start({ chatId: "chat-3" });
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(h.gateway.calls.filter(call => call.startsWith("prompt:") && call.endsWith(turnId))).toEqual([]);
+    expect(h.gateway.calls).toContain(`end:${h.gateway.sessions.at(-1)!.sessionId}`);
+  });
+
+  it("puts a session the provider moved outside the host's modes back in its ask mode, without showing that mode", async () => {
+    const h = harness({ choices: choiceStore() });
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
+    await vi.waitFor(() => expect(h.gateway.calls).toContain(`mode:${sessionId}:default`));
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "bypassPermissions" } as SessionUpdate);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    const modes = h.updates(turnId).flatMap(update => update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : []);
+    expect(modes).not.toContain("accept-edits");
+    expect(modes).not.toContain("bypassPermissions");
+    expect(modes).toContain("default");
+
+    // One that can't be put back ends, with its turn.
+    h.gateway.failMode = true;
+    const next = h.start();
+    await vi.waitFor(() => expect(h.gateway.calls).toContain(`prompt:${sessionId}:${next.turnId}`));
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" } as SessionUpdate);
+    await vi.waitFor(() => expect(h.gateway.calls).toContain(`end:${sessionId}`));
+    expect(await h.done(next.turnId)).toMatchObject({ stopReason: "cancelled" });
+  });
+
+  it("carries out an approved plan in the ask mode: the plan prompt never selects auto-accept, and the next edit still asks", async () => {
+    const choices = choiceStore({ "chat-1": { modeId: "plan" } });
+    const h = harness({ choices });
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+    const planExit = h.gateway.permission(sessionId, {
+      toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: { plan: "1. Edit README" } },
+      options: [
+        { optionId: "allow_always", name: "Yes, and auto-accept edits", kind: "allow_always" },
+        { optionId: "allow_once", name: "Yes, and ask before edits", kind: "allow_once" },
+        { optionId: "reject_once", name: "No, keep planning", kind: "reject_once" },
+      ],
+    });
+    await vi.waitFor(() => expect(h.events.some(event => event.kind === "permission" && event.providerRequestId === planExit)).toBe(true));
+    expect(h.sessions.answer(planExit, "permission", { decision: "allow" })).toBe(true);
+    expect(h.gateway.permissionAnswers).toEqual([[planExit, { outcome: { outcome: "selected", optionId: "allow_once" } }]]);
+    expect(choices.rows.get("chat-1")?.modeId).toBeNull();
+    // Should the provider move to accepting edits after the plan anyway, it is put back.
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
+    await vi.waitFor(() => expect(h.gateway.calls).toContain(`mode:${sessionId}:default`));
+    const edit = h.gateway.permission(sessionId, { toolCall: { toolCallId: "edit", title: "Edit", kind: "edit", rawInput: { file_path: "/checkout/README.md" } } });
+    await vi.waitFor(() => expect(h.events.some(event => event.kind === "permission" && event.providerRequestId === edit)).toBe(true));
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    // The chat doesn't plan again.
+    const next = h.start();
+    await vi.waitFor(() => expect(h.gateway.calls).toContain(`prompt:${sessionId}:${next.turnId}`));
+    expect(h.gateway.calls.filter(call => call === `mode:${sessionId}:plan`)).toEqual([]);
+  });
+
+  it("never selects an option that allows more than the one request, for the session or in a checkout rule", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    // As Claude offers them for an edit it would remember in `.claude/settings.local.json`.
+    const options: PermissionOption[] = [
+      { optionId: "allow_project", name: "Allow all edits in this project", kind: "allow_always_project" },
+      { optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" },
+      { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+    ];
+    const allowed = h.gateway.permission(sessionId, { options });
+    const denied = h.gateway.permission(sessionId, { options });
+    const broadOnly = h.gateway.permission(sessionId, { options: options.slice(0, 2) });
+    await vi.waitFor(() => expect(h.events.filter(event => event.kind === "permission")).toHaveLength(3));
+    h.sessions.answer(allowed, "permission", { decision: "allow" });
+    h.sessions.answer(denied, "permission", { decision: "deny" });
+    h.sessions.answer(broadOnly, "permission", { decision: "allow" });
+    expect(h.gateway.permissionAnswers).toEqual([
+      [allowed, { outcome: { outcome: "selected", optionId: "allow_once" } }],
+      [denied, { outcome: { outcome: "selected", optionId: "reject_once" } }],
+      [broadOnly, { outcome: { outcome: "cancelled" } }],
+    ]);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+  });
+
+  it("lists the models the provider's adapter knows, without starting anything, as their own ids", async () => {
+    const h = harness();
+    expect(await h.sessions.models("claude")).toBeNull();
+    expect(h.created).not.toHaveBeenCalled();
+    await turn(h);
+    expect(await h.sessions.models("claude")).toBeNull();
+    h.gateway.advertised = [
+      { value: "claude-opus-5[1m]", label: "Opus (1M context)", effortLevels: ["low", "high"] },
+      { value: "claude-opus-5[1m]", label: "Duplicate" },
+      { value: "hidden", label: "Hidden", selectable: false },
+      { value: "has space", label: "Invalid id" },
+      { value: "claude-haiku", label: "", effortLevels: ["bad effort"] },
+    ];
+    expect(await h.sessions.models("claude")).toEqual([
+      { id: "claude-opus-5[1m]", name: "Opus (1M context)", efforts: ["low", "high"] },
+      { id: "claude-haiku", name: "claude-haiku" },
+    ]);
+    expect(await h.sessions.models("opencode")).toBeNull();
   });
 });

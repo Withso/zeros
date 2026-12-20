@@ -37,7 +37,7 @@ import {
 import {
   REMOTE_SESSION_CAPABILITIES_READ,
   REMOTE_SESSION_CAPABILITIES_WAIT_MS,
-  RemoteAgentSignInCancelResultSchema,
+  RemoteAgentSignInCancelResultSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
   RemoteAgentSignInLinkResultSchema,
   RemoteAgentSignInStateSchema,
   RemoteAgentsListResultSchema,
@@ -402,6 +402,8 @@ const OPERATION_RESULTS = {
   AGENT_SIGN_IN: terminalResults.PTY_CREATE,
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkResultSchema,
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelResultSchema,
+  AGENT_SET_MODE: RemoteAgentSetModeResultSchema,
+  AGENT_SET_MODEL: RemoteAgentSetModelResultSchema,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -431,8 +433,10 @@ const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.Z
 };
 /** The sign-ins, which run a provider's login outside the workspace sandbox on the host. */
 const SIGN_IN_REQUESTS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
+/** A chat's mode and model, which its real agent turns run with. */
+const AGENT_CHOICES: ReadonlySet<string> = new Set(["AGENT_SET_MODE", "AGENT_SET_MODEL"]);
 /** Operations and reads only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
-const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS]);
+const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS, ...AGENT_CHOICES]);
 
 /**
  * What this app's controller announces after admission
@@ -1566,7 +1570,9 @@ export function remoteLocalRefusal(input: {
   if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   // A provider sign-in runs outside the workspace sandbox on the host: every grant a real agent turn takes.
-  if (SIGN_IN_REQUESTS.has(input.operation) && !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
+  // So do a chat's mode and model, as its turns do.
+  if ((SIGN_IN_REQUESTS.has(input.operation) || AGENT_CHOICES.has(input.operation)) &&
+      !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
     return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
