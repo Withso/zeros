@@ -103,3 +103,52 @@ describe("the remote URL a bootstrap names", () => {
     expect(reply("https://github.com/o/r.git").remoteUrl).toBe("https://github.com/o/r.git");
   });
 });
+
+describe("sync-repositories-v1", () => {
+  it("names a repository by position, id and folder together, and keeps the empty grant request and today's reply", async () => {
+    const { SyncGrantRequestSchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema } = await import("../workspace-sync");
+    const repository = { position: 1, repositoryId: "43", folder: "api" };
+    expect(SyncGrantRequestSchema.parse({})).toEqual({});
+    expect(SyncGrantRequestSchema.parse({ repository })).toEqual({ repository });
+    for (const bad of [{ position: 10, repositoryId: "43", folder: "api" }, { position: 1, repositoryId: "043", folder: "api" },
+      { position: 1, repositoryId: 43, folder: "api" }, { position: 1, repositoryId: "43", folder: null }, { position: 1, repositoryId: "43" },
+      { ...repository, folder: ".." }, { ...repository, folder: ".git" }, { ...repository, folder: "a/b" }, { ...repository, extra: true }])
+      expect(SyncGrantRequestSchema.safeParse({ repository: bad }).success, JSON.stringify(bad)).toBe(false);
+    expect(SyncGrantRequestSchema.safeParse({ repository, path: "/x" }).success).toBe(false);
+    const reply = { url: "https://route.example.test/", portAuth: "p".repeat(16), grant: "v1.abc.def", expiresAt: "2026-11-11T00:00:00Z" };
+    expect(SyncRepositoryGrantReplySchema.parse({ ...reply, repository })).toEqual({ ...reply, repository });
+    expect(SyncRepositoryGrantReplySchema.safeParse(reply).success).toBe(false);
+    expect(SyncGrantReplySchema.safeParse({ ...reply, repository }).success).toBe(false);
+    const listed = { position: 0, repository: "example/project", repositoryId: null, folder: null };
+    expect(SyncRepositoryListSchema.parse({ repositories: [listed, { ...repository, repository: "example/api", later: true }] }).repositories)
+      .toEqual([listed, { ...repository, repository: "example/api" }]);
+    expect(SyncRepositoryListSchema.safeParse({ repositories: [] }).success).toBe(false);
+  });
+
+  it("refuses folders a client must not mirror, and only that repository", async () => {
+    const { syncRepositoryRefusal } = await import("../workspace-sync");
+    const at = (folder: string | null, admitted: string[] = [], repositoryId: string | null = "43") => syncRepositoryRefusal({ repositoryId, folder }, admitted);
+    for (const folder of ["api", "web.app", "Project_2", "con-tools", "lpt", "com10", ".github"]) expect(at(folder), folder).toBeUndefined();
+    expect(at(null)).toBe("no_folder");
+    expect(at("api", [], null)).toBe("no_folder");
+    for (const folder of [".git", ".GIT", "GIT~1", ".zeros-sync", ".ZEROS-sync", ".zeros-sync-project.json", ".zeros"])
+      expect(at(folder), folder).toBe("reserved_name");
+    for (const folder of ["CON", "con", "Nul.txt", "aux.tar.gz", "COM1", "lpt9.md", "api.", "a b", "..", "a/b", "x".repeat(101), ""])
+      expect(at(folder), folder).toBe("unportable_name");
+    expect(at("API", ["api"])).toBe("duplicate_name");
+    expect(at("api", ["web", "Api"])).toBe("duplicate_name");
+    expect(at("api", ["web"])).toBeUndefined();
+  });
+  it("compares names in time linear in their length, however many trailing dots and spaces they hold", async () => {
+    const { syncRepositoryRefusal } = await import("../workspace-sync");
+    for (const name of [" ".repeat(100_000) + "x", ".".repeat(100_000) + "x", "a" + " .".repeat(50_000) + "x"]) {
+      const started = performance.now();
+      expect(syncRepositoryRefusal({ repositoryId: "43", folder: name }, [name, "api"])).toBe("unportable_name");
+      expect(isSyncPath(name)).toBe(false);
+      expect(performance.now() - started, JSON.stringify(name.slice(0, 4))).toBeLessThan(50);
+    }
+    // Trailing dots and spaces still drop as NTFS drops them.
+    expect(syncRepositoryRefusal({ repositoryId: "43", folder: "api" }, ["API. . "])).toBe("duplicate_name");
+    expect(isSyncPath(".git. ./x")).toBe(false);
+  });
+});
