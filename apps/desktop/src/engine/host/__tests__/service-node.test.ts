@@ -51,6 +51,23 @@ it("prefers a link pinned to the running major, so an upgrade to another major n
   expect(serviceNode(keg, [], { ...fs, major: 22 })).toBe("/opt/homebrew/bin/node");
 });
 
+it("picks Homebrew's pinned link on a standard Mac, whose folders macOS admin may write", () => {
+  // As Homebrew leaves them: this account's folders, group admin, mode 775.
+  const keg = "/opt/homebrew/Cellar/node@24/24.21.0/bin/node", admin = { uid: ME, gid: 80, mode: 0o775 };
+  const layout = {
+    "/opt/homebrew": admin, "/opt/homebrew/opt": admin, "/opt/homebrew/bin": admin, "/opt/homebrew/Cellar": admin,
+    "/opt/homebrew/Cellar/node@24": admin, "/opt/homebrew/Cellar/node@24/24.21.0": admin, "/opt/homebrew/Cellar/node@24/24.21.0/bin": admin,
+    [keg]: { file: true as const, uid: ME, gid: 80, mode: 0o755 },
+    "/opt/homebrew/opt/node@24": { link: "../Cellar/node@24/24.21.0", uid: ME, gid: 80 },
+  };
+  // The trust rule the services use by default, not an injected one.
+  expect(serviceNode(keg, [], { ...fakeFs(layout), privateGroup: undefined })).toBe("/opt/homebrew/opt/node@24/bin/node");
+  // On Linux group 80 is an ordinary shared group, so the walk refuses the link.
+  expect(serviceNode(keg, [], { ...fakeFs(layout), platform: "linux", privateGroup: undefined })).toBe(keg);
+  // A folder writable by any other group is still refused on macOS.
+  expect(serviceNode(keg, [], { ...fakeFs({ ...layout, "/opt/homebrew/opt": { uid: ME, gid: 20, mode: 0o775 } }), privateGroup: undefined })).toBe(keg);
+});
+
 it("records the Homebrew link instead of the versioned binary it resolves to", () => {
   const fs = fakeFs({ [CELLAR]: { file: true, uid: ME }, "/opt/homebrew/bin/node": { link: "../Cellar/node/24.1.0/bin/node", uid: ME },
     "/usr/local/bin/node": { link: CELLAR } });
