@@ -11,6 +11,9 @@ import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_T
   TerminalRenewFrameSchema } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, READ_OPERATIONS, ReadRenewFrameSchema } from "@zeros/protocol/cloud-v2-reads";
 import { readWorkerPublicKeys, WorkerTokenVerifier, type SyncRepositoryClaim } from "./worker-auth";
+import { FileLinkOpenFrameSchema } from "@zeros/protocol/cloud-v2-file-links";
+import { createMessage } from "@zeros/protocol/messages";
+import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 
 interface Options {
   workspaceId: string; bootId: string; port?: number; publicKeys?: readonly string[]; publicKeysFile?: string;
@@ -89,6 +92,10 @@ export class InboundBridge {
   private readCensus = emptyReadCensus();
   private readReport?: ReturnType<typeof setInterval>;
   private readonly routes = new Map<string, { connection: Connection; clientId: string }>();
+  /** file-link-v1: each open link client's local id, the access epoch its grant named and when it ends; the newest epoch
+   * seen this boot. */
+  private readonly links = new Map<string, { epoch: bigint; deadline: number; timer: ReturnType<typeof setTimeout> }>();
+  private linkEpoch = -1n;
   private readonly syncs = new Map<string, SyncConnection>();
   private readonly server = createServer((request, response) => {
     if (request.method !== "GET" || request.url !== "/v2/worker/health") { response.writeHead(404).end(); return; }
@@ -184,6 +191,7 @@ export class InboundBridge {
         }
         return this.write(read.socket, out);
       }
+      if (this.linkExpired(frame.clientId)) return false;
       const route = this.routes.get(frame.clientId);
       return route ? this.write(route.connection.socket, { ...frame, clientId: route.clientId }) : false;
     }
@@ -247,6 +255,7 @@ export class InboundBridge {
 
   async dispose(): Promise<void> {
     clearInterval(this.ping); clearInterval(this.readReport);
+    for (const id of [...this.links.keys()]) this.forgetLink(id);
     for (const connection of this.connections) connection.socket.terminate();
     for (const sync of [...this.syncs.values(), ...this.terminals.values(), ...this.reads.values()]) { clearTimeout(sync.renew); sync.socket.terminate(); }
     await new Promise<void>(resolve => this.websockets.close(() => resolve()));
@@ -410,8 +419,10 @@ export class InboundBridge {
     socket.on("pong", () => { connection.alive = true; });
     socket.on("message", (data, binary) => {
       if (binary) { socket.close(4003); return; }
-      let frame: CloudV2ControlFrame;
-      try { frame = CloudV2ControlFrameSchema.parse(JSON.parse(data.toString())); }
+      let frame: CloudV2ControlFrame, raw: unknown;
+      try { raw = JSON.parse(data.toString()); } catch { socket.close(4003); return; }
+      if (raw && typeof raw === "object" && (raw as { t?: unknown }).t === "link-open") { this.openLink(connection, raw); return; }
+      try { frame = CloudV2ControlFrameSchema.parse(raw); }
       catch { socket.close(4003); return; }
       if (frame.t === "push") {
         const changed = !connection.push || connection.push.prompts !== frame.prompts;
@@ -423,7 +434,8 @@ export class InboundBridge {
         if (connection.activity?.id === frame.id) connection.activity.finish(frame);
         return;
       } else if (frame.t === "open") {
-        if (connection.clients.has(frame.clientId) || connection.clients.size >= 256) { socket.close(4003); return; }
+        // A link client opens only through `link-open` and its grant.
+        if (frame.link || connection.clients.has(frame.clientId) || connection.clients.size >= 256) { socket.close(4003); return; }
         const id = randomUUID();
         connection.clients.set(frame.clientId, id); this.routes.set(id, { connection, clientId: frame.clientId });
         // Routing uses the local id; terminal and client leases name the control plane's own (any sent value is replaced).
@@ -431,7 +443,8 @@ export class InboundBridge {
       } else if (frame.t === "frame" || frame.t === "close") {
         const id = connection.clients.get(frame.clientId);
         if (!id) { socket.close(4003); return; }
-        if (frame.t === "close") { connection.clients.delete(frame.clientId); this.routes.delete(id); }
+        if (frame.t === "frame" && this.linkExpired(id)) return;
+        if (frame.t === "close") { connection.clients.delete(frame.clientId); this.routes.delete(id); this.forgetLink(id); }
         frame = { ...frame, clientId: id };
       } else if (frame.t === "stop") {
         if (connection.stops.size >= 8) { socket.close(4003); return; }
@@ -445,11 +458,54 @@ export class InboundBridge {
       connection.activity?.finish(null);
       if (connection.push) this.pushChanged();
       for (const clientId of connection.clients.values()) {
-        this.routes.delete(clientId);
+        this.routes.delete(clientId); this.forgetLink(clientId);
         void this.receive!({ t: "close", clientId }).catch(() => {});
       }
       connection.clients.clear(); connection.stops.clear();
     });
+  }
+
+  /** file-link-v1: a link client on a control connection, opened only by a single-use grant the control plane signed for
+   * exactly these paths. The worker holds no access epoch of its own: a grant naming a newer one than any seen this boot
+   * ends every link client opened under an older one, and a grant naming an older one is refused. A refusal answers
+   * CONNECTION_REJECTED on that client and leaves the connection open. */
+  private openLink(connection: Connection, raw: unknown): void {
+    const parsed = FileLinkOpenFrameSchema.safeParse(raw);
+    if (!parsed.success || connection.clients.has(parsed.data.clientId) || connection.clients.size >= 256) { connection.socket.close(4003); return; }
+    const { clientId, grant, paths } = parsed.data, accepted = this.verifier!.acceptLink(grant, paths);
+    if (!accepted || accepted.epoch < this.linkEpoch) { void this.write(connection.socket, { t: "frame", clientId, frame: linkRejected() }); return; }
+    if (accepted.epoch > this.linkEpoch) {
+      this.linkEpoch = accepted.epoch;
+      for (const [id, link] of [...this.links]) if (link.epoch < accepted.epoch) this.endLink(id);
+    }
+    const id = randomUUID(), timer = setTimeout(() => this.endLink(id), LINK_CLIENT_LIFE_MS);
+    timer.unref?.();
+    connection.clients.set(clientId, id); this.routes.set(id, { connection, clientId });
+    this.links.set(id, { epoch: accepted.epoch, deadline: this.now() + LINK_CLIENT_LIFE_MS, timer });
+    void this.receive!({ t: "open", clientId: id, authorityClientId: clientId, link: { id: accepted.linkId, role: accepted.role, userId: accepted.userId,
+      epoch: accepted.epoch.toString(), paths, ...(accepted.repository ? { repository: accepted.repository } : {}) } }).catch(() => connection.socket.close(1011));
+  }
+
+  /** A link client past its life is ended now, whatever the control plane does: it answers nothing more. */
+  private linkExpired(id: string): boolean {
+    const link = this.links.get(id);
+    if (!link || this.now() < link.deadline) return false;
+    this.endLink(id);
+    return true;
+  }
+
+  private forgetLink(id: string): void {
+    clearTimeout(this.links.get(id)?.timer);
+    this.links.delete(id);
+  }
+
+  private endLink(id: string): void {
+    const route = this.routes.get(id);
+    this.forgetLink(id); this.routes.delete(id);
+    if (!route) return;
+    route.connection.clients.delete(route.clientId);
+    void this.write(route.connection.socket, { t: "frame", clientId: route.clientId, frame: linkRejected() });
+    void this.receive!({ t: "close", clientId: id }).catch(() => {});
   }
 
   /** A sync socket carries large replies (bundle chunks, batches) over a Mac's own link: they queue in
@@ -488,3 +544,8 @@ export class InboundBridge {
     });
   }
 }
+
+/** A link client's life: a control-plane pass ends within its 300 s lease, so no client of a stuck pass outlives it. */
+export const LINK_CLIENT_LIFE_MS = 300_000;
+const linkRejected = () => createMessage({ type: "CONNECTION_REJECTED", source: "engine", reason: "auth-invalid",
+  message: "This file link grant is not valid here.", engineProtocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL });

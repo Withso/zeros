@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
 import { workspaceAgentInstructions } from "./workspace/agent-instructions";
 import { access, mkdir, lstat, realpath, rm } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CloudV2ClientOperationSchema, CloudV2ControlFrameSchema, type CloudV2BootCleanRefusal, type CloudV2ClientLease, CLOUD_V2_RELAY_PROTOCOL, CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_PUSH_MS, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, ENVIRONMENT_RELOAD_WAIT_MS, PUSH_SIGNALS_REPORT_MS, type CloudV2ControlFrame, type CloudV2SetupStatus, type CloudV2WorkerFrame, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
@@ -82,6 +82,8 @@ import { RecoveryQuiesce } from "./recovery-quiesce";
 import { openRecoveryTurnHold, releaseRecoveryTurnHold } from "./recovery-turn-hold";
 import type { RuntimePermit } from "./runtime-permit";
 import { ExecutionContexts } from "./sharing/execution-contexts";
+import { FILE_LINK_READ_OP, FILE_LINK_REFUSED, FILE_LINK_WRITE_OP, FileLinkReadParamsSchema, FileLinkWriteParamsSchema, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
+import { FileLinkFiles } from "./workspace/file-links";
 
 const ENVIRONMENT_POLL_MIN_MS = 1000;
 const ENVIRONMENT_REPOSITORY_LIMIT = 10;
@@ -141,7 +143,9 @@ interface Client extends AppClient { rejected: boolean; passive?: boolean; devic
   /** Activated acting-user-v1: the control plane's person and client context for this connection. */
   userId?: string; contextId?: string;
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
-  authorityId?: string }
+  authorityId?: string;
+  /** file-link-v1: a link client (inbound bridge, verified grant); like passive, never activity and never in the census. */
+  link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; repository?: SyncRepositoryClaim; reads: number; writes: number } }
 
 const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
@@ -572,8 +576,8 @@ export class CloudWorker {
     if (!parsed.success) return;
     const message = parsed.data;
     // A syncing Mac never admits work, holds a runtime update, or counts as activity.
-    const passive = message.t === "open" ? message.passive === true
-      : (message.t === "frame" || message.t === "close") && this.clients.get(message.clientId)?.passive === true;
+    const passive = message.t === "open" ? message.passive === true || !!message.link
+      : (message.t === "frame" || message.t === "close") && (this.clients.get(message.clientId)?.passive === true || !!this.clients.get(message.clientId)?.link);
     if (passive) return this.control(message);
     if (["stop", "close", "prompts"].includes(message.t)) this.runtimeGate.activity();
     if (["stop", "close", "prompts", "reply", "refusal", "revoke-context"].includes(message.t)) return this.control(message);
@@ -636,6 +640,7 @@ export class CloudWorker {
       this.pendingClients.delete(message.clientId);
       const client = this.clients.get(message.clientId); if (client) this.terminals?.detach(client);
       if (client?.passive) this.options.onSync?.(`sync served client=${client.id.slice(0, 8)} reads=${client.served ?? 0}`);
+      if (client?.link) this.options.log?.(`file link served client=${client.id.slice(0, 8)} role=${client.link.role} reads=${client.link.reads} writes=${client.link.writes}`);
       if (client?.contextId) this.contexts?.release(client.contextId);
       clearInterval(this.resourceWatchers.get(message.clientId)); this.resourceWatchers.delete(message.clientId);
       this.clients.delete(message.clientId); return;
@@ -659,6 +664,8 @@ export class CloudWorker {
       const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
+        ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), reads: 0, writes: 0,
+          ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
         if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id, frame });
@@ -676,6 +683,7 @@ export class CloudWorker {
     if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
     const frame = safeParseClientBridgeMessage(message.frame);
     if (!frame) return;
+    if (client.link) return this.linkRequest(client, frame);
     if (client.terminal && !TERMINAL_CLIENT_TYPES.has(frame.type)) return;
     if (client.reader && this.directGithubEnabled && frame.type === "WORKSPACE_REQUEST" && isDirectGithubFrame(frame)) {
       await this.directGithubRead(client, frame);
@@ -1634,9 +1642,9 @@ export class CloudWorker {
 
   /** The sync a passive client's grant opened. With several repositories: exactly the repository it names, still the
    * one at that position under that folder, never the first in its place. With one: the checkout, and no named one. */
-  private syncFor(client: Client): SyncService {
+  private syncFor(client: Client): SyncService { return this.syncOf(client.repository); }
+  private syncOf(wanted: SyncRepositoryClaim | undefined): SyncService {
     if (!this.sync || !this.scope) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Sync is not available.");
-    const wanted = client.repository;
     if (!this.scope.several) {
       if (wanted) throw repositoryChanged();
       return this.sync;
@@ -1648,6 +1656,43 @@ export class CloudWorker {
     if (!sameRepository(entry.identity, wanted)) throw repositoryChanged();
     return entry.service;
   }
+  /** file-link-v1: a link client's one request. Only its role's operations on exactly its grant's paths; anything else
+   * answers FILE_LINK_REFUSED. Never activity: no admission, no checkout touch for reads, no mutation count. Errors are
+   * closed codes with fixed copy, never a path or content. */
+  private async linkRequest(client: Client, frame: NonNullable<ReturnType<typeof safeParseClientBridgeMessage>>): Promise<void> {
+    if (frame.type !== "WORKSPACE_REQUEST") return;
+    const link = client.link!, fail = (code: string, message: string) =>
+      client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code, message }));
+    const read = frame.op === FILE_LINK_READ_OP ? FileLinkReadParamsSchema.safeParse(frame.params ?? {}) : undefined;
+    const write = frame.op === FILE_LINK_WRITE_OP && link.role === "destination" ? FileLinkWriteParamsSchema.safeParse(frame.params ?? {}) : undefined;
+    const paths = read?.success ? read.data.paths : write?.success ? [write.data.path] : undefined;
+    if (!paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
+    try {
+      const { files, refresh } = this.linkCheckout(link);
+      let result: unknown;
+      if (read?.success) { result = await files.read(read.data); link.reads++; }
+      else {
+        // As every checkout write: no automatic fast-forward moves the checkout from under it. Not activity.
+        await refresh?.touch(); this.assertCheckoutActive();
+        result = await files.write(write!.data!); link.writes++;
+      }
+      await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
+    } catch (error) {
+      await fail(error instanceof WorkspaceError ? error.code : "WORKSPACE_ERROR",
+        error instanceof WorkspaceError ? error.message : "The file link request could not be completed.");
+    }
+  }
+
+  /** The checkout a link client's grant names, chosen exactly as a syncing client's (syncFor): with several repositories,
+   * the one still at that position under that folder; with one, the checkout. */
+  private linkCheckout(link: NonNullable<Client["link"]>): { files: FileLinkFiles; refresh?: CheckoutRefresh } {
+    this.syncOf(link.repository);
+    const scope = this.scope!, position = link.repository?.position ?? 0, entry = scope.repositories[position]!;
+    const root = resolve(entry.checkoutPath);
+    const refresh = position === 0 ? this.checkoutRefresh : this.repositories.get(entry.repository.toLowerCase())?.refresh;
+    return { files: new FileLinkFiles(root, commandRunner(root, {})), ...(refresh ? { refresh } : {}) };
+  }
+
   /** R1 push-not-poll: one pushed sample stream per watching client (bounded), stopped by watch:false, close or dispose. */
   private readonly resourceWatchers = new Map<string, ReturnType<typeof setInterval>>();
   private watchResources(client: Client, watch: boolean): void {
@@ -1785,7 +1830,7 @@ export class CloudWorker {
   }
   get runtimeCensus(): RuntimeCensus {
     return {
-      clients: [...this.clients.values()].some(client => !client.passive),
+      clients: [...this.clients.values()].some(client => !client.passive && !client.link),
       requests: this.activeMutations > 0,
       agents: this.agents?.runtimeBusy ?? null,
       terminals: this.terminals?.runtimeBusy ?? null,
