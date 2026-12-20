@@ -29,8 +29,20 @@ import {
  * side of any age works with the other.
  */
 export const REMOTE_SESSION_CAPABILITIES_READ = 'session.capabilities';
-/** `agent-sessions`: provider activity (`update`), every stop reason, sign-ins (terminal and link) and `lastSignIn`. */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions']);
+/**
+ * The read a session that negotiated `relay-recovery` sends, with empty
+ * params, for its controller's Relay recovery pass (`RelayRecoveryPassResultSchema`
+ * in relay/passes.ts). Each answer is a new pass and replaces the controller's
+ * previous one, so a controller asks only when it holds none or the one it
+ * holds is close to its end.
+ */
+export const REMOTE_RELAY_RECOVERY_PASS_READ = 'relay.recoveryPass';
+/**
+ * `agent-sessions`: provider activity (`update`), every stop reason, sign-ins (terminal and link) and `lastSignIn`.
+ * `relay-recovery`: the session may read its controller's Relay recovery pass (`REMOTE_RELAY_RECOVERY_PASS_READ`), on a
+ * host whose Relay room keeps them.
+ */
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

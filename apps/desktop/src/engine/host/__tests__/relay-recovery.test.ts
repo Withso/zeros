@@ -8,6 +8,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { expect, it, onTestFinished } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
+import type { Pass } from "@zeros/protocol/relay/passes";
 import { RelayRestoreRefused, type RestoreRefusal } from "../../transport/relay-link";
 import { HostControllers } from "../controllers";
 import { hostMigrations, openHostStateDb } from "../host-db";
@@ -27,9 +28,14 @@ function fixture() {
   const roomId = randomToken(16), otherRoom = randomToken(16);
   const sent: { passId: string; epoch: number; exp: number }[] = [];
   const answers = new Map<string, RestoreRefusal | "offline">();
+  // The epoch the room is registered under now; each pass the broker signs carries it.
+  const registration = { epoch: 1 };
+  const revoked: string[] = [];
   const broker = {
-    async issue(): Promise<never> { throw new Error("unused"); },
-    async revoke() {},
+    async issue(scope: Pass["scope"], until?: number): Promise<Pass> {
+      return { roomId, passId: randomToken(16), scope, exp: Math.min(now() + 365 * day, until ?? Infinity), epoch: registration.epoch, signature: "s".repeat(86) };
+    },
+    async revoke(passId: string) { revoked.push(passId); },
     async restore(pass: { passId: string; epoch: number; exp: number }) {
       sent.push(pass);
       const answer = answers.get(pass.passId);
@@ -50,7 +56,7 @@ function fixture() {
   const pauses: number[] = [];
   const options = { live: () => true, pause: async (ms: number) => { pauses.push(ms); }, log: (line: string) => logs.push(line) };
   const logs: string[] = [];
-  return { db, controllers, controllerId, roomId, otherRoom, routes, sent, answers, recovery, row, pauses, options, logs, clock, now };
+  return { db, controllers, controllerId, roomId, otherRoom, routes, sent, answers, recovery, row, pauses, options, logs, clock, now, registration, revoked };
 }
 
 it("restores this room's recovery passes of earlier registrations once into each, paced, skipping any near expiry", async () => {
@@ -118,6 +124,32 @@ it("stops a round when the connector goes away or changes", async () => {
   f.sent.length = 0;
   live = true;
   expect(await f.routes.restore(3, f.options)).toMatchObject({ restored: 0 });
+  expect(f.sent).toEqual([]);
+});
+
+it("records an issued recovery pass under its registration, restores only the current one into the next, and none once revoked", async () => {
+  const f = fixture();
+  const first = await f.routes.recovery(f.controllerId, undefined, () => {});
+  expect(f.db.prepare("SELECT scope, epoch, issue_set, revoked FROM host_relay_routes WHERE pass_id = ?").get(first.passId))
+    .toEqual({ scope: "recovery", epoch: 1, issue_set: 0, revoked: 0 });
+  // Its replacement, issued after the room was registered again, keeps its own epoch.
+  f.registration.epoch = 2;
+  const second = await f.routes.recovery(f.controllerId, f.now() + 30 * day, () => {});
+  expect(second).toMatchObject({ epoch: 2, exp: f.now() + 30 * day });
+  await f.routes.flush();
+  expect(f.revoked).toEqual([first.passId]);
+  expect(await f.routes.restore(3, f.options)).toMatchObject({ restored: 1 });
+  expect(f.sent).toEqual([{ passId: second.passId, epoch: 2, exp: second.exp }]);
+  // A pass that arrives already expired, or whose check fails, is retired at once and never restored.
+  await expect(f.routes.recovery(f.controllerId, f.now() - 1, () => {})).rejects.toThrow("invalid-pass");
+  await expect(f.routes.recovery(f.controllerId, undefined, () => { throw new Error("ended"); })).rejects.toThrow("ended");
+  expect(f.row(second.passId)).toEqual({ revoked: 0, restored_epoch: 3 });
+  // The room is told to drop the second; an expired pass needs no revoke.
+  await f.routes.flush();
+  expect(f.revoked).toHaveLength(2);
+  f.controllers.revoke(f.controllerId);
+  f.sent.length = 0;
+  expect(await f.routes.restore(4, f.options)).toMatchObject({ restored: 0 });
   expect(f.sent).toEqual([]);
 });
 

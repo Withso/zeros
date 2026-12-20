@@ -45,6 +45,8 @@ export class RelayIngress implements ControllerListener {
   private host?: ControllerSessionHost;
   /** Ends the restore rounds of the current connection. */
   private recovery?: () => void;
+  /** Whether the room of the current connection keeps recovery passes. */
+  private recovers = false;
 
   constructor(private readonly options: Options) {}
 
@@ -119,6 +121,18 @@ export class RelayIngress implements ControllerListener {
   }
 
   /**
+   * A recovery pass for an admitted controller, while this host's room keeps
+   * them. The session asking has already proved the device key and grant;
+   * both are checked again here, and before the pass is handed back.
+   */
+  async recoveryPass(principal: RemotePrincipal, current: () => boolean) {
+    const grant = this.options.controllers.grant(principal.controllerId);
+    const live = () => this.running && this.connected && this.recovers && current();
+    if (!grant || grant.epoch !== principal.grantEpoch || !live()) invalid();
+    return this.track(this.authority.recoveryFor(grant, live));
+  }
+
+  /**
    * Each connection to a room that keeps recovery passes restores this
    * room's passes of earlier registrations, in the background: a round
    * never delays a stream. A full room stops a round; it resumes after a
@@ -127,6 +141,7 @@ export class RelayIngress implements ControllerListener {
   private recover(room: { epoch: number; recovery: boolean }) {
     this.recovery?.();
     this.recovery = undefined;
+    this.recovers = room.recovery;
     if (!room.recovery) return;
     const sockets = this.sockets;
     // Read only once a round runs, after `cancel` is set: the first runs after this turn.
@@ -138,6 +153,7 @@ export class RelayIngress implements ControllerListener {
 
   async stop() {
     this.running = false;
+    this.recovers = false;
     this.recovery?.();
     this.recovery = undefined;
     clearInterval(this.sweep);

@@ -10,6 +10,14 @@ const minute = 60_000;
 
 /** At most ten restores a second: half the room's control rate (20 a second, bursts of 40), the rest for the host's own commands. */
 export const RECOVERY_RESTORE_INTERVAL_MS = 100;
+/** A recovery pass lasts a year, the room's own limit for the scope, and never past its controller's grant. */
+export const RECOVERY_PASS_MS = 365 * 24 * 60 * minute;
+/**
+ * At most one recovery pass per controller this often. Each costs the room
+ * a publish, a revoke and a stored revoked pass, so a device that keeps
+ * asking cannot spend the room's storage writes.
+ */
+export const RECOVERY_ISSUE_INTERVAL_MS = 10 * minute;
 /** A recovery pass this close to its expiry is not restored: its device could hardly use it. */
 export const RECOVERY_RESTORE_MARGIN_MS = 60 * minute;
 
@@ -201,9 +209,42 @@ export class RelayRoutes {
     }
   }
 
+  /**
+   * This controller's one recovery pass, issued afresh: the host keeps no
+   * signature, so a pass it handed out before cannot be given again. The new
+   * row and the revocation of every older one commit together, so the room
+   * is told to drop the older ones before anything else is issued. A revoke
+   * the room missed, after a crash or a lost connection, is sent again first.
+   */
+  async recovery(controllerId: string, until: number | undefined, validate: () => void) {
+    await this.flush();
+    const pass = await this.broker.issue("recovery", until);
+    try {
+      if (pass.scope !== "recovery" || pass.roomId !== this.roomId || pass.exp <= this.now() || (until !== undefined && pass.exp > until))
+        throw new Error("invalid-pass");
+      withImmediate(this.db, () => {
+        this.db.prepare(`INSERT INTO host_relay_routes (room_id, pass_id, scope, expires_at, controller_id, epoch)
+          VALUES (?, ?, 'recovery', ?, ?, ?)`).run(this.roomId, pass.passId, pass.exp, controllerId, pass.epoch);
+        this.db.prepare(`UPDATE host_relay_routes SET revoked = 1
+          WHERE room_id = ? AND controller_id = ? AND scope = 'recovery' AND revoked = 0 AND pass_id <> ?`)
+          .run(this.roomId, controllerId, pass.passId);
+        validate();
+      });
+    } catch (error) {
+      this.db.prepare(`INSERT OR IGNORE INTO host_relay_routes
+        (room_id, pass_id, scope, expires_at, controller_id, epoch, revoked) VALUES (?, ?, 'recovery', ?, ?, ?, 1)`)
+        .run(this.roomId, pass.passId, pass.exp, controllerId, pass.epoch);
+      throw error;
+    }
+    // The older passes leave the room now; one the room misses is sent again by the next flush.
+    void this.flush().catch(() => undefined);
+    return pass;
+  }
+
   /** A signed login proves that this pair reached the controller. Keep the
    * presented pair, any in use by other sessions and the newest outstanding
-   * response. A dropped welcome can be retried with the previous pair. */
+   * response. A dropped welcome can be retried with the previous pair. A
+   * recovery pass is no pair's: it stays until its controller replaces it. */
   acknowledged(controllerId: string, passId: string, active: Iterable<string>) {
     const presented = this.find(passId);
     if (!presented || presented.scope === "pairing" || presented.controller_id !== controllerId)
@@ -214,12 +255,12 @@ export class RelayRoutes {
       if (route?.controller_id === controllerId) keep.add(route.issue_set);
     }
     const generations = this.db.prepare(`SELECT DISTINCT issue_set FROM host_relay_routes
-      WHERE room_id = ? AND controller_id = ? AND scope <> 'pairing' AND revoked = 0 ORDER BY issue_set DESC`)
+      WHERE room_id = ? AND controller_id = ? AND scope IN ('session', 'reentry') AND revoked = 0 ORDER BY issue_set DESC`)
       .all(this.roomId, controllerId) as { issue_set: number }[];
     const latest = generations[0]?.issue_set;
     if (latest > presented.issue_set) keep.add(latest);
     const retire = this.db.prepare(`UPDATE host_relay_routes SET revoked = 1
-      WHERE room_id = ? AND controller_id = ? AND scope <> 'pairing' AND issue_set = ? AND revoked = 0`);
+      WHERE room_id = ? AND controller_id = ? AND scope IN ('session', 'reentry') AND issue_set = ? AND revoked = 0`);
     withImmediate(this.db, () => {
       for (const { issue_set } of generations) {
         if (!keep.has(issue_set)) retire.run(this.roomId, controllerId, issue_set);
