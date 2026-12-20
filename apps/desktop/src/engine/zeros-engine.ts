@@ -55,10 +55,11 @@ import {
   personalRepoRoot,
   personalWorkspaceRoot,
 } from "./settings/personal-repo";
-import { EngineCache } from "./cache";
+import type { EngineCache } from "./cache";
+import { createProfileServices, watchProfileGit } from "./profile-services";
 import { CSSResolver } from "./css-resolver";
 import { CSSFileWriter } from "./css-writer";
-import { FileWatcher } from "./watcher";
+import type { FileWatcher } from "./watcher";
 import { SlowOperationReporter } from "./slow-operation-reporter";
 import { EngineActivityHeartbeat } from "./engine-activity-heartbeat";
 import {
@@ -75,7 +76,7 @@ import {
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
 import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
-import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
+import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
 import { fetchCreatedWorkspaceSubmodules } from "./git/submodules";
@@ -101,8 +102,8 @@ import {
   type VerifiedClaims,
 } from "./auth/verify-jwt";
 import { appendSecurityAudit } from "./auth/audit-log";
-import { MessageRouter } from "./transport/router";
-import { LOCAL_MAIN_WORKSPACE_ID, WorkspaceService } from "./workspace/service";
+import type { MessageRouter } from "./transport/router";
+import { LOCAL_MAIN_WORKSPACE_ID, type WorkspaceService } from "./workspace/service";
 import {
   designDirectoryEntry,
   isDesignMetadataRepoPath,
@@ -187,13 +188,9 @@ import {
   dbChangedIncludesOriginator,
   dbChangedKinds,
 } from "./workspace/change-events";
-import { PtyService } from "./pty/service";
+import type { PtyService } from "./pty/service";
 import { readTerminalHistoryResponse } from "./pty/history-http";
-import {
-  createNodePtyShell,
-  createTerminalMirror,
-  disposePtyHost,
-} from "./pty/node-pty-spawn";
+import { disposePtyHost } from "./pty/node-pty-spawn";
 import { disposeCursorHost } from "./agents/adapters/cursor-sdk/host/host-client";
 import {
   configureLoginShellPathRunner,
@@ -238,7 +235,7 @@ import {
   type GithubCredentialChange,
 } from "./git/engine-token-store";
 import {
-  AgentGateway,
+  type AgentGateway,
   isProtectedManagedWorkspacePath,
   previewCodeAgentTerritory,
   registeredCodeTerritorySnapshot,
@@ -924,7 +921,7 @@ export class ZerosEngine {
   /** Per-launch secret the local renderer presents on the /ws upgrade. */
   private readonly localToken: string;
   private transports: Transport[] = [];
-  private readonly router = new MessageRouter();
+  private readonly router: MessageRouter;
   private workspace!: WorkspaceService;
   private pty!: PtyService;
   private setup!: SetupManager;
@@ -1274,9 +1271,12 @@ export class ZerosEngine {
       },
     });
 
-    // Initialize components
-    this.cache = new EngineCache(this.root);
-    this.workspace = new WorkspaceService(this.root);
+    const services = createProfileServices(this.root, (file, type, fileType) =>
+      this.handleFileChange(file, type, fileType));
+    this.cache = services.cache;
+    this.workspace = services.workspace;
+    this.router = services.router;
+    this.watcher = services.watcher;
     this.workspace.setRepoTaskBoundaryFactory(repoTaskBoundaryFactory);
     // Let the mcp.gateway.* ops reach the (lazily-created) gateway instance.
     this.workspace.setGatewayAccessor(async root => {
@@ -1378,11 +1378,7 @@ export class ZerosEngine {
     this.workspace.setDesignTerritoryTransitioner((targets, mutation) =>
       this.withDesignTerritoryTransition(targets, mutation),
     );
-    this.pty = new PtyService(
-      this.root,
-      createNodePtyShell,
-      createTerminalMirror,
-    );
+    this.pty = services.pty;
     // Defer the probe's process admission until boot settles; warming its cache
     // keeps the first Setup/Run from paying for a cold probe.
     const loginShellWarmTimer = setTimeout(() => {
@@ -1749,14 +1745,6 @@ export class ZerosEngine {
     this.resolver = new CSSResolver(this.root, this.cache);
     this.writer = new CSSFileWriter(this.root, this.cache);
 
-    this.watcher = new FileWatcher(
-      this.root,
-      this.cache,
-      (filePath, type, fileType) => {
-        this.handleFileChange(filePath, type, fileType);
-      },
-    );
-
     // The per-process token and Origin allowlist keep websites from driving the
     // Local engine. Sidecar tokens reach Electron only over private fd 3, never
     // env, argv, manifests or logs; standalone engines keep them process-local.
@@ -1844,8 +1832,7 @@ export class ZerosEngine {
     this.releaseWorkspaceLinkResolver = setWorkspaceLinkResolver(
       (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
     );
-    const backendOpts: AgentGatewayOptions = {
-      projectRoot: this.root,
+    const backendOpts: Omit<AgentGatewayOptions, "projectRoot"> = {
       executionBoundary: this.executionBoundary,
       sessionToolFactory: composeAgentSessionToolFactories([new DesignCodeToolAdmissions({
         workspaceTools: (input) => {
@@ -2346,7 +2333,7 @@ export class ZerosEngine {
       },
     };
 
-    this.agents = new AgentGateway(backendOpts);
+    this.agents = services.providers(backendOpts);
     this.agents.setMcpCallers(this.mcpCallers);
     this.agents.setMcpLauncher((servers, cwd, env, workspaceId, signal) => {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
@@ -3142,8 +3129,8 @@ export class ZerosEngine {
       this.designChangePoller.start();
     }
     const nativeWorktreeWatcher = localWorktreeNativeWatcher(watchHost, process.platform);
-    this.gitWatcher = startGitWatcher(
-      () => this.workspace.gitWatchTargets(),
+    this.gitWatcher = watchProfileGit(
+      this.workspace,
       (change) => {
         this.broadcast(
           createMessage({
