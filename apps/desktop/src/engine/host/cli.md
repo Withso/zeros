@@ -73,7 +73,20 @@ Registration and every decision are signed by this computer's machine key over a
 
 A command runs in your login shell (`-l -c`) as this OS account, with that account's files and network. The CLI passes only HOME, USER, LOGNAME, SHELL, PATH, LANG, LC_*, TZ, TMPDIR and the XDG folders, with TERM=dumb and no input. Zeros' own environment never reaches the command: ZEROS_* variables, tokens, NODE_OPTIONS, loader variables and the SSH agent socket. This is not containment. Your shell profile still runs and may set any of these again, SSH_AUTH_SOCK included, and the command can read whatever this account can, including the CLI's stored login key. Use a dedicated OS account for a computer that serves commands. Each stream keeps its first 1 MiB, and limits and timeouts are the same as for a Mac.
 
-Without a terminal there is nobody to approve, so serving is refused. Windows can pair but can't serve commands yet. Approval from the Zeros app and an unattended `--service` mode come later; until then a request to an unattended computer expires.
+A request can also be approved by an app key this computer pinned at pairing. The approval is a signature over the request, this computer's own challenge for it, and every field it would run. The computer checks that signature itself, and the server can't make one. Whichever decision reaches this computer first wins. At the terminal, `a` then the exact word `always` turns on Always allow for this computer, as does an "Always allow" approval from a pinned key. It then runs requests from workspaces it is paired with without asking. It is a private file beside the login (`<lease>.always-allow.json`, 0600), and anything else in its place counts as off. `zeros machine always-allow off --preview <slot>/<lease>` turns it off, even while serving. Revoking the key that turned it on also turns it off. Without a terminal, serving says which approvals it accepts, or that requests will expire unanswered. Windows can pair but can't serve commands yet. An unattended `--service` mode comes later.
+
+### Approve commands from the CLI (Dev previews only)
+
+Until the Zeros app can show approvals, a Dev preview can stand in for the app with the Dev approver. It works only against a Zeros Dev preview's own control plane and refuses any other origin.
+
+```sh
+zeros machine approver pair --workspace <workspace-id> --chat <chat-id> --preview <slot>/<lease>
+zeros machine approver list --preview <slot>/<lease>
+zeros machine approver approve|always|deny <request-id> --preview <slot>/<lease>
+zeros machine approver forget --preview <slot>/<lease>
+```
+
+`pair` prints a code to enter with `zeros connect` on the computer. It then shows the same comparison code as the app would, and confirms only after you type `yes`. The computer pins the approver's own key, sealed like the CLI login key (`<lease>.approver-key`, beside `<lease>.approver.json`). To Zeros the approver is an app install named "<computer> (Dev approver)". It never serves commands, so it is listed as a Mac that is never connected. `list` shows each waiting request's command, folder, time limit, description, reasons, platform and shell in full, escaped as above, with the workspace and chat by id. `approve` asks for `yes`, `always` asks for `always`, and `deny` sends at once. `forget` revokes the approver's key in Zeros, removes its registration and deletes both files.
 
 ## Review an existing pairing
 

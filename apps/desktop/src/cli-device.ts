@@ -16,6 +16,7 @@ import {
   DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, devicePairingCommitmentMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
 import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+import { APPROVER_USAGE, runDevApprover } from "./cli-dev-approver";
 import { alwaysAllowFile } from "./cli-device-approvals";
 import { vaultRoot } from "./cli-vault";
 import { serveMachineCommands, shownText, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
@@ -30,16 +31,19 @@ export const MACHINE_USAGE = [
   "       zeros machine status --preview zd-<id>/<lease>",
   "       zeros machine forget --preview zd-<id>/<lease> [--local-only]",
   "       zeros machine always-allow off --preview zd-<id>/<lease>",
+  ...APPROVER_USAGE,
 ].join("\n");
 
 /** The login's paired-machine access (cli-account.ts). */
 export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest">
-  & Partial<Pick<VerifiedCliAccount, "deviceEvents" | "serverNow">>;
+  & Partial<Pick<VerifiedCliAccount, "deviceEvents" | "serverNow" | "base" | "approverRequest">>;
 export type DeviceCliDeps = CliAccountDependencies & {
   /** Asks the person at this terminal; absent without one. */
   prompt?: (question: string) => Promise<string>;
   /** Platform storage of the machine key; tests pass a Linux user-file store. */
   machineStore?: SealedKeyStoreDeps;
+  /** Platform storage of the Dev approver's key; tests pass a Linux user-file store. */
+  approverStore?: SealedKeyStoreDeps;
   /** Opens the CLI login and runs `step` with it (cli-account.ts); tests pass a fake. */
   account?: (preview: string, step: (account: MachineAccount) => Promise<number>) => Promise<number>;
   platform?: NodeJS.Platform;
@@ -153,6 +157,14 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
         out("zeros logout keeps this pairing. The next zeros login moves it to the new login.");
         return 0;
       } finally { store.release(); }
+    }
+    // The Dev approver (cli-dev-approver.ts): the Zeros app's approver role for live checks, Dev previews only.
+    if (command === "machine" && rest[0] === "approver") {
+      const prompt = deps.prompt ?? (process.stdin.isTTY && process.stdout.isTTY ? terminalPrompt : undefined);
+      return await account(preview, login => runDevApprover(rest.slice(1), preview, lease, login, { out, home,
+        ...(prompt && { prompt }), ...(deps.approverStore && { approverStore: deps.approverStore }),
+        ...(deps.computerName && { computerName: deps.computerName }), ...(deps.pollMs !== undefined && { pollMs: deps.pollMs }),
+        ...(deps.wait && { wait: deps.wait }) }));
     }
     if (command === "machine" && rest[0] === "always-allow" && rest[1] === "off" && rest.length === 2) {
       // Needs no login, no network and not the machine's lock, so it works while zeros connect serves: turning it off
