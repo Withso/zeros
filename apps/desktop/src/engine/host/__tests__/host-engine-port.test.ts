@@ -79,7 +79,7 @@ import type { HostGatewayFactory } from "../agent-gateway";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
-import { describeDirectHost, onWindows, profileRoot } from "./profile-fixtures";
+import { describeDirectHost, itDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -2398,7 +2398,7 @@ describe("a served host signs in to a provider for one controller", () => {
     }
   }, 30_000);
 
-  it("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
+  itDirectHost("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
     const w = world();
     host!.release();
     host = null;
