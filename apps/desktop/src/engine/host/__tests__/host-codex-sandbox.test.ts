@@ -9,6 +9,7 @@ import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CodexAppServerAdapter } from "../../agents/adapters/codex/app-server-adapter";
 import { resolveNpmSandboxRuntimeRoot } from "../../agents/adapters/codex/binary-resolver";
+import { codexRunsOutsideSandbox } from "../../agents/adapters/codex/host-sandbox";
 import { permissionText } from "../permission-text";
 import { hostSandboxDenied } from "../sandbox-paths";
 
@@ -160,6 +161,7 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
   it("in Ask, runs an approved command with network and checkout writes, but no host secret", async () => {
     const { asked, outputs } = await turn([{ cmd: `${reads()}; echo ok > written.txt && echo WROTE; curl -sS -m 5 ${site_url}` }], "accept");
     expect(asked).toHaveLength(1);
+    expect(codexRunsOutsideSandbox(asked[0]!)).toBe(false);
     expect(outputs).toHaveLength(1);
     for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
     expect(outputs[0]).toContain("WROTE");
@@ -171,6 +173,7 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     const { asked, outputs } = await turn([{ cmd: reads(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
     expect(asked).toHaveLength(1);
     expect(permissionText(asked[0]!, { checkout, home }, 2000)).toContain("Agent's description: Needs the key file");
+    expect(codexRunsOutsideSandbox(asked[0]!)).toBe(true);
     for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
     // GNU ls on Linux, BSD ls under Seatbelt on macOS.
     expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);

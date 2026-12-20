@@ -41,7 +41,8 @@ import { CodexAppServerAdapter, modePolicyFor } from "../app-server-adapter";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { codexHostSandboxArgs, codexProjectRoots } from "../host-sandbox";
+import { codexHostSandboxArgs } from "../host-sandbox";
+import { hostProjectRoots } from "../../shared/host-project-roots";
 
 const adapters: CodexAppServerAdapter[] = [];
 const notify = (method: string, params: unknown) => native.listeners.get(method)?.forEach(handler => handler(params));
@@ -111,7 +112,7 @@ describe("codexHostSandboxArgs", () => {
       mkdirSync(admin, { recursive: true });
       writeFileSync(path.join(checkout, ".git"), `gitdir: ${admin}\n`);
       writeFileSync(path.join(admin, "commondir"), "../..\n");
-      expect(codexProjectRoots(checkout)).toEqual([checkout, path.join(root, "repo")]);
+      expect(hostProjectRoots(checkout)).toEqual([checkout, path.join(root, "repo")]);
       const args = codexHostSandboxArgs([path.join(root, "profile"), '/odd "name"'], checkout, "linux");
       const values = args.filter((_, index) => index % 2 === 1);
       const repoGit = JSON.stringify(path.join(root, "repo", ".git"));
