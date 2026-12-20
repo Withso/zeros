@@ -59,8 +59,8 @@ interface ModelCatalog {
 }
 
 const catalog = modelCatalogJson as unknown as ModelCatalog;
-const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultracode"] as const;
-const EFFORT_RANK: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, ultracode: 5 };
+const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"] as const;
+const EFFORT_RANK: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, ultracode: 5, persistent: 6 };
 const CLAUDE_OPUS_LADDER = ["low", "medium", "high", "xhigh", "max", "ultracode"];
 const CLAUDE_SONNET_LADDER = ["low", "medium", "high", "max"];
 const CODEX_LADDER = ["low", "medium", "high", "xhigh"];

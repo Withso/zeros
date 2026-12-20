@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "codexProtocolVersion": "0.175.0",
+  "codexProtocolVersion": "0.179.0",
   "threadItems": {
     "handled": [
       "userMessage",
@@ -94,6 +94,7 @@
       "thread/decrement_elicitation",
       "thread/name/set",
       "thread/metadata/update",
+      "thread/metadata/list",
       "thread/readState/update",
       "thread/settings/update",
       "thread/unarchive",
@@ -106,8 +107,10 @@
       "thread/turns/list",
       "thread/items/list",
       "thread/items/read",
+      "thread/images/read",
       "thread/timeline/list",
       "thread/inject_items",
+      "thread/environment/attach",
       "hooks/list",
       "marketplace/add",
       "marketplace/remove",
@@ -123,6 +126,7 @@
       "fs/readFile",
       "fs/writeFile",
       "fs/createDirectory",
+      "fs/createUniqueDirectory",
       "fs/getMetadata",
       "fs/readDirectory",
       "fs/remove",
@@ -163,6 +167,7 @@
       "account/logout",
       "accountSession/list",
       "accountSession/switch",
+      "accountSession/add",
       "account/rateLimitResetCredit/consume",
       "account/usage/read",
       "account/workspaceMessages/read",

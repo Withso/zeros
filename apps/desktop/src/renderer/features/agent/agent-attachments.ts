@@ -72,7 +72,7 @@ const MODEL_CONTEXT_TOKENS: Array<[RegExp, number]> = [
   [/^gpt-daybreak-blue-latest$/i, 272_000],
   [/^gpt-daybreak-red-latest$/i, 372_000],
   [/^gpt-6\.2-sol(?:$|-)/i, 500_000],
-  [/^gpt-6\.2-astra(?:$|-)/i, 272_000],
+  [/^gpt-6\.[23]-astra(?:$|-)/i, 272_000],
   // Official GPT-6 Astra / Sol / Luna and GPT-6.1 Sol metadata publishes a
   // 1,050,000-token window (128,000 max output). Live native context usage
   // remains authoritative; these are pre-runtime attachment fallbacks.

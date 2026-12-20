@@ -81,6 +81,7 @@ const VALID_EFFORTS: readonly ChatEffort[] = [
   "xhigh",
   "max",
   "ultracode",
+  "persistent",
 ];
 
 function isModelOption(x: unknown): x is { value: string; label: string } {
@@ -462,6 +463,7 @@ export const EFFORT_LABELS: Record<ChatEffort, string> = {
   xhigh: "Extra High",
   max: "Max",
   ultracode: "Ultra Code",
+  persistent: "Persistent",
 };
 
 /** Per-family effort labels that differ from EFFORT_LABELS: Codex calls the
@@ -524,6 +526,7 @@ const EFFORT_RANK: Record<ChatEffort, number> = {
   xhigh: 3,
   max: 4,
   ultracode: 5,
+  persistent: 6,
 };
 
 /** High is the product floor. For a ladder without High, its highest advertised

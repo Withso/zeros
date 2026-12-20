@@ -27,7 +27,7 @@ const STICKY_FALLBACK: StickyDefaults = {
 };
 
 const VALID_EFFORTS = new Set<ChatEffort>([
-  "low", "medium", "high", "xhigh", "max", "ultracode",
+  "low", "medium", "high", "xhigh", "max", "ultracode", "persistent",
 ]);
 const VALID_MODES = new Set<ChatPermissionMode>([
   "plan", "auto", "tool-approval", "danger",

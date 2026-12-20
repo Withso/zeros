@@ -286,6 +286,7 @@ const EFFORT_SET = new Set<ChatEffort>([
   "xhigh",
   "max",
   "ultracode",
+  "persistent",
 ]);
 function isEffort(v: unknown): v is ChatEffort {
   return typeof v === "string" && (EFFORT_SET as Set<string>).has(v);

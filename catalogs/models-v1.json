@@ -1,7 +1,7 @@
 {
   "$schema": "./models-v1.schema.json",
-  "version": 17,
-  "updatedAt": "2026-12-05",
+  "version": 18,
+  "updatedAt": "2026-12-20",
   "notes": "Curated model-picker source of truth. See catalogs/README.md for capability precedence, compatibility contracts, runtime context handling, verification, and update requirements.",
   "families": {
     "claude": [
@@ -78,6 +78,21 @@
       }
     ],
     "codex": [
+      {
+        "value": "gpt-6.3-astra",
+        "label": "GPT-6.3 Astra",
+        "effortLevels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultracode",
+          "persistent"
+        ],
+        "supportsFast": true,
+        "minCliVersion": "0.179.0"
+      },
       {
         "value": "gpt-6.2-sol",
         "label": "GPT-6.2 Sol",

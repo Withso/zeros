@@ -10596,6 +10596,755 @@
       ]
     },
     {
+      "provider": "codex",
+      "fingerprint": "051eea46cc4e20bf4d3054a6652a8d06a26c25d3518f349777bd0cfb6f37b941",
+      "disposition": "generated-only",
+      "rationale": "The client request union adds thread/environment/attach, thread/metadata/list, thread/images/read, fs/createUniqueDirectory and accountSession/add, plus optional fields on existing requests. The five new methods are classified generated-only; Local and cloud send none of them, and the requests they do send keep their previous shape.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "25fe6a749231aed3bc7f5d3e2ee360bf08e377927401a70e545f7d8c486562ac",
+      "disposition": "preserved-generically",
+      "rationale": "Number elicitation schemas drop the double format annotation on default, minimum and maximum. The values stay JSON numbers; the shared elicitation validator used by Local and cloud checks number bounds and never read that annotation.",
+      "evidence": [
+        "packages/protocol/src/mcp-elicitation.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f1c186fe9295c82ec2b5128aad16e1becfe208a7d65dfb6f23fe33fd3217f6f5",
+      "disposition": "generated-only",
+      "rationale": "The aggregate v2 schema bundles the definition changes reviewed individually in this file for 0.179.0; each one carries its own disposition, and the bundle itself is not read at runtime.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.schemas.json",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "1c8b21907f93eec06d2259f9bbc77b31382b5e3a636ea1472d041b6ba3935078",
+      "disposition": "generated-only",
+      "rationale": "AccountSessionWorkspace belongs to the accountSession requests (list, switch and the new add with its browser authorization). All of them are classified generated-only; Local and cloud keep one provider sign-in per connection and never list, add or switch Codex account sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountSessionWorkspace.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9d4b9cd175a23b3031b0b9719f497369c99a0f56f118249b9e235b32502e8649",
+      "disposition": "generated-only",
+      "rationale": "AccountSessionsAddParams belongs to the accountSession requests (list, switch and the new add with its browser authorization). All of them are classified generated-only; Local and cloud keep one provider sign-in per connection and never list, add or switch Codex account sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountSessionsAddParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "1bc5f4464be9bf210bf7960cfe3c1ab72f35acaaa6c9fc87e9f31e8353605bbb",
+      "disposition": "generated-only",
+      "rationale": "AccountSessionsAddResponse belongs to the accountSession requests (list, switch and the new add with its browser authorization). All of them are classified generated-only; Local and cloud keep one provider sign-in per connection and never list, add or switch Codex account sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountSessionsAddResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "da2aa55cc5cd988e7d626975519d6e8269aa6f25a39e09042933142e6221af6b",
+      "disposition": "generated-only",
+      "rationale": "AccountSessionsResponse belongs to the accountSession requests (list, switch and the new add with its browser authorization). All of them are classified generated-only; Local and cloud keep one provider sign-in per connection and never list, add or switch Codex account sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountSessionsResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "33142a3ca5281d10736bf7bc176a597c91aa8d1029ec0ae1621d1be861bafe11",
+      "disposition": "generated-only",
+      "rationale": "AccountSessionsSwitchResponse belongs to the accountSession requests (list, switch and the new add with its browser authorization). All of them are classified generated-only; Local and cloud keep one provider sign-in per connection and never list, add or switch Codex account sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountSessionsSwitchResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "296acdc9b8a312ee7f2b6cb3ba4306d171e420057ba36216c166d3b65f625618",
+      "disposition": "generated-only",
+      "rationale": "AccountVoiceOption belongs to account/voiceSettings and realtime voice, which are classified generated-only. Neither placement reads or writes voice settings.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "fcd0b3e2792f3b2620be9fea2228ec7d757d76550d72a549dacdc0ec0c6e16df",
+      "disposition": "generated-only",
+      "rationale": "AccountVoiceSettingsReadParams belongs to account/voiceSettings and realtime voice, which are classified generated-only. Neither placement reads or writes voice settings.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7b2459cf0458022853483bfddfa06002c70eb3cf8745a4e620837f12164d7a2c",
+      "disposition": "generated-only",
+      "rationale": "The AutomationDeleteStatus type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no AutomationDeleteStatus value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ac5d70b46650884afcaead1bf5bb2cd28bd89c9271d06faa2a30a9df8b7287f5",
+      "disposition": "generated-only",
+      "rationale": "The AutomationKind type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no AutomationKind value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "499d51f953715e610f67e4196d51355e5d06101b7906e0e780fe275c7d21accd",
+      "disposition": "generated-only",
+      "rationale": "The AutomationSnapshot type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no AutomationSnapshot value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "0192b746b9343167bf1fe8b19f2fce8948670e335281c215756057b72543b085",
+      "disposition": "generated-only",
+      "rationale": "The BrowserHistory type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no BrowserHistory value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "119bec6c9bdba3b9c2a945c8cb755a47eefbae57aedce85402b0eb7f6235d5a7",
+      "disposition": "generated-only",
+      "rationale": "The BrowserTab type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no BrowserTab value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "84e7fea2a993eeeb055cbb27987df5d21a266d9a509ee213b22a5b74fd5accbe",
+      "disposition": "generated-only",
+      "rationale": "The client request union adds thread/environment/attach, thread/metadata/list, thread/images/read, fs/createUniqueDirectory and accountSession/add, plus optional fields on existing requests. The five new methods are classified generated-only; Local and cloud send none of them, and the requests they do send keep their previous shape.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4458be4bf34f593416c5d4fe06a652c89869f45f9db7559f36665001c23e5fb9",
+      "disposition": "implemented",
+      "rationale": "CodexErrorInfo adds gatewaySpendLimitExceeded. Local and cloud now treat it as a terminal policy failure ahead of HTTP 429 retry, like the other spend limits, and the failure card gives gateway budget advice with Open Codex settings in Local and organization-admin advice in cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/shared/provider-error.ts",
+        "apps/cloud-worker/src/drivers/shared/provider-error.ts",
+        "packages/protocol/src/codex-chat.ts",
+        "apps/desktop/src/engine/agents/adapters/shared/__tests__/provider-error.test.ts",
+        "apps/cloud-worker/src/drivers/shared/provider-error.test.ts",
+        "apps/desktop/src/renderer/features/agent/__tests__/turn-failure.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c8d01b849ed74512224abab8978a456f63fe5423d1e8952af7e82a6a8a6755ef",
+      "disposition": "generated-only",
+      "rationale": "The ComputerUseApp type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ComputerUseApp value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "97758d1deda2765429ef3c07408c699f11fc293983bbcecf2a53d72a9af44c2e",
+      "disposition": "intentionally-deferred",
+      "rationale": "Managed requirements add allowedModelProviders and workspaceAnnouncements. Local and cloud keep reading only the approval, sandbox, reviewer, auto-review and allowLocal fields; Codex applies the provider allow-list itself and its refusal arrives as a normal turn failure. Narrowing the model picker and showing announcements are deferred to a follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts",
+        "packages/protocol/src/agent-modes.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "46a6429d0581381b96c685b33649f3d8fae3eebe666b742b936200218119f8f7",
+      "disposition": "sdk-owned",
+      "rationale": "Configured hook handlers add includeWorkspaceRoots. hooks/list is classified generated-only and Zeros configures no Codex hooks in Local or cloud; Codex reads and runs native hook configuration itself.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ConfiguredHookHandler.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8e756e378d5b94f4a741695272168f357968bf3251245b7df987bd0b13175d14",
+      "disposition": "generated-only",
+      "rationale": "DeferredImageInput appears only when a thread history request sets deferImages, with images fetched later through thread/images/read. Those history and image requests are classified generated-only; Local and cloud send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DeferredImageInput.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "03a5fca5aba3195cfbe13632fc17ba1110d97015243c6261a6ffa3e6f20cab85",
+      "disposition": "generated-only",
+      "rationale": "DynamicToolNamespaceTool adds an optional outputSchema for Code Mode tools. Neither Local nor cloud registers dynamic tools on thread/start, so the field is never sent.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DynamicToolFunctionSpec.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "a113cc56fddf99e53c85bc7855d540c57972bd3d22f98a68836c1a5a8871b830",
+      "disposition": "generated-only",
+      "rationale": "DynamicToolSpec adds an optional outputSchema for Code Mode tools. Neither Local nor cloud registers dynamic tools on thread/start, so the field is never sent.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DynamicToolFunctionSpec.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f3511d3a1abdea563d7cd1fe35da8f73e3328f3cee268c9118afb8e0b833c582",
+      "disposition": "generated-only",
+      "rationale": "fs/createUniqueDirectory is new and classified generated-only. Zeros creates its own directories on the host and in the VM and never asks the app-server to do it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/FsCreateUniqueDirectoryParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f8b3707cd935650a720abe6423e584913e901d5eec7cc74d1b7799cae4394f6d",
+      "disposition": "generated-only",
+      "rationale": "fs/createUniqueDirectory is new and classified generated-only. Zeros creates its own directories on the host and in the VM and never asks the app-server to do it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/FsCreateUniqueDirectoryResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9c497f90d7e0aa6829cc0cc3533f6b8fbcd0bbb5f7e084102a848f4bb91997e5",
+      "disposition": "preserved-generically",
+      "rationale": "Image generation input paths change from an absolute path to a legacy app path string as seen on the source computer. Local and cloud already keep the path only as a bounded string next to its SHA-256 and never open it, so either form passes through unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "dd043537f9ab05f7b33859c841fe76380b66bb29ac30d744b8fb8b2f211e2119",
+      "disposition": "preserved-generically",
+      "rationale": "MCP server status adds httpUrl, the full configured endpoint including query. Local keeps showing only httpOrigin, because a full URL can carry query credentials; httpUrl is ignored in both placements.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/native-mcp.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/McpServerStatus.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4ef2b48baecc1efa2064a8fdbd2b0421ba051a3e549ae2406e0ac593efbac7e2",
+      "disposition": "generated-only",
+      "rationale": "NullableAccountVoiceSettingsReadParams belongs to account/voiceSettings and realtime voice, which are classified generated-only. Neither placement reads or writes voice settings.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "27558378aa9a1a4fa9f452d7f81125790b1e03524f49f5b3542f104014d9413f",
+      "disposition": "sdk-owned",
+      "rationale": "OTel exporter configuration adds a gateway variant. Zeros never writes or reads Codex telemetry configuration in Local or cloud; Codex applies it natively.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bdd971cf741d9312dcf50a335ecbd72c29973942af9fd30c53593040ed8fd45d",
+      "disposition": "preserved-generically",
+      "rationale": "PlanType adds hc_consumption, law and finserv. Zeros shows the plan as opaque text in provider usage and diagnostics and never branches on its value.",
+      "evidence": [
+        "apps/desktop/electron/provider-usage.ts",
+        "apps/desktop/src/engine/agents/provider-diagnostics.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "d64af82b0792740c10a8134fa0332740799197cfd322025b5d19a2d6c8762216",
+      "disposition": "generated-only",
+      "rationale": "The SiteAutomation type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no SiteAutomation value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2c212a3b442c00f947fb1ea0fee9ee1f6a2b2d286d1a127cea128c708b456f7e",
+      "disposition": "generated-only",
+      "rationale": "The SiteMcpConnection type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no SiteMcpConnection value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8c559ef8a20199cb6685105fd5d1e84dd5418aa9bee3d8a693ffe57f3b84f034",
+      "disposition": "generated-only",
+      "rationale": "The SitePublication type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no SitePublication value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ea844dab10c9f0150ff477b431b8f5a46d2c7968a3c64bf1808c97b16afd3380",
+      "disposition": "generated-only",
+      "rationale": "The SiteReceipt type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no SiteReceipt value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3ce0e3d4f7c16b829c599ef3ddd1f066e95acd149f65bd9cdf309cc42ebac847",
+      "disposition": "generated-only",
+      "rationale": "The SiteScheduleSuggestion type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no SiteScheduleSuggestion value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7053986e371b52e5912df45a48e55d8bb2c3a97c985e96889e972297c1bd051e",
+      "disposition": "generated-only",
+      "rationale": "thread/environment/attach is new and classified generated-only. Zeros starts each Codex thread with its working directory and never adds a prepared environment during a turn.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadEnvironmentAttachParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f47ef1bd7d48949c3e02af3c96887e63ff5a46474005a98b394c4bc600bdcb41",
+      "disposition": "generated-only",
+      "rationale": "thread/environment/attach is new and classified generated-only. Zeros starts each Codex thread with its working directory and never adds a prepared environment during a turn.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadEnvironmentAttachResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7f5faa283fb44446214faac495539de65914cfdc28e3caadd4eb9e3d28177437",
+      "disposition": "generated-only",
+      "rationale": "ThreadForkParams adds optional useSearchMcp. Local and cloud omit it, which keeps Codex's existing web search routing.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7784f579c793ac90f1268d1289f145bc91c6db794b258407e7f3421710fdb240",
+      "disposition": "generated-only",
+      "rationale": "thread/images/read is new and classified generated-only. Zeros keeps images from live items and its own transcript store in both placements and never asks Codex for a deferred image.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadImageReadParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "db83d2c43f1743744f3026cf901f0d2beb22549bd8f556126b36771d5f334c3e",
+      "disposition": "generated-only",
+      "rationale": "thread/images/read is new and classified generated-only. Zeros keeps images from live items and its own transcript store in both placements and never asks Codex for a deferred image.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadImageReadResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e10656d99c4c7ea586843e826111d56d904d4fa2151b3d2a6af33fb4ddfda8fe",
+      "disposition": "generated-only",
+      "rationale": "ThreadImageRef appears only when a thread history request sets deferImages, with images fetched later through thread/images/read. Those history and image requests are classified generated-only; Local and cloud send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadImageRef.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "afc2cd83359bc8d152129f558b0b9d22a271c56cc96cb170b374ce3b2dc1d18e",
+      "disposition": "generated-only",
+      "rationale": "ThreadItemEntry changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "567c46d0a8d62e3628741e37124697a227b586bd0d9063c94ce27d34fa93aebb",
+      "disposition": "generated-only",
+      "rationale": "ThreadItemsListParams changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bbbf45166a4aca7d3c65741bf572e05a510506dbdfa15e542f8768fbaf7286a7",
+      "disposition": "generated-only",
+      "rationale": "ThreadItemsListResponse changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "435e1241c463b060eef1de821b869921ec8eec99284b29a33043499757a7cdbc",
+      "disposition": "generated-only",
+      "rationale": "ThreadItemsReadParams changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "571ca84d8e6ef07a0481c81dde0935c4406cebe1c3c960d76042f0098ed56b3e",
+      "disposition": "generated-only",
+      "rationale": "ThreadItemsReadResponse changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b0d7122eaf63c5fa7e353f85d34e953c118d4fcfb687b82b83af305f173d53d8",
+      "disposition": "generated-only",
+      "rationale": "ThreadListEntry changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "0578b08eec163c5e2ad819f6e4a58d983532e65066fc69dbf6bdae4bb71f60d1",
+      "disposition": "generated-only",
+      "rationale": "ThreadListInput changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "5973b67f0f8738003fb0f9c299c563a55f72647c689aa1c7a9de0c13dd1ba768",
+      "disposition": "generated-only",
+      "rationale": "ThreadListItem changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "af2287e89f185e1d2a8e62353e99851d7c1ee3acb0930956624b263dcf5a1515",
+      "disposition": "generated-only",
+      "rationale": "ThreadListTurn changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9b6073e4c415a70c823404618761e8159ad74ab039761377ef7f3bbd9e1c2fcc",
+      "disposition": "generated-only",
+      "rationale": "The ThreadMetadataEntry type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadMetadataEntry value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "a8caf1febe51f39903ab11827029a8700dbab733f1a9ebc636effc222323b46f",
+      "disposition": "generated-only",
+      "rationale": "thread/metadata/list is new and classified generated-only. Local and cloud build their own turn summaries from live item notifications and never request Codex's metadata pages.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadMetadataListParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "96bca096aa1eafa99aafc806e8e7e8b3787e1363d9127305e57ebc7bb7231ba8",
+      "disposition": "generated-only",
+      "rationale": "thread/metadata/list is new and classified generated-only. Local and cloud build their own turn summaries from live item notifications and never request Codex's metadata pages.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadMetadataListResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "19174c8a95ad211a0243c664eca56050a001528fb26ef1d71899085c75f2b2db",
+      "disposition": "generated-only",
+      "rationale": "ThreadResumeParams adds optional useSearchMcp. Local and cloud omit it, which keeps Codex's existing web search routing.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "64ce9fb9d9a87568ae72554de34049ca3ae3ebc00cd1e2e9ba0b7c62226a397b",
+      "disposition": "preserved-generically",
+      "rationale": "thread/resume responses add an optional itemsRevision. Local and cloud ignore it; they rebuild history from their own stored transcript, not Codex's item pages.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c9daa15be2f657e4c27aaf04533d499262db1b5d6f3b2cc69499c599c9cf790a",
+      "disposition": "generated-only",
+      "rationale": "thread/start adds optional useSearchMcp and isolatedDynamicTools. Local and cloud omit both, which keeps Codex's existing search routing and its inherited instructions, MCP and built-in tools.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "586bab124f2b07ebc51531aa6b12a6d94c1a41b37cfc37b6c8ff7183bb1b7b37",
+      "disposition": "preserved-generically",
+      "rationale": "thread/start responses add isolatedDynamicTools. Local and cloud read only the thread identity and settings they already used and ignore the new flag, which is false for the threads they start.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "853036a9f307f4c2c8dfa26a8d0dd7eeccad82313009c82270d91e97030daf2c",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnAgentActivity type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnAgentActivity value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2a84b78e1d0bd0f90ada2da2828f2bf86b615373abd918da8cbddec462453702",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnMetadataExternalResource type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnMetadataExternalResource value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8edc8fafef47e4178e7289dc9cebb9e07253d49c2c298f32af71f9ed6d3a2dfc",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnMetadataFileEdit type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnMetadataFileEdit value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "79a3431669c2b5e1ac22641b6e7103039ed6222f98683479c92c966f26f7b84d",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnMetadataPage type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnMetadataPage value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "02476275792a411760617f520c0eb3c1130722ed822664a90bbafeee407ecca6",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnMetadataRecord type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnMetadataRecord value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3ebd2297ec98ac4c59a73f2d76676b8c400efd8fba9f8db23ff67e7b9cd47f10",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnMetadataResourceActivity type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnMetadataResourceActivity value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "68f191389e88a18660be42b4aebcc016d487aa5b84272f165903d136c2f32132",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnProviderCredit type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnProviderCredit value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "41ef324d758ba224b562013ffe935f7b2271f98ff85485c7833da6c510082bb1",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnProviderIcon type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnProviderIcon value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b65fe642dc9e299cf767816fbad1efcb7e3c1b40869d26551cd6a5bd4501b60b",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnSearchLink type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnSearchLink value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c98372b1435bb74fe95c8778670d35e9f81cc66ec05af08259b06b304cddcebd",
+      "disposition": "generated-only",
+      "rationale": "The ThreadTurnToolCard type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ThreadTurnToolCard value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2fe5a0fef866937d097a71a36f0fdea4d1dc7ee4dcd4db8d23d63f197da64aff",
+      "disposition": "generated-only",
+      "rationale": "ThreadTurnsListParams changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "151ca6d6626df4007da467826caa46207c85f2c526e350e80fdc31283ad27da4",
+      "disposition": "generated-only",
+      "rationale": "ThreadTurnsListResponse changes with the history pages (thread/items/list, thread/items/read and thread/turns/list now return ThreadListEntry and ThreadListTurn with deferrable images). Those requests are classified generated-only; Local and cloud keep their own transcript and send none of them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9163813a3f0aa1511998cb7efd730a4ad18a618e2eba4943a47f5d7b6623b94b",
+      "disposition": "generated-only",
+      "rationale": "The ToolSurface type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no ToolSurface value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ddee8e333c211d57da3645724aa0f7c02b8d279139e035748ce41a2a5048edcf",
+      "disposition": "preserved-generically",
+      "rationale": "Turns carry an optional clientTurnId echoed from turn/start. Zeros sends none and matches turns by Codex's turn id in both placements, so the field stays null and is ignored.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "da249b1f15c5eef67a0da192d870a63711ca06fd63f1e96fe8879903b9246a9a",
+      "disposition": "generated-only",
+      "rationale": "The WebMcpCall type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no WebMcpCall value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bd8cef410c5b8b4cda7cd9f1527e67867ed2d64cbdf043dbefe8fc610fe7ec13",
+      "disposition": "generated-only",
+      "rationale": "The WebMcpCallKind type exists only inside the turn metadata records returned by thread/metadata/list. That request is classified generated-only; neither Local nor cloud sends it, so no WebMcpCallKind value reaches a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.v2.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4b5218d80ff7e1828eba8fab5676dfcbe303463f3e74caba38ac4d37cbd35602",
+      "disposition": "intentionally-deferred",
+      "rationale": "WorkspaceAnnouncement is carried only by the new ConfigRequirements.workspaceAnnouncements list. Neither placement reads it yet; showing managed announcements is deferred with the rest of that requirements change.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts"
+      ]
+    },
+    {
       "provider": "claude",
       "fingerprint": "94b920a07700a326ba43a65590e96dd584436190f9a1cb1d1a4c6e1cb65c4175",
       "disposition": "sdk-owned",

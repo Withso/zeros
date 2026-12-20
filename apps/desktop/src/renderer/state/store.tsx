@@ -396,16 +396,18 @@ export type PendingChatSubmission = {
 };
 
 /** Reasoning effort, mapped per agent at spawn. The ladder is low · medium ·
- *  high · xhigh · max · ultracode; effortLevelsFor() in model-catalog.ts says
- *  what each model supports. Claude maps "ultracode" to `xhigh` plus the
- *  `ultracode` setting; Codex maps it to its native `ultra` token and back. */
+ *  high · xhigh · max · ultracode · persistent; effortLevelsFor() in
+ *  model-catalog.ts says what each model supports. Claude maps "ultracode" to
+ *  `xhigh` plus the `ultracode` setting; Codex maps it to its native `ultra`
+ *  token and back, and sends `persistent` verbatim. */
 export type ChatEffort =
   | "low"
   | "medium"
   | "high"
   | "xhigh"
   | "max"
-  | "ultracode";
+  | "ultracode"
+  | "persistent";
 
 /** Permission posture for a chat — the user-facing "Permissions" choice, mapped
  *  per agent to a concrete native mode (see agentModeForPermission):

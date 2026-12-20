@@ -18,6 +18,7 @@ describe("normalizeProviderError", () => {
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
     "bioPolicy",
     "inferenceHookDenied",
   ])("keeps the Codex 0.172 terminal %s ahead of HTTP 429 rate-limit recovery", (code) => {

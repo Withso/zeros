@@ -278,6 +278,12 @@ describe("Codex Ultra effort synchronization", () => {
     expect(mapCodexAdvertisedEffort("minimal")).toBeUndefined();
   });
 
+  it("round-trips GPT-6.3 Astra's persistent tier verbatim", () => {
+    expect(mapCodexEffortFromEnv("persistent")).toBe("persistent");
+    expect(mapCodexAdvertisedEffort("persistent")).toBe("persistent");
+    expect(codexEffortFromThreadSettings({ threadId: "t", threadSettings: { effort: "persistent" } }, "t")).toBe("persistent");
+  });
+
   it("accepts settings updates only for the exact parent thread", () => {
     const params = {
       threadId: "thread-parent",

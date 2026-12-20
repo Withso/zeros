@@ -24,7 +24,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 const CATALOG_PATH = join(ROOT, "catalogs", "models-v1.json");
 
-const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultracode"];
+const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"];
 const KNOWN_KEYS = new Set([
   "value",
   "label",

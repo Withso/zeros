@@ -1037,6 +1037,7 @@ const FALLBACK_EFFORT_LABELS: Record<string, string> = {
   xhigh: "Extra High",
   max: "Max",
   ultracode: "Ultracode",
+  persistent: "Persistent",
 };
 
 /** "Extra High Fast" for a settings summary; null when it names nothing. */

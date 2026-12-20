@@ -23,6 +23,7 @@ const catalog: readonly CloudAgentCatalogFamily[] = [
   { agent: "codex", defaultModel: "gpt-6.1-sol",
     aliases: {},
     models: [
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"] },
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6-astra", label: "GPT-6 Astra", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
