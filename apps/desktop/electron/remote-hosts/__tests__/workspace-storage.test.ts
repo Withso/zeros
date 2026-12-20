@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -196,8 +196,14 @@ describe("encrypted history", () => {
     await cache.store(remote, page);
     expect(files()).toHaveLength(2);
     for (const file of files()) {
-      expect(statSync(file).mode & 0o777).toBe(0o600);
-      const record = file + readFileSync(file, "utf8");
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      let record: string;
+      try {
+        expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        record = file + readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
       for (const secret of [remote.accountId, remote.chatId, remote.profileId, draft.operationId, draft.text, page.messages[0]!.text])
         expect(record).not.toContain(secret);
     }
