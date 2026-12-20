@@ -116,6 +116,7 @@
     "./cloud-v2-reads": "./src/cloud-v2-reads.ts",
     "./cloud-design": "./src/cloud-design.ts",
     "./cloud-design-engine": "./src/cloud-design-engine.ts",
+    "./workspace-client": "./src/workspace-client.ts",
     "./workspace-tools": "./src/workspace-tools.ts",
     "./workspace-read-tools": "./src/workspace-read-tools.ts"
   },

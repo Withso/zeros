@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { SIMULATOR_COMMAND_NAMES } from "../ipc/commands/simulators";
+
 const ELECTRON_ROOT = "apps/desktop/electron";
 
 function sourceFiles(root: string): string[] {
@@ -43,12 +45,9 @@ function staticallyRegisteredCommands(): Set<string> {
 }
 
 describe("Electron IPC command inventory", () => {
-  it("declares every static command registration in the router table", () => {
-    const table = commandTableNames();
-    const missing = [...staticallyRegisteredCommands()]
-      .filter((command) => !table.has(command))
-      .sort();
-
-    expect(missing).toEqual([]);
+  it("matches the router in both directions, including the simulator loop", () => {
+    const registrations = staticallyRegisteredCommands();
+    for (const command of SIMULATOR_COMMAND_NAMES) registrations.add(command);
+    expect([...registrations].sort()).toEqual([...commandTableNames()].sort());
   });
 });
