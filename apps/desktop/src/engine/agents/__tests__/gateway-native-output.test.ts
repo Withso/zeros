@@ -24,6 +24,47 @@ function setup(capabilityPorts?: AgentAdapter["capabilityPorts"]) {
   return { gateway, prompt, internal };
 }
 describe("Local background prompt handoff", () => {
+  it("drops a stale reservation before handoff and releases it for the next turn", async () => {
+    const { gateway, prompt } = setup({ backgroundWork: { promptAdmission: () => "reuse" } });
+    const admission = gateway.admitLocalPrompt("fixture", "execution");
+    if (admission.kind !== "reserved") throw new Error("Expected a handoff reservation");
+    const desktop = new AbortController();
+    desktop.abort();
+    prompt.mockResolvedValue(completed);
+    await expect(gateway.prompt("fixture", "execution", blocks, "old", undefined, undefined,
+      admission, desktop.signal)).resolves.toEqual({ stopReason: "cancelled" });
+    expect(prompt).not.toHaveBeenCalled();
+    await admission.settled;
+  });
+
+  it("does not dispatch after a desktop change during browser reconciliation", async () => {
+    const desktop = new AbortController();
+    const updateUse = vi.fn(async () => { desktop.abort(); });
+    const { gateway, prompt, internal } = setup({ browser: { updateUse, nativeSession: true } });
+    internal.executionToCwd.set("execution", "/tmp/zeros-output-fixture");
+    vi.spyOn(internal, "browserEnabled").mockReturnValue(true);
+    prompt.mockResolvedValue(completed);
+    await expect(gateway.prompt("fixture", "execution", blocks, "old", undefined, undefined,
+      undefined, desktop.signal)).resolves.toEqual({ stopReason: "cancelled" });
+    expect(updateUse).toHaveBeenCalledOnce();
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps the response and output of a turn already dispatched when the desktop leaves", async () => {
+    const desktop = new AbortController();
+    const { gateway, prompt } = setup();
+    const output = vi.fn();
+    prompt.mockImplementationOnce(async opts => {
+      desktop.abort();
+      opts.onNativeOutput?.("text", 42);
+      return completed;
+    });
+    await expect(gateway.prompt("fixture", "execution", blocks, "live", undefined, output,
+      undefined, desktop.signal)).resolves.toEqual(completed.response);
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(output).toHaveBeenCalledWith("text", 42);
+  });
+
   it("keeps the admitted browser setting and blocks an automatic refresh during handoff", async () => {
     const updateUse = vi.fn();
     let processOwnsTask = true;
