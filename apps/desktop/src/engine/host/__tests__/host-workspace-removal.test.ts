@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeZerosDb, isZerosDbOpen } from "../../db/database";
 import { settleBackgroundRemovals } from "../../git/cleanup";
 import { getWorkspaceById } from "../../git/state";
 import { deleteWorkspace } from "../../git/worktree";
@@ -17,7 +18,7 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, markFixtureProfile, remoteRequest, REPO_ROOT, spawnHostProcess } from "./host-process-fixtures";
-import { itDirectHost, profileRoot } from "./profile-fixtures";
+import { itDirectHost, profileRoot, windowsTimeout } from "./profile-fixtures";
 
 const trashRemoval = vi.hoisted(() => ({ fails: false }));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -30,7 +31,10 @@ vi.mock("node:fs/promises", async importOriginal => {
 const dirs: string[] = [];
 afterEach(async () => {
   await cleanUpHostProcesses();
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  // A test that timed out may still hold its profile's database, which would refuse every later open in this process.
+  if (isZerosDbOpen()) closeZerosDb();
+  // Windows keeps a deleted file busy briefly after its last handle closes.
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const CLI = path.join(REPO_ROOT, "apps", "desktop", "src", "cli.ts");
@@ -138,7 +142,7 @@ describe("removing a retired workspace's checkout", () => {
     expect(await run(...remove, "--discard-changes")).toBe(1);
     expect(err.at(-1)).toContain("already removed");
     expect(fs.readFileSync(path.join(w.repo, "README.md"), "utf8")).toBe("one\n");
-  });
+  }, windowsTimeout(240_000));
 
   it("deletes the branch only when another branch, tag or remote-tracking ref holds its commits", async () => {
     const w = await hostWithWorkspace();
