@@ -4,6 +4,7 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { BrowserJsonValue } from "@zeros/protocol/browser-tools";
 
 import type { DesignMcpToolHandler } from "../design/design-agent-mcp";
+import { agentControlHostSignal } from "./control-service-client";
 
 export type HostedControlToolPolicy =
   | { ok: true }
@@ -97,18 +98,24 @@ export class HostedControlTools<TName extends string>
   implements DesignMcpToolHandler
 {
   readonly token = randomBytes(32).toString("base64url");
+  private readonly host = agentControlHostSignal();
   private readonly retired = new AbortController();
   private turn = new AbortController();
   private turnId = newTurnId();
   private usedThisTurn = false;
   /** Set between a turn's end and the next turn's start. */
   private afterTurn = false;
+  private backgroundCalls = 0;
   private readonly tools: readonly Tool[];
 
   constructor(
     private readonly ports: HostedControlToolPorts<TName>,
     private readonly spec: HostedControlToolSpec<TName>,
   ) {
+    this.host.addEventListener("abort", () => this.dispose(), {
+      once: true,
+      signal: this.retired.signal,
+    });
     this.tools = spec.definitions.map((definition) => ({
       name: definition.name,
       description: definition.description,
@@ -154,19 +161,20 @@ export class HostedControlTools<TName extends string>
     // but hands the surface back as soon as it finishes instead of holding it
     // until a later turn ends.
     const outOfTurn = this.afterTurn;
-    if (!outOfTurn) this.usedThisTurn = true;
+    if (outOfTurn) this.backgroundCalls += 1;
+    else this.usedThisTurn = true;
     try {
-      return this.toCallToolResult(
-        await untilAborted(
-          this.ports.invoke({
-            turnId: this.turnId,
-            tool: parsed.call.tool,
-            arguments: input as BrowserJsonValue,
-            signal: call,
-          }),
-          call,
-        ),
+      const result = await untilAborted(
+        this.ports.invoke({
+          turnId: this.turnId,
+          tool: parsed.call.tool,
+          arguments: input as BrowserJsonValue,
+          signal: call,
+        }),
+        call,
       );
+      call.throwIfAborted();
+      return this.toCallToolResult(result);
     } catch (error) {
       if (!call.aborted) {
         return errorResult(
@@ -176,7 +184,10 @@ export class HostedControlTools<TName extends string>
       if (this.retired.signal.aborted) throw new Error(text.retired);
       return errorResult(turn.aborted ? text.stopped : text.cancelled);
     } finally {
-      if (outOfTurn && this.afterTurn) void this.release("turn-end");
+      if (outOfTurn) {
+        this.backgroundCalls -= 1;
+        if (this.afterTurn && !this.host.aborted) void this.release("turn-end");
+      }
     }
   }
 
@@ -209,7 +220,7 @@ export class HostedControlTools<TName extends string>
   dispose(): void {
     if (this.retired.signal.aborted) return;
     this.retired.abort();
-    if (this.usedThisTurn) {
+    if (this.usedThisTurn || (this.host.aborted && this.backgroundCalls > 0)) {
       this.usedThisTurn = false;
       void this.release("turn-end");
     }

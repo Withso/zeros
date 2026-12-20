@@ -48,7 +48,16 @@ const inheritedServiceEnv: ServiceEnv = {
 delete process.env[AGENT_CONTROL_SERVICE_URL_ENV];
 delete process.env[AGENT_CONTROL_SERVICE_TOKEN_ENV];
 
+let host = new AbortController();
+
+export function agentControlHostSignal(): AbortSignal {
+  return host.signal;
+}
+
 export function replaceAgentControlHost(url?: string, token?: string): void {
+  // Retire grants synchronously while releases still resolve the outgoing host.
+  host.abort();
+  host = new AbortController();
   inheritedServiceEnv[AGENT_CONTROL_SERVICE_URL_ENV] = url;
   inheritedServiceEnv[AGENT_CONTROL_SERVICE_TOKEN_ENV] = token;
 }
@@ -93,18 +102,17 @@ export async function invokeZerosComputerTool(
   if (!config) {
     throw new Error("Computer use is unavailable. Restart Zeros and try again.");
   }
-  return parseToolResult(
-    await postJson(
-      options.fetchImpl ?? fetch,
-      config,
-      "/v1/computer/invoke",
-      { version: COMPUTER_USE_SERVICE_VERSION, ...request },
-      INVOKE_TIMEOUT_MS,
-      options.signal,
-    ),
-    COMPUTER_USE_SERVICE_VERSION,
-    "computer",
+  const desktop = host.signal;
+  const result = await postJson(
+    options.fetchImpl ?? fetch,
+    config,
+    "/v1/computer/invoke",
+    { version: COMPUTER_USE_SERVICE_VERSION, ...request },
+    INVOKE_TIMEOUT_MS,
+    options.signal ? AbortSignal.any([desktop, options.signal]) : desktop,
   );
+  desktop.throwIfAborted();
+  return parseToolResult(result, COMPUTER_USE_SERVICE_VERSION, "computer");
 }
 
 /** Run one `zeros_device` call in Electron main. Refusals and tool failures
@@ -125,18 +133,17 @@ export async function invokeZerosDeviceTool(
   if (!config) {
     throw new Error("Simulators are unavailable. Restart Zeros and try again.");
   }
-  return parseToolResult(
-    await postJson(
-      options.fetchImpl ?? fetch,
-      config,
-      "/v1/device/invoke",
-      { version: DEVICE_TOOLS_SERVICE_VERSION, ...request },
-      INVOKE_TIMEOUT_MS,
-      options.signal,
-    ),
-    DEVICE_TOOLS_SERVICE_VERSION,
-    "simulator",
+  const desktop = host.signal;
+  const result = await postJson(
+    options.fetchImpl ?? fetch,
+    config,
+    "/v1/device/invoke",
+    { version: DEVICE_TOOLS_SERVICE_VERSION, ...request },
+    INVOKE_TIMEOUT_MS,
+    options.signal ? AbortSignal.any([desktop, options.signal]) : desktop,
   );
+  desktop.throwIfAborted();
+  return parseToolResult(result, DEVICE_TOOLS_SERVICE_VERSION, "simulator");
 }
 
 /** Let go of the chat's simulators: its turn ended, the user pressed Stop,
