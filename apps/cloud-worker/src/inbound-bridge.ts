@@ -92,8 +92,9 @@ export class InboundBridge {
   private readCensus = emptyReadCensus();
   private readReport?: ReturnType<typeof setInterval>;
   private readonly routes = new Map<string, { connection: Connection; clientId: string }>();
-  /** file-link-v1: each open link client's local id and the access epoch its grant named; the newest epoch seen this boot. */
-  private readonly links = new Map<string, bigint>();
+  /** file-link-v1: each open link client's local id, the access epoch its grant named and when it ends; the newest epoch
+   * seen this boot. */
+  private readonly links = new Map<string, { epoch: bigint; deadline: number; timer: ReturnType<typeof setTimeout> }>();
   private linkEpoch = -1n;
   private readonly syncs = new Map<string, SyncConnection>();
   private readonly server = createServer((request, response) => {
@@ -190,6 +191,7 @@ export class InboundBridge {
         }
         return this.write(read.socket, out);
       }
+      if (this.linkExpired(frame.clientId)) return false;
       const route = this.routes.get(frame.clientId);
       return route ? this.write(route.connection.socket, { ...frame, clientId: route.clientId }) : false;
     }
@@ -253,6 +255,7 @@ export class InboundBridge {
 
   async dispose(): Promise<void> {
     clearInterval(this.ping); clearInterval(this.readReport);
+    for (const id of [...this.links.keys()]) this.forgetLink(id);
     for (const connection of this.connections) connection.socket.terminate();
     for (const sync of [...this.syncs.values(), ...this.terminals.values(), ...this.reads.values()]) { clearTimeout(sync.renew); sync.socket.terminate(); }
     await new Promise<void>(resolve => this.websockets.close(() => resolve()));
@@ -440,7 +443,8 @@ export class InboundBridge {
       } else if (frame.t === "frame" || frame.t === "close") {
         const id = connection.clients.get(frame.clientId);
         if (!id) { socket.close(4003); return; }
-        if (frame.t === "close") { connection.clients.delete(frame.clientId); this.routes.delete(id); this.links.delete(id); }
+        if (frame.t === "frame" && this.linkExpired(id)) return;
+        if (frame.t === "close") { connection.clients.delete(frame.clientId); this.routes.delete(id); this.forgetLink(id); }
         frame = { ...frame, clientId: id };
       } else if (frame.t === "stop") {
         if (connection.stops.size >= 8) { socket.close(4003); return; }
@@ -454,7 +458,7 @@ export class InboundBridge {
       connection.activity?.finish(null);
       if (connection.push) this.pushChanged();
       for (const clientId of connection.clients.values()) {
-        this.routes.delete(clientId); this.links.delete(clientId);
+        this.routes.delete(clientId); this.forgetLink(clientId);
         void this.receive!({ t: "close", clientId }).catch(() => {});
       }
       connection.clients.clear(); connection.stops.clear();
@@ -472,17 +476,32 @@ export class InboundBridge {
     if (!accepted || accepted.epoch < this.linkEpoch) { void this.write(connection.socket, { t: "frame", clientId, frame: linkRejected() }); return; }
     if (accepted.epoch > this.linkEpoch) {
       this.linkEpoch = accepted.epoch;
-      for (const [id, epoch] of [...this.links]) if (epoch < accepted.epoch) this.endLink(id);
+      for (const [id, link] of [...this.links]) if (link.epoch < accepted.epoch) this.endLink(id);
     }
-    const id = randomUUID();
-    connection.clients.set(clientId, id); this.routes.set(id, { connection, clientId }); this.links.set(id, accepted.epoch);
+    const id = randomUUID(), timer = setTimeout(() => this.endLink(id), LINK_CLIENT_LIFE_MS);
+    timer.unref?.();
+    connection.clients.set(clientId, id); this.routes.set(id, { connection, clientId });
+    this.links.set(id, { epoch: accepted.epoch, deadline: this.now() + LINK_CLIENT_LIFE_MS, timer });
     void this.receive!({ t: "open", clientId: id, authorityClientId: clientId, link: { id: accepted.linkId, role: accepted.role, userId: accepted.userId,
       epoch: accepted.epoch.toString(), paths, ...(accepted.repository ? { repository: accepted.repository } : {}) } }).catch(() => connection.socket.close(1011));
   }
 
+  /** A link client past its life is ended now, whatever the control plane does: it answers nothing more. */
+  private linkExpired(id: string): boolean {
+    const link = this.links.get(id);
+    if (!link || this.now() < link.deadline) return false;
+    this.endLink(id);
+    return true;
+  }
+
+  private forgetLink(id: string): void {
+    clearTimeout(this.links.get(id)?.timer);
+    this.links.delete(id);
+  }
+
   private endLink(id: string): void {
     const route = this.routes.get(id);
-    this.links.delete(id); this.routes.delete(id);
+    this.forgetLink(id); this.routes.delete(id);
     if (!route) return;
     route.connection.clients.delete(route.clientId);
     void this.write(route.connection.socket, { t: "frame", clientId: route.clientId, frame: linkRejected() });
@@ -526,5 +545,7 @@ export class InboundBridge {
   }
 }
 
+/** A link client's life: a control-plane pass ends within its 300 s lease, so no client of a stuck pass outlives it. */
+export const LINK_CLIENT_LIFE_MS = 300_000;
 const linkRejected = () => createMessage({ type: "CONNECTION_REJECTED", source: "engine", reason: "auth-invalid",
   message: "This file link grant is not valid here.", engineProtocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL });

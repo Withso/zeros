@@ -4,7 +4,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { once } from "node:events";
 import WebSocket from "ws";
 import { afterEach, expect, it } from "vitest";
-import { InboundBridge } from "../inbound-bridge";
+import { InboundBridge, LINK_CLIENT_LIFE_MS } from "../inbound-bridge";
 import type { CloudV2ControlFrame } from "@zeros/protocol/cloud-v2-relay";
 
 const key = generateKeyPairSync("ed25519"), workspaceId = randomUUID(), bootId = randomUUID();
@@ -21,9 +21,10 @@ function token(claims: Record<string, unknown> = {}): string {
 const grant = (patch: Record<string, unknown> = {}) => token({ scope: "link", sub: userId, link: linkId, role: "source", epoch: "3", paths: digest, ...patch });
 type Open = Extract<CloudV2ControlFrame, { t: "open" }>;
 
-async function fixture() {
+async function fixture(now?: () => number) {
   const incoming: CloudV2ControlFrame[] = [];
-  const listener = new InboundBridge({ workspaceId, bootId, port: 0, publicKeys: [key.publicKey.export({ type: "spki", format: "pem" }).toString()] });
+  const listener = new InboundBridge({ workspaceId, bootId, port: 0, publicKeys: [key.publicKey.export({ type: "spki", format: "pem" }).toString()],
+    ...(now ? { now } : {}) });
   const address = await listener.start(async frame => { incoming.push(frame); });
   cleanups.push(() => listener.dispose());
   const connect = async () => {
@@ -101,4 +102,23 @@ it("ends link clients of an older access epoch when a newer one opens, and refus
   cp.ws.send(JSON.stringify({ t: "link-open", clientId: late, grant: grant({ epoch: "3" }), paths }));
   await expect.poll(() => cp.frames.some(frame => frame.clientId === late)).toBe(true);
   expect(f.opens()).toHaveLength(2);
+});
+
+it("ends a link client at the end of its life, whatever the control plane sends, and passes it nothing more", async () => {
+  let clock = Date.now();
+  const f = await fixture(() => clock), cp = await f.connect(), clientId = randomUUID();
+  cp.ws.send(JSON.stringify({ t: "link-open", clientId, grant: grant(), paths }));
+  await expect.poll(() => f.opens().length).toBe(1);
+  const local = f.opens()[0]!.clientId;
+  clock += LINK_CLIENT_LIFE_MS - 1;
+  cp.ws.send(JSON.stringify({ t: "frame", clientId, frame: { request: 1 } }));
+  await expect.poll(() => f.incoming.length).toBe(2);
+  clock += 1;
+  // Past it: a request is dropped and the client ends on the worker; a reply to it is never sent.
+  cp.ws.send(JSON.stringify({ t: "frame", clientId, frame: { request: 2 } }));
+  await expect.poll(() => f.incoming.at(-1)).toEqual({ t: "close", clientId: local });
+  expect(f.incoming.filter(frame => frame.t === "frame")).toHaveLength(1);
+  await expect.poll(() => cp.frames.at(-1)).toEqual({ t: "frame", clientId, frame: expect.objectContaining({ type: "CONNECTION_REJECTED" }) });
+  expect(await f.listener.send({ t: "frame", clientId: local, frame: { type: "WORKSPACE_RESPONSE" } as never })).toBe(false);
+  expect(cp.closed()).toBeUndefined();
 });
