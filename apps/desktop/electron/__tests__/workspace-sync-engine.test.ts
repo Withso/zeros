@@ -66,6 +66,19 @@ describe("sync root", () => {
     await expect(open(planted)).rejects.toMatchObject({ code: "unsafe_root" });
     expect(await readdir(s.outside)).toEqual(["secret.txt"]);
   });
+  it("keeps a repository's folder of a workspace of several for that repository only, and a single one for none", async () => {
+    const s = await sandbox();
+    const repository = { ...identity, repositoryId: "43" };
+    await SyncEngine.open(s.root, repository);
+    expect(JSON.parse(await readFile(join(s.root, ".zeros-sync", "root.json"), "utf8"))).toMatchObject({ repositoryId: "43" });
+    expect((await SyncEngine.open(s.root, repository)).root).toBe(s.root);
+    for (const other of [{ ...identity, repositoryId: "44" }, identity])
+      await expect(SyncEngine.open(s.root, other)).rejects.toMatchObject({ code: "other_workspace" });
+    const single = join(s.base, "single"); await mkdir(single);
+    await open(single);
+    expect(JSON.parse(await readFile(join(single, ".zeros-sync", "root.json"), "utf8"))).not.toHaveProperty("repositoryId");
+    await expect(SyncEngine.open(single, repository)).rejects.toMatchObject({ code: "other_workspace" });
+  });
 });
 
 describe("sync engine", () => {

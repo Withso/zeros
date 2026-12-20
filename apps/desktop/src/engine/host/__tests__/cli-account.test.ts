@@ -985,13 +985,14 @@ it.each([
   ["login ended", 401, "session_revoked", 5, "Zeros ended this CLI login. Run zeros logout, then zeros login."],
   ["lost access", 403, "member_access_revoked", 6, "Cloud sync access unavailable. Check workspace status and access."],
   ["server error", 500, "internal", 75, "Cloud sync access unavailable. Check workspace status and access."],
-  ["several repositories", 409, "sync_unsupported", 8, "Cloud sync access unavailable. Check workspace status and access."],
+  // A control plane without the repository list (sync-repositories-v1 off) cannot mirror one.
+  ["several repositories", 409, "sync_unsupported", 8, "Mirroring a workspace of several repositories isn't available yet."],
   ["runtime update", 409, "worker_update_required", 75, "Cloud sync access unavailable. Check workspace status and access."],
 ] as const)("gives a service exit code a service manager can act on (%s)", async (_name, status, code, exit, message) => {
   const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
   const send = deps.send.getMockImplementation()!;
-  deps.send.mockImplementation(async (url, init) => url.endsWith("/grant")
-    ? Response.json({ error: { code } }, { status }) : send(url, init));
+  deps.send.mockImplementation(async (url, init) => url.endsWith("/grant") ? Response.json({ error: { code } }, { status })
+    : url.endsWith("/repositories") ? Response.json({ error: { code: "not_found" } }, { status: 404 }) : send(url, init));
   const continuous = args.slice(0, -1);
   expect(await runCloudCli([...continuous, "--service"], { ...deps, dial })).toBe(exit);
   expect(lines.at(-1)).toBe(message);

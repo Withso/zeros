@@ -40,7 +40,9 @@ interface FileState {
   localIdentity?: LocalIdentity;
 }
 interface SyncState { version: 1; workspaceId: string; epoch?: string; seq?: number; files: Record<string, FileState>; directories?: Record<string, LocalIdentity>; git?: GitState }
-export interface SyncIdentity { workspaceId: string; accountId: string; deviceId: string }
+/** `repositoryId` (sync-repositories-v1): the one repository of a workspace of several that this folder mirrors. A folder
+ * whose root names another, or none, is another mirror's (other_workspace); absent for a workspace of one. */
+export interface SyncIdentity { workspaceId: string; accountId: string; deviceId: string; repositoryId?: string }
 export interface SyncResult {
   state: "in_sync" | "retry" | "stopped";
   problems: SyncProblem[];
@@ -88,7 +90,8 @@ export class SyncEngine {
     const existing = metaInfo ? await readFile(marker, "utf8").then(text => JSON.parse(text) as Partial<SyncIdentity>, unlessDenied) : null;
     if (deps.archivedCleanup && (!existing || root !== folder)) throw new SyncRootError("unsafe_root");
     if (existing) {
-      if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId) throw new SyncRootError("other_workspace");
+      if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId
+        || existing.repositoryId !== identity.repositoryId) throw new SyncRootError("other_workspace");
     } else if ((await readdir(root)).some(name => !IGNORED_IN_EMPTY.has(name))) throw new SyncRootError("not_empty");
     const created: Array<[string, LocalIdentity]> = [];
     if (!deps.archivedCleanup) {

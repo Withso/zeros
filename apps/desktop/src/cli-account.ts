@@ -118,6 +118,8 @@ export type VerifiedCliAccount = {
   readonly sessionEndsAt?: number;
   /** `retryAfter`: on a refusal, how long the server asked to wait (ms, at most five minutes). */
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
+  /** sync-repositories-v1: a workspace's repository list (`.../sync/repositories`) only, with post()'s reply contract. */
+  get?(path: string, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
   /** The WorkOS session this login holds; a paired machine is bound to it. */
   readonly sessionId: string;
@@ -459,6 +461,17 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     refusing = false;
     return reply;
   };
+  /** A Cloud sync request with this login: only success payloads are JSON contracts. An error keeps its status, and its
+   * route code when present, even if the body is HTML or empty. */
+  const syncCall = async (path: string, init: { method: "GET" | "POST"; body?: string; headers: Record<string, string> }) => {
+    const reply = await authorized(token => request(base + path, { ...init, headers: { ...init.headers, authorization: "Bearer " + token } }));
+    if (reply.status !== 200) {
+      const code = errorCode.safeParse(await json(reply).catch(() => null));
+      const after = retryAfter(reply, now());
+      return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
+    }
+    return { status: reply.status, data: await json(reply) as unknown };
+  };
   // The login lock is free while the caller runs. A disconnect or logout in
   // another process needs the same vault.
   return onVerified({
@@ -518,21 +531,14 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         release: storage.release,
       };
     },
-    async post(path, body, headers) {
+    post(path, body, headers) {
       if (!/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
         throw new Error("Invalid Cloud request");
-      const reply = await authorized(token => request(base + path, {
-        method: "POST", body: JSON.stringify(body),
-        headers: { ...headers, authorization: "Bearer " + token, "content-type": "application/json" },
-      }));
-      // Only success payloads are JSON contracts. An error keeps its
-      // status, and its route code when present, even if the body is HTML or empty.
-      if (reply.status !== 200) {
-        const code = errorCode.safeParse(await json(reply).catch(() => null));
-        const after = retryAfter(reply, now());
-        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
-      }
-      return { status: reply.status, data: await json(reply) };
+      return syncCall(path, { method: "POST", body: JSON.stringify(body), headers: { ...headers, "content-type": "application/json" } });
+    },
+    get(path, headers) {
+      if (!/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/repositories$/.test(path)) throw new Error("Invalid Cloud request");
+      return syncCall(path, { method: "GET", headers: { ...headers } });
     },
     get sessionId() { return live.sessionId; },
     async deviceRequest(method, path, body) {
