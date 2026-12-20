@@ -9,7 +9,7 @@ import { COPY_MANIFEST_LIMITS, readCopyManifest, type CopyManifest } from "./cop
 const id = z.string().min(1).max(256);
 const endpoint = z.strictObject({
   operationId: z.uuid(), placement: z.enum(["local", "remote", "cloud"]),
-  accountId: id, ownerId: id, projectId: id, workspaceId: id, machineId: id,
+  accountId: id, owner: z.enum(["personal", "organization"]), ownerId: id, projectId: id, workspaceId: id, machineId: id,
   accessRevision: id, workspaceRevision: id,
   historyDigest: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   allowCrossOwner: z.boolean(), canArchive: z.boolean(),
@@ -23,9 +23,9 @@ type Resolve = () => CopyEndpoint | undefined;
 const unavailable = () => new Error("Workspace copy cannot be verified.");
 const readChunk = promisify(read);
 
-function bind(resolve: Resolve) {
+function bind(servingMachineId: string, resolve: Resolve) {
   const parsed = endpoint.safeParse(resolve());
-  if (!parsed.success) throw unavailable();
+  if (!parsed.success || parsed.data.machineId !== servingMachineId) throw unavailable();
   const scope = parsed.data;
   if (new Set(scope.repositories.map(repo => repo.id)).size !== scope.repositories.length ||
       new Set(scope.repositories.map(repo => repo.root)).size !== scope.repositories.length) throw unavailable();
@@ -72,8 +72,8 @@ interface CopySource {
 const sources = new WeakMap<CopySource, { binding: Binding; snapshot: Snapshot; attempted: boolean }>();
 
 /** One export view on an authorized workspace. Only disclose bytes after checking the complete file. */
-export async function openCopySource(resolve: Resolve): Promise<CopySource> {
-  const binding = bind(resolve);
+export async function openCopySource(servingMachineId: string, resolve: Resolve): Promise<CopySource> {
+  const binding = bind(servingMachineId, resolve);
   const snapshot = await inspect(binding);
   const { scope, current } = binding;
   const roots = new Map(scope.repositories.map(repo => [repo.id, repo.root]));
@@ -129,14 +129,14 @@ interface ArchiveRequest {
 /** Inspect both independently registered checkouts. A Move requires a fresh
  * confirmation and a source lifecycle operation that atomically verifies
  * the supplied revisions and deduplicates operationId before archiving. */
-export async function verifyWorkspaceCopy(source: CopySource, destination: Resolve) {
+export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: string, destination: Resolve) {
   const state = sources.get(source);
   if (!state || !state.binding.current()) throw unavailable();
   const { binding, snapshot } = state;
-  const target = bind(destination);
+  const target = bind(servingMachineId, destination);
   const a = binding.scope, b = target.scope;
   if (a.operationId !== b.operationId || a.accountId !== b.accountId || a.workspaceId === b.workspaceId ||
-      (a.ownerId !== b.ownerId && !(a.allowCrossOwner && b.allowCrossOwner)) || a.historyDigest !== b.historyDigest ||
+      ((a.owner !== b.owner || a.ownerId !== b.ownerId) && !(a.allowCrossOwner && b.allowCrossOwner)) || a.historyDigest !== b.historyDigest ||
       a.repositories.length !== b.repositories.length) throw unavailable();
   for (const repo of b.repositories) {
     const original = a.repositories.find(item => item.id === repo.id);
