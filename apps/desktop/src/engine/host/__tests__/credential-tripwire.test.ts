@@ -1,8 +1,9 @@
+import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import BetterSqlite3 from "better-sqlite3";
 import { hostAdminPaths } from "../admin-channel";
 import { environmentSecrets, HostCredentialTripwire, providerCredentialSources, TOO_LARGE, type SourceValues } from "../credential-sources";
@@ -240,6 +241,81 @@ describe("the host's credential sources", () => {
     running.close();
   });
 
+  it.skipIf(process.platform === "win32")("never blocks on a login file or OpenCode database replaced by a FIFO, and reads the files again once they are back", async () => {
+    const codexFile = path.join(home, ".codex", "auth.json");
+    const data = path.join(home, ".local", "share", "opencode");
+    const dbFile = path.join(data, "opencode.db");
+    await mkdir(path.dirname(codexFile));
+    await mkdir(data, { recursive: true });
+    const writeLogins = async (codex: string, key: string, wal: boolean) => {
+      await writeFile(codexFile, JSON.stringify({ tokens: { access_token: codex } }));
+      const db = new BetterSqlite3(dbFile);
+      if (wal) db.pragma("journal_mode = WAL");
+      db.exec("CREATE TABLE IF NOT EXISTS credential (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      db.prepare("INSERT OR REPLACE INTO credential VALUES (?, ?)").run("1", JSON.stringify({ type: "key", key }));
+      return db;
+    };
+    const fifo = async (file: string) => {
+      await rm(file, { force: true });
+      execFileSync("mkfifo", [file]);
+    };
+    // Code that opens a FIFO blocks this thread, where no test timeout can fire; a writer that comes and goes after
+    // two seconds releases it, so such code fails the timing checks below rather than hanging the run.
+    const release = (files: string[]) => {
+      const writer = spawn("sh", ["-c", 'sleep 2; while :; do for f in "$@"; do exec 3<>"$f"; sleep 0.1; exec 3>&-; done; done', "sh", ...files],
+        { stdio: "ignore" });
+      onTestFinished(() => { writer.kill(); });
+    };
+    const settles = (wire: HostCredentialTripwire) => Promise.race([wire.settled().then(() => "settled"),
+      new Promise(resolve => setTimeout(() => resolve("still reading"), 1_000))]);
+    const quickly = async (wire: HostCredentialTripwire) => {
+      const started = performance.now();
+      wire.refresh(true);
+      expect(await settles(wire)).toBe("settled");
+      expect(performance.now() - started).toBeLessThan(1_000);
+    };
+
+    // Copied, as when OpenCode isn't running.
+    const [codex, key] = [token(), token()];
+    (await writeLogins(codex, key, false)).close();
+    const wire = new HostCredentialTripwire(providerCredentialSources({}, home), {}, () => {}, "linux");
+    wire.useRuntime(scratch);
+    await quickly(wire);
+    expect([wire.scan(codex), wire.scan(key)]).toEqual(["Codex auth.json", "OpenCode credential database"]);
+    await fifo(codexFile);
+    await fifo(dbFile);
+    release([codexFile, dbFile]);
+    await quickly(wire);
+    // Unreadable now: the earlier values stay.
+    expect([wire.scan(codex), wire.scan(key)]).toEqual(["Codex auth.json", "OpenCode credential database"]);
+    expect(await readdir(scratch)).toEqual([]);
+
+    // Read in place while OpenCode has the database open (its WAL and shared-memory files exist), on the event loop.
+    await rm(codexFile);
+    await rm(dbFile);
+    const [codexBack, keyBack] = [token(), token()];
+    const running = await writeLogins(codexBack, keyBack, true);
+    try {
+      await quickly(wire);
+      expect([wire.scan(codexBack), wire.scan(keyBack)]).toEqual(["Codex auth.json", "OpenCode credential database"]);
+      expect(wire.scan(codex)).toBeNull();
+      await rename(dbFile, `${dbFile}-away`);
+      await fifo(dbFile);
+      release([dbFile]);
+      await quickly(wire);
+      expect(wire.scan(keyBack)).toBe("OpenCode credential database");
+      await rm(dbFile);
+      await rename(`${dbFile}-away`, dbFile);
+      const keyLater = token();
+      running.prepare("INSERT OR REPLACE INTO credential VALUES (?, ?)").run("1", JSON.stringify({ type: "key", key: keyLater }));
+      await quickly(wire);
+      expect(wire.scan(keyLater)).toBe("OpenCode credential database");
+      expect(wire.scan(keyBack)).toBeNull();
+    } finally {
+      running.close();
+    }
+  });
+
   it("reads a large OpenCode database through a copy on disk, off the event loop, never holding the file in memory", async () => {
     const data = path.join(home, ".local", "share", "opencode");
     await mkdir(data, { recursive: true });
@@ -376,6 +452,35 @@ describe("the host's credential sources", () => {
     wire.refresh(true);
     expect(wire.scan(next)).toBe("host admin token");
     expect(wire.scan(first)).toBeNull();
+  });
+
+  it("reads a rotated admin channel token at a turn start even when the file keeps its inode, size and modification time", async () => {
+    const { dir, tokenFile } = hostAdminPaths(scratch);
+    await mkdir(dir, { mode: 0o700 });
+    // NTFS moves a file's times only at each clock tick (about 15.6 ms), so a rewrite within one tick looks unchanged.
+    const tick = new Date(1_700_000_000_000);
+    const fingerprint = async () => {
+      const info = await stat(tokenFile, { bigint: true });
+      return [info.ino, info.size, info.mtimeNs];
+    };
+    const first = randomBytes(32).toString("hex");
+    await writeFile(tokenFile, first, { mode: 0o600 });
+    await utimes(tokenFile, tick, tick);
+    const before = await fingerprint();
+    const read = vi.fn((): SourceValues => []);
+    const wire = new HostCredentialTripwire([{ name: "OpenCode auth.json", watch: [path.join(home, "absent.json")], read }], {}, () => {}, "linux");
+    wire.useRuntime(scratch);
+    wire.refresh(true);
+    expect(wire.scan(first)).toBe("host admin token");
+    const next = randomBytes(32).toString("hex");
+    await writeFile(tokenFile, next, { mode: 0o600 });
+    await utimes(tokenFile, tick, tick);
+    expect(await fingerprint()).toEqual(before);
+    wire.refresh(true);
+    expect(wire.scan(next)).toBe("host admin token");
+    expect(wire.scan(first)).toBeNull();
+    // A source whose files are unchanged is still not read again.
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("reads a login file only up to 16 MiB, and treats a missing one as holding nothing", async () => {
