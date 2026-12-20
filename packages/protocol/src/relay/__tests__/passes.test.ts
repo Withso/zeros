@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { generateIdentityKeyPair, sign, toBase64 } from "../../crypto/primitives";
 import { randomToken } from "../credentials";
-import { PassPublisher } from "../passes";
+import { PassPublisher, RelayRecoveryPassResultSchema } from "../passes";
 
 function signer() {
   const key = generateIdentityKeyPair();
@@ -21,4 +21,13 @@ it("signs a recovery pass of an earlier registration again exactly as its device
   expect(later.resign(session).signature).not.toBe(session.signature);
   // Another room key signs another pass.
   expect(new PassPublisher(signer(), roomId, 2, randomToken(32)).resign(pass).signature).not.toBe(pass.signature);
+});
+
+it("answers a recovery pass read with exactly one recovery pass", () => {
+  const publisher = new PassPublisher(signer(), randomToken(16), 1, randomToken(32));
+  const { pass } = publisher.issue("recovery", Date.now());
+  expect(RelayRecoveryPassResultSchema.parse({ pass })).toEqual({ pass });
+  expect(RelayRecoveryPassResultSchema.safeParse({ pass: publisher.issue("reentry", Date.now()).pass }).success).toBe(false);
+  expect(RelayRecoveryPassResultSchema.safeParse({ pass, extra: 1 }).success).toBe(false);
+  expect(RelayRecoveryPassResultSchema.safeParse({ pass: { ...pass, signature: "x" } }).success).toBe(false);
 });

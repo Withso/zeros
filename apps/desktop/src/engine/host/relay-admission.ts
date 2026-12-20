@@ -12,7 +12,7 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { comparisonCode, signReply, verifyDecision, type SignedReply } from "@zeros/protocol/relay/replies";
 import type { EngineStream } from "../transport/relay-sockets";
 import { HostControllers, principalOf } from "./controllers";
-import { RelayRoutes, type RelayBroker } from "./relay-routes";
+import { RECOVERY_ISSUE_INTERVAL_MS, RECOVERY_PASS_MS, RelayRoutes, type RelayBroker } from "./relay-routes";
 
 type Approval = Pick<RemoteGrant, "repositories" | "expiresAt">;
 interface Options {
@@ -54,6 +54,8 @@ export class HostRelayAdmission {
   private readonly room;
   private readonly active = new Map<RelaySession, string>();
   private readonly seen = new WeakSet<RelaySession>();
+  /** When each controller was last issued a recovery pass by this run. */
+  private readonly recoveryIssued = new Map<string, number>();
   private attempt?: Attempt;
 
   constructor(private readonly options: Options) {
@@ -151,6 +153,31 @@ export class HostRelayAdmission {
     const passes = await this.routes.issue(current.controllerId, current.expiresAt, validate);
     validate();
     return passes;
+  }
+
+  /**
+   * The controller's recovery pass, for a session that negotiated
+   * `relay-recovery`: it lasts a year, never past the grant, and replaces the
+   * controller's previous one. It only lets the controller ask this host for
+   * a new pair after the room was registered again; admission still proves
+   * the device key and the grant. Refused within RECOVERY_ISSUE_INTERVAL_MS
+   * of the controller's last one, counted from the attempt.
+   */
+  async recoveryFor(grant: RemoteGrant, live: () => boolean) {
+    const validate = () => {
+      check(live() && this.options.controllers.deviceKey(grant.controllerId));
+      this.assertGrant(grant);
+    };
+    validate();
+    const current = this.options.controllers.grant(grant.controllerId);
+    check(current);
+    const last = this.recoveryIssued.get(current.controllerId);
+    check(last === undefined || this.now() - last >= RECOVERY_ISSUE_INTERVAL_MS);
+    this.recoveryIssued.set(current.controllerId, this.now());
+    const year = this.now() + RECOVERY_PASS_MS;
+    const pass = await this.routes.recovery(current.controllerId, Math.min(year, current.expiresAt ?? year), validate);
+    validate();
+    return pass;
   }
 
   /** Each exchange belongs to exactly one Noise handshake. Transport calls

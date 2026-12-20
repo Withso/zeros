@@ -19,6 +19,11 @@ export const passSchema = z.strictObject({
   signature: encoded(64),
 });
 export type Pass = Readonly<z.infer<typeof passSchema>>;
+
+/** The answer to `REMOTE_RELAY_RECOVERY_PASS_READ` (remote-agents.ts). */
+export const RelayRecoveryPassResultSchema = z.strictObject({
+  pass: passSchema.refine(pass => pass.scope === "recovery", "Not a recovery pass"),
+});
 const hour = 3_600_000;
 const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day, recovery: 365 * day };
 

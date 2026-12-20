@@ -50,6 +50,7 @@ import {
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import {
   acceptedSessionCapabilities,
+  REMOTE_RELAY_RECOVERY_PASS_READ,
   REMOTE_SESSION_CAPABILITIES_READ,
   RemoteSessionCapabilitiesParamsSchema,
   type RemoteSessionCapability,
@@ -67,8 +68,8 @@ export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 /** Remote protocol versions this host speaks. */
 export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
 
-/** What a session may negotiate with `session.capabilities` on this host. */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions"]);
+/** What a session may negotiate with `session.capabilities` on this host; `relay-recovery` only with a Relay that issues recovery passes. */
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -134,6 +135,14 @@ const CapabilitiesReadSchema = z.object({
 }).strict();
 const isCapabilitiesRead = (request: unknown) =>
   (request as { operation?: unknown } | null)?.operation === REMOTE_SESSION_CAPABILITIES_READ;
+/** The read for the controller's Relay recovery pass (`REMOTE_RELAY_RECOVERY_PASS_READ`), answered by the host's Relay listener. */
+const RecoveryPassReadSchema = z.object({
+  principal: RemotePrincipalSchema,
+  operation: z.literal(REMOTE_RELAY_RECOVERY_PASS_READ),
+  params: z.object({}).strict(),
+}).strict();
+const isRecoveryPassRead = (request: unknown) =>
+  (request as { operation?: unknown } | null)?.operation === REMOTE_RELAY_RECOVERY_PASS_READ;
 
 // ── Private socket directory ────────────────────────────
 
@@ -304,6 +313,8 @@ export interface ControllerListener {
   readonly relayOnly?: boolean;
   listen(host: ControllerSessionHost): Promise<void>;
   offer(principal: RemotePrincipal, transcript: string, proof: { nonce: string; signature: string }, current: () => boolean): Promise<unknown>;
+  /** This controller's new Relay recovery pass; absent where the listener issues none. */
+  recoveryPass?(principal: RemotePrincipal, current: () => boolean): Promise<unknown>;
   stop(): Promise<void>;
 }
 
@@ -324,6 +335,8 @@ type Session = {
   agentSessions: boolean;
   /** This session already sent `session.capabilities`: it is answered once. */
   negotiated?: boolean;
+  /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
+  relayRecovery?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -856,6 +869,7 @@ export class RemoteHostTransport {
         return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
       }
       case "read": {
+        if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
         const refused = operationForSession(request.request, session.agentSessions);
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request)
           .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
@@ -951,9 +965,35 @@ export class RemoteHostTransport {
     const announced = RemoteSessionCapabilitiesParamsSchema.safeParse(params);
     if (!announced.success) return { ok: false, reason: "invalid-params" };
     session.negotiated = true;
-    const accepted = acceptedSessionCapabilities(announced.data.announce, this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES);
+    const { admission } = this.deps;
+    const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
+    const implemented = (this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES).filter(name => name !== "relay-recovery" || recovers);
+    const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
     session.agentSessions = accepted.includes("agent-sessions");
+    session.relayRecovery = accepted.includes("relay-recovery");
     return { ok: true, result: { accepted } };
+  }
+
+  /**
+   * A new recovery pass for this session's controller, from the host's Relay
+   * listener, which checks the device and grant again. Only for a session
+   * that negotiated `relay-recovery`, and only for its own principal.
+   */
+  private async recoveryPass(session: Session, request: unknown): Promise<HostResult> {
+    const parsed = RecoveryPassReadSchema.safeParse(request);
+    if (!parsed.success) return { ok: false, reason: "invalid-request" };
+    const { principal } = parsed.data, own = session.principal;
+    if (principal.hostId !== own.hostId || principal.profileId !== own.profileId ||
+        principal.controllerId !== own.controllerId || principal.grantEpoch !== own.grantEpoch)
+      return { ok: false, reason: "identity-changed" };
+    const { admission } = this.deps;
+    const relay = admission?.kind === "device" ? admission.relay : undefined;
+    if (!session.relayRecovery || !relay?.recoveryPass) return { ok: false, reason: "not-available" };
+    const current = () => !session.ended && !session.socket.destroyed && this.standing(session);
+    try {
+      const pass = await relay.recoveryPass(own, current);
+      return current() ? { ok: true, result: { pass } } : { ok: false, reason: "not-available" };
+    } catch { return { ok: false, reason: "not-available" }; }
   }
 
   private resume(session: Session, request: Extract<ControllerFrame, { type: "resume" }>): RemoteResumeResult {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  acceptedSessionCapabilities, authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_UPDATE_MAX_BYTES, REMOTE_SESSION_CAPABILITIES_READ,
+  acceptedSessionCapabilities, authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_UPDATE_MAX_BYTES, REMOTE_RELAY_RECOVERY_PASS_READ, REMOTE_SESSION_CAPABILITIES_READ,
   RemoteSessionCapabilitiesParamsSchema, RemoteSessionCapabilitiesResultSchema,
   RemoteAgentPathSchema, RemoteAgentRowSchema, RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema,
   RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
@@ -45,6 +45,8 @@ describe('session capabilities', () => {
       expect(params.safeParse({ announce }).success, JSON.stringify(announce)).toBe(false);
     expect(params.safeParse({ announce: ['agent-sessions'], extra: 1 }).success).toBe(false);
     expect(RemoteSessionCapabilitiesResultSchema.safeParse({ accepted: ['later-thing'] }).success).toBe(false);
+    expect(RemoteSessionCapabilitiesResultSchema.safeParse({ accepted: ['agent-sessions', 'relay-recovery'] }).success).toBe(true);
+    expect(REMOTE_RELAY_RECOVERY_PASS_READ).toBe('relay.recoveryPass');
     expect(REMOTE_SESSION_CAPABILITIES_READ).toBe('session.capabilities');
     expect(remoteOperationCapability(REMOTE_SESSION_CAPABILITIES_READ)).toBeUndefined();
   });
