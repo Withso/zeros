@@ -6,7 +6,8 @@ import { harness, input, result, text } from "./fake-query";
 // Test-only Local import. Cloud's production driver remains standalone.
 const localPath = fileURLToPath(new URL("../../../../../desktop/src/engine/agents/adapters/claude-sdk/adapter.ts", import.meta.url));
 const { ClaudeSdkAdapter } = await import(localPath);
-const local = Object.create(ClaudeSdkAdapter.prototype);
+// A Local adapter with no host policy, as a Local chat has.
+const local = Object.assign(Object.create(ClaudeSdkAdapter.prototype), { ctx: {} });
 const knobs = (settings: Record<string, unknown>) => Object.fromEntries(Object.entries(settings)
   .filter(([key]) => ["effortLevel", "fastMode", "ultracode"].includes(key)));
 

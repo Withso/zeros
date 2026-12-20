@@ -1,6 +1,6 @@
-import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import type { CodexPermissionModeId } from "@zeros/protocol/agent-events";
+import type { CodexPermissionModeId, RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { hostProjectRoots } from "../shared/host-project-roots";
 
 /**
  * The Codex permission profiles a remote host's sessions run under, in place
@@ -45,7 +45,7 @@ export function codexHostProfile(modeId: CodexPermissionModeId): string {
  */
 export function codexHostSandboxArgs(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
   const windows = platform === "win32";
-  const projects = codexProjectRoots(cwd);
+  const projects = hostProjectRoots(cwd);
   const hidden = denied.map(entry => [entry, "none"] as const);
   const writable = [[":workspace_roots", "write"], [":tmpdir", "write"], ...(windows ? [] : [["/tmp", "write"] as const]),
     ...projects.map(root => [path.join(root, ".git"), "read"] as const)] as const;
@@ -71,22 +71,18 @@ function table(entries: ReadonlyArray<readonly [string, string]>, quoteValues = 
   return `{${[...seen].map(([key, value]) => `${JSON.stringify(key)}=${quoteValues ? JSON.stringify(value) : value}`).join(",")}}`;
 }
 
-/** The checkout and, for a linked worktree, its main repository: each as given and through links. */
-export function codexProjectRoots(cwd: string): string[] {
-  const roots = [path.resolve(cwd)];
-  try {
-    const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(path.join(cwd, ".git"), "utf8"))?.[1];
-    if (gitDir) {
-      const resolved = path.resolve(cwd, gitDir);
-      const common = path.resolve(resolved, readFileSync(path.join(resolved, "commondir"), "utf8").trim());
-      roots.push(path.basename(common) === ".git" ? path.dirname(common) : common);
-    }
-  } catch { /* a plain clone, or no repository: the checkout is its own project root */ }
-  return [...new Set(roots.flatMap(root => {
-    try {
-      return [root, realpathSync.native(root)];
-    } catch {
-      return [root];
-    }
-  }))];
+/** The approval fields with which Codex asks to widen its sandbox for one action. */
+const EXPANSIONS = ["networkApprovalContext", "additionalPermissions", "grantRoot", "permissions"] as const;
+
+/**
+ * Whether a Codex approval asks to run outside its sandbox: with network,
+ * more paths or a root, or as a command escalation, which Codex 0.175.0 marks
+ * only by the agent's stated reason. On a host, hidden paths stay hidden even
+ * then.
+ */
+export function codexRunsOutsideSandbox(request: Pick<RequestPermissionRequest, "toolCall">): boolean {
+  const input = request.toolCall.rawInput;
+  if (!input || typeof input !== "object") return false;
+  const fields = input as Record<string, unknown>;
+  return EXPANSIONS.some(name => fields[name] != null) || (typeof fields.command === "string" && typeof fields.reason === "string" && fields.reason.length > 0);
 }
