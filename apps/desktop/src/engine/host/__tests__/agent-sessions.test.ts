@@ -13,6 +13,7 @@ import {
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
+import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
 
 const RUNTIME = { provider: "claude", source: "installed", executable: "/opt/agents/claude", sha256: "a".repeat(64), version: "2.1.341" } as const;
 const ONCE: PermissionOption[] = [
@@ -232,6 +233,21 @@ describe("host agent sessions", () => {
     await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(2));
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {} });
+  });
+
+  it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
+    // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
+    type Decided = "newSession" | "prompt" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
+      // Opens the thread under the chat's mode's host profile, as newSession does (host-codex-sandbox: resumed sessions).
+      | "loadSession"
+      // Only Ask and Read-Only; each turn then names that mode's host profile (host-codex-sandbox: live switch).
+      | "setMode"
+      // A model and the provider's model list: neither reaches the sandbox, the profile or network.
+      | "setModel" | "currentAgentInitialize";
+    const decided: [Exclude<keyof HostSessionGateway, Decided>] extends [never] ? true : false = true;
+    expect(decided).toBe(true);
+    expect(codexHostProfile("ask")).toBe(CODEX_HOST_PROFILES.ask);
+    expect(codexHostProfile("read-only")).toBe(CODEX_HOST_PROFILES.readOnly);
   });
 
   it("refuses a turn it can't run, without opening anything", async () => {

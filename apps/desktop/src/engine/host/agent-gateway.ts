@@ -5,6 +5,7 @@ import { HostExecutionBoundary } from "../agents/containment/host-boundary";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from "./agent-sessions";
 import { HostCredentialTripwire } from "./credential-sources";
+import { hostSandboxDenied } from "./sandbox-paths";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
 
@@ -41,7 +42,8 @@ export type HostGatewayFactory = (input: {
 /**
  * The Local agent gateway as a host runs it: provider-native execution as
  * the host account, under the host policy (filtered PATH, no MCP servers or
- * Zeros settings layers), with every permission prompt answered by a person.
+ * Zeros settings layers, provider sandboxes that hide the host's secrets),
+ * with every permission prompt answered by a person.
  * Provider output on stderr and process exits stay on the host.
  */
 export function hostSessionGatewayWith(supervisorScript: string): HostGatewayFactory {
@@ -49,7 +51,7 @@ export function hostSessionGatewayWith(supervisorScript: string): HostGatewayFac
     projectRoot: profileRoot,
     events: { ...events, onAgentStderr: () => {}, onAgentExit: () => {} },
     personAnswersPermissions: true,
-    hostPolicy: { privateRoots },
+    hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot) },
     // Named here, not found beside whatever file the gateway was bundled into.
     executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript }) }),
   });

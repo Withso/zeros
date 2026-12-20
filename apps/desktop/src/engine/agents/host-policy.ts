@@ -14,6 +14,12 @@ import path from "node:path";
 export interface AgentHostPolicy {
   /** Folders no PATH entry may be inside, besides the session's own checkout: the host profile and approved repositories. */
   privateRoots(): readonly string[];
+  /**
+   * Files and folders a provider's own sandbox hides from the commands it
+   * runs, read and write, as given and through links. A session's checkout
+   * inside one of them stays reachable.
+   */
+  sandboxDenied(): readonly string[];
 }
 
 /**
