@@ -7,6 +7,7 @@ import {
   remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
   type RemoteAgentRow, type RemotePermissionOption,
   RemoteAgentLinkProviderSchema, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema,
+  RemoteAgentModelSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
 } from '../remote-agents';
 import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
 import { remoteOperationCapability, RemoteGrantSchema, type RemoteGrant, type RemotePrincipal } from '../remote-host';
@@ -135,6 +136,19 @@ describe('link sign-ins', () => {
       expect(RemoteAgentSignInStateSchema.safeParse(state).success, JSON.stringify(state)).toBe(true);
     for (const state of [{ state: 'ended' }, { state: 'checking', link }, { state: 'starting', expiresAt: 1, link }])
       expect(RemoteAgentSignInStateSchema.safeParse(state).success, JSON.stringify(state)).toBe(false);
+  });
+});
+
+describe('chat modes and models', () => {
+  it('names a choice as saved for the next turn, and a model by its provider id', () => {
+    expect(RemoteAgentSetModeResultSchema.parse({ modeId: 'plan', appliesTo: 'next-turn' })).toEqual({ modeId: 'plan', appliesTo: 'next-turn' });
+    expect(RemoteAgentSetModelResultSchema.parse({ modelId: null, appliesTo: 'next-turn' })).toEqual({ modelId: null, appliesTo: 'next-turn' });
+    expect(RemoteAgentSetModelResultSchema.parse({ modelId: 'claude-opus-5[1m]', appliesTo: 'next-turn' }).modelId).toBe('claude-opus-5[1m]');
+    for (const bad of [{ modeId: 'plan' }, { modeId: 'plan', appliesTo: 'now' }, { modeId: '1x', appliesTo: 'next-turn' }])
+      expect(RemoteAgentSetModeResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    expect(RemoteAgentSetModelResultSchema.safeParse({ modelId: 'has space', appliesTo: 'next-turn' }).success).toBe(false);
+    expect(RemoteAgentModelSchema.safeParse({ id: 'claude-opus', name: 'Opus', efforts: ['low', 'high'] }).success).toBe(true);
+    expect(RemoteAgentModelSchema.safeParse({ id: 'claude-opus', name: '' }).success).toBe(false);
   });
 });
 

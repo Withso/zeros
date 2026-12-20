@@ -137,6 +137,14 @@ export interface HostEnginePort {
   signInLinkState?(scope: HostTerminalScope, signInId: string): RemoteAgentSignInState;
   /** Ends a link sign-in that controller started and that still waits. */
   cancelSignInLink?(scope: HostTerminalScope, signInId: string): boolean;
+  /**
+   * Saves a chat's permission mode or model for its next turn. `invalid`:
+   * one its provider doesn't offer on a host now; `not-available`: none is
+   * chosen for that chat's agent here. Absent on a host that runs none of
+   * the providers' own agents.
+   */
+  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string): Promise<"saved" | "invalid" | "not-available">;
+  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
@@ -323,6 +331,8 @@ const FAILURES = {
   "sign-in-unavailable": "That agent can't be signed in to on this host now.",
   "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
   "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
+  "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
+  "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
   ...CHECKOUT_REFUSALS,
 } as const;
 type FailureCode = keyof typeof FAILURES;
@@ -513,6 +523,8 @@ export class HostAdapter {
 
     if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
+    if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
+        (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
 
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
@@ -1537,6 +1549,28 @@ export class HostAdapter {
       this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, { kind: "user", text: prompt });
       for (const deliver of held) deliver();
       return { turnId };
+    }
+    if (operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
+      // A choice for the chat's real agent turns, under every grant such a turn takes.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      const { chatId } = params as { chatId: string };
+      await this.requireChatIn(chatId, native);
+      let saved: "saved" | "invalid" | "not-available" | undefined;
+      let result: { modeId: string; appliesTo: "next-turn" } | { modelId: string | null; appliesTo: "next-turn" };
+      if (operation === "AGENT_SET_MODE") {
+        const { modeId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODE"]>;
+        saved = await this.deps.port.setChatMode?.(native, chatId, modeId);
+        result = { modeId, appliesTo: "next-turn" };
+      } else {
+        const { modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
+        saved = await this.deps.port.setChatModel?.(native, chatId, modelId);
+        result = { modelId, appliesTo: "next-turn" };
+      }
+      if (saved === "invalid") throw new HostFailure("agent-choice-invalid");
+      if (saved !== "saved") throw new HostFailure("agent-choice-unavailable");
+      return result;
     }
     const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
     await this.requireChatIn(chatId, native);

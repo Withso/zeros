@@ -259,7 +259,7 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "agents.list", "agents.signIn", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
@@ -387,6 +387,60 @@ describe("host adapter", () => {
     }
     expect(await host.adapter.read(me, { principal: me, operation: "agents.signIn", destination, params: { signInId: "nope" } }))
       .toEqual({ ok: false, reason: "invalid-params" });
+  });
+
+  it("saves a chat's mode or model only with every grant a real agent turn takes, for its next turn", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const destination = ws(workspaceId);
+    const chatId = await createChat(host, workspaceId);
+    const mode = { chatId, modeId: "plan" };
+    const model = { chatId, modelId: "claude-opus" };
+    // A host that runs none of the providers' own agents has neither.
+    for (const [name, params] of [["AGENT_SET_MODE", mode], ["AGENT_SET_MODEL", model]] as const) {
+      const { input } = request(name, destination, params);
+      expect(await host.adapter.operate(me, input, params), name).toEqual({ ok: false, reason: "not-available" });
+    }
+    type Saved = "saved" | "invalid" | "not-available";
+    const setChatMode = vi.fn(async (..._args: unknown[]): Promise<Saved> => "saved");
+    const setChatModel = vi.fn(async (..._args: unknown[]): Promise<Saved> => "saved");
+    Object.assign(host.port, { setChatMode, setChatModel });
+    const AGENT: RemoteGrant["repositories"][string] = [...ALL, "edit", "terminal"];
+    for (const missing of ["run-agent", "read", "edit", "terminal"] as const) {
+      host.grants[ME] = grantFor(ME, { web: AGENT.filter(capability => capability !== missing) });
+      const { input } = request("AGENT_SET_MODE", destination, mode);
+      expect(await host.adapter.operate(me, input, mode), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(setChatMode).not.toHaveBeenCalled();
+    host.grants[ME] = grantFor(ME, { web: AGENT });
+    const set = request("AGENT_SET_MODE", destination, mode);
+    expect(await host.adapter.operate(me, set.input, mode)).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
+    expect(setChatMode.mock.calls[0]!.slice(1)).toEqual([chatId, "plan"]);
+    const chosen = request("AGENT_SET_MODEL", destination, model);
+    expect(await host.adapter.operate(me, chosen.input, model)).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+    const fallback = { chatId, modelId: null };
+    const back = request("AGENT_SET_MODEL", destination, fallback);
+    expect(await host.adapter.operate(me, back.input, fallback)).toEqual({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
+    expect(setChatModel.mock.calls.map(call => call.slice(1))).toEqual([[chatId, "claude-opus"], [chatId, null]]);
+
+    for (const [answer, code] of [["invalid", "agent-choice-invalid"], ["not-available", "agent-choice-unavailable"]] as const) {
+      setChatMode.mockResolvedValueOnce(answer);
+      const { input } = request("AGENT_SET_MODE", destination, mode);
+      expect(await host.adapter.operate(me, input, mode), answer).toMatchObject({ ok: false, reason: "failed", error: { code } });
+    }
+    // Only a mode some provider offers on a host, and a provider's own model id.
+    for (const params of [{ chatId, modeId: "bypass" }, { chatId, modeId: "accept-edits" }, { chatId, modeId: "full-access" }, { chatId }]) {
+      const { input } = request("AGENT_SET_MODE", destination, params);
+      expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+    for (const params of [{ chatId, modelId: "has space" }, { chatId, modelId: "" }, { chatId }]) {
+      const { input } = request("AGENT_SET_MODEL", destination, params);
+      expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+    // Another workspace's chat.
+    const other = ws(await createWorkspace(host));
+    const elsewhere = request("AGENT_SET_MODE", other, mode);
+    expect(await host.adapter.operate(me, elsewhere.input, mode)).toMatchObject({ ok: false, error: { code: "chat-not-in-workspace" } });
   });
 
   it("rechecks file reads at delivery and records only one change per edit operation", async () => {

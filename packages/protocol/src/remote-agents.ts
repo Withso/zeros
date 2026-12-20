@@ -209,6 +209,10 @@ export const RemoteAgentSignInStateSchema = z.discriminatedUnion('state', [
 ]);
 export type RemoteAgentSignInState = z.infer<typeof RemoteAgentSignInStateSchema>;
 
+/** A model a provider lists, by the id its own list names it. */
+export const RemoteAgentModelSchema = z.object({ id: nativeId, name: label, efforts: z.array(nativeId).max(16).optional() }).strict();
+export type RemoteAgentModel = z.infer<typeof RemoteAgentModelSchema>;
+
 /**
  * One provider as the host reports it. Never names a path, digest, account or
  * plan: those stay on the host. `installed` is the CLI found in the host
@@ -226,7 +230,7 @@ export const RemoteAgentRowSchema = z.object({
   unavailable: z.array(RemoteAgentUnavailableSchema).max(8).refine(distinct, 'Each reason once'),
   /** When the host last pinned a changed runtime at the same path. */
   repinnedAt: time.optional(),
-  models: z.array(z.object({ id: nativeId, name: label, efforts: z.array(nativeId).max(16).optional() }).strict())
+  models: z.array(RemoteAgentModelSchema)
     .max(128).refine(models => distinct(models.map(model => model.id)), 'Each model once').optional(),
   permissionModes: z.array(z.object({ id: RemoteAgentModeIdSchema, name: label }).strict())
     .max(16).refine(modes => distinct(modes.map(mode => mode.id)), 'Each mode once').optional(),
@@ -234,6 +238,14 @@ export const RemoteAgentRowSchema = z.object({
   lastSignIn: z.object({ outcome: RemoteAgentSignInOutcomeSchema, at: time }).strict().optional(),
 }).strict().refine(row => row.actsWithoutAsking === undefined || row.provider === 'cursor', 'Only Cursor acts without asking');
 export type RemoteAgentRow = z.infer<typeof RemoteAgentRowSchema>;
+
+/**
+ * A chat's permission mode or model, as the host saved it. The chat's next
+ * turn runs with it; a turn already running keeps what it started with.
+ * A null model is the provider's own default.
+ */
+export const RemoteAgentSetModeResultSchema = z.object({ modeId: RemoteAgentModeIdSchema, appliesTo: z.literal('next-turn') }).strict();
+export const RemoteAgentSetModelResultSchema = z.object({ modelId: nativeId.nullable(), appliesTo: z.literal('next-turn') }).strict();
 
 /** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists. */
 export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional() }).strict();

@@ -1,7 +1,7 @@
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
-import type { HostLinkSignInProvider, HostSignInProvider } from "./operation-params";
+import { HOST_SESSION_MODES, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -35,7 +35,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixtu
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
-import { HostAgentSessions, isHostSessionProvider, type HostSessionBindings } from "./agent-sessions";
+import { HostAgentSessions, isHostSessionProvider, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
@@ -79,6 +79,32 @@ export const hostChatBindings: HostSessionBindings = {
 };
 
 /**
+ * The host's chats keep their chosen mode and model in Local's own fields:
+ * the provider's exact mode id (`lastModeId`) and the model. Only the host
+ * writes them; nothing a controller sends with a chat does.
+ */
+export const hostChatChoices: HostChatChoices = {
+  get(chatId) {
+    const chat = getChat(chatId);
+    return { modeId: chat?.lastModeId ?? null, modelId: chat?.model ?? null };
+  },
+  set(chatId, choice) {
+    const folder = getChat(chatId)?.folder;
+    if (!folder) return;
+    // Read and written in one transaction, so a binding saved meanwhile is kept.
+    upsertChatIfOwnedOrAbsent(chatId, folder, existing => {
+      if (!existing) throw new HostEnginePortError("The chat is gone.");
+      return {
+        ...existing,
+        ...(choice.modeId !== undefined ? { lastModeId: choice.modeId } : {}),
+        ...(choice.modelId !== undefined ? { model: choice.modelId } : {}),
+        updatedAt: Date.now(),
+      };
+    });
+  },
+};
+
+/**
  * The real engine behind the host adapter for the gate 1 proof: worktrees are
  * created by the engine's own create path with repository automation off,
  * chats are scoped to one workspace's folder. Turns run on the offline fixture
@@ -97,6 +123,9 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
+  /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
+  readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null) => Promise<"saved" | "invalid" | "not-available">;
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
    * provider's own login outside any workspace sandbox. They need no terminal
@@ -119,13 +148,24 @@ export class RealHostEnginePort implements HostEnginePort {
     // login code: a bundle of the port alone stays free of provider SDKs.
     signIns?: HostSignIns,
   ) {
-    if (agents) this.listAgents = params => agents.list(params);
+    if (agents) this.listAgents = params => this.agentRows(agents, params);
     this.signIns = signIns ?? null;
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
-        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings)
+        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices)
       : null;
+    const chooser = this.sessions;
+    if (chooser) {
+      this.setChatMode = async (native, chatId, modeId) => {
+        const provider = await this.sessionChatProvider(native, chatId);
+        return provider ? chooser.chooseMode(chatId, provider, modeId) : "not-available";
+      };
+      this.setChatModel = async (native, chatId, modelId) => {
+        const provider = await this.sessionChatProvider(native, chatId);
+        return provider ? chooser.chooseModel(chatId, provider, modelId) : "not-available";
+      };
+    }
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
     // and its admin channel token is covered too.
     if (this.sessions && profile) sessions?.tripwire.useRuntime?.(hostProfileLayout(profile).runtimeDir);
@@ -460,12 +500,13 @@ export class RealHostEnginePort implements HostEnginePort {
         folder,
         agentId,
         agentName: agentName ?? existing?.agentName ?? agentId,
-        model: null,
-        effort: "",
+        // The mode and model the host saved for the chat stay: a rename doesn't change them.
+        model: existing?.model ?? null,
+        effort: existing?.effort ?? "",
         permissionMode: existing?.permissionMode ?? "default",
-        lastModeId: null,
-        prePlanModeId: null,
-        fast: false,
+        lastModeId: existing?.lastModeId ?? null,
+        prePlanModeId: existing?.prePlanModeId ?? null,
+        fast: existing?.fast ?? false,
         additionalDirectories: [],
         title: chat.title ?? existing?.title ?? "",
         createdAt: existing?.createdAt ?? now,
@@ -481,6 +522,32 @@ export class RealHostEnginePort implements HostEnginePort {
       };
     });
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
+  }
+
+  /**
+   * The inventory's rows, with the modes a person may choose for each
+   * provider whose sessions the host runs and, when asked, the models it
+   * lists now. A provider lists none until one of its sessions has run since
+   * the host started.
+   */
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean }): Promise<RemoteAgentsList> {
+    const list = await agents.list(params);
+    const sessions = this.sessions;
+    if (!sessions) return list;
+    const rows = await Promise.all(list.agents.map(async row => {
+      if (!isHostSessionProvider(row.provider)) return row;
+      const modes = HOST_SESSION_MODES[row.provider];
+      const models = params.models ? await sessions.models(row.provider) : null;
+      return { ...row, ...(modes.length ? { permissionModes: modes.map(mode => ({ ...mode })) } : {}), ...(models ? { models } : {}) };
+    }));
+    return { ...list, agents: rows };
+  }
+
+  /** The provider of a chat of the providers' own sessions in this workspace; null for another agent's chat. */
+  private async sessionChatProvider(nativeWorkspaceId: string, chatId: string) {
+    if ((await this.chatWorkspace(chatId)) !== nativeWorkspaceId) throw new HostEnginePortError("That chat belongs to another workspace.");
+    const provider = getChat(chatId)?.agentId;
+    return isHostSessionProvider(provider) ? provider : null;
   }
 
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {

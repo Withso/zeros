@@ -27,6 +27,7 @@ import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
+import { remoteDecisionOption, type RemotePermissionOption } from "@zeros/protocol/remote-agents";
 import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
 
 const TMP_DATA = path.join(os.tmpdir(), `zeros-sdk-test-${process.pid}`);
@@ -4366,6 +4367,44 @@ describe("ClaudeSdkAdapter", () => {
         destination: "localSettings",
       },
     ]);
+    await turn;
+    await adapter.dispose();
+  });
+
+  it("a remote host's allow writes no rule into the checkout and asks for no mode, for an edit or a plan", async () => {
+    const emitted: SessionNotification[] = [];
+    const perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), resultOk("sdk-1")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, perms), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: "plan" } });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const canUseTool = captured[0]?.canUseTool as (
+      t: string, i: Record<string, unknown>, o: { signal: AbortSignal; toolUseID?: string; suggestions?: unknown[] },
+    ) => Promise<{ behavior: string; updatedPermissions?: unknown[] }>;
+    const asks = [
+      // An edit, for which Claude would offer a project-wide rule in `.claude/settings.local.json`.
+      canUseTool("Edit", { file_path: "/tmp/README.md" }, {
+        signal: new AbortController().signal, toolUseID: "edit-1", suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }],
+      }),
+      // Leaving the plan, where Claude would suggest accepting edits.
+      canUseTool("ExitPlanMode", { plan: "1. Edit README" }, {
+        signal: new AbortController().signal, toolUseID: "exit-1", suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }],
+      }),
+    ];
+    await tick();
+    expect(perms).toHaveLength(2);
+    expect((perms[0]!.request as { options: Array<{ kind: string }> }).options.map(option => option.kind)).toContain("allow_always_project");
+    for (const perm of perms) {
+      // What a host selects for a person's allow.
+      const optionId = remoteDecisionOption((perm.request as { options: RemotePermissionOption[] }).options, "allow");
+      expect(optionId).toBe("allow_once");
+      adapter.respondToPermission({ permissionId: perm.id, response: { outcome: { outcome: "selected", optionId } } as never });
+    }
+    for (const decision of await Promise.all(asks)) {
+      expect(decision.behavior).toBe("allow");
+      expect(decision.updatedPermissions).toBeUndefined();
+    }
     await turn;
     await adapter.dispose();
   });

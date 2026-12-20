@@ -125,6 +125,33 @@ describe("a controller's session capabilities", () => {
     expect(await session.operate("AGENT_SIGN_IN_CANCEL", workspaceDestination(workspaceId), { signInId }))
       .toEqual({ ok: false, reason: "not-available" });
     expect(await session.read("agents.signIn", workspaceDestination(workspaceId), { signInId })).toEqual({ ok: false, reason: "not-available" });
+    const chatId = crypto.randomUUID();
+    expect(await session.operate("AGENT_SET_MODE", workspaceDestination(workspaceId), { chatId, modeId: "plan" }))
+      .toEqual({ ok: false, reason: "not-available" });
+    expect(await session.operate("AGENT_SET_MODEL", workspaceDestination(workspaceId), { chatId, modelId: null }))
+      .toEqual({ ok: false, reason: "not-available" });
+  });
+
+  it("saves a chat's mode and model once agent sessions are accepted, checking both before anything is sent", async () => {
+    const { h, connect } = await setup();
+    const calls: unknown[][] = [];
+    Object.assign(h.port, {
+      setChatMode: async (...args: unknown[]) => { calls.push(["mode", ...args.slice(1)]); return "saved"; },
+      setChatModel: async (...args: unknown[]) => { calls.push(["model", ...args.slice(1)]); return "saved"; },
+    });
+    const session = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId);
+    const chatId = crypto.randomUUID();
+    await session.operate("chats.upsert", destination, { chat: { chatId, title: "Plan" } });
+    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "plan" }))
+      .toMatchObject({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
+    expect(await session.operate("AGENT_SET_MODEL", destination, { chatId, modelId: "claude-opus" }))
+      .toMatchObject({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+    expect(calls).toEqual([["mode", chatId, "plan"], ["model", chatId, "claude-opus"]]);
+    // A mode that acts without asking, refused before it is sent.
+    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(calls).toHaveLength(2);
   });
 
   it("starts, reads and cancels a link sign-in once agent sessions are accepted", async () => {

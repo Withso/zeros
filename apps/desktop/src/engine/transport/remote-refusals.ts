@@ -67,7 +67,9 @@ export function snapshotForSession(result: object, structured: boolean, agentSes
 const operationOf = (request: unknown) => (request as { operation?: unknown } | null)?.operation;
 
 /** Operations and reads only a session that speaks agent sessions may send. */
-const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
+const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
+  "AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+]);
 
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
 export function operationForSession(request: unknown, agentSessions: boolean): HostResult | null {
