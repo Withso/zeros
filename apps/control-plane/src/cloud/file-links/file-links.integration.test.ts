@@ -305,16 +305,20 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(t.fake(t.destination).files.has("a.md")).toBe(false);
   });
 
-  it("reads a source again at the next pass when it changed after its digest was read", async () => {
+  it("skips a source that changed after its digest was read, writes the rest, and rereads it at the next pass", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
-    t.fake(t.source).files.set("a.md", "a");
-    const { body } = await t.create(["a.md"]);
+    t.fake(t.source).files.set("a.md", "a"); t.fake(t.source).files.set("b.md", "b");
+    const { body } = await t.create(["a.md", "b.md"]);
     t.fake(t.source).beforeContent = () => { t.fake(t.source).files.set("a.md", "a, edited"); t.fake(t.source).beforeContent = undefined; };
     await t.tick();
-    expect(t.fake(t.destination).writes).toEqual([]);
-    expect(await t.paths(body.id)).toEqual([{ path: "a.md", confirmed: null, sending: null, writing: true }]);
-    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", stop: null });
+    expect(t.fake(t.destination).writes).toEqual([{ path: "b.md", mirrorText: "b", expectedMissing: true }]);
+    expect(await t.paths(body.id)).toEqual([{ path: "a.md", confirmed: null, sending: null, writing: true },
+      { path: "b.md", confirmed: sha("b"), sending: null, writing: true }]);
+    // The pass finished normally: no cursor, the usual interval, nothing stopped or waiting.
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", stop: null, waiting: null, lastPassAt: expect.any(String) });
+    const row = (await pool.query("SELECT pass_cursor, next_pass_at > clock_timestamp() + interval '50 seconds' AS later FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
+    expect(row).toEqual({ pass_cursor: null, later: true });
     await t.due(body.id); await t.tick();
     expect(t.fake(t.destination).files.get("a.md")).toBe("a, edited");
   });

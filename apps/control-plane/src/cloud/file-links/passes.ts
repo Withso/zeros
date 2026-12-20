@@ -159,9 +159,10 @@ export class CloudFileLinkPasses {
       const fetched = ready(await from.read(asked, Math.max(1, Math.min(this.readBytes, budget))), asked, true);
       for (const entry of fetched) {
         const { text, expected } = planned.get(entry.path)!;
-        // The source changed since its digest was read: the next pass reads it afresh.
-        if (entry.kind !== "text" || entry.sha256 !== text.sha256) throw new FileLinkTransient();
-        budget -= entry.bytes;
+        if (entry.kind === "text") budget -= entry.bytes;
+        // The source changed since its digest was read: skipped this pass, so a file that keeps changing never holds
+        // up the others; the next pass reads it afresh.
+        if (entry.kind !== "text" || entry.sha256 !== text.sha256) continue;
         if (!await store.sending(link.id, link.passId, entry.path, entry.sha256, guard)) throw await this.why(link);
         const write: FileLinkWriteParams = expected === null ? { path: entry.path, mirrorText: entry.content!, expectedMissing: true }
           : { path: entry.path, mirrorText: entry.content!, expectedSha256: expected };
