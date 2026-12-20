@@ -125,6 +125,9 @@ import { CloudExecutionLogins } from "./execution/logins.js";
 import { readCloudAgentOptions } from "./agent-options.js";
 import { startWorkerSessionCache } from "./worker-session-cache.js";
 import { activityLoginRefresh } from "./activity-logins.js";
+import { CloudFileLinks } from "./file-links/store.js";
+import { CloudFileLinkPasses, startFileLinkRunner } from "./file-links/passes.js";
+import { fileLinkDialer } from "./file-links/worker-session.js";
 
 const PROXY_TOKEN_TTL_MS = 24 * 60 * 60_000;
 
@@ -231,6 +234,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
   localCommands.machineTargets = devicePairings !== undefined && v2.deviceCommands === true;
   const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
+  // File links stay in Dev previews too: off, nothing below is built, so no route answers and no runner queries.
+  const fileLinks = config.previewWorkOS && v2.fileLinks ? new CloudFileLinks(pool) : undefined;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;
@@ -742,6 +747,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings } : {}),
     // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
     ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines } } : {}),
+    ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };
@@ -757,6 +763,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return { ...route, bootId: handoff.blocked ? null : route.bootId, ...(handoff.stopBootIds ? { stopBootIds: handoff.stopBootIds } : {}),
       token: route.portToken ? openPortToken(route.portToken, id, keys) : null };
   };
+  const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
+    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
   const liveSignals = new LiveRecoverySignals(pool, listenerPool);
   const liveStore = new LiveRecoveryStore(pool);
   const liveRecovery = roles.relay ? new CloudLiveRecovery({ route: workerRoute,
@@ -1278,6 +1286,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
-      return async () => { await Promise.all([local(), acting()]); };
+      const links = fileLinkPasses ? startFileLinkRunner(fileLinkPasses) : async () => {};
+      return async () => { await Promise.all([local(), acting(), links()]); };
     } };
 }

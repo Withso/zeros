@@ -51,6 +51,9 @@ export const workerSupportsRuntimeUpdate = (socket: WebSocket): boolean => peerF
 export const workerSupportsPushSignals = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("push-signals-v1") ?? false;
 export const workerSupportsPush = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("worker-push-v1") ?? false;
 
+/** file-link-v1 (cloud/file-links): the worker serves `link-open` clients. */
+export const workerSupportsFileLinks = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("file-link-v1") ?? false;
+
 export const workerSupportsAgentInteractions = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("agent-interactions-v1") ?? false;
 
 export type WorkerConnectionReason = "route_unavailable" | "route_invalid" | "gateway" | "server_unavailable" | "refused" | "transport" | "timeout" | "cancelled";
