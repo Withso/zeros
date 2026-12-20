@@ -1862,6 +1862,58 @@ it("lets a paired machine read the approver keys revoked for it at exactly that 
   expect(sent.filter(entry => !entry.endsWith("/v1/me"))).toEqual([`GET ${path}`]);
 });
 
+it("lets the Dev approver reach only its own routes, with its registration's headers, and keeps each side off the other's", async () => {
+  const { run, deps, account } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const workspace = randomUUID(), pairing = randomUUID(), request = randomUUID(), key = "ab".repeat(32);
+  const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
+  const bound = { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId };
+  const sent: { route: string; headers: Record<string, string> }[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const parsed = new URL(url), headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>)
+      .filter(([name]) => name.startsWith("x-zeros-")));
+    sent.push({ route: `${init.method ?? "GET"} ${parsed.pathname.replace(/^\/p\/[^/]+\/[^/]+/, "")}${parsed.search}`, headers });
+    return Response.json({});
+  });
+  const pairings = `/v1/cloud-v2/workspaces/${workspace}/device-pairings`;
+  const allowed: [method: "GET" | "PUT" | "POST" | "DELETE", path: string][] = [
+    ["PUT", `/v1/cloud-v2/devices/${device.deviceId}`], ["DELETE", `/v1/cloud-v2/devices/${device.deviceId}`],
+    ["POST", pairings], ["GET", `${pairings}/${pairing}`], ["POST", `${pairings}/${pairing}/nonce`], ["POST", `${pairings}/${pairing}/confirm`],
+    ["DELETE", `${pairings}/${pairing}`], ["GET", "/v1/cloud-v2/device-approvals"],
+    ["POST", `/v1/cloud-v2/workspaces/${workspace}/device-approvals/${request}`], ["DELETE", `/v1/cloud-v2/device-approvers/${key}`],
+  ];
+  const refused: string[] = [];
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    for (const [method, path] of allowed)
+      expect(await verified.approverRequest!(method, path, method === "PUT" || method === "POST" ? {} : undefined, method === "PUT" ? undefined : device))
+        .toMatchObject({ status: 200 });
+    const near = [`${pairings}/${pairing}/`, `${pairings}/${pairing}/nonce/x`, `${pairings}/../${pairing}`, `${pairings}%2F${pairing}`,
+      `${pairings}/${pairing}?x=1`, `${pairings}/${pairing.toUpperCase()}`, `${pairings}/x`, "/v1/cloud-v2/device-approvals/", `/v1/cloud-v2/device-approvers/${key}0`,
+      `/v1/cloud-v2/device-approvers/${key.toUpperCase()}`];
+    for (const path of near) for (const method of ["GET", "POST", "DELETE"] as const)
+      await verified.approverRequest!(method, path, {}, device).then(() => refused.push(`${method} ${path}`), () => {});
+    // Wrong methods for a real route, a PUT that carries a registration, any other route without one, and another
+    // device's registration route.
+    for (const [method, path, binding] of [["DELETE", "/v1/cloud-v2/device-approvals", device], ["PUT", `/v1/cloud-v2/devices/${device.deviceId}`, device],
+      ["GET", "/v1/cloud-v2/device-approvals", undefined], ["DELETE", `/v1/cloud-v2/devices/${randomUUID()}`, device]] as const)
+      await verified.approverRequest!(method, path, undefined, binding).then(() => refused.push(`${method} ${path}`), () => {});
+    // Neither side reaches the other's routes.
+    for (const [method, path] of [["GET", "/v1/cloud-v2/machines"], ["POST", `/v1/cloud-v2/devices/${device.deviceId}/heartbeat`],
+      ["POST", `/v1/cloud-v2/devices/${device.deviceId}/requests/${request}/claim`], ["POST", "/v1/cloud-v2/device-pairings/redeem"]] as const)
+      await verified.approverRequest!(method, path, {}, device).then(() => refused.push(`approver ${path}`), () => {});
+    // Unregistering (DELETE /devices/<own id>) is the one route both have: a paired machine leaves the same way.
+    for (const [method, path, binding] of allowed.slice(0, 1).concat(allowed.slice(2)).map(([method, path]) => [method, path, method === "PUT" ? undefined : device] as const))
+      await verified.deviceRequest(method, path, {}, binding).then(() => refused.push(`device ${method} ${path}`), () => {});
+    return 0;
+  })).toBe(0);
+  expect(refused).toEqual([]);
+  const requests = sent.filter(entry => !entry.route.endsWith("/v1/me"));
+  expect(requests.map(entry => entry.route)).toEqual(allowed.map(([method, path]) => `${method} ${path}`));
+  expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => method === "PUT" ? {} : bound));
+});
+
 it("ends a device event stream that went silent, not one that keeps beating", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {

@@ -132,6 +132,10 @@ export type VerifiedCliAccount = {
    * ends when nothing arrived for DEVICE_EVENTS_IDLE_MS (the server beats every 25 s) or `signal` aborts. A refusal
    * throws CliRequestRefused with its status and code. */
   deviceEvents(device: DeviceBinding, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
+  /** The Dev approver's routes (APPROVER_ROUTES) only, with deviceRequest's reply contract. `device`: the approver's
+   * own registration, sent as its three headers; absent only for the PUT that registers it. */
+  approverRequest?(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, device?: DeviceBinding):
+    Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
 };
 /** A paired machine's command registration: the ids its device routes take, all lowercase UUIDs. */
 export type DeviceBinding = { deviceId: string; registrationId: string; instanceId: string };
@@ -145,6 +149,15 @@ const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
   PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
   POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/(?:session|challenge)|devices/${ID}/(?:heartbeat|requests/${ID}/(?:received|claim|result|ack)))$`),
   DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines|devices)/${ID}$`),
+};
+/** What approverRequest may reach (`zeros machine approver`, Dev previews only): the approver's own registration, pairing
+ * a computer from its side, and approving that computer's commands. Never a machine's routes, and deviceRequest never
+ * reaches these. */
+const APPROVER_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
+  GET: new RegExp(`^/v1/cloud-v2/(?:device-approvals|workspaces/${ID}/device-pairings/${ID})$`),
+  PUT: new RegExp(`^/v1/cloud-v2/devices/${ID}$`),
+  POST: new RegExp(`^/v1/cloud-v2/workspaces/${ID}/(?:device-pairings(?:/${ID}/(?:nonce|confirm))?|device-approvals/${ID})$`),
+  DELETE: new RegExp(`^/v1/cloud-v2/(?:devices/${ID}|workspaces/${ID}/device-pairings/${ID}|device-approvers/[0-9a-f]{64})$`),
 };
 const DEVICE_ID = new RegExp(`^${ID}$`);
 /** The three registration headers, only from ids that are lowercase UUIDs; anything else is refused. */
@@ -568,6 +581,26 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         method, ...(sends && { body: JSON.stringify(body ?? {}) }),
         // A command's result carries up to 2 MiB of output, as the Mac app's does.
         ...(path.endsWith("/result") && { signal: AbortSignal.timeout(60_000) }),
+        headers: { ...bound, authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+      }));
+      if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
+      if (reply.status !== 200 && reply.status !== 201) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        const after = retryAfter(reply, now());
+        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
+      }
+      return { status: reply.status, data: await json(reply) };
+    },
+    async approverRequest(method, path, body, device) {
+      if (!Object.hasOwn(APPROVER_ROUTES, method) || !APPROVER_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
+      // Only the registering PUT goes without the approver's registration, and a /devices/ route acts for that one only.
+      const onDevice = /^\/v1\/cloud-v2\/devices\//.test(path);
+      if ((method === "PUT") !== (device === undefined) || onDevice && device && path !== `/v1/cloud-v2/devices/${device.deviceId}`)
+        throw new Error("Invalid Cloud request");
+      const bound = device ? deviceHeaders(device) : {};
+      const sends = method === "PUT" || method === "POST";
+      const reply = await authorized(token => request(base + path, {
+        method, ...(sends && { body: JSON.stringify(body ?? {}) }),
         headers: { ...bound, authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
       }));
       if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
