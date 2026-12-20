@@ -24,10 +24,11 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
   const { scope, hostKey, provider, model, ...consent } = choice.parse(input);
   const invoke = account.agentRequest;
   if (!invoke) throw unavailable();
-  const { accountId, sessionId } = account;
+  const { accountId, sessionId, loginSignal } = account;
   const revoked = new AbortController();
+  const sameOwner = () => !loginSignal?.aborted && account.accountId === accountId && account.sessionId === sessionId;
   const current = () => {
-    if (account.accountId !== accountId || account.sessionId !== sessionId) revoked.abort();
+    if (!sameOwner()) revoked.abort();
     return !revoked.signal.aborted;
   };
   function checked(value: unknown) {
@@ -37,6 +38,7 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
         parsed.data.expiresAt > account.expiresAt || parsed.data.expiresAt > at + 300_000) throw unavailable();
     return parsed.data;
   }
+  if (!current()) throw unavailable();
   const initial = checked(await invoke("approve", { ...scope, hostKey, provider, model, ...consent }));
   const { consentId } = initial;
   let lease = initial;
@@ -46,7 +48,10 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
   let renewing = false;
   const grant = () => cloudGrant.parse({ hostKey, provider, model, scope, grantId: lease.id, expiresAt: lease.expiresAt });
   return {
-    get grant() { return grant(); },
+    get grant() {
+      if (!current()) throw unavailable();
+      return grant();
+    },
     // Only the signed-in owner may request renewal. A lost reply is
     // reconciled with a read of the same consent, never a second approval.
     async renew() {
@@ -71,8 +76,10 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
     },
     async revoke() {
       revoked.abort();
-      if (account.accountId !== accountId || account.sessionId !== sessionId) throw unavailable();
-      z.strictObject({ ok: z.literal(true) }).parse(await invoke("revoke", { consentId }));
+      if (!sameOwner()) throw unavailable();
+      const reply = await invoke("revoke", { consentId });
+      if (!sameOwner()) throw unavailable();
+      z.strictObject({ ok: z.literal(true) }).parse(reply);
     },
     async turn(input: unknown, signal: AbortSignal) {
       const body = turn.parse(input);

@@ -104,6 +104,8 @@ export function loginEndingNotice(endsAt: number | undefined, now = Date.now()):
 export type VerifiedCliAccount = {
   accountId: string;
   base: string;
+  /** Aborts once this command observes login termination. Token refresh keeps the same signal. */
+  readonly loginSignal?: AbortSignal;
   agentRequest?(action: "approve" | "turn" | "revoke" | "renew" | "current", input: unknown, signal?: AbortSignal): Promise<unknown>;
   /** `rollover`: a connect ticket bound to one editor socket's instance, so the relay can renew that socket in place.
    * `notExpiringBefore` (the issuer's clock) asks for a login token newer than the one the socket holds. */
@@ -421,9 +423,13 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   // vault lock again, so a rotated refresh token is saved before another
   // process can present the old one.
   let live = record.session;
-  let ended: CliLoginEnded | undefined;
+  const lifetime = new AbortController();
   let renewing: Promise<void> | undefined;
-  const end = (message: string) => (ended = new CliLoginEnded(message));
+  const end = (message: string) => {
+    const error = new CliLoginEnded(message);
+    lifetime.abort(error);
+    return error;
+  };
   /** `force`: the server refused the current token. Adopt one another command saved since, or refresh now. */
   const renew = async (force = false) => {
     let store: ReturnType<typeof accountVault>;
@@ -444,8 +450,9 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         const next = await client.refresh({ refreshToken: latest.session.refreshToken,
           expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
         if (next.status === "terminal") {
+          const error = end("Login expired. Run zeros login again.");
           store.remove();
-          throw end("Login expired. Run zeros login again.");
+          throw error;
         }
         if (next.status !== "active") {
           if (next.replacementRefreshToken) {
@@ -462,12 +469,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     } finally { store.release(); }
   };
   const access = async () => {
-    if (!ended && now() >= deadline(live) - RENEW_AHEAD_MS) {
+    if (!lifetime.signal.aborted && now() >= deadline(live) - RENEW_AHEAD_MS) {
       renewing ??= renew().finally(() => { renewing = undefined; });
       // A failed renewal is retried by a later request while the token lasts.
       await renewing.catch(() => {});
     }
-    if (ended) throw ended;
+    lifetime.signal.throwIfAborted();
     if (now() >= deadline(live) - 10_000) throw new CliLoginPending();
     return live;
   };
@@ -487,12 +494,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (reply.status === 401 && now() - forcedAt >= 60_000) {
       await reply.body?.cancel().catch(() => {});
       await renewing?.catch(() => {});
-      if (!ended && live.accessToken === token) {
+      if (!lifetime.signal.aborted && live.accessToken === token) {
         forcedAt = now();
         renewing ??= renew(true).finally(() => { renewing = undefined; });
         await renewing.catch(() => {});
       }
-      if (ended) throw ended;
+      lifetime.signal.throwIfAborted();
       if (live.accessToken === token) throw new CliLoginPending();
       const next = await access();
       reply = await send(next.accessToken, next.expiresAt);
@@ -520,18 +527,25 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     get expiresAt() { return deadline(live); },
     serverNow: () => now() + skew,
     base,
+    loginSignal: lifetime.signal,
     async agentRequest(action, input, signal) {
       if (!["approve", "turn", "revoke", "renew", "current"].includes(action)) throw new Error("Unavailable");
+      const stop = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+      stop.throwIfAborted();
       const reply = await authorized(token => {
+        stop.throwIfAborted();
         const timeout = AbortSignal.timeout(action === "turn" ? 85_000 : 15_000);
         return request(base + "/v1/remote-agent/" + action, {
           method: "POST", body: JSON.stringify(input),
           headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          signal: AbortSignal.any([stop, timeout]),
         });
       });
+      stop.throwIfAborted();
       if (!reply.ok || reply.redirected) { await reply.body?.cancel(); throw new Error("Unavailable"); }
-      return json(reply);
+      const data = await json(reply);
+      stop.throwIfAborted();
+      return data;
     },
     async editor(workspaceId, connect, signal, rollover) {
       if (!z.uuid().safeParse(workspaceId).success || rollover && (!connect || !z.uuid().safeParse(rollover.instance).success))
@@ -539,11 +553,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       const wanted = rollover?.notExpiringBefore;
       if (wanted !== undefined && live.expiresAt <= wanted) {
         await renewing?.catch(() => {});
-        if (!ended && live.expiresAt <= wanted) {
+        if (!lifetime.signal.aborted && live.expiresAt <= wanted) {
           renewing ??= renew(true).finally(() => { renewing = undefined; });
           await renewing.catch(() => {});
         }
-        if (ended) throw ended;
+        lifetime.signal.throwIfAborted();
         if (live.expiresAt <= wanted) throw new CliLoginPending();
       }
       const path = "/v1/cloud-v2/workspaces/" + workspaceId;
