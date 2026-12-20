@@ -238,12 +238,12 @@ describe("the desktop Design engine on the Design socket (direct-design-engine-v
   });
 
   it("opened while the VM still configures its workspace, waits for it and then advertises the engine", async () => {
-    let organization: string | undefined;
-    const f = await fixture(undefined, { designEngine: engine(async () => ({ ok: true }), () => organization) });
+    let configured = false;
+    const f = await fixture(undefined, { designEngine: engine(async () => ({ ok: true }), () => configured ? organizationId : undefined) });
     const { ws, frames } = await f.dial(path, readGrant({ scope: "design" }));
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(frames).toEqual([]);
-    organization = organizationId;
+    configured = true;
     await expect.poll(() => frames[0]).toMatchObject(advertised);
     const id = engineRequest(ws);
     await expect.poll(() => frames[1]).toEqual({ type: "DESIGN_ENGINE_RESPONSE", requestId: id, result: { ok: true } });
