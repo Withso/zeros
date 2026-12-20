@@ -1914,6 +1914,63 @@ it("lets the Dev approver reach only its own routes, with its registration's hea
   expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => method === "PUT" ? {} : bound));
 });
 
+it("lets file links reach only their own routes, without device headers, and keeps the device and approver routes apart", async () => {
+  const { run, deps, account } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const link = randomUUID(), workspace = randomUUID(), root = "/v1/cloud-v2/file-links", one = `${root}/${link}`;
+  const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
+  const sent: { route: string; body?: string; headers: Record<string, string> }[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const parsed = new URL(url), headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>)
+      .filter(([name]) => name.startsWith("x-zeros-") || name === "content-type"));
+    sent.push({ route: `${init.method ?? "GET"} ${parsed.pathname.replace(/^\/p\/[^/]+\/[^/]+/, "")}${parsed.search}`,
+      ...(typeof init.body === "string" && { body: init.body }), headers });
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
+    if (parsed.pathname.endsWith("/pause")) return Response.json({ error: { code: "file_link_stopped" } }, { status: 409, headers: { "retry-after": "5" } });
+    return Response.json({ ok: true });
+  });
+  const allowed: [method: "GET" | "POST" | "DELETE", path: string][] = [
+    ["GET", root], ["POST", root], ["GET", one], ["POST", `${one}/pause`], ["POST", `${one}/resume`], ["POST", `${one}/paths`], ["DELETE", one],
+  ];
+  const refused: string[] = [];
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    const replies = [];
+    for (const [method, path] of allowed) replies.push(await verified.fileLinkRequest!(method, path, method === "POST" && path === root ? { paths: ["a.md"] } : undefined));
+    expect(replies.map(reply => reply.status)).toEqual([200, 200, 200, 409, 200, 200, 204]);
+    expect(replies[3]).toEqual({ status: 409, data: null, code: "file_link_stopped", retryAfter: 5_000 });
+    expect(replies[6]).toEqual({ status: 204, data: null });
+    const near = [`${root}/`, `${one}/`, `${one}/pause/x`, `${one}/x`, `${root}/../${link}`, `${root}%2F${link}`, `${one}%2Fpause`, `${root}?all=1`,
+      `${one}?x=1`, `${root}/${link.toUpperCase()}`, `${root}/x`, `${root}/${link}/${link}`, "/v1/cloud-v2/file-link", "/v1/cloud-v2/file-linksx",
+      `/v1/cloud-v2/workspaces/${workspace}/file-links`];
+    for (const path of near) for (const method of ["GET", "POST", "DELETE"] as const)
+      await verified.fileLinkRequest!(method, path, {}).then(() => refused.push(`${method} ${path}`), () => {});
+    // Real routes with the wrong method, and methods the table has no entry for.
+    for (const [method, path] of [["DELETE", root], ["GET", `${one}/pause`], ["DELETE", `${one}/paths`], ["PUT", one], ["PATCH", one],
+      ["toString", root], ["__proto__", root]] as const)
+      await verified.fileLinkRequest!(method as "GET", path, {}).then(() => refused.push(`${method} ${path}`), () => {});
+    // The device and approver routes stay out of reach, and neither reaches the file links.
+    for (const [method, path] of [["GET", "/v1/cloud-v2/machines"], ["GET", "/v1/cloud-v2/device-approvals"], ["PUT", `/v1/cloud-v2/devices/${device.deviceId}`],
+      ["POST", `/v1/cloud-v2/devices/${device.deviceId}/heartbeat`], ["POST", "/v1/cloud-v2/device-pairings/redeem"],
+      ["POST", `/v1/cloud-v2/workspaces/${workspace}/device-pairings`], ["DELETE", `/v1/cloud-v2/devices/${device.deviceId}`]] as const)
+      await verified.fileLinkRequest!(method as "GET", path, {}).then(() => refused.push(`link ${method} ${path}`), () => {});
+    for (const [method, path] of allowed) {
+      await verified.deviceRequest(method, path, {}).then(() => refused.push(`device ${method} ${path}`), () => {});
+      await verified.deviceRequest(method, path, {}, device).then(() => refused.push(`bound device ${method} ${path}`), () => {});
+      await verified.approverRequest!(method, path, {}, device).then(() => refused.push(`approver ${method} ${path}`), () => {});
+    }
+    return 0;
+  })).toBe(0);
+  expect(refused).toEqual([]);
+  const requests = sent.filter(entry => !entry.route.endsWith("/v1/me"));
+  expect(requests.map(entry => entry.route)).toEqual(allowed.map(([method, path]) => `${method} ${path}`));
+  // No registration headers ever; a POST sends JSON (`{}` when it has no body), a GET or DELETE sends nothing.
+  expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => method === "POST" ? { "content-type": "application/json" } : {}));
+  expect(requests.map(entry => entry.body)).toEqual(allowed.map(([method, path]) =>
+    method !== "POST" ? undefined : path === root ? JSON.stringify({ paths: ["a.md"] }) : "{}"));
+});
+
 it("ends a device event stream that went silent, not one that keeps beating", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
