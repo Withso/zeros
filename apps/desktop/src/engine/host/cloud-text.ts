@@ -17,6 +17,9 @@ const turn = scope.extend({ grantId: uuid, turnId: uuid, provider, model, signat
 const result = z.strictObject({ ok: z.literal(true), text: z.string().min(1).max(16384) });
 export const cloudGrant = selection.extend({ grantId: uuid, expiresAt: z.int().positive() });
 const unavailable = () => new Error("Cloud provider unavailable");
+// An installed host signs with the lease it received at startup. Only the
+// parent can renew, after the previous forwarding channel is detached.
+const forwarding = new WeakSet<object>();
 
 /** The owner authorizes a specific saved login. Only the short-lived signed turn
  * capability is sent to the host. No provider secret or account token crosses IPC. */
@@ -47,7 +50,7 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
   let active = 0;
   let renewing = false;
   const grant = () => cloudGrant.parse({ hostKey, provider, model, scope, grantId: lease.id, expiresAt: lease.expiresAt });
-  return {
+  const handle = {
     get grant() {
       if (!current()) throw unavailable();
       return grant();
@@ -55,12 +58,12 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
     // Only the signed-in owner may request renewal. A lost reply is
     // reconciled with a read of the same consent, never a second approval.
     async renew() {
-      if (!consent.remember || !current() || active || renewing || sent.size >= 64 ||
+      if (!consent.remember || !current() || forwarding.has(handle) || active || renewing || sent.size >= 64 ||
           (used < 4 && now() < lease.expiresAt)) throw unavailable();
       renewing = true;
       try {
         let reply: unknown;
-        try { reply = await invoke("renew", { grantId: lease.id }, revoked.signal); }
+        try { reply = await invoke("renew", { grantId: lease.id, consentId }, revoked.signal); }
         catch {
           if (!current()) throw unavailable();
           reply = await invoke("current", { consentId }, revoked.signal);
@@ -99,6 +102,7 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
       }
     },
   };
+  return handle;
 }
 
 const channel = "host-cloud-text";
@@ -127,7 +131,11 @@ export function forwardCloudText(child: ChildProcess, consent: Pick<Awaited<Retu
     };
     void consent.turn(request, abort.signal).then(answer, () => answer({ ok: false }));
   };
+  let closed = false;
   const stop = () => {
+    if (closed) return;
+    closed = true;
+    forwarding.delete(consent);
     child.off("message", receive);
     child.off("disconnect", stop);
     for (const [id, request] of active) {
@@ -137,6 +145,8 @@ export function forwardCloudText(child: ChildProcess, consent: Pick<Awaited<Retu
     }
     active.clear();
   };
+  if (!child.connected || forwarding.has(consent)) throw unavailable();
+  forwarding.add(consent);
   child.on("message", receive);
   child.once("disconnect", stop);
   return stop;

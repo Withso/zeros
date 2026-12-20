@@ -790,7 +790,7 @@ it("renews only a remembered login and recovers a lost response without repeatin
     const input = JSON.parse(String(init.body));
     if (action === "approve") return Response.json(first);
     if (action === "renew") {
-      expect(input).toEqual({ grantId: first.id });
+      expect(input).toEqual({ grantId: first.id, consentId: first.consentId });
       throw new Error("lost response");
     }
     if (action === "current") {
