@@ -13,6 +13,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { SyncRepositorySchema } from "@zeros/protocol/workspace-sync";
 import {
   MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, mirrorRunLock, STOP_ON_STDIN_CLOSE,
 } from "../../cli-cloud";
@@ -201,16 +202,41 @@ function locate(home: string, workspaceId: string, folder: string) {
   return { label, dir, config: null };
 }
 
-/** The metadata file's text, checked and read through one descriptor: never a link, a device or a large file. */
-function readMarker(file: string): string {
+/** The metadata file's text, checked and read through one descriptor: never a link, a device, another name of a file,
+ * another user's file or a large one. */
+function readMarker(file: string, limit = 65_536): string {
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 65_536) throw new Error("not a mirror's metadata");
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit || (process.getuid && stat.uid !== process.getuid()))
+      throw new Error("not a mirror's metadata");
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
   }
+}
+
+/** sync-repositories-v1: a mirror of several repositories names its workspace and account in this index at its top level
+ * (cli-cloud.ts writes it), where a mirror of one repository has `.zeros-sync/root.json`. */
+const PROJECT_INDEX = ".zeros-sync-project.json";
+const ProjectIndex = z.strictObject({ version: z.literal(1), workspaceId: z.uuid(), accountId: z.string().min(1).max(256),
+  repositories: z.array(SyncRepositorySchema).max(1000) });
+
+/** The workspace and account a mirror folder's own metadata names, in either layout; "both" when it holds both, which
+ * no mirror ever does; null when it names none. */
+function mirrorIdentity(folder: string): { workspaceId: string; accountId: string } | "both" | null {
+  try {
+    const meta = lstatSync(path.join(folder, ".zeros-sync"), { throwIfNoEntry: false });
+    const index = lstatSync(path.join(folder, PROJECT_INDEX), { throwIfNoEntry: false });
+    if (meta && index) return "both";
+    if (index) {
+      const parsed = ProjectIndex.safeParse(JSON.parse(readMarker(path.join(folder, PROJECT_INDEX), 1024 * 1024)));
+      return parsed.success ? { workspaceId: parsed.data.workspaceId, accountId: parsed.data.accountId } : null;
+    }
+    if (!meta?.isDirectory()) return null;
+    const root = JSON.parse(readMarker(path.join(folder, ".zeros-sync", "root.json"))) as { workspaceId?: unknown; accountId?: unknown };
+    return typeof root.workspaceId === "string" && typeof root.accountId === "string" ? { workspaceId: root.workspaceId, accountId: root.accountId } : null;
+  } catch { return null; }
 }
 
 /**
@@ -219,11 +245,9 @@ function readMarker(file: string): string {
  * named as `connect` names it.
  */
 function mirrorRecorded(vaultDir: string, vaultName: string, workspaceId: string, folder: string): boolean {
+  const root = mirrorIdentity(folder);
+  if (!root || root === "both" || root.workspaceId.toLowerCase() !== workspaceId) return false;
   try {
-    const meta = path.join(folder, ".zeros-sync"), marker = path.join(meta, "root.json");
-    if (!lstatSync(meta).isDirectory()) return false;
-    const root = JSON.parse(readMarker(marker)) as { workspaceId?: unknown; accountId?: unknown };
-    if (typeof root.workspaceId !== "string" || typeof root.accountId !== "string" || root.workspaceId.toLowerCase() !== workspaceId) return false;
     return [...new Set([root.workspaceId, workspaceId])].some(id => {
       const key = createHash("sha256").update(JSON.stringify([root.accountId, id, folder])).digest("hex");
       return lstatSync(path.join(vaultDir, `${vaultName}.mirror-${key}.sealed`), { throwIfNoEntry: false })?.isFile() === true;
@@ -239,11 +263,9 @@ function mirrorRecorded(vaultDir: string, vaultName: string, workspaceId: string
  */
 function foregroundMirror(home: string, lease: string, workspaceId: string, folder: string): string | null {
   let held: { pid: number | null } | null;
-  try {
-    const root = JSON.parse(readMarker(path.join(folder, ".zeros-sync", "root.json"))) as { accountId?: unknown };
-    if (typeof root.accountId !== "string") return null;
-    held = mirrorRunLock(home, lease, root.accountId, workspaceId, folder);
-  } catch { return null; }
+  const root = mirrorIdentity(folder);
+  if (!root || root === "both") return null;
+  try { held = mirrorRunLock(home, lease, root.accountId, workspaceId, folder); } catch { return null; }
   if (!held) return null;
   return held.pid ? `A zeros connect for this folder is running in process ${held.pid}. Stop it first.`
     : "A zeros connect for this folder is running. Stop it first.";
@@ -285,9 +307,13 @@ function alive(pid: number) {
 
 const insideTemp = (file: string, roots: readonly string[]) => roots.some(root => file === root || file.startsWith(root + path.sep));
 
-/** A folder this mirror can resume: present, with the metadata `connect` keeps in it. */
+/** A folder this mirror can resume: present, with the metadata `connect` keeps in it, in either layout. */
 function mirrorFolderReady(folder: string) {
-  try { return lstatSync(folder).isDirectory() && lstatSync(path.join(folder, ".zeros-sync")).isDirectory(); } catch { return false; }
+  try {
+    const meta = lstatSync(path.join(folder, ".zeros-sync"), { throwIfNoEntry: false });
+    const index = lstatSync(path.join(folder, PROJECT_INDEX), { throwIfNoEntry: false });
+    return lstatSync(folder).isDirectory() && (meta ? !index && meta.isDirectory() : index?.isFile() === true);
+  } catch { return false; }
 }
 
 /** Whether the running supervisor's current child last reported itself connected, or at work (syncing or retrying), and that child. */
@@ -445,6 +471,11 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       const vaultName = preview.replace("/", "-");
       const folder = realFolder(command.folder!);
       const connectFirst = `Connect it once first: zeros connect --cloud ${workspaceId} --preview ${preview} --folder ${quoteArg(command.folder!)}`;
+      if (folder && mirrorIdentity(folder) === "both") {
+        err(`${command.folder} holds the metadata of both a one-repository mirror and a mirror of several repositories. ` +
+          "Choose a new folder and connect it once.");
+        return 1;
+      }
       if (!folder || !mirrorRecorded(vault.root, vaultName, workspaceId, folder)) {
         err(`${command.folder} is not a Cloud mirror of this workspace for this CLI login. ${connectFirst}`);
         return 1;
