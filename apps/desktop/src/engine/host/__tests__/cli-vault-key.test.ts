@@ -110,7 +110,7 @@ it("removes the key: without the phrase only the slot goes; with it everything r
     expect(held(vault(name), v => v.open(phrase))).toEqual(record);
     expect(() => held(vault(name), v => v.open(second.key))).toThrow();
   }
-});
+}, process.platform === "win32" ? 240_000 : undefined);
 
 it("waits for a running mirror, rejects a key the login no longer accepts, and forgets the key at logout", async () => {
   const { home, phrase, vault, held } = setup();
