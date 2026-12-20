@@ -296,7 +296,7 @@ describe("Codex driver with an offline app-server process", () => {
 
   it.each([
     ["minimal", "minimal"], ["medium", "medium"], ["HIGH", "high"], [" xhigh ", "xhigh"],
-    ["max", "max"], ["ultracode", "ultra"], ["ultra", "ultra"],
+    ["max", "max"], ["ultracode", "ultra"], ["ultra", "ultra"], ["persistent", "persistent"],
     [undefined, undefined], ["", undefined], ["unknown", undefined],
   ])("maps Codex effort %s exactly as Local does", async (effort, expected) => {
     const { driver, events } = setup();

@@ -40,6 +40,7 @@ export function rowToThread(r: ChatRowWire): ChatThread {
     "xhigh",
     "max",
     "ultracode",
+    "persistent",
   ] as const;
   type Effort = (typeof validEffort)[number];
   const effort: Effort = (validEffort as readonly string[]).includes(r.effort)

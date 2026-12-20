@@ -98,6 +98,7 @@ const VALID_CHAT_EFFORTS = new Set<ChatEffort>([
   "xhigh",
   "max",
   "ultracode",
+  "persistent",
 ]);
 
 /** Background snapshots cross the JSON bridge, so even an unchanged refresh

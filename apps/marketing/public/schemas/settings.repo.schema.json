@@ -536,6 +536,14 @@
         "review": {
           "type": "string",
           "description": "Model used for code reviews."
+        },
+        "review_effort": {
+          "type": "string",
+          "description": "Effort for code reviews with the review model; absent = the chat's."
+        },
+        "review_fast": {
+          "type": "boolean",
+          "description": "Fast mode for code reviews with the review model."
         }
       },
       "additionalProperties": false

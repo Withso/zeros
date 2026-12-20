@@ -128,6 +128,7 @@ const TERMINAL_CODES = codes([
   "apiKeySpendLimitExceeded",
   "projectSpendLimitExceeded",
   "organizationSpendLimitExceeded",
+  "gatewaySpendLimitExceeded",
   "misalignmentPolicyViolation",
   "contextWindowExceeded",
   "sessionBudgetExceeded",

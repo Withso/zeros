@@ -40,6 +40,7 @@ export const EFFORT_LEVELS = [
   "xhigh",
   "max",
   "ultracode",
+  "persistent",
 ] as const;
 
 export const SCHEMA_URL_USER =

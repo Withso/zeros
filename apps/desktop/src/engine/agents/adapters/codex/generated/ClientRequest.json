@@ -5,6 +5,14 @@
       "description": "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
       "type": "string"
     },
+    "AccountSessionsAddParams": {
+      "properties": {
+        "switchToAddedAccount": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "AccountSessionsListParams": {
       "properties": {
         "refreshWorkspaceMetadata": {
@@ -24,7 +32,7 @@
           "type": "boolean"
         },
         "sessionId": {
-          "description": "Opaque active-login identifier returned by accountSession/list.",
+          "description": "Opaque saved-login identifier returned by accountSession/list.",
           "type": "string"
         }
       },
@@ -32,6 +40,17 @@
         "accountId",
         "sessionId"
       ],
+      "type": "object"
+    },
+    "AccountVoiceSettingsReadParams": {
+      "properties": {
+        "spokenLanguage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "AccountVoiceSettingsWriteParams": {
@@ -962,6 +981,9 @@
             "name": {
               "type": "string"
             },
+            "outputSchema": {
+              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
+            },
             "type": {
               "enum": [
                 "function"
@@ -994,6 +1016,9 @@
             "inputSchema": true,
             "name": {
               "type": "string"
+            },
+            "outputSchema": {
+              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
             },
             "type": {
               "enum": [
@@ -1576,6 +1601,36 @@
           "description": "Whether parent directories should also be created. Defaults to `true`.",
           "type": [
             "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsCreateUniqueDirectoryParams": {
+      "description": "Claim a new directory at the preferred path, adding a suffix on collision.",
+      "properties": {
+        "path": {
+          "description": "Preferred absolute path. Missing ancestors are created. The final component can be up to 218 UTF-8 bytes. Collisions try `-2` through `-100`, then UUID suffixes.",
+          "type": "string"
+        },
+        "resolveSymlinksThrough": {
+          "description": "Absolute ancestor of `path` through which symlinks may be resolved. By default, all components are traversed without following symlinks.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subdirectories": {
+          "description": "Up to 16 distinct immediate child directories to create after claiming the name.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
             "null"
           ]
         }
@@ -5751,6 +5806,31 @@
       ],
       "type": "object"
     },
+    "ThreadEnvironmentAttachParams": {
+      "additionalProperties": false,
+      "description": "Add a prepared environment to a thread during the specified active turn.",
+      "properties": {
+        "cwd": {
+          "$ref": "#/definitions/LegacyAppPathString"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd",
+        "environmentId",
+        "threadId",
+        "turnId"
+      ],
+      "type": "object"
+    },
     "ThreadForkParams": {
       "description": "There are two ways to fork a thread: 1. By thread_id: load the thread from disk by thread_id and fork it into a new thread. 2. By path: load the thread from disk by path and fork it into a new thread.\n\nIf using a non-empty path, the thread_id param will be ignored. Empty string path values are treated as absent.\n\nPrefer using thread_id whenever possible.",
       "properties": {
@@ -5904,6 +5984,13 @@
             }
           ],
           "description": "Optional client-supplied analytics source classification for this forked thread."
+        },
+        "useSearchMcp": {
+          "description": "Select MCP with true or native web search with false. If Apps is unavailable or managed settings require standalone search, Core uses native routing, including its existing hosted fallback. Omit to use existing routing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6047,6 +6134,39 @@
       ],
       "type": "string"
     },
+    "ThreadImageReadParams": {
+      "properties": {
+        "index": {
+          "description": "Image position within user content. Generated images use zero.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "sourceKey": {
+          "description": "Identifies the expected image in this saved item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "itemId",
+        "threadId",
+        "turnId"
+      ],
+      "type": "object"
+    },
     "ThreadIncrementElicitationParams": {
       "description": "Parameters for `thread/increment_elicitation`.",
       "properties": {
@@ -6139,6 +6259,10 @@
           ],
           "description": "Opaque continuation cursor or an exclusive item anchor in the requested visible turn. An item anchor requires a non-empty `turnId`; ascending (the default) returns items after it, and descending returns items before it. Continue with the returned string cursor."
         },
+        "deferImages": {
+          "description": "Replace eligible inline images on this page with references. Defaults to false.",
+          "type": "boolean"
+        },
         "deferOutput": {
           "anyOf": [
             {
@@ -6189,6 +6313,21 @@
     "ThreadItemsReadParams": {
       "description": "EXPERIMENTAL - retrieve a bounded set of persisted items from one turn.",
       "properties": {
+        "deferImages": {
+          "description": "Replace eligible inline images with references. Defaults to false.",
+          "type": "boolean"
+        },
+        "deferOutput": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadItemOutputDeferral"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Choose which saved outputs to omit. Leave unset to retrieve the full saved output."
+        },
         "itemIds": {
           "description": "Item IDs to retrieve. Supply 1 to 100 IDs.",
           "items": {
@@ -6467,6 +6606,41 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "ThreadMetadataListParams": {
+      "description": "List metadata records for a thread or a single visible turn.",
+      "properties": {
+        "cursor": {
+          "description": "Continuation from this list or from the specified turn's summary metadata page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Maximum number of records to return, defaulting to 128 and capped at 128.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "description": "Scope the list to one turn. Repeat the same scope on subsequent pages.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "threadId"
+      ],
       "type": "object"
     },
     "ThreadMetadataUpdateParams": {
@@ -7392,6 +7566,13 @@
         },
         "threadId": {
           "type": "string"
+        },
+        "useSearchMcp": {
+          "description": "Select MCP with true or native web search with false. If Apps is unavailable or managed settings require standalone search, Core uses native routing, including its existing hosted fallback. Omit to use existing routing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8093,6 +8274,10 @@
           ],
           "description": "Persisted thread history contract to use for this new thread."
         },
+        "isolatedDynamicTools": {
+          "description": "Start a fresh ephemeral thread without inherited instructions, MCP or built-in tools.",
+          "type": "boolean"
+        },
         "mockExperimentalField": {
           "description": "Test-only experimental field used to validate experimental gating and schema filtering behavior in a stable way.",
           "type": [
@@ -8210,6 +8395,13 @@
             }
           ],
           "description": "Optional client-supplied analytics source classification for this thread."
+        },
+        "useSearchMcp": {
+          "description": "Select MCP with true or native web search with false. If Apps is unavailable or managed settings require standalone search, Core uses native routing, including its existing hosted fallback. Omit to use existing routing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -8256,6 +8448,10 @@
             "null"
           ]
         },
+        "deferImages": {
+          "description": "Replace inline images in paginated turn summaries with references. Defaults to false.",
+          "type": "boolean"
+        },
         "itemsView": {
           "anyOf": [
             {
@@ -8265,7 +8461,7 @@
               "type": "null"
             }
           ],
-          "description": "How much item detail to include for each returned turn; defaults to summary."
+          "description": "How much item detail to include for each returned turn; defaults to summary. With experimental API enabled, summary turns can also carry saved metadata."
         },
         "limit": {
           "description": "Optional turn page size.",
@@ -8613,7 +8809,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Optional metadata to enrich Codex's ResponsesAPI turn metadata. Replaces unprotected client-provided entries when supplied; an empty map clears them.\n\nEntries are flattened into the JSON string sent as `client_metadata[\"x-codex-turn-metadata\"]` on ResponsesAPI HTTP and websocket requests.\n\nThey are not sent as top-level ResponsesAPI `client_metadata` keys, and reserved keys such as `session_id`, `thread_id`, `turn_id`, and `window_id` cannot be overridden.",
+          "description": "Optional metadata to enrich Codex's ResponsesAPI turn metadata. Replaces unprotected client-provided entries when supplied; an empty map clears them.\n\nOrdinary entries are flattened into the JSON string sent as `client_metadata[\"x-codex-turn-metadata\"]` on Responses API HTTP and WebSocket requests. Reserved keys such as `session_id`, `thread_id`, `turn_id`, and `window_id` cannot be overridden.\n\n`ws_request_header_oai_client_session` supplies client-session attribution when this request starts a turn. Core forwards it as a top-level `client_metadata` entry on eligible Responses API WebSocket requests. If both metadata maps supply the key, the patch value wins.",
           "type": [
             "object",
             "null"
@@ -8623,7 +8819,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Merge entries into the ResponsesAPI turn metadata without removing existing entries. Applied after `responsesapiClientMetadata` if both are provided; reserved keys remain protected.",
+          "description": "Merge entries into the ResponsesAPI turn metadata without removing existing entries. Applied after `responsesapiClientMetadata` if both are provided. The same reserved-key rules and turn-start session attribution exception apply.",
           "type": [
             "object",
             "null"
@@ -9920,6 +10116,31 @@
       "type": "object"
     },
     {
+      "description": "Add a prepared environment to a thread with an active turn (stdio host only).",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/environment/attach"
+          ],
+          "title": "Thread/environment/attachRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadEnvironmentAttachParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Thread/environment/attachRequest",
+      "type": "object"
+    },
+    {
       "properties": {
         "id": {
           "$ref": "#/definitions/RequestId"
@@ -10767,6 +10988,30 @@
         },
         "method": {
           "enum": [
+            "thread/metadata/list"
+          ],
+          "title": "Thread/metadata/listRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadMetadataListParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Thread/metadata/listRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
             "thread/items/list"
           ],
           "title": "Thread/items/listRequestMethod",
@@ -10806,6 +11051,30 @@
         "params"
       ],
       "title": "Thread/items/readRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/images/read"
+          ],
+          "title": "Thread/images/readRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadImageReadParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Thread/images/readRequest",
       "type": "object"
     },
     {
@@ -11432,6 +11701,30 @@
         "params"
       ],
       "title": "Fs/createDirectoryRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "fs/createUniqueDirectory"
+          ],
+          "title": "Fs/createUniqueDirectoryRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/FsCreateUniqueDirectoryParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Fs/createUniqueDirectoryRequest",
       "type": "object"
     },
     {
@@ -12858,6 +13151,30 @@
         },
         "method": {
           "enum": [
+            "accountSession/add"
+          ],
+          "title": "AccountSession/addRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/AccountSessionsAddParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "AccountSession/addRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
             "accountSession/list"
           ],
           "title": "AccountSession/listRequestMethod",
@@ -13042,7 +13359,14 @@
           "type": "string"
         },
         "params": {
-          "type": "null"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AccountVoiceSettingsReadParams"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

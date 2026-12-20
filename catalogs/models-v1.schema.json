@@ -66,12 +66,12 @@
         "effortLevels": {
           "type": "array",
           "items": {
-            "enum": ["low", "medium", "high", "xhigh", "max", "ultracode"]
+            "enum": ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"]
           }
         },
         "supportsFast": { "type": "boolean" },
         "defaultEffort": {
-          "enum": ["low", "medium", "high", "xhigh", "max", "ultracode"],
+          "enum": ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"],
           "description": "Initial effort when no per-model effort is remembered. Must be in this model's effortLevels; exact live capabilities still gate it."
         },
         "minCliVersion": {

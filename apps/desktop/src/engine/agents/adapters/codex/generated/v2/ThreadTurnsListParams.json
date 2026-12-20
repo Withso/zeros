@@ -42,6 +42,10 @@
         "null"
       ]
     },
+    "deferImages": {
+      "description": "Replace inline images in paginated turn summaries with references. Defaults to false.",
+      "type": "boolean"
+    },
     "itemsView": {
       "anyOf": [
         {
@@ -51,7 +55,7 @@
           "type": "null"
         }
       ],
-      "description": "How much item detail to include for each returned turn; defaults to summary."
+      "description": "How much item detail to include for each returned turn; defaults to summary. With experimental API enabled, summary turns can also carry saved metadata."
     },
     "limit": {
       "description": "Optional turn page size.",

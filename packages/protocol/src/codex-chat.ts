@@ -47,6 +47,7 @@ const terminalAdvice = {
   apiKeySpendLimitExceeded: "This API key reached its spending limit. Review the key’s budget.",
   projectSpendLimitExceeded: "This project reached its spending limit. Review the project budget.",
   organizationSpendLimitExceeded: "This organization reached its spending limit. Review the organization budget.",
+  gatewaySpendLimitExceeded: "This model gateway reached its spending limit. Review the gateway’s budget.",
 };
 
 export function codexTerminalAdvice(code: unknown): string | undefined {

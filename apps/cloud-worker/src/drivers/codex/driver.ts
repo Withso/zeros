@@ -27,7 +27,7 @@ import { CodexBackgroundWork } from "./background-work";
  * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 60 s. */
 const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: CLOUD_INPUT_TIMEOUT_MS / 1000 + 120 } as const;
 
-export const CODEX_VERSION = "0.175.0";
+export const CODEX_VERSION = "0.179.0";
 
 interface CodexOptions {
   /** Offline fixtures may replace the executable; production uses the pinned package. */
@@ -688,7 +688,7 @@ function validateModel(model: string): void {
 
 // Local's mapCodexEffortFromEnv, copied here to keep the VM runtime standalone.
 // The native schema accepts a string; never forward an unrecognized value.
-function codexEffort(value: string | undefined): "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined {
+function codexEffort(value: string | undefined): "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent" | undefined {
   switch (value?.trim().toLowerCase()) {
     case "minimal": return "minimal";
     case "low": return "low";
@@ -697,6 +697,7 @@ function codexEffort(value: string | undefined): "minimal" | "low" | "medium" | 
     case "xhigh": return "xhigh";
     case "max": return "max";
     case "ultracode": case "ultra": return "ultra";
+    case "persistent": return "persistent";
     default: return undefined;
   }
 }

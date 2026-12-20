@@ -792,6 +792,22 @@ describe("effortLevelsFor (per-model ladder)", () => {
       ]);
     }
   });
+  it("offers Persistent only on GPT-6.3 Astra, above Ultra", () => {
+    expect(effortLevelsFor("codex", "gpt-6.3-astra")).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultracode",
+      "persistent",
+    ]);
+    expect(effortLabel("codex", "persistent")).toBe("Persistent");
+    for (const model of ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-luna", null]) {
+      expect(effortLevelsFor("codex", model)).not.toContain("persistent");
+    }
+    for (const agent of ["claude", "cursor"]) expect(effortLevelsFor(agent, null)).not.toContain("persistent");
+  });
   it("Codex GPT-6 Astra exposes the full durable ladder, including Ultra", () => {
     expect(effortLevelsFor("codex", "gpt-6-astra")).toEqual([
       "low",

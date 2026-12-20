@@ -79,6 +79,31 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
       check(`Write access uses one chip and unchanged options; ordinary command stays visible in ${owner}/${theme}`, fits);
     }
   }
+  await checkPersistentEffort({ page, check, harnessBase });
+}
+
+async function chooseCodexModel(page, label) {
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  await page.getByPlaceholder("Search models").fill(label);
+  await page.getByRole("listbox").getByRole("option", { name: `Select ${label}`, exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Model:/ }).locator("[data-model-pill-name]")).toHaveText(`${label} `);
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  await page.locator("[data-model-effort-trigger]").click();
+  return page.getByRole("group", { name: "Effort" }).getByRole("menuitemradio");
+}
+
+async function checkPersistentEffort({ page, check, harnessBase }) {
+  // ?speed starts the harness on a Codex chat, so Codex rows select in place.
+  await page.goto(`${harnessBase}/harness-model-menu.html?speed`);
+  const ladder = ["Low", "Medium", "High", "Extra High", "Max", "Ultra"];
+  await expect(await chooseCodexModel(page, "GPT-6.3 Astra")).toHaveText([...ladder, "Persistent"]);
+  await page.getByRole("menuitemradio", { name: "Persistent", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: /^Model:/ }).locator("[data-model-pill-metadata]")).toContainText("Persistent");
+  await page.keyboard.press("Escape");
+  await expect(await chooseCodexModel(page, "GPT-6.2 Astra")).toHaveText(ladder);
+  await page.keyboard.press("Escape");
+  check("Persistent effort is offered only for GPT-6.3 Astra", true);
 }
 
 async function checkTranscript({ page, check, owner, theme }) {

@@ -108,6 +108,9 @@
             "name": {
               "type": "string"
             },
+            "outputSchema": {
+              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
+            },
             "type": {
               "enum": [
                 "function"
@@ -140,6 +143,9 @@
             "inputSchema": true,
             "name": {
               "type": "string"
+            },
+            "outputSchema": {
+              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
             },
             "type": {
               "enum": [
@@ -407,6 +413,10 @@
       ],
       "description": "Persisted thread history contract to use for this new thread."
     },
+    "isolatedDynamicTools": {
+      "description": "Start a fresh ephemeral thread without inherited instructions, MCP or built-in tools.",
+      "type": "boolean"
+    },
     "mockExperimentalField": {
       "description": "Test-only experimental field used to validate experimental gating and schema filtering behavior in a stable way.",
       "type": [
@@ -524,6 +534,13 @@
         }
       ],
       "description": "Optional client-supplied analytics source classification for this thread."
+    },
+    "useSearchMcp": {
+      "description": "Select MCP with true or native web search with false. If Apps is unavailable or managed settings require standalone search, Core uses native routing, including its existing hosted fallback. Omit to use existing routing.",
+      "type": [
+        "boolean",
+        "null"
+      ]
     }
   },
   "title": "ThreadStartParams",
