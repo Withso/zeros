@@ -392,7 +392,7 @@ export async function runLocalDevelopment({
     const env = localEnvironment({ identity, ...ports, layout, environment });
     const result = await run("bun", [path.join(root, "apps/desktop/src/cli.ts"), "engine", engineCommand, "--root", root],
       { cwd: root, env, signal, foregroundOwner: engineCommand === "start" });
-    return result.code;
+    return engineCommand === "stop" && result.cancelled ? 1 : result.code;
   }
   const unlock = launcherLock(root, identity.slug);
   try {

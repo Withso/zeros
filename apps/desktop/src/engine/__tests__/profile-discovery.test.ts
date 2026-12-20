@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requireProfileRuntime } from "../profile-discovery";
+import { profileIdentity, requireProfileRuntime } from "../profile-discovery";
 import { realProfileRoots } from "../db/paths";
 
 describe.skipIf(process.platform === "win32")("Local service admission", () => {
@@ -24,6 +24,14 @@ describe.skipIf(process.platform === "win32")("Local service admission", () => {
     expect(requireProfileRuntime).not.toThrow();
     vi.stubEnv("ZEROS_INSTANCE", "hosted");
     expect(requireProfileRuntime).toThrow();
+  });
+
+  it("keeps key storage stable across device renumbering but fences the live socket", () => {
+    const before = profileIdentity(home, { dev: 1n, ino: 42n });
+    const after = profileIdentity(home, { dev: 2n, ino: 42n });
+    expect(after.storage).toBe(before.storage);
+    expect(after.profile).not.toBe(before.profile);
+    expect(profileIdentity(home, { dev: 1n, ino: 43n }).storage).not.toBe(before.storage);
   });
 
   it("cannot use a real profile through a fixture override or symlink", () => {

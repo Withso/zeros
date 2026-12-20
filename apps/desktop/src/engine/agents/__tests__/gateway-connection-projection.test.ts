@@ -98,6 +98,11 @@ describe("Local provider connection projection", () => {
       expect(forkProviderBinding).not.toHaveBeenCalled();
       seed({ method: "cli" });
       expect(gateway.selectedAccountConnected("claude")).toBe(true);
+      const previous = gateway.listSessions("claude", { cwd: root });
+      clearDesktopCredentials();
+      seed({ method: "apiKey", apiKey: "other-fixture" });
+      await expect(previous).rejects.toThrow(/desktop/i);
+      expect(listSessions).not.toHaveBeenCalled();
     } finally {
       await gateway.dispose();
       rmSync(root, { recursive: true, force: true });

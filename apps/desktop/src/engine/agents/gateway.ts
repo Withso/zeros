@@ -210,7 +210,7 @@ import {
 } from "./containment/warm-session-boundary-pool";
 import { AcpModelInventory } from "./adapters/acp/inventory";
 import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
-import { acpCredentialSnapshot, acpCredentialUnavailable, desktopProviderDetached, providerAccountProfile } from "./provider-credentials";
+import { acpCredentialSnapshot, acpCredentialUnavailable, desktopProviderDetached, desktopProviderSignal, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv, preserveAmbientConfigRoots } from "./adapters/shared/config-isolation";
 import { withoutAgentGitCredentialBroker } from "../git/credential-broker";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
@@ -5385,8 +5385,10 @@ export class AgentGateway {
       executionBoundary: PreparedBoundary;
     }) => Promise<T>;
   }): Promise<T> {
+    const desktop = desktopProviderSignal();
     assertDesktopProviderAvailable(opts.agentId);
     const adapter = await this.adapterFor(opts.agentId);
+    desktop.throwIfAborted();
     const cwd = resolveAgentCwd(
       opts.cwd ?? this.projectRoot,
       "newSession",
@@ -5450,8 +5452,9 @@ export class AgentGateway {
           env,
           "newSession",
         );
+        desktop.throwIfAborted();
         assertDesktopProviderAvailable(opts.agentId);
-        return opts.operation({
+        const result = await opts.operation({
           adapter,
           cwd,
           env,
@@ -5459,6 +5462,8 @@ export class AgentGateway {
           territory: territorySet.territory,
           executionBoundary: boundary,
         });
+        desktop.throwIfAborted();
+        return result;
       },
       opts.leasePurpose,
     );

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +85,22 @@ describe("one writer per physical data directory", () => {
       owner.release();
       replacement.verify();
     } finally { replacement.release(); }
+  });
+
+  it.skipIf(process.platform === "win32")("permits a renumbered device only with proof that the previous boot ended", () => {
+    const data = fixture();
+    const file = join(data, "engine-owner.lock");
+    const owner = claimProfile(data, "service");
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    owner.release();
+    if (!record.machineBoot) return;
+    record.device = String(BigInt(record.device) + 1n);
+    writeFileSync(file, JSON.stringify(record));
+    expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
+    record.machineBoot = randomUUID();
+    writeFileSync(file, JSON.stringify(record));
+    expect(inspectProfileOwner(data)).toBeNull();
+    claimProfile(data, "service").release();
   });
 
   it("rejects ambiguous database aliases and isolated host data on Local", () => {

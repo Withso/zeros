@@ -159,6 +159,9 @@ describe("engine startup readiness", () => {
     try {
       controller.accept(seed);
       const vault = engine.ensureMcpVault();
+      const before = vault.revision("test");
+      controller.accept(seed);
+      expect(vault.revision("test")).toBe(before);
       vault.setHeader("test", { name: "test", value: "rotated" });
       controller.detach();
       controller = attach();
@@ -452,6 +455,26 @@ describe("engine startup readiness", () => {
     await expect(engine.start()).rejects.toThrow("unretired process");
     expect(engine.local.start).not.toHaveBeenCalled();
     expect(engine.running).toBe(false);
+  });
+
+  it("starts an independent OAuth gateway only after the first durable vault arrives", async () => {
+    const engine = fixture();
+    let seed!: () => void;
+    Object.assign(engine, {
+      independent: true, mcpVaultSeeded: new Promise<void>(resolve => { seed = resolve; }),
+      importMcpServersOnce: vi.fn().mockResolvedValue(undefined),
+      purgeRemovedMcpServers: vi.fn(), checkpointProfile: vi.fn(),
+    });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    try {
+      await engine.start();
+      await Promise.resolve();
+      expect(engine.startGateway).not.toHaveBeenCalled();
+      expect(engine.importMcpServersOnce).not.toHaveBeenCalled();
+      seed();
+      await engine.gatewayReloadChain;
+      expect(engine.startGateway).toHaveBeenCalledOnce();
+    } finally { seed(); await engine.stop(); }
   });
 
   it("publishes readiness while an MCP gateway backend is still connecting", async () => {

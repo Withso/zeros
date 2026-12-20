@@ -343,7 +343,6 @@ async function recordFrames(root: string, input: ReturnType<typeof designRecordi
     const queued = performance.now();
     let recording = queued;
     const answer = await inRecordTurn(signal, () => { recording = performance.now(); return record(request, signal); });
-    signal?.throwIfAborted();
     spent.recordWait += recording - queued;
     spent.record += performance.now() - recording;
     spent.batches++;
@@ -355,6 +354,7 @@ async function recordFrames(root: string, input: ReturnType<typeof designRecordi
     const items = new Map(answer.items.map((item) => [item.id, item]));
     const viewports = new Map(request.items.map((item) => [item.id, item.viewport]));
     try {
+      signal?.throwIfAborted();
       for (const [itemId, frame] of batch.frames) {
         const item = items.get(itemId);
         const viewport = viewports.get(itemId)!;

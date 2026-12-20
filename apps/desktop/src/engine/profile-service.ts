@@ -118,7 +118,7 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     for (const socket of sockets) socket.destroy();
     throw error;
   }
-  function close(except?: Socket) {
+  function close(except?: Socket, orderly = false) {
     stopping = true;
     const closed = new Promise<void>(resolve => server.close(() => {
       endpoint.cleanup?.();
@@ -126,7 +126,7 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     }));
     for (const socket of sockets) {
       if (socket === except) continue;
-      if (socket === controller && retire) {
+      if (orderly && socket === controller && retire) {
         try {
           retire();
           socket.setTimeout(1000, () => socket.destroy());
@@ -159,7 +159,7 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     } catch {
       caller?.destroy();
     }
-    const closed = close(caller);
+    const closed = close(caller, clean);
     try {
       // Never acknowledge a failed flush, failed close or timeout.
       if (clean && caller && confirm && !caller.destroyed) {

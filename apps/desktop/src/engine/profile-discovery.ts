@@ -36,6 +36,17 @@ export function requireProfileRuntime(): void {
   assertLocalOverrideIsolated(process.env.ZEROS_DATA_DIR, realProfileRoots());
 }
 
+/** Keychain identity survives device renumbering across boots. The socket
+ * and the live lock must still match the exact current mount. */
+export function profileIdentity(data: string, st: { dev: bigint; ino: bigint }) {
+  const storage = digest([
+    data, String(st.ino), channel(), process.env.ZEROS_INSTANCE ?? "",
+    path.resolve(zerosStateRoot()), path.resolve(zerosWorkspacesRoot()), path.resolve(zerosDesignWorkspacesRoot()),
+    path.resolve(process.env.ZEROS_USER_SETTINGS_DIR ?? zerosStateRoot()),
+  ]);
+  return { storage, profile: digest([storage, String(st.dev)]) };
+}
+
 export async function discoverProfile(
   project: string, bootId: string, allowUserFile: boolean, ownership?: ProfileOwnership,
 ): Promise<ServiceEndpoint> {
@@ -43,11 +54,7 @@ export async function discoverProfile(
   ownership?.verify();
   const data = realpathSync(zerosDataDir());
   const st = lstatSync(data, { bigint: true });
-  const profile = digest([
-    data, String(st.dev), String(st.ino), channel(), process.env.ZEROS_INSTANCE ?? "",
-    path.resolve(zerosStateRoot()), path.resolve(zerosWorkspacesRoot()), path.resolve(zerosDesignWorkspacesRoot()),
-    path.resolve(process.env.ZEROS_USER_SETTINGS_DIR ?? zerosStateRoot()),
-  ]);
+  const { profile, storage } = profileIdentity(data, st);
   const dir = privateDirectory(path.join(data, "engine-service"), !!ownership);
   // macOS has a 104-byte sockaddr_un field, including the NUL.
   const filename = z.uuid().parse(bootId) + ".sock";
@@ -61,7 +68,7 @@ export async function discoverProfile(
       try { rmdirSync(socketDir); } catch { /* never remove any remaining contents */ }
     } : undefined,
     protocol: PROTOCOL_VERSION, schema: latestSchemaVersion() };
-  const existing = await keys.load(dir, profile);
+  const existing = await keys.load(dir, storage);
   if (existing.ok) {
     if (existing.storage === "user-file" && !allowUserFile) {
       existing.key.fill(0);
@@ -72,7 +79,7 @@ export async function discoverProfile(
   if (!ownership || existing.reason !== "none") throw new Error("The engine attachment key is unavailable.");
   ownership.verify();
   const key = randomBytes(32);
-  try { await keys.store(dir, profile, key, { allowUserFile }); }
+  try { await keys.store(dir, storage, key, { allowUserFile }); }
   catch (error) { key.fill(0); throw error; }
   return { ...binding, key };
 }

@@ -8,6 +8,7 @@ import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
 import { McpCommandRuns, runMcpCommandOnce, type McpCommandServer } from "./agents/gateway/command-check";
 import { repositoryScriptEnv } from "./git/setup-hooks";
 import os from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
@@ -3124,9 +3125,19 @@ export class ZerosEngine {
     // resolve project-scoped gateways on demand, and the mcp.gateway.* accessor
     // joins this chain, so neither observes a half-started gateway.
     this.mcpGatewayRetired = false;
-    this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
-    // Off the reload chain: the import may wait for the host's vault seed.
-    void this.importMcpServersOnce().then(() => this.purgeRemovedMcpServers());
+    // Constructing an OAuth provider can itself change the vault. A
+    // CLI-first owner must not persist an empty replacement before the
+    // desktop supplies its encrypted snapshot. Engine readiness stays free.
+    const vaultReady = this.independent ? this.mcpVaultSeeded : Promise.resolve();
+    this.gatewayReloadChain = this.gatewayReloadChain.then(async () => {
+      await vaultReady;
+      if (!this.mcpGatewayRetired) await this.startGateway();
+    });
+    void vaultReady.then(async () => {
+      if (this.mcpGatewayRetired) return;
+      await this.importMcpServersOnce();
+      if (!this.mcpGatewayRetired) await this.purgeRemovedMcpServers();
+    });
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {
@@ -10530,7 +10541,10 @@ export class ZerosEngine {
           : {};
       // An empty seed only says nothing is stored; it must not drop what this engine already minted.
       if (this.mcpVault) {
-        if (Object.keys(data).length) this.mcpVault.restore(data);
+        // Restoring an identical snapshot advances the revisions held by
+        // retained OAuth providers and would invalidate a live connection.
+        if (Object.keys(data).length && (!this.independent || !isDeepStrictEqual(this.mcpVault.snapshot(), data)))
+          this.mcpVault.restore(data);
       } else this.mcpVaultSeed = data;
       this.markMcpVaultSeeded();
     }

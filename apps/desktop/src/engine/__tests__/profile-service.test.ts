@@ -25,7 +25,7 @@ async function fixture() {
   const attach = vi.fn(() => ({ detach, accept }));
   const server = await listenForDesktop(endpoint, owner, { port: 24293, instance: "instance", attach, shutdown, prepareShutdown });
   cleanup.push(server.close);
-  return { endpoint, shutdown, prepareShutdown, attach, accept, detach };
+  return { endpoint, shutdown, prepareShutdown, attach, accept, detach, server };
 }
 
 describe.skipIf(process.platform === "win32")("private engine admission", () => {
@@ -39,8 +39,12 @@ describe.skipIf(process.platform === "win32")("private engine admission", () => 
 
   it("does not confirm shutdown if the writer could not be sealed", async () => {
     const { endpoint, shutdown } = await fixture();
+    const client = await connectProfile(endpoint, "attach");
+    cleanup.push(client.close);
+    const dropped = client.receive().then(() => false, () => true);
     shutdown.mockImplementationOnce(() => { throw new Error("could not seal"); });
     await expect(connectProfile(endpoint, "stop")).rejects.toThrow();
+    expect(await dropped).toBe(true);
   });
 
   it("keeps the persistence channel open through shutdown and postpones if the flush fails", async () => {
@@ -58,6 +62,18 @@ describe.skipIf(process.platform === "win32")("private engine admission", () => 
     const done = await connectProfile(endpoint, "stop");
     done.close();
     expect(accept).toHaveBeenCalledWith("final acknowledgement");
+  });
+
+  it("discards a process signal argument when shutdown is postponed", async () => {
+    const { endpoint, server, prepareShutdown } = await fixture();
+    prepareShutdown.mockRejectedValueOnce(new Error("secure save pending"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await Reflect.apply(server.shutdown, process, ["SIGTERM"]);
+      expect(warn).toHaveBeenCalledOnce();
+      const status = await connectProfile(endpoint, "status");
+      status.close();
+    } finally { warn.mockRestore(); }
   });
 
   it.each(["profile", "root", "bootId", "schema", "protocol", "key"] as const)("refuses a different %s before attaching", async field => {

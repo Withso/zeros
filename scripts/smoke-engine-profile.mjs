@@ -11,6 +11,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
 import { WebSocket } from "ws";
+import { readRegularFile } from "./exclusive-file-lock.mjs";
 
 if (process.platform !== "linux") throw new Error("Use a disposable Linux test profile.");
 const bun = process.argv[2] === "--bun";
@@ -84,6 +85,7 @@ function launch(command, extra = {}, project = repo) {
 
 async function attach(legacy = false) {
   const proc = launch(legacy ? "serve" : "attach");
+  proc.child.stdin.write(JSON.stringify({ type: "host.mcpVault", data: {} }) + "\n");
   const published = await bounded(Promise.race([proc.ready, proc.exit]), "attachment deadline");
   check(published?.token, "attachment exited early");
   const port = env.ZEROS_ENGINE_BASE_PORT;
@@ -243,10 +245,11 @@ try {
   process.exitCode = 1;
 } finally {
   for (const socket of sockets) socket.terminate();
-  if (existsSync(lock)) {
-    const record = JSON.parse(readFileSync(lock, "utf8"));
-    if (record.mode === "service") await stop().catch(() => {});
+  try {
+    const raw = readRegularFile(lock);
+    if (raw && JSON.parse(raw).mode === "service") await stop().catch(() => {});
+  } finally {
+    for (const child of children) child.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
   }
-  for (const child of children) child.kill("SIGKILL");
-  rmSync(root, { recursive: true, force: true });
 }

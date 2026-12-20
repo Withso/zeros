@@ -374,15 +374,29 @@ describe("Local launch ownership", () => {
 
   it.skipIf(process.platform === "win32")("never escalates a postponed foreground writer shutdown", async () => {
     const control = new AbortController();
+    const cwd = directory();
     const result = await runOwnedProcess(process.execPath, ["-e", `
-      process.once("SIGTERM", () => setTimeout(() => process.exit(7), 250));
+      const fs = require("node:fs");
+      fs.watch(".", () => { if (fs.existsSync("finish")) process.exit(7); });
+      process.once("SIGTERM", () => console.log("waiting"));
       console.log("ready");
-      setTimeout(() => process.exit(8), 2000);
     `], {
-      cwd: directory(), env: {}, signal: control.signal, output: () => control.abort(),
-      killGraceMs: 25, foregroundOwner: true,
+      cwd, env: {}, signal: control.signal,
+      output: (text: string) => {
+        if (text.includes("ready")) control.abort();
+        if (text.includes("waiting")) fs.writeFileSync(path.join(cwd, "finish"), "");
+      },
+      killGraceMs: 0, foregroundOwner: true,
     });
     expect(result.code).toBe(7);
+  });
+
+  it("keeps an interrupted stop unconfirmed even when the command wrapper reports cancellation as success", async () => {
+    const code = await runLocalDevelopment({
+      root: directory(), home: directory(), platform: "darwin", environment: {}, engineCommand: "stop",
+      run: async () => ({ code: 0, cancelled: true }),
+    });
+    expect(code).not.toBe(0);
   });
 
   it("addresses the same Local identity from the CLI without starting Electron", async () => {

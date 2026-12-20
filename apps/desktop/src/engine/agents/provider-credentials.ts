@@ -6,6 +6,11 @@ import {
 
 let credentials: ProviderCredentials | null = null;
 const detachedSelections = new Set<string>();
+let attachment = new AbortController();
+
+export function desktopProviderSignal(): AbortSignal {
+  return attachment.signal;
+}
 
 export function desktopProviderDetached(provider: string): boolean {
   return detachedSelections.has(provider);
@@ -14,6 +19,8 @@ export function desktopProviderDetached(provider: string): boolean {
 /** A detached desktop can no longer supply secrets. Keep the selection so a
  * later spawn cannot silently use a different key or the device login. */
 export function clearDesktopCredentials(): void {
+  attachment.abort(new Error("The desktop was disconnected."));
+  attachment = new AbortController();
   if (!credentials) return;
   const { authMethods, accountProfiles, acp, acpUnavailable } = credentials;
   for (const provider of ["claude", "codex", "cursor"] as const) {
