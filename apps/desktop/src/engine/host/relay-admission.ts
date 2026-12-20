@@ -118,6 +118,11 @@ export class HostRelayAdmission {
     this.options.removed?.(controllerId);
   }
 
+  /** See RelayRoutes.restore: this room's recovery passes, brought into the registration `epoch`. */
+  restore(epoch: number, options: Parameters<RelayRoutes["restore"]>[1]) {
+    return this.routes.restore(epoch, options);
+  }
+
   flush() {
     const a = this.attempt;
     if (a && !this.routes.find(a.passId)) {
