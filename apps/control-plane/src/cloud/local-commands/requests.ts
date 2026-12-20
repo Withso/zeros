@@ -439,6 +439,10 @@ export class CloudLocalCommands {
   result(user: AuthedUser, binding: LocalDeviceBinding, requestId: string, value: MacResult) {
     return withSystemTx(this.pool, async tx => {
       let row = await this.settle(tx,await this.deviceRow(tx,user,binding,requestId,true));
+      // A result is not key-signed, on purpose. deviceRow requires the binding's registration and instance ids, which are
+      // random, sent only in the reply to a registration (no listing or stream returns them), and for a paired machine that
+      // registration signed a fresh challenge with the machine key; the claim before this was key-signed as well. A copy of
+      // the login without the key cannot learn a machine's binding, so it cannot report a result for it.
       // mayHaveRun is a paired machine's word on its own restart; a Mac never sends it.
       if (value.mayHaveRun !== undefined && row.target_kind !== "machine") throw invalid();
       if (row.phase === "terminal") {
