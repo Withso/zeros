@@ -15,7 +15,7 @@ declare const __ZEROS_INTERNAL_ISSUER__: string;
 const issuer = createPublicKey({ type: "spki", format: "der", key: Buffer.from(__ZEROS_INTERNAL_ISSUER__, "base64") });
 const windows = process.platform === "win32";
 const unavailable = () => new Error("Host package unavailable");
-const names = z.enum(["zeros.cjs", "host.cjs", "sqlite.node", "pty.node", "terminal.exe", "spawn-helper",
+const names = z.enum(["zeros.cjs", "host.cjs", "host-process-supervisor.mjs", "sqlite.node", "pty.node", "terminal.exe", "spawn-helper",
   "claude", "claude.cjs", "codex", "cursor.cjs"]);
 const asset = z.strictObject({ name: names, bytes: z.int().positive().max(512 * 1024 * 1024),
   digest: z.string().regex(/^[a-f0-9]{64}$/) });
