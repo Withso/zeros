@@ -68,6 +68,8 @@ export interface AcpProviderDescriptor {
   authProbe: AuthProbe;
   loginCommand: { binary: string; args: string[] };
   account?: AgentAccountCapabilityPort;
+  /** Refuses a checkout this provider would read from unsafely, before each process start and each turn. */
+  checkCheckout?(cwd: string): Promise<void>;
   launch(
     context: AcpLaunchContext,
     credential?: AcpCredentialSnapshot | null,
