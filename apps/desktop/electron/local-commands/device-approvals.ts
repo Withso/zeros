@@ -10,6 +10,9 @@
 // Every field the digest covers must be shown to the person in full before they decide: escaped like the CLI's shownText
 // (controls, escape sequences, bidirectional overrides made visible), never truncated, never summarised. The approval
 // surface (E6b) shows `decision(...).shown` and nothing else as what will run.
+//
+// The view's workspace name and title, chat title and machine name are not signed; only the ids are. The surface shows
+// workspace and chat names from this app's own records, looked up by id, and says so when it does not know the id.
 import { createHash } from "node:crypto";
 import {
   deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalInput, type DeviceApprovalStatement,

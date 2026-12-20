@@ -196,8 +196,12 @@ export class CloudDeviceMachines {
       const machine = (await tx.query<MachineRow>("SELECT * FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2", [user.id, machineId])).rows[0];
       if (!machine || machine.revoked_at) throw notFound();
       if (machine.provider_session_id !== user.authentication!.sessionId) throw sessionChanged();
-      const { rows } = await tx.query<{ key_id: string }>(`SELECT key_id FROM cloud_v2_approver_keys WHERE user_id=$1 AND revoked_at IS NOT NULL
-        ORDER BY revoked_at DESC,key_id LIMIT $2`, [user.id, DEVICE_APPROVAL_LIMITS.revocations]);
+      // Only keys this machine pinned: revoked, or whose row is gone with its app install. Newest pin first: a
+      // machine holds at most 32 pins at a time, and ones it dropped long ago sort last.
+      const { rows } = await tx.query<{ key_id: string }>(`SELECT p.key_id FROM cloud_v2_machine_approver_pins p
+        LEFT JOIN cloud_v2_approver_keys k ON k.user_id=p.user_id AND k.key_id=p.key_id
+        WHERE p.user_id=$1 AND p.machine_id=$2 AND (k.key_id IS NULL OR k.revoked_at IS NOT NULL)
+        ORDER BY p.pinned_at DESC,p.key_id LIMIT $3`, [user.id, machineId, DEVICE_APPROVAL_LIMITS.revocations]);
       return { revoked: rows.map(row => row.key_id) };
     }, { consistentRead: true });
   }

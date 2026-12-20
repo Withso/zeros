@@ -275,6 +275,9 @@ export class CloudDevicePairings {
     await tx.query(`INSERT INTO cloud_v2_machine_links(workspace_id,user_id,machine_id,pairing_id) VALUES($1,$2,$3,$4)
       ON CONFLICT (workspace_id,user_id,machine_id) DO UPDATE SET pairing_id=EXCLUDED.pairing_id,connected_at=clock_timestamp(),
         last_used_at=clock_timestamp(),disconnected_at=NULL`, [row.workspace_id, user.id, machineId, row.id]);
+    // The machine pinned this approver key on its side; record it so its revocations can be listed per machine.
+    await tx.query(`INSERT INTO cloud_v2_machine_approver_pins(user_id,machine_id,key_id) VALUES($1,$2,$3)
+      ON CONFLICT (user_id,machine_id,key_id) DO NOTHING`, [user.id, machineId, row.approver_key_id]);
     await tx.query("UPDATE cloud_v2_device_pairings SET state='confirmed',ended_at=clock_timestamp(),machine_ref=$2 WHERE id=$1", [row.id, machineId]);
   }
 

@@ -57,6 +57,8 @@ database("approving a paired machine's commands from the app (CLOUD_V2_DEVICE_CO
         requestId, name, platform: "linux", shell: "posix", challenge } as DeviceMachineProof)) }, as(f.owner));
     const device = (await registered.json() as { device: Binding }).device;
     await pool.query("INSERT INTO cloud_v2_machine_links(workspace_id,user_id,machine_id) VALUES($1,$2,$3)", [f.workspaceId, f.owner.id, machineId]);
+    // What a confirmed pairing records: this machine pinned this approver key.
+    await pool.query("INSERT INTO cloud_v2_machine_approver_pins(user_id,machine_id,key_id) VALUES($1,$2,$3)", [f.owner.id, machineId, approver.keyId]);
     await f.call(`/v1/cloud-v2/devices/${device.deviceId}/heartbeat`, "POST", {}, headers(f.owner, device));
     const onDevice = (id: string, action = "", body?: unknown) =>
       f.call(`/v1/cloud-v2/devices/${device.deviceId}/requests/${id}${action ? `/${action}` : ""}`, action ? "POST" : "GET", body, headers(f.owner, device));
@@ -175,6 +177,28 @@ database("approving a paired machine's commands from the app (CLOUD_V2_DEVICE_CO
     const [revocations, challenge] = await Promise.all([read(), f.call(`/v1/cloud-v2/machines/${s.machineId}/challenge`, "POST", {}, as(f.owner))]);
     expect([revocations.status, await revocations.json()]).toEqual([challenge.status, await challenge.json()]);
     expect(revocations.status).toBe(404);
+  });
+
+  it("lists the revoked keys this machine pinned, however many other keys the person revoked since", async () => {
+    const s = await setup();
+    const read = async () => (await (await f.call(`/v1/cloud-v2/machines/${s.machineId}/approver-revocations`, "GET", undefined, as(f.owner))).json()) as { revoked: string[] };
+    // The pinned key is revoked first, then 64 keys this machine never pinned, each later.
+    await pool.query("UPDATE cloud_v2_approver_keys SET revoked_at=now()-interval '2 hours' WHERE user_id=$1 AND key_id=$2", [f.owner.id, s.approver.keyId]);
+    const others = Array.from({ length: 64 }, () => ed25519());
+    for (const [index, other] of others.entries()) await pool.query(`INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id,revoked_at)
+      VALUES($1,$2,$3,$4,now()-interval '1 hour'+$5*interval '1 second')`, [f.owner.id, other.keyId, other.publicKey, s.mac.device.deviceId, index]);
+    expect(await read()).toEqual({ revoked: [s.approver.keyId] });
+    // A pinned key another machine holds, or one revoked for another machine only, is not this machine's.
+    const elsewhere = await f.machines.create(f.owner, { publicKey: ed25519().publicKey, name: "Other box", platform: "linux", shell: "posix", hardwareHash: null });
+    await pool.query("INSERT INTO cloud_v2_machine_approver_pins(user_id,machine_id,key_id) VALUES($1,$2,$3)", [f.owner.id, elsewhere, others[0]!.keyId]);
+    expect(await read()).toEqual({ revoked: [s.approver.keyId] });
+    // A pinned key whose row is gone (its app install was deleted) reads as revoked: nothing can verify it any more.
+    const live = ed25519();
+    await pool.query("INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id) VALUES($1,$2,$3,$4)", [f.owner.id, live.keyId, live.publicKey, s.mac.device.deviceId]);
+    await pool.query("INSERT INTO cloud_v2_machine_approver_pins(user_id,machine_id,key_id) VALUES($1,$2,$3)", [f.owner.id, s.machineId, live.keyId]);
+    expect(await read()).toEqual({ revoked: [s.approver.keyId] });
+    await pool.query("DELETE FROM cloud_v2_approver_keys WHERE user_id=$1 AND key_id=$2", [f.owner.id, live.keyId]);
+    expect((await read()).revoked.sort()).toEqual([s.approver.keyId, live.keyId].sort());
   });
 
   it("off, has no approval routes and takes no challenge, exactly as before", async () => {
