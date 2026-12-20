@@ -194,7 +194,7 @@ describe.runIf(posix)("a packaged Cursor", () => {
     writeFileSync(entry, "first");
     const options = (inventory as unknown as { options: HostAgentInventoryOptions }).options;
     let allowed = true;
-    Object.assign(options, { packaged: { cursor: entry }, policy: () => ({ allowed: { cursor: allowed }, cursorActsWithoutAsking: true }) });
+    Object.assign(options, { packaged: { cursor: entry }, cursorSandbox: join(home, "package", "cursor-sandbox"), policy: () => ({ allowed: { cursor: allowed }, cursorActsWithoutAsking: true }) });
     const row = async () => (await inventory.list({ refresh: true })).agents.find(agent => agent.provider === "cursor")!;
     const later = async () => { (inventory as unknown as { cached: null }).cached = null; return row(); };
     expect(await row()).toMatchObject({ signIn: "not-configured", unavailable: ["signed-out"] });
