@@ -13,8 +13,6 @@ import { DevRelayInvitations, relayRecord, type Options } from "./controller-inv
 
 type Admission = Parameters<ControllerRelay["admit"]>[0];
 
-/** A held recovery pass this close to its end is replaced at the next session that can. */
-export const RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
 function check(condition: unknown): asserts condition {
   if (!condition) throw new Error("relay-unavailable");
 }
@@ -137,10 +135,11 @@ export class DevControllerRelay implements ControllerRelay {
 
   /**
    * Keeps this pairing's recovery pass, on a session whose host accepted
-   * `relay-recovery`: asks once for a new one when none is held, or when the
-   * held one ends within RELAY_RECOVERY_RENEW_MS and the grant would let a new
-   * one last longer. A pass for another room, already ended or past the grant
-   * is not kept. Never fails the session.
+   * `relay-recovery`: asks at every session start, naming the pass it holds.
+   * The host answers `current` while that pass stays its live one, and a new
+   * pass otherwise, as when an earlier answer was lost after the host had
+   * already replaced the pass. Only a recovery pass of this room ending within
+   * the grant is kept. Never fails the session.
    */
   async recover({ host, grant, read, current }: Parameters<NonNullable<ControllerRelay["recover"]>>[0]) {
     const { enabled, store, sealing } = this.options;
@@ -150,14 +149,12 @@ export class DevControllerRelay implements ControllerRelay {
       const record = store.get(host.hostId);
       const route = record?.carriers.relay;
       if (!record || !route || record.pairingAlias !== host.pairingAlias || record.controllerId !== host.controllerId) return false;
-      const now = Date.now();
-      const held = await store.recoveryPass(record, sealing, now, current);
-      if (held && (held.exp - now > RELAY_RECOVERY_RENEW_MS || (grant.expiresAt !== undefined && grant.expiresAt <= held.exp))) return false;
+      const held = await store.recoveryPass(record, sealing, Date.now(), current);
       check(current());
-      const answer = await read();
+      const answer = await read(held?.passId);
       if (!answer?.ok || !current()) return false;
       const parsed = RelayRecoveryPassResultSchema.safeParse(answer.result);
-      if (!parsed.success) return false;
+      if (!parsed.success || !("pass" in parsed.data)) return false;
       const { pass } = parsed.data;
       if (pass.roomId !== route.roomId || pass.exp <= Date.now() || (grant.expiresAt !== undefined && pass.exp > grant.expiresAt)) return false;
       await store.saveRecovery(record, pass, sealing, Date.now(), current);

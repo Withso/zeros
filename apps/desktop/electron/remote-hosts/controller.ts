@@ -118,9 +118,9 @@ export interface ControllerRelay {
   admit(input: {
     host: PairedHost; signer: RemoteDeviceSigner; signal: AbortSignal; mayAct(): boolean;
   }): Promise<(Admitted & { ok: true; channel: AdmittedChannel }) | { ok: false; reading: RemoteHostStateReading }>;
-  /** Keeps the pairing's Relay recovery pass, through `read` on a session whose host accepted `relay-recovery`. */
+  /** Keeps the pairing's Relay recovery pass, through `read` (naming the pass held) on a session whose host accepted `relay-recovery`. */
   recover?(input: {
-    host: PairedHost; grant: RemoteGrantSummary; read(): Promise<RemoteCallResult | null>; current(): boolean;
+    host: PairedHost; grant: RemoteGrantSummary; read(held?: string): Promise<RemoteCallResult | null>; current(): boolean;
   }): Promise<boolean>;
 }
 
@@ -1779,18 +1779,20 @@ export class RemoteHostSession {
   }
 
   /**
-   * Asks the host for this pairing's Relay recovery pass when the pairing
-   * has a Relay route and the host accepted `relay-recovery` here. The relay
-   * decides whether one is needed. False when nothing was kept.
+   * Asks the host for this pairing's Relay recovery pass, naming the one it
+   * holds, when the pairing has a Relay route and the host accepted
+   * `relay-recovery` here. False when no new pass was kept.
    */
   async keepRelayRecovery(): Promise<boolean> {
     const { relay } = this.options;
     const current = () => !this.refusal() && (this.grant.expiresAt === undefined || this.controller.clock() < this.grant.expiresAt);
     if (!relay?.recover || !this.relayRecoveryAccepted || !this.host.carriers.relay || !current()) return false;
-    const request = { principal: { ...this.principal }, operation: REMOTE_RELAY_RECOVERY_PASS_READ, params: {} };
+    const principal = { ...this.principal };
     return relay.recover({
       host: this.host, grant: this.grant, current,
-      read: () => current() ? this.call("read", { request }) : Promise.resolve(null),
+      read: held => current()
+        ? this.call("read", { request: { principal, operation: REMOTE_RELAY_RECOVERY_PASS_READ, params: held ? { held } : {} } })
+        : Promise.resolve(null),
     }).catch(() => false);
   }
 

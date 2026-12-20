@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import { expect, it, onTestFinished } from "vitest";
 import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostController, type ConnectOptions, type ControllerRelay, type RemoteControllerDeps } from "../controller";
-import { DevControllerRelay, RELAY_RECOVERY_RENEW_MS } from "../controller-relay";
+import { DevControllerRelay } from "../controller-relay";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { PassBook, type Pass } from "@zeros/protocol/relay/passes";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
@@ -14,7 +14,7 @@ import { relayFixture } from "./relay-fixture";
 
 async function setup(script: CarrierScript = {}, rotateSoon = false,
   wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay })) {
-  const { h, port, connector, authority, restartConnector, publish, forget } = await relayFixture(rotateSoon);
+  const { h, port, connector, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
@@ -31,7 +31,7 @@ async function setup(script: CarrierScript = {}, rotateSoon = false,
     if (!result.ok) throw new Error("connect failed: " + result.reading.state + "/" + result.reading.cause);
     return result.session;
   };
-  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, publish, forget, relay };
+  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, registerAgain, publish, forget, relay };
 }
 
 it("adds Relay explicitly over SSH, recovers a lost create result and returns to SSH with one pairing", async () => {
@@ -401,56 +401,83 @@ it("lists a paired Relay host in main and connects without any SSH fallback", as
   expect(open.opened).toBe(count);
 });
 
-it("keeps a recovery pass from a connection that negotiated it, and asks for another only near its end", async () => {
+it("asks at every session start for the recovery pass, naming the one it holds, and replaces one whose answer was lost", async () => {
   const c = await setup();
   expect(await (await c.connect()).enableRelay()).toBe(true);
   expect(c.select("relay")).toBe(true);
   const held = () => c.store.recoveryPass(c.store.get(HOST)!, c.sealing, Date.now(), () => true);
-  const plain = await c.connect();
-  expect((await plain.read("workspace.list")).ok).toBe(true);
+  // Each session's request, what it named, and whether a new pass was kept.
+  const runs: { named?: string; kept: Promise<boolean> }[] = [];
+  let lose = false;
+  const recover = c.relay.recover.bind(c.relay);
+  c.relay.recover = input => {
+    const run: { named?: string; kept: Promise<boolean> } = { kept: Promise.resolve(false) };
+    runs.push(run);
+    run.kept = recover({ ...input, read: async named => {
+      run.named = named;
+      // A lost answer: the host replaced the pass (here asked as if none were held), and nothing came back.
+      if (!lose) return input.read(named);
+      await input.read();
+      return null;
+    } });
+    return run.kept;
+  };
+  const session = async (announce = true) => {
+    const s = await c.connect(announce ? { announce: ["relay-recovery"] } : {});
+    expect((await s.read("workspace.list")).ok).toBe(true);
+    const kept = runs.length ? await runs.at(-1)!.kept : undefined;
+    s.close();
+    await s.ended;
+    return kept;
+  };
+  // Not negotiated: never asked.
+  await session(false);
+  expect(runs).toEqual([]);
   expect(await held()).toBeNull();
-  plain.close();
-  await plain.ended;
-  const session = await c.connect({ announce: ["relay-recovery"] });
-  await expect.poll(held).not.toBeNull();
+  expect(await session()).toBe(true);
+  expect(runs.at(-1)!.named).toBeUndefined();
   const first = (await held())!;
   expect(first).toMatchObject({ scope: "recovery", roomId: c.store.get(HOST)!.carriers.relay!.roomId });
-  expect(first.exp - Date.now()).toBeGreaterThan(RELAY_RECOVERY_RENEW_MS);
+  // Held and live: the host answers current, and the same pass is kept.
+  expect(await session()).toBe(false);
+  expect(runs.at(-1)!.named).toBe(first.passId);
+  expect(await held()).toEqual(first);
+  // The host replaced it but the answer was lost; the next session names the revoked pass and gets a new one.
+  c.h.clock.now += 10 * 60_000;
+  lose = true;
+  expect(await session()).toBe(false);
+  expect(await held()).toEqual(first);
+  lose = false;
+  c.h.clock.now += 10 * 60_000;
+  expect(await session()).toBe(true);
+  expect(runs.at(-1)!.named).toBe(first.passId);
+  const replaced = (await held())!;
+  expect(replaced.passId).not.toBe(first.passId);
+  expect(await session()).toBe(false);
+  expect(runs.at(-1)!.named).toBe(replaced.passId);
 
-  // The relay decides whether to ask: never while the held pass lasts, or when the grant ends before it would.
-  const roomId = first.roomId;
-  const book = new PassBook(generateDeviceKey().signer, roomId, 1);
-  const answers: unknown[] = [];
-  let reads = 0;
-  const recover = (expiresAt?: number) => c.relay.recover({
-    host: c.store.get(HOST)!, grant: { ...session.grant, ...(expiresAt ? { expiresAt } : {}) }, current: () => true,
-    read: async () => { reads++; return answers.shift() as never; },
-  });
-  expect(await recover()).toBe(false);
-  expect(reads).toBe(0);
-  const day = 86_400_000;
-  const soon = book.issue("recovery", Date.now(), Date.now() + 10 * day);
-  await c.store.saveRecovery(c.store.get(HOST)!, soon, c.sealing, Date.now(), () => true);
-  expect(await recover(Date.now() + 5 * day)).toBe(false);
-  expect(reads).toBe(0);
-  // Near its end it asks, and keeps only a recovery pass of this room that ends within the grant.
-  const grantEnd = Date.now() + 15 * day;
+  // Only a recovery pass of this room, ending within the grant, is kept.
+  const book = new PassBook(generateDeviceKey().signer, replaced.roomId, 1);
+  const grantEnd = Date.now() + 15 * 86_400_000;
   const other = new PassBook(generateDeviceKey().signer, randomToken(16), 1);
   const refused: unknown[] = [
-    null, { ok: false, reason: "not-available" }, { ok: true, result: { pass: book.issue("reentry", Date.now()) } },
-    { ok: true, result: { pass: book.issue("recovery", Date.now(), grantEnd + 1) } }, { ok: true, result: { pass: soon, extra: 1 } },
+    null, { ok: false, reason: "not-available" }, { ok: true, result: { current: true } },
+    { ok: true, result: { pass: book.issue("reentry", Date.now()) } },
+    { ok: true, result: { pass: book.issue("recovery", Date.now(), grantEnd + 1) } },
+    { ok: true, result: { pass: book.issue("recovery", Date.now()), extra: 1 } },
     { ok: true, result: { pass: other.issue("recovery", Date.now(), grantEnd) } },
   ];
+  const ask = (answer: unknown) => recover({
+    host: c.store.get(HOST)!, grant: { grantEpoch: 1, repositories: {}, expiresAt: grantEnd }, current: () => true,
+    read: async () => answer as never,
+  });
   for (const answer of refused) {
-    answers.push(answer);
-    expect(await recover(grantEnd)).toBe(false);
-    expect(await held()).toEqual(soon);
+    expect(await ask(answer), JSON.stringify(answer)).toBe(false);
+    expect(await held()).toEqual(replaced);
   }
-  expect(reads).toBe(refused.length);
-  const renewed: Pass = book.issue("recovery", Date.now(), grantEnd);
-  answers.push({ ok: true, result: { pass: renewed } });
-  expect(await recover(grantEnd)).toBe(true);
-  expect(await held()).toEqual(renewed);
+  const valid: Pass = book.issue("recovery", Date.now(), grantEnd);
+  expect(await ask({ ok: true, result: { pass: valid } })).toBe(true);
+  expect(await held()).toEqual(valid);
 });
 
 it("presents the recovery pass once both passes of the pair ended, keeps it, and admits on the new pair", async () => {
@@ -475,5 +502,39 @@ it("presents the recovery pass once both passes of the pair ended, keeps it, and
   const renewed = c.store.get(HOST)!.carriers.relay!;
   expect(renewed.session.exp).toBeGreaterThan(Date.now());
   expect(renewed.reentry.exp).toBeGreaterThan(Date.now());
+  expect(await held()).toEqual(recovery);
+});
+
+it("keeps the recovery pass while the room registered again does not know it yet, and is let in once the host restores it", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect({ announce: ["relay-recovery"] });
+  const held = () => c.store.recoveryPass(c.store.get(HOST)!, c.sealing, Date.now(), () => true);
+  await expect.poll(held).not.toBeNull();
+  const recovery = (await held())!;
+  // Hold the host's restore round back, as between the new registration and its first round.
+  const restore = c.authority.restore.bind(c.authority);
+  let epoch: number | undefined;
+  c.authority.restore = async next => {
+    epoch = next;
+    return { restored: 0, refused: {}, limited: false, interrupted: false };
+  };
+  const reads = c.store.recoveryPass.bind(c.store);
+  let presented = 0;
+  c.store.recoveryPass = async (...args) => { presented++; return reads(...args); };
+  await c.registerAgain();
+  await session.ended;
+  await expect.poll(() => epoch).toBeDefined();
+  // The room refuses a pass it does not hold as it refuses a revoked one; each Connect presents it once, and keeps it.
+  for (let i = 0; i < 2; i++) {
+    presented = 0;
+    expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-pass-revoked" } });
+    expect(presented).toBe(1);
+    expect(await held()).toEqual(recovery);
+  }
+  expect(await restore(epoch!, { live: () => true })).toMatchObject({ restored: 1 });
+  const again = await c.connect();
+  expect((await again.read("workspace.list")).ok).toBe(true);
   expect(await held()).toEqual(recovery);
 });

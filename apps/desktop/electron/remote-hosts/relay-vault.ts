@@ -163,14 +163,11 @@ export class RecoveryVault {
 
   /** Seals the pass and returns its synchronous publication, so the caller can recheck the pairing after sealing. */
   async prepare(record: PairedHost, pass: Pass, now: number) {
-    const id = recoveryBinding(record);
     const valid = RecoveryVault.valid(record, pass, now);
     if (!valid) throw unavailable();
-    const value = await encrypt(this.sealing, id, valid);
-    return () => {
-      if (recoveryBinding(record) !== id) throw unavailable();
-      replace(this.file(record), value);
-    };
+    const file = this.file(record);
+    const value = await encrypt(this.sealing, recoveryBinding(record), valid);
+    return () => replace(file, value);
   }
 
   async read(record: PairedHost, now: number, current: () => boolean): Promise<Pass | null> {

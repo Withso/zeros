@@ -21,9 +21,11 @@ export const passSchema = z.strictObject({
 export type Pass = Readonly<z.infer<typeof passSchema>>;
 
 /** The answer to `REMOTE_RELAY_RECOVERY_PASS_READ` (remote-agents.ts). */
-export const RelayRecoveryPassResultSchema = z.strictObject({
-  pass: passSchema.refine(pass => pass.scope === "recovery", "Not a recovery pass"),
-});
+export const RelayRecoveryPassResultSchema = z.union([
+  z.strictObject({ pass: passSchema.refine(pass => pass.scope === "recovery", "Not a recovery pass") }),
+  /** The pass the controller named as held is still its live one: keep it. */
+  z.strictObject({ current: z.literal(true) }),
+]);
 const hour = 3_600_000;
 const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day, recovery: 365 * day };
 
