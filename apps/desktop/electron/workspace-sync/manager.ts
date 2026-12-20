@@ -497,12 +497,17 @@ export class SyncManager {
     // A repository that changed, or whose subfolder is another's, until it is tried again.
     const cooling = new Map<string, number>();
     let notMirrored = 0, finished = false;
+    let preparing: number | undefined;
     // The list's own pacing; its waits also end when a repository changes.
     const own = this.newLane(run);
     const aggregate = () => {
       if (!lanes.size) return;
       const parts = [...lanes.values()].sort((a, b) => a.synced.identity.position - b.synced.identity.position);
       const worst = parts.reduce((state, part) => STATE_RANK[part.lane.status.state] > STATE_RANK[state] ? part.lane.status.state : state, "in_sync" as WorkspaceSyncStatus["state"]);
+      // A fast pull may settle while we are still admitting other folders.
+      // Keep reporting progress and failures, but publish completion only
+      // after this list's lanes and skipped repository count are final.
+      if (preparing !== undefined && worst === "in_sync") return;
       const named = parts.find(part => part.lane.status.state === worst && part.lane.status.reason);
       const files = parts.reduce((sum, part) => sum + (part.lane.status.files ?? 0), 0);
       const storage = combinedStorage(parts.flatMap(part => part.lane.status.storage ? [part.lane.status.storage] : []));
@@ -536,7 +541,8 @@ export class SyncManager {
         }
         cooling.set(key, this.now() + COOL_MS);
         notMirrored++;
-        aggregate();
+        if (lanes.size) aggregate();
+        else if (preparing === undefined) ownStatus({ state: "in_sync", problems: notMirrored });
         // A repository that changed may have moved: list again now.
         if (end === "changed") own.waker.wake();
       });
@@ -548,16 +554,16 @@ export class SyncManager {
           first = undefined;
           if (finished || !this.isCurrent(run, workspaceId)) break;
           if (!listed) throw new LayoutChanged();
+          preparing = listed.length;
           let index = await readProjectIndex(root, identity);
           if (!index) { await writeProjectIndex(root, identity, []); index = { version: 1, ...identity, repositories: [] }; }
           const recorded = [...index.repositories];
           const admitted: string[] = [], wanted: SyncedRepository[] = [];
-          let skipped = 0;
           for (const entry of listed) {
             // Beside what this pass admitted and the subfolders other repositories left, never under another's name.
-            if (syncRepositoryRefusal(entry, [...admitted, ...recorded.filter(other => other.folder !== entry.folder).map(other => other.folder)])) { skipped++; continue; }
+            if (syncRepositoryRefusal(entry, [...admitted, ...recorded.filter(other => other.folder !== entry.folder).map(other => other.folder)])) continue;
             const synced = { identity: { position: entry.position, repositoryId: entry.repositoryId!, folder: entry.folder! }, repository: entry.repository };
-            if (recorded.some(other => other.folder === synced.identity.folder && other.repositoryId !== synced.identity.repositoryId)) { skipped++; continue; }
+            if (recorded.some(other => other.folder === synced.identity.folder && other.repositoryId !== synced.identity.repositoryId)) continue;
             admitted.push(synced.identity.folder);
             wanted.push(synced);
           }
@@ -569,36 +575,46 @@ export class SyncManager {
           // A subfolder a repository left counts as not mirrored while it is there.
           for (const entry of recorded) {
             if (wanted.some(synced => synced.identity.folder === entry.folder) || listed.some(other => other.folder === entry.folder)) continue;
-            if (await lstat(join(root, entry.folder)).catch(() => null)) skipped++;
+            if (await lstat(join(root, entry.folder)).catch(() => null)) preparing++;
           }
           let nextTry = RELIST_MS;
           for (const synced of wanted) {
             const key = repositoryKey(synced.identity), until = cooling.get(key);
             if (lanes.has(key)) continue;
-            if (until !== undefined && until > this.now()) { skipped++; nextTry = Math.min(nextTry, until - this.now()); continue; }
+            if (until !== undefined && until > this.now()) { nextTry = Math.min(nextTry, until - this.now()); continue; }
             cooling.delete(key);
             const sub = join(root, synced.identity.folder);
             const here = recorded.some(entry => entry.folder === synced.identity.folder);
             // A local file or folder this mirror did not create is never synced over.
-            if (!here && await lstat(sub).catch(() => null)) { skipped++; continue; }
+            if (!here && await lstat(sub).catch(() => null)) continue;
             if (!here) { recorded.push(synced.identity); await writeProjectIndex(root, identity, recorded); }
             // A subfolder this mirror created and the person removed is created again, empty.
             if (!await lstat(sub).catch(() => null)) await mkdir(sub, { mode: 0o755 });
             const info = await lstat(sub);
-            if (!info.isDirectory() || await realpath(sub) !== sub) { skipped++; continue; }
+            if (!info.isDirectory() || await realpath(sub) !== sub) continue;
             if (finished || !this.isCurrent(run, workspaceId)) break;
             start(synced);
           }
-          notMirrored = skipped;
+          if (finished || !this.isCurrent(run, workspaceId)) break;
+          // An earlier lane can already have refused its folder while the
+          // next one opens. Count each missing lane once at publication.
+          notMirrored = preparing - lanes.size;
+          preparing = undefined;
           pace.reset(); pace.unreachable = 0;
           if (lanes.size) aggregate();
           else ownStatus({ state: "in_sync", problems: notMirrored });
           await pace.wait(nextTry);
         } catch (error) {
           if (finished || !this.isCurrent(run, workspaceId)) break;
+          const incomplete = preparing;
+          preparing = undefined;
           if (error instanceof LayoutChanged) await stopLanes();
           // Running lanes speak for themselves; the list is asked again later.
           if (lanes.size && !(error instanceof SyncConnectError && (error.kind === "signed_out" || error.kind === "access_revoked"))) {
+            if (incomplete !== undefined) {
+              notMirrored = Math.max(1, incomplete - lanes.size);
+              aggregate();
+            }
             pace.note("paused", "repositories_unavailable");
             await pace.wait(ERROR_MS);
             continue;

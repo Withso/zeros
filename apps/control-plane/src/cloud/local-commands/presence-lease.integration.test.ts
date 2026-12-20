@@ -147,12 +147,15 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
     });
 
     it("never evicts a lease-held device, even when it is the oldest idle candidate", async () => {
-      const lease = processLease(), keep = await register();
-      await held(lease, keep);
+      const keep = await register();
       for (let i = 0; i < 19; i++) await register();
+      // The fixture never renews its short lease. Fill the registry first so
+      // the eviction check measures a live hold even on slower machines.
+      const { id } = await held(processLease(), keep);
       await pool.query(`UPDATE local_command_devices SET online_until=NULL,reachable_until=NULL,
         updated_at=clock_timestamp()-interval '8 days'-CASE WHEN device_id=$2 THEN interval '1 day' ELSE interval '0' END WHERE user_id=$1`,
       [f.owner.id, keep.device.deviceId]);
+      expect((await leaseRow(id)).live).toBe(true);
       const newcomer = await f.call(`/v1/cloud-v2/devices/${randomUUID()}`, "PUT", { requestId: randomUUID(), name: "Newcomer", capabilities: capable });
       expect(newcomer.status).toBe(200);
       expect(await row(keep)).toMatchObject({ revoked_at: null });

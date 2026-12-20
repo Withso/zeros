@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { access, chmod, constants, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import * as fs from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyncSnapshotReplySchema, isSyncLinkTarget as insideRoot } from "@zeros/protocol/workspace-sync";
 import { SyncTracker } from "../sync-tracker";
+
+vi.mock("node:fs/promises", async original => ({ ...await original<typeof import("node:fs/promises")>() }));
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -103,24 +106,25 @@ describe("SyncTracker", () => {
     expect(await tracker.snapshot({ epoch, seq })).toMatchObject({ resyncReason: "unknown_epoch", full: [{ path: "a.txt" }] });
   });
 
-  it.skipIf(process.platform === "win32")(
-    "keeps a listed but unreadable file out of the deletion stream", async context => {
-      const f = await fixture();
-      await f.put("work.txt", "before");
-      const first = await f.tracker.snapshot({});
-      const file = join(f.root, "work.txt");
-      await f.put("work.txt", "changed");
-      await chmod(file, 0);
-      try {
-        if (await access(file, constants.R_OK).then(() => true, () => false)) context.skip("Process can read mode 000 files");
-        expect(await f.tracker.refresh()).toBe(false);
-        expect(f.tracker.usage()).toEqual({ files: 1, bytes: 6 });
-        await expect(f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).rejects.toMatchObject({ code: "SYNC_CHANGED" });
-      } finally { await chmod(file, 0o600); }
-      expect(await f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).toMatchObject({
-        resyncReason: "unknown_epoch", full: [{ path: "work.txt", sha256: sha("changed") }],
-      });
+  it.each(["EACCES", "EIO"])("keeps a listed file out of the deletion stream when open fails with %s", async code => {
+    const f = await fixture();
+    await f.put("work.txt", "before");
+    const first = await f.tracker.snapshot({});
+    await f.put("work.txt", "changed");
+    // A privileged runner can open a mode-000 file even when access() fails.
+    // Exercise the actual open boundary independent of the runner's account.
+    const error = Object.assign(new Error("Unable to read file"), { code });
+    const denied = vi.spyOn(fs, "open").mockRejectedValue(error);
+    try {
+      expect(await f.tracker.refresh()).toBe(false);
+      expect(f.tracker.usage()).toEqual({ files: 1, bytes: 6 });
+      await expect(f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).rejects.toMatchObject({ code: "SYNC_CHANGED" });
+      expect(denied).toHaveBeenCalledTimes(2);
+    } finally { denied.mockRestore(); }
+    expect(await f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).toMatchObject({
+      resyncReason: "unknown_epoch", full: [{ path: "work.txt", sha256: sha("changed") }],
     });
+  });
 
   it("distinguishes a failed source listing from a confirmed empty checkout", async () => {
     const f = await fixture();
