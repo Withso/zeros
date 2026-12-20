@@ -1413,6 +1413,123 @@ it.each([["--service"], ["--resume"]])("resumes a new folder a run created but s
   expect(other.lines.at(-1)).toBe("Cloud mirror folder changed. Choose a new folder.");
 });
 
+it.each([["the folder", ""], ["its metadata", ".zeros-sync"], ["an entry", "sub"]])(
+  "never downloads into, forgets a file in or reseals a mirror when %s cannot be read", async (_, part) => {
+  const { args, deps, runCloudCli, folder, lines, home } = await mirrorFixture();
+  const { EventEmitter } = await import("node:events");
+  const { createHash } = await import("node:crypto");
+  const { chmodSync, existsSync } = await import("node:fs");
+  let round = 0, dropped = false;
+  const ops = new Set<string>();
+  const dial = vi.fn(() => {
+    const text = "synthetic contents " + ++round, bytes = Buffer.from(text);
+    const file = (path: string) => ({ path, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), mode: 420, mtimeMs: 1 });
+    const events = new EventEmitter();
+    queueMicrotask(() => events.emit("open"));
+    return Object.assign(events, {
+      readyState: 1, close: () => { events.emit("close", 1000); }, terminate: () => { events.emit("close", 1006); },
+      send: (raw: string) => {
+        const req = JSON.parse(raw);
+        ops.add(req.op);
+        // After the first run the cloud drops sub/a.txt, which the mirror must still delete once it can.
+        const result = req.op === "sync.snapshot" ? { full: dropped ? [file("readme.txt")] : [file("readme.txt"), file("sub/a.txt")], seq: round, epoch: randomUUID() }
+          : { bytes: bytes.length, base64: bytes.toString("base64") };
+        events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: req.id, source: "engine", result }), false);
+      },
+    });
+  });
+  const service = [...args.slice(0, -1), "--service"];
+  const run = (pulls = 1) => {
+    const stop = new AbortController();
+    let done = 0;
+    return runCloudCli(service, { ...deps, dial: dial as never, signal: stop.signal, wait: async () => { if (++done >= pulls) stop.abort(); } });
+  };
+  expect(await run()).toBe(0);
+  const records = () => readdirSync(home, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith(".sealed"))
+    .map(name => name + ":" + readFileSync(join(home, name), "base64")).sort();
+  const sealed = records(), readme = readFileSync(join(folder, "readme.txt"), "utf8");
+  const state = () => JSON.parse(readFileSync(join(folder, ".zeros-sync", "state.json"), "utf8")).files;
+  const owned = Object.keys(state()).sort();
+  dropped = true;
+  const blocked = join(folder, part);
+  chmodSync(blocked, 0);
+  onTestFinished(() => { if (existsSync(blocked)) chmodSync(blocked, 0o700); });
+  try { readdirSync(blocked); return; } catch { /* Permissions apply: this run has no capability that bypasses them. */ }
+  const dials = dial.mock.calls.length;
+  if (part === "sub") {
+    // One entry it may not reach is skipped, named once, and kept; the rest keeps syncing.
+    expect(await run(2)).toBe(0);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe("synthetic contents " + round);
+    expect(lines.filter(line => line === 'Not mirrored: "sub/a.txt", not readable or writable by this user.')).toHaveLength(1);
+  } else {
+    // The folder or its metadata unreadable stops the mirror for the owner, before it enrolls or reads anything.
+    expect(await run()).toBe(8);
+    expect(lines.at(-1)).toMatch(/^Permission denied for "(.+)"\. Give this user read and write access to it, or choose another folder\.$/);
+    expect(JSON.parse(lines.at(-1)!.slice("Permission denied for ".length).split(". Give")[0]!).startsWith(blocked)).toBe(true);
+    expect(dial.mock.calls.length).toBe(dials);
+  }
+  chmodSync(blocked, 0o700);
+  if (part !== "sub") expect(records()).toEqual(sealed);
+  if (part !== "sub") expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(readme);
+  expect(Object.keys(state()).sort()).toEqual(owned);
+  expect(lines.join("\n")).not.toContain("metadata changed");
+  // Readable again, the same folder resumes and the file the mirror still owns is deleted as the cloud asks.
+  expect(existsSync(join(folder, "sub", "a.txt"))).toBe(true);
+  expect(await run()).toBe(0);
+  expect(existsSync(join(folder, "sub", "a.txt"))).toBe(false);
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe("synthetic contents " + round);
+  // A mirror only reads from the cloud: nothing it finds locally ever reaches the workspace.
+  expect([...ops].every(op => ["sync.snapshot", "sync.read", "sync.readBatch", "sync.bootstrap"].includes(op))).toBe(true);
+});
+
+it("prints the exported status lines a supervisor matches, each once per change of state", async () => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED } = await import("../../../cli-cloud");
+  const send = deps.send.getMockImplementation()!;
+  const asleep = () => Response.json({ error: { code: "cloud_workspace_not_running" } }, { status: 409 });
+  // Per grant after the first: the workspace stops twice, comes back, then the network fails twice and recovers.
+  const replies: Array<(() => Response) | undefined> = [undefined, asleep, asleep, undefined, () => new Response(null, { status: 503 }),
+    () => new Response(null, { status: 503 }), undefined];
+  let grants = 0;
+  deps.send.mockImplementation(async (url, init) => {
+    const reply = url.endsWith("/grant") ? replies[grants++] : undefined;
+    return reply ? reply() : send(url, init);
+  });
+  const stop = new AbortController();
+  expect(await runCloudCli([...args.slice(0, -1), "--service"], { ...deps, dial, signal: stop.signal,
+    wait: async () => { if (grants >= replies.length) stop.abort(); } })).toBe(0);
+  const status = new Set([MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED]);
+  expect(lines.filter(line => status.has(line))).toEqual([MIRROR_CONNECTED, MIRROR_WAITING, MIRROR_RESUMED, MIRROR_INTERRUPTED, MIRROR_RESUMED]);
+  // The exported values are the documented lines.
+  expect([MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED]).toEqual(["Cloud mirror connected.",
+    "Cloud mirror interrupted. Retrying.", "Cloud workspace is not running. Waiting for it to start.", "Cloud mirror resumed."]);
+});
+
+it("resumes a service mirror stopped between its first seal and the engine's first state write", async () => {
+  const { args, deps, runCloudCli, dial, folder, device } = await mirrorFixture();
+  const { existsSync } = await import("node:fs");
+  const { SyncEngine } = await import("../../../../electron/workspace-sync/engine");
+  const open = SyncEngine.open.bind(SyncEngine);
+  // The checkpoint is sealed, then the power goes before state.json is written.
+  const cut = vi.spyOn(SyncEngine, "open").mockImplementationOnce((root, identity, options = {}) => open(root, identity, { ...options,
+    beforeStatePublish: text => { options.beforeStatePublish?.(text); throw new Error("power lost"); } }));
+  const send = deps.send.getMockImplementation()!;
+  const bodies: Array<Record<string, unknown>> = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) bodies.push(JSON.parse(String(init.body)));
+    return send(url, init);
+  });
+  const service = [...args.slice(0, -1), "--service"];
+  expect(await runCloudCli(service, { ...deps, dial })).toBe(1);
+  cut.mockRestore();
+  expect(existsSync(join(folder, ".zeros-sync", "root.json"))).toBe(true);
+  expect(existsSync(join(folder, ".zeros-sync", "state.json"))).toBe(false);
+  const stop = new AbortController();
+  expect(await runCloudCli(service, { ...deps, dial, signal: stop.signal, wait: async () => stop.abort() })).toBe(0);
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toMatch(/^synthetic host contents/);
+  expect(bodies[1]).toMatchObject({ relink: true, takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+});
+
 it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
   const { args, deps, runCloudCli, lines } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");

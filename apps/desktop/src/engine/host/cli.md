@@ -230,7 +230,7 @@ To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHAN
 
 A continuous mirror seals a checkpoint under the current CLI login's unlock phrase; add `--remember` to do the same with `--once`. On a later run add `--resume`, keeping the same preview, account, workspace and physical directory. A successful resume still requires fresh server authorization. It never restores a saved access grant.
 
-A resumed mirror replaces the same folder's earlier run of this CLI login, for example after a crash, and that run stops at its next grant. A run that stopped before its new folder existed is replaced the same way, with or without `--resume`. A run that stopped after creating its folder but before the mirror saved its first state there is resumed with `--resume` or `--service`, provided the folder is the same physical directory and holds only the mirror's own `.zeros-sync` metadata; otherwise choose a new folder. A mirror is listed only in its own workspace's devices and never receives local commands. It counts toward the account's 20 devices while it syncs and for 7 days after it last enrolled; at the limit the CLI says so. Any other second mirror of the workspace under this login is refused while the first one is in use; stop it, or run `zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>` first.
+A resumed mirror replaces the same folder's earlier run of this CLI login, for example after a crash, and that run stops at its next grant. A run that stopped before its new folder existed is replaced the same way, with or without `--resume`. A run that stopped after creating its folder but before the mirror saved its first state there is resumed with `--resume` or `--service`, provided the folder is the same physical directory and holds only the mirror's own `.zeros-sync` metadata; otherwise choose a new folder. A mirror that may not read or write its folder or its `.zeros-sync` metadata stops and names the path, without downloading over the folder or resealing its checkpoint. An entry it may not reach is named once as not readable or writable, keeps its record and is retried on each pull, while the rest keeps syncing. A mirror never sends local changes to the workspace. On macOS a service has no privacy access to Desktop, Documents, Downloads, iCloud Drive or removable volumes: allow it under System Settings › Privacy & Security, or choose another folder. A stop after the first checkpoint is sealed but before the first state is written also resumes. A mirror is listed only in its own workspace's devices and never receives local commands. It counts toward the account's 20 devices while it syncs and for 7 days after it last enrolled; at the limit the CLI says so. Any other second mirror of the workspace under this login is refused while the first one is in use; stop it, or run `zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>` first.
 
 Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
 
@@ -248,6 +248,8 @@ The first start enrolls the new folder, as a continuous mirror does. A stop (SIG
 
 Once syncing, a service mirror prints `Cloud mirror connected.` A supervisor that starts it may add `--stop-on-stdin-close` after `--service`, which requires `--stored-unlock`. The mirror then reads and discards stdin, and stops when stdin ends, closes or fails, exactly as on SIGTERM: exit 0 with its registration open. Use it where there is no SIGTERM (Windows), and so that a mirror whose supervisor died stops too. Without the flag stdin is ignored, so a service manager that gives stdin `/dev/null` is unaffected.
 
+A supervisor can follow whether the mirror is syncing from whole status lines: `Cloud mirror interrupted. Retrying.` or `Cloud workspace is not running. Waiting for it to start.` when it stops syncing, and `Cloud mirror resumed.` when it syncs again.
+
 Exit codes (shared with the host service):
 
 | Code | Meaning | Restart |
@@ -258,7 +260,7 @@ Exit codes (shared with the host service):
 | 5 | Sign in again: the login was signed out, expired or ended | No, until `zeros login` |
 | 6 | Ended: disconnected, replaced, revoked, or no access to the workspace | No |
 | 7 | `--stored-unlock` without a usable CLI login key | No, until it is stored again |
-| 8 | Needs the owner: the folder or its metadata changed, its record cannot be opened, the workspace exceeds sync limits or has several repositories, or the account is at the device limit | No |
+| 8 | Needs the owner: the folder or its metadata changed or cannot be read, its record cannot be opened, the workspace exceeds sync limits or has several repositories, or the account is at the device limit | No |
 | 75 | Try later: network, a server error or rate limit, a workspace runtime due an update, a busy login or folder, a secret store not ready yet | With back-off |
 
 Without `--service` every failure exits with 1, as before.

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, type BigIntStats } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
@@ -35,6 +35,10 @@ export const MIRROR_CONNECTED = "Cloud mirror connected.";
  * SIGTERM does, keeping its registration. Windows has no SIGTERM, and a supervisor that dies closes the pipe, so its
  * orphaned mirror stops too. Never implied by `--service`: a service manager may give stdin /dev/null. */
 export const STOP_ON_STDIN_CLOSE = "--stop-on-stdin-close";
+/** Status lines a service mirror prints once per change, each a whole line: a supervisor matches them, never a copy. */
+export const MIRROR_INTERRUPTED = "Cloud mirror interrupted. Retrying.";
+export const MIRROR_WAITING = "Cloud workspace is not running. Waiting for it to start.";
+export const MIRROR_RESUMED = "Cloud mirror resumed.";
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -64,12 +68,27 @@ const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["re
   context_limit: "over the .context size limit", invalid_path: "not a valid name on this computer", not_nfc: "a name that is not NFC Unicode",
   case_collision: "differs from another path only in case", unsafe_parent: "inside a folder that is not safe to write",
   local_file: "a local file is in the way", type_conflict: "a local file or folder is in the way", changed: "changed while downloading",
+  permission_denied: "not readable or writable by this user",
 };
 
 /** A workspace file name for the terminal: JSON-quoted, with every control, format (bidi override) and line or paragraph
  * separator character escaped, so a name can neither drive the terminal nor read as another path. */
 const quoted = (path: string) => JSON.stringify(path)
   .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+
+/** A permission refusal for the mirror folder, its metadata or an ancestor: only the person can grant access. (The
+ * engine skips a single entry it may not reach as permission_denied and keeps syncing the rest.) */
+function denied(error: unknown, folder: string) {
+  const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
+  if (code !== "EACCES" && code !== "EPERM" || typeof path !== "string" ||
+      !(path === folder || path.startsWith(folder + sep) || folder.startsWith(path + sep))) return undefined;
+  // On macOS EPERM comes from privacy protection (a service in Desktop, Documents, Downloads, iCloud Drive or a
+  // removable volume), but also from an immutable flag or System Integrity Protection.
+  return attention(process.platform === "darwin" && code === "EPERM"
+    ? `macOS blocked access to ${quoted(folder)}. If this folder is in Desktop, Documents, Downloads, iCloud Drive or a ` +
+      "removable volume, allow it under System Settings › Privacy & Security, or choose another folder."
+    : `Permission denied for ${quoted(path)}. Give this user read and write access to it, or choose another folder.`);
+}
 
 function interrupted(error: unknown) {
   if (error instanceof RetryablePull || error instanceof SyncChangedError) return true;
@@ -114,7 +133,13 @@ function metadataDigest(folder: string, incoming?: string) {
       hash.update(String(Buffer.byteLength(incoming)) + "/").update(incoming);
       continue;
     }
-    const fd = openSync(join(meta, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let fd: number;
+    try { fd = openSync(join(meta, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+      // No state yet: the folder as it is just before the engine's first state write, which the first seal records.
+      if (name !== "state.json" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      hash.update("-/");
+      continue;
+    }
     try {
       const info = fstatSync(fd);
       if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 * 1024) throw attention("Unsafe mirror metadata.");
@@ -294,7 +319,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     for (let retries = 0; ; retries++) {
       try { await enroll(strict); break; } catch (error) {
         if (once || !(error instanceof RetryablePull)) throw error;
-        if (!retries) out("Cloud mirror interrupted. Retrying.");
+        if (!retries) out(MIRROR_INTERRUPTED);
         const delay = error.after ?? retryMs[Math.min(retries, retryMs.length - 1)]!;
         await (deps.wait ? deps.wait(delay) : sleep(delay, undefined, { signal }));
       }
@@ -363,7 +388,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (lastDigest && metadataDigest(folder) !== lastDigest) throw attention("Cloud mirror metadata changed.");
       const next = metadataDigest(folder, text);
       if (next === lastDigest) return;
-      seal(next, lastDigest);
+      // The first seal also accepts the folder without that state, so a stop before the write still resumes.
+      seal(next, lastDigest ?? metadataDigest(folder));
       pending = true;
       lastDigest = next;
     };
@@ -470,7 +496,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         if (once || !interrupted(error) && !lapsed) throw error;
         const asleep = error instanceof RetryablePull && error.asleep;
         if (asleep ? !waiting : !retries)
-          out(asleep ? "Cloud workspace is not running. Waiting for it to start." : "Cloud mirror interrupted. Retrying.");
+          out(asleep ? MIRROR_WAITING : MIRROR_INTERRUPTED);
         waiting ||= asleep;
         const delay = error instanceof RetryablePull && error.after || error instanceof SyncConnectError && error.retryAfter ||
           retryMs[Math.min(retries, retryMs.length - 1)]!;
@@ -478,7 +504,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         await wait(delay);
         continue;
       }
-      if (retries && ready) out("Cloud mirror resumed.");
+      if (retries && ready) out(MIRROR_RESUMED);
       retries = 0;
       waiting = false;
       if (!ready) {
@@ -526,7 +552,8 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
     return await runCliAccount(["whoami", preview, lease], run,
       account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), run, persistence, lease, service),
       { service, storedUnlock, waitForZeros: command === "connect" && !options.includes("--once") });
-  } catch (error) {
+  } catch (caught) {
+    const error = folder && denied(caught, folder) || caught;
     out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
     if (!service) return 1;
     if (error instanceof MirrorError) return error.exit;

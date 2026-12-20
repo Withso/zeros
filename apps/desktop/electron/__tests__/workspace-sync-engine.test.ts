@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -331,6 +331,43 @@ describe("sync engine", () => {
     expect([...c.reads].sort()).toEqual(["1.txt", "2.txt", "3.txt", "4.txt"]);
     expect(c.reads.slice(2).some(path => first.includes(path))).toBe(false);
     expect(await readFile(join(s.root, "4.txt"), "utf8")).toBe("4");
+  });
+
+  it("never reads metadata it may not open as a fresh state, and skips an entry it may not reach, keeping it", async () => {
+    const s = await sandbox(), c = cloud({ "a.txt": "a", "sub/b.txt": "b" });
+    expect((await (await open(s.root)).pull(c.source)).state).toBe("in_sync");
+    const state = join(s.root, ".zeros-sync", "state.json"), sub = join(s.root, "sub");
+    await chmod(state, 0);
+    try {
+      // With a capability that bypasses permissions (root), there is nothing to prove.
+      if (await readFile(state).then(() => true, () => false)) return;
+      // An empty state would download over every file as if they were new.
+      await expect(open(s.root)).rejects.toMatchObject({ code: "EACCES" });
+    } finally { await chmod(state, 0o600); }
+    const engine = await open(s.root);
+    const asked: SyncSnapshotRequest[] = [], snapshot = c.source.snapshot;
+    c.source.snapshot = async request => { asked.push(request); return snapshot(request); };
+    // The cloud deletes sub/b.txt as a change from the first view, and edits a.txt.
+    c.set({ "a.txt": "a2" });
+    c.replies.push({ epoch: EPOCH, seq: 1, changes: [c.entry("a.txt")], deletes: ["sub/b.txt"] });
+    await chmod(sub, 0);
+    try {
+      const result = await engine.pull(c.source);
+      expect(result).toMatchObject({ state: "in_sync", problems: [{ path: "sub/b.txt", reason: "permission_denied" }] });
+      expect(await readFile(join(s.root, "a.txt"), "utf8")).toBe("a2");
+      const saved = JSON.parse(await readFile(state, "utf8"));
+      expect(saved.files).toHaveProperty(["sub/b.txt"]);
+      // The cursor stays at the first view, so the next pull asks for the delete again.
+      expect(saved.seq).toBe(0);
+    } finally { await chmod(sub, 0o700); }
+    c.replies.push({ epoch: EPOCH, seq: 1, changes: [c.entry("a.txt")], deletes: ["sub/b.txt"] });
+    expect((await engine.pull(c.source)).problems).toEqual([]);
+    expect(asked.map(request => request.seq)).toEqual([0, 0]);
+    await expect(lstat(join(sub, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    // The folder itself unreadable stops the pull instead.
+    await chmod(s.root, 0);
+    try { await expect(engine.pull(c.source)).rejects.toMatchObject({ code: "EACCES", path: s.root }); }
+    finally { await chmod(s.root, 0o700); }
   });
 
   it("puts nothing in place when the cloud changes mid-download or a chunk does not match its sha256", async () => {
