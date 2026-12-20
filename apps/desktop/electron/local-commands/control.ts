@@ -6,7 +6,7 @@ import {
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
 import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE, DirectGrantLifeReplySchema,
-  SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
+  SyncGrantReplySchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema, type SyncRepository } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import {
   DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest,
@@ -174,9 +174,19 @@ export class DeviceControl {
   setSyncWanted(device: LocalCommandDevice, workspaceId: string, targetDeviceId: string, wanted: boolean) {
     return this.send("PUT", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(targetDeviceId)}/sync`, { route: "sync_wanted", device, body: { wanted }, schema: WorkspaceSyncFlagReplySchema, syncField: true });
   }
-  /** Order 3: a single-use grant for this Mac's direct sync socket (never wakes the VM). */
-  syncGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`, { route: "sync_grant", device, body: {}, schema: SyncGrantReplySchema });
+  /** Order 3: a single-use grant for this Mac's direct sync socket (never wakes the VM). `repository`
+   * (sync-repositories-v1): that repository's socket, in a workspace of several; the reply must name it. */
+  async syncGrant(device: LocalCommandDevice, workspaceId: string, repository?: SyncRepository) {
+    const path = `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`;
+    if (!repository) return this.send("POST", path, { route: "sync_grant", device, body: {}, schema: SyncGrantReplySchema });
+    const reply = await this.send("POST", path, { route: "sync_grant", device, body: { repository }, schema: SyncRepositoryGrantReplySchema });
+    if (reply.repository.position !== repository.position || reply.repository.repositoryId !== repository.repositoryId || reply.repository.folder !== repository.folder)
+      throw new DeviceControlError(200, "invalid_response");
+    return reply;
+  }
+  /** sync-repositories-v1: a workspace of several repositories' repositories, whether or not it is running. */
+  syncRepositories(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
+    return this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/repositories`, { route: "sync_repositories", device, schema: SyncRepositoryListSchema, signal });
   }
   /** P3: a single-use grant for this Mac's direct terminal socket (one per workspace, renewed every minute). */
   terminalGrant(device: LocalCommandDevice, workspaceId: string) {
@@ -192,8 +202,10 @@ export class DeviceControl {
     if (workspace.id !== workspaceId) throw new DeviceControlError(200, "invalid_response");
     return { organizationId: workspace.organizationId, repository: workspace.repository };
   }
-  githubReadToken(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/github-read-token`, { route: "github_read_token", device, body: {}, schema: githubReadTokenReply, syncField: true, signal });
+  /** `repository` (sync-repositories-v1): that repository's read-only token, in a workspace of several. */
+  githubReadToken(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal, repository?: SyncRepository) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/github-read-token`, { route: "github_read_token", device,
+      body: repository ? { repository } : {}, schema: githubReadTokenReply, syncField: true, signal });
   }
   /** May name another of this person's Macs; H identifies the Mac asking. */
   disconnect(device: LocalCommandDevice, workspaceId: string, targetDeviceId: string) {

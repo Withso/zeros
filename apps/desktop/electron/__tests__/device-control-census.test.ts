@@ -29,6 +29,7 @@ it("every control-plane request main's device control sends is counted once, by 
     () => control.archiveWorkspaceState(device, W), () => control.setSyncWanted(device, W, device.deviceId, true),
     () => control.syncGrant(device, W), () => control.terminalGrant(device, W), () => control.readGrant(device, W),
     () => control.workspaceGitScope(device, W), () => control.githubReadToken(device, W), () => control.disconnect(device, W, device.deviceId),
+    () => control.syncRepositories(device, W),
   ];
   try {
     for (const call of calls) await call().catch(() => {});
@@ -41,5 +42,5 @@ it("every control-plane request main's device control sends is counted once, by 
   expect(window.details).toEqual({ local_command_archive: 1, local_command_git_scope: 1 });
   expect(window.routes).toMatchObject({ device_register: 1, device_unregister: 1, device_heartbeat: 1, device_events: 1, device_connections: 1,
     command_get: 1, command_received: 1, command_claim: 1, command_result: 1, command_ack: 1, mac_connect: 1, mac_disconnect: 1,
-    sync_flag: 1, sync_wanted: 1, sync_grant: 1, terminal_grant: 1, read_grant: 1, github_read_token: 1 });
+    sync_flag: 1, sync_wanted: 1, sync_grant: 1, terminal_grant: 1, read_grant: 1, github_read_token: 1, sync_repositories: 1 });
 });
