@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, read, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, read, realpathSync, statfsSync, unlinkSync, writeSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { z } from "zod";
-import { openBoundedFileSync } from "../files/bounded-read-sync";
+import { openBoundedDirectorySync, openBoundedFileSync } from "../files/bounded-read-sync";
 import { COPY_MANIFEST_LIMITS, readCopyManifest, type CopyManifest } from "./copy-manifest";
 
 const id = z.string().min(1).max(256);
@@ -143,14 +143,7 @@ export interface MoveAuthority {
   archiveIfCurrent(request: ArchiveRequest): Promise<void>;
 }
 
-/** Inspect both independently registered checkouts. A Move requires a fresh
- * confirmation and a source lifecycle operation that atomically verifies
- * the supplied revisions and deduplicates operationId before archiving. */
-export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: string, destination: Resolve, move?: MoveAuthority) {
-  const state = sources.get(source);
-  if (!state || !state.binding.current()) throw unavailable();
-  const { binding, snapshot } = state;
-  const target = bind(servingMachineId, destination);
+function checkEndpoints(binding: Binding, target: Binding) {
   const a = binding.scope, b = target.scope;
   if (binding.physical.some(key => target.physical.includes(key)) || a.operationId !== b.operationId || a.accountId !== b.accountId || a.workspaceId === b.workspaceId ||
       ((a.owner !== b.owner || a.ownerId !== b.ownerId) && !(a.allowCrossOwner && b.allowCrossOwner)) || a.historyDigest !== b.historyDigest ||
@@ -160,6 +153,18 @@ export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: 
     if (!original || original.gitHead !== repo.gitHead ||
       (a.machineId === b.machineId && a.repositories.some(item => item.root === repo.root))) throw unavailable();
   }
+}
+
+/** Inspect both independently registered checkouts. A Move requires a fresh
+ * confirmation and a source lifecycle operation that atomically verifies
+ * the supplied revisions and deduplicates operationId before archiving. */
+export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: string, destination: Resolve, move?: MoveAuthority) {
+  const state = sources.get(source);
+  if (!state || !state.binding.current()) throw unavailable();
+  const { binding, snapshot } = state;
+  const target = bind(servingMachineId, destination);
+  checkEndpoints(binding, target);
+  const a = binding.scope, b = target.scope;
   const copied = await inspect(target);
   for (const [id, manifest] of snapshot) {
     if (!isDeepStrictEqual(manifest.files, copied.get(id)?.files)) throw unavailable();
@@ -189,4 +194,115 @@ export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: 
       if (!dispatched) throw unavailable();
     },
   };
+}
+
+/** A destination-owned reservation for private, unpublished checkouts.
+ * Keep the operation and roots exclusive through the final comparison.
+ * Incomplete checkouts remain private for resumption or explicit disposal. */
+export interface CopyStagingLease {
+  withExclusiveStaging(operationId: string, body: () => Promise<void>): Promise<void>;
+  current(): boolean;
+}
+
+type StagedFile = CopyManifest["files"][number];
+
+function publishFile(root: string, file: StagedFile, bytes: Buffer, guard: () => void) {
+  if (bytes.length !== file.bytes || createHash("sha256").update(bytes).digest("hex") !== file.sha256) throw unavailable();
+  guard();
+  const parent = openBoundedDirectorySync(dirname(join(root, file.path)), true);
+  try {
+    const temporary = join(parent.path, ".zeros-copy-" + randomUUID());
+    const fd = openSync(temporary, "wx", file.executable ? 0o700 : 0o600);
+    try {
+      let offset = 0;
+      while (offset < bytes.length) {
+        guard();
+        const count = writeSync(fd, bytes, offset, Math.min(bytes.length - offset, 65536));
+        if (!count) throw unavailable();
+        offset += count;
+      }
+      fsyncSync(fd);
+      guard();
+      // Publishing with a link refuses any occupied name, even after preflight.
+      linkSync(temporary, join(parent.path, basename(file.path)));
+    } finally {
+      try { closeSync(fd); } finally { unlinkSync(temporary); }
+    }
+    fsyncSync(parent.fd);
+  } finally { parent.close(); }
+}
+
+/** Fill missing files only. The host has already prepared independent Git
+ * checkouts and authorized the exact transfer. No publication or archive. */
+export async function stageWorkspaceCopy(
+  source: CopySource, servingMachineId: string, destination: Resolve, lease: CopyStagingLease,
+) {
+  const state = sources.get(source);
+  if (!state || !state.binding.current() || (process.platform !== "darwin" && process.platform !== "linux")) throw unavailable();
+  const { binding, snapshot } = state;
+  let entered = false, closed = false;
+  let result: { written: number; retained: number; omissions: number } | undefined;
+  try {
+    await lease.withExclusiveStaging(binding.scope.operationId, async () => {
+      if (closed || entered || !lease.current()) throw unavailable();
+      entered = true;
+      const target = bind(servingMachineId, destination);
+      checkEndpoints(binding, target);
+      if (binding.scope.projectId !== target.scope.projectId) throw unavailable();
+      const guard = () => {
+        if (closed || !lease.current() || !target.current() || !binding.current()) throw unavailable();
+      };
+      const checkRoot = (index: number) => {
+        guard();
+        const stat = lstatSync(target.scope.repositories[index]!.root, { bigint: true });
+        if (!stat.isDirectory() || target.physical[index] !== `${stat.dev}:${stat.ino}`) throw unavailable();
+        return stat;
+      };
+      guard();
+      if (!unchanged(snapshot, await inspect(binding))) throw unavailable();
+      const existing = await inspect(target);
+      const pending: { index: number; root: string; id: string; file: StagedFile }[] = [];
+      const volumes = new Map<bigint, bigint>();
+      let retained = 0, omissions = 0;
+      for (const [index, { root, id }] of target.scope.repositories.entries()) {
+        guard();
+        const original = snapshot.get(id)!;
+        const prior = existing.get(id)!;
+        if (prior.staged || prior.excluded.length) throw unavailable();
+        const files = new Map(original.files.map(file => [file.path, file]));
+        for (const file of prior.files) {
+          if (!isDeepStrictEqual(files.get(file.path), file)) throw unavailable();
+          files.delete(file.path);
+          retained++;
+        }
+        omissions += original.excluded.length;
+        const stat = checkRoot(index);
+        const { bavail, bsize } = statfsSync(root, { bigint: true });
+        let free = volumes.get(stat.dev) ?? bavail * bsize;
+        for (const file of files.values()) {
+          free -= BigInt(file.bytes) + bsize;
+          if (free < 0n) throw unavailable();
+          pending.push({ index, root, id, file });
+        }
+        volumes.set(stat.dev, free);
+      }
+      for (const { index, root, id, file } of pending) {
+        guard();
+        const bytes = await source.read(id, file.path);
+        publishFile(root, file, bytes, () => checkRoot(index));
+      }
+      guard();
+      const copied = await inspect(target);
+      for (const [id, manifest] of snapshot) {
+        const actual = copied.get(id)!;
+        if (actual.staged || actual.excluded.length || !isDeepStrictEqual(manifest.files, actual.files)) throw unavailable();
+      }
+      if (!unchanged(snapshot, await inspect(binding))) throw unavailable();
+      target.scope.repositories.forEach((_, index) => checkRoot(index));
+      result = { written: pending.length, retained, omissions };
+    });
+    if (!result) throw unavailable();
+    return result;
+  } catch { throw unavailable(); }
+  finally { closed = true; }
 }
