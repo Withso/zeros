@@ -9,7 +9,7 @@
 // the clock is the control plane's (measured by the CLI login), and the environment a command gets is an allowlist.
 // Besides its terminal, it accepts an approver's signed statement and its own Always allow (cli-device-approvals.ts);
 // without a terminal, only those. Whichever decides first wins, at the journal's step from `prompted`.
-import { chmodSync, lstatSync, mkdirSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -21,10 +21,20 @@ import {
 import { DeviceControlError, parseEventStream } from "../electron/local-commands/control";
 import { LocalCommandJournal } from "../electron/local-commands/journal";
 import { runLocalCommand } from "../electron/local-commands/runner";
+import { runWindowsCommand } from "../electron/local-commands/windows-runner";
 import { LocalCommandService, type LocalCommandApprovalView, type LocalCommandServiceDeps } from "../electron/local-commands/service";
 import { CliRequestRefused, type VerifiedCliAccount } from "./cli-account";
 import { alwaysAllowCovers, alwaysAllowFile, verifiedApproval, withoutRevoked, type AlwaysAllowFile } from "./cli-device-approvals";
 import type { MachineRecord, MachineSigner } from "./cli-machine-store";
+import { assertWindowsStorage } from "./engine/host/windows-profile";
+
+export const machineRuntime = {
+  darwin: { shell: "posix", label: "macOS (POSIX shell)" },
+  linux: { shell: "posix", label: "Linux (POSIX shell)" },
+  win32: { shell: "powershell", label: "Windows (PowerShell)" },
+} as const;
+
+type MachinePlatform = keyof typeof machineRuntime;
 
 /** What serving needs from the CLI login (cli-account.ts). */
 export type CommandAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest" | "deviceEvents" | "serverNow">;
@@ -67,8 +77,7 @@ const SETTLE_MS = 250;
 const seconds = (ms: number) => { const total = Math.max(0, Math.round(ms / 1000)); return total >= 60 ? `${Math.floor(total / 60)}m ${total % 60}s` : `${total}s`; };
 
 /**
- * One prompt at a time, in arrival order. Only `y` or `yes` then Enter runs a command; `a` asks a second question, and
- * only the exact word `always` then turns on Always allow and runs it; any other answer declines. Keys typed while no
+ * Only an eligible request offers a second question for Always allow. Keys typed while no
  * prompt is shown, or in a question's first moment, are discarded, so nothing typed earlier answers it. A prompt whose
  * deadline passes, that Zeros withdrew, or that an approver decided says so and moves on.
  */
@@ -79,7 +88,7 @@ export class TerminalApprovals {
   private readonly stop: () => void;
 
   constructor(private readonly deps: { terminal: ApprovalTerminal; decide(requestId: string, decision: "yes" | "deny" | "always"): void;
-    now(): number; clock?: () => number; who: string; machine: string; interrupt(): void }) {
+    now(): number; clock?: () => number; who: string; machine: string; canAlways?(workspaceId: string): boolean; interrupt(): void }) {
     this.stop = deps.terminal.keys(chunk => this.key(chunk));
   }
   close(): void { this.stop(); }
@@ -126,7 +135,8 @@ export class TerminalApprovals {
     if (view.description) write(`  what: ${shownText(view.description)}`);
     if (view.reason) write(`  why here: ${shownText(view.reason)}`);
     write(`It runs on ${shownText(this.deps.machine)} as ${shownText(this.deps.who)}, with this account's files and network.`);
-    this.deps.terminal.write(`Run it? Type y or yes, then Enter; a for Always allow; anything else declines. Expires in ${seconds(Date.parse(view.approvalDeadline) - this.deps.now())}: `);
+    const always = this.deps.canAlways?.(view.workspaceId) ? " Type a for Always allow." : "";
+    this.deps.terminal.write(`Run it? Type y or yes and press Enter.${always} Anything else declines. Expires in ${seconds(Date.parse(view.approvalDeadline) - this.deps.now())}: `);
     this.current = { view, shownAt: (this.deps.clock ?? Date.now)(), typed: "", stage: "answer" };
   }
 
@@ -151,7 +161,8 @@ export class TerminalApprovals {
 
   private answer(current: NonNullable<TerminalApprovals["current"]>): void {
     const typed = current.typed.trim();
-    if (current.stage === "answer" && typed.toLowerCase() === "a") {
+    const eligible = this.deps.canAlways?.(current.view.workspaceId) && this.deps.now() < Date.parse(current.view.approvalDeadline);
+    if (current.stage === "answer" && typed.toLowerCase() === "a" && eligible) {
       // A second question, read afresh: typeahead never turns this on.
       const write = (line: string) => this.deps.terminal.write(`${line}\r\n`);
       write("");
@@ -162,7 +173,7 @@ export class TerminalApprovals {
       this.current = { ...current, typed: "", stage: "always", shownAt: (this.deps.clock ?? Date.now)() };
       return;
     }
-    const decision = current.stage === "always" ? (typed === "always" ? "always" : "deny") : ["y", "yes"].includes(typed.toLowerCase()) ? "yes" : "deny";
+    const decision = current.stage === "always" ? (typed === "always" && eligible ? "always" : "deny") : ["y", "yes"].includes(typed.toLowerCase()) ? "yes" : "deny";
     this.current = undefined;
     this.answered.add(current.view.requestId);
     this.deps.terminal.write(decision === "always" ? "\r\nAlways allow is on for this computer. Running it.\r\n"
@@ -181,7 +192,7 @@ const MachineRegistrationReplySchema = z.object({ machineId: z.uuid(), device: L
  * machine route over a fresh challenge; every claim carries the machine key's signature. Refusals become the
  * DeviceControlError the service already understands.
  */
-export function machineControl(login: CommandAccount, identity: { record: MachineRecord; signer: MachineSigner }, platform: "darwin" | "linux"):
+export function machineControl(login: CommandAccount, identity: { record: MachineRecord; signer: MachineSigner }, platform: MachinePlatform):
   LocalCommandServiceDeps["control"] {
   const machineId = identity.record.machineId!;
   const refused = (reply: { status: number; code?: string }) => new DeviceControlError(reply.status, reply.code ?? "unavailable");
@@ -204,7 +215,7 @@ export function machineControl(login: CommandAccount, identity: { record: Machin
         if (!parsed?.success) throw reply.status === 200 ? new DeviceControlError(200, "invalid_response") : refused(reply);
         challenged = { requestId: input.requestId, challenge: parsed.data.challenge };
       }
-      const shell = "posix", name = input.name;
+      const { shell } = machineRuntime[platform], name = input.name;
       const signature = identity.signer.sign(deviceMachineProofMessage({ action: "register", userId: login.accountId, machineId,
         sessionId: login.sessionId, requestId: input.requestId, name, platform, shell, challenge: challenged.challenge }));
       const reply = await login.deviceRequest("PUT", `/v1/cloud-v2/machines/${machineId}/registration`,
@@ -233,13 +244,31 @@ export function machineControl(login: CommandAccount, identity: { record: Machin
   };
 }
 
-/** The journal's private folder beside this login's vault files: `<vault>/<lease>.commands`, 0700, never a link. */
-export function commandJournalRoot(vault: string, lease: string): string {
+/** Windows journal entries inherit the vault's private ACL. Check existing entries before the journal reads them. */
+export function commandJournalRoot(vault: string, lease: string, platform: NodeJS.Platform = process.platform): string {
   const root = join(vault, `${lease}.commands`);
-  if (!lstatSync(root, { throwIfNoEntry: false })) mkdirSync(root, { mode: 0o700 });
-  const stat = lstatSync(root);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid!()) throw new Error("This computer's command journal folder is not private.");
-  chmodSync(root, 0o700);
+  const invalid = () => new Error("This computer's command journal folder is not private.");
+  const directory = (path: string) => {
+    if (!lstatSync(path, { throwIfNoEntry: false })) mkdirSync(path, { mode: 0o700 });
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw invalid();
+    if (platform === "win32") assertWindowsStorage(vault, [path]);
+    else {
+      if (stat.uid !== process.getuid!()) throw invalid();
+      chmodSync(path, 0o700);
+    }
+  };
+  directory(root);
+  if (platform === "win32") {
+    const folder = join(root, "local-commands");
+    directory(folder);
+    const files = readdirSync(folder).map(name => join(folder, name));
+    for (const file of files) {
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1) throw invalid();
+    }
+    if (files.length) assertWindowsStorage(vault, files);
+  }
   return root;
 }
 
@@ -247,7 +276,7 @@ export type ServeDeps = {
   out: (line: string) => void;
   /** The terminal a person approves at; absent without one, when only approvers and Always allow decide. */
   terminal?: ApprovalTerminal;
-  platform: "darwin" | "linux";
+  platform: MachinePlatform;
   /** The vault folder (cli-vault.ts vaultRoot) and this preview's lease name. */
   vault: string;
   lease: string;
@@ -271,14 +300,19 @@ const fingerprintOf = (keyId: string) => keyId.slice(0, 16).replace(/(.{4})(?!$)
 /** Serves this paired machine's commands until `stopped`. The caller holds the machine store's lock throughout. */
 export async function serveMachineCommands(login: CommandAccount, identity: { record: MachineRecord; signer: MachineSigner }, deps: ServeDeps): Promise<number> {
   const { out } = deps;
-  const machine = deps.name ?? (hostname().trim().slice(0, DEVICE_MACHINE_LIMITS.nameChars) || "Linux computer");
-  const machineId = identity.record.machineId!, shell = "posix";
+  const { shell, label } = machineRuntime[deps.platform];
+  const machine = deps.name ?? (hostname().trim().slice(0, DEVICE_MACHINE_LIMITS.nameChars) || label);
+  const machineId = identity.record.machineId!;
   const now = () => login.serverNow?.() ?? Date.now(), localNow = deps.localNow ?? Date.now;
-  const always = deps.alwaysAllow ?? alwaysAllowFile(deps.vault, deps.lease);
+  const always = deps.platform === "win32" ? undefined : deps.alwaysAllow ?? alwaysAllowFile(deps.vault, deps.lease);
+  const canAlways = (workspaceId: string) => !!always && identity.record.approvers.some(pin => pin.workspaceId === workspaceId);
   const say = (text: string) => deps.terminal ? deps.terminal.write(`${text}\r\n`) : out(text);
   const approvals = deps.terminal ? new TerminalApprovals({ terminal: deps.terminal, now, ...(deps.clock ? { clock: deps.clock } : {}), who: userInfo().username,
-    machine, interrupt: deps.interrupt, decide: (requestId, decision) => {
-      if (decision === "always") always.enable({ machineId, enabledAt: new Date(localNow()).toISOString(), via: "terminal", approverKeyId: null });
+    machine: `${machine} running ${label}`, canAlways, interrupt: deps.interrupt, decide: (requestId, decision) => {
+      if (decision === "always") {
+        if (!always) return;
+        always.enable({ machineId, enabledAt: new Date(localNow()).toISOString(), via: "terminal", approverKeyId: null });
+      }
       void service.decide(requestId, decision === "always" ? "yes" : decision, "terminal");
     } }) : undefined;
 
@@ -292,8 +326,8 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
     identity.record = next;
     deps.saveRecord?.(next);
     say(`Removed ${removed === 1 ? "a revoked Zeros app key" : `${removed} revoked Zeros app keys`} from the keys that approve commands here.`);
-    const state = always.read(machineId);
-    if (state?.via === "app" && !next.approvers.some(approver => approver.keyId === state.approverKeyId) && always.disable())
+    const state = always?.read(machineId);
+    if (state?.via === "app" && !next.approvers.some(approver => approver.keyId === state.approverKeyId) && always?.disable())
       say("Always allow is off: the Zeros app key that turned it on was revoked.");
   };
 
@@ -301,22 +335,28 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
   const decides: NonNullable<LocalCommandServiceDeps["decides"]> = async (held, approval, challenge) => {
     if (approval) {
       if (approval.decision !== "deny") await revocations();
+      if (now() >= Date.parse(held.approvalDeadline)) return null;
       const verdict = verifiedApproval({ statement: approval, notice: held, challenge, record: identity.record, userId: login.accountId,
         platform: deps.platform, shell, now: localNow() });
       if (!verdict.ok) { say(`An approval from Zeros for a command here didn't verify on this computer (${verdict.reason}), so it was ignored.`); return null; }
       const settled = (text: string) => approvals ? approvals.settled(held.requestId, text) : (out(text), true);
       if (verdict.decision === "deny") return settled("Denied in the Zeros app. It was not run.") ? { decision: "deny", via: "app" } : null;
+      if (verdict.decision === "approve_always" && !canAlways(held.workspace.id)) {
+        say(approvals ? "Always allow is unavailable for this request. You can approve it once here."
+          : "Always allow is unavailable for this request. Request the command again and approve it once.");
+        return null;
+      }
       if (!settled(`Approved in the Zeros app. Running: ${shownText(held.input.command)}`)) return null;
-      if (verdict.decision === "approve_always") {
+      if (verdict.decision === "approve_always" && always) {
         always.enable({ machineId, enabledAt: new Date(localNow()).toISOString(), via: "app", approverKeyId: verdict.approverKeyId });
         say(`Always allow is on for this computer, turned on from the Zeros app (key ${fingerprintOf(verdict.approverKeyId)}).`);
       }
       return { decision: "approve", via: "app" };
     }
     // Its scope is this computer's pins, so a revoked approver's pin goes first (and with it an Always allow it turned on).
-    if (!always.read(machineId)) return null;
+    if (!always?.read(machineId)) return null;
     await revocations();
-    if (!alwaysAllowCovers(always.read(machineId), identity.record, held)) return null;
+    if (now() >= Date.parse(held.approvalDeadline) || !alwaysAllowCovers(always.read(machineId), identity.record, held)) return null;
     const text = `Always allow: running a command from "${shownText(held.workspace.name)}": ${shownText(held.input.command)}`;
     if (approvals && !approvals.settled(held.requestId, text)) return null;
     if (!approvals) out(text);
@@ -333,8 +373,10 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
       }
       yield* parseEventStream(stream);
     },
-    journal: deps.journal ?? (accountId => LocalCommandJournal.open(commandJournalRoot(deps.vault, deps.lease), accountId)),
-    run: deps.run ?? ((input, signal) => runLocalCommand(input, { signal, env: cliCommandEnvironment() })),
+    journal: deps.journal ?? (accountId => LocalCommandJournal.open(commandJournalRoot(deps.vault, deps.lease, deps.platform), accountId)),
+    run: deps.run ?? ((input, signal) => shell === "powershell"
+      ? runWindowsCommand(input, { signal })
+      : runLocalCommand(input, { signal, env: cliCommandEnvironment() })),
     identity: { deviceId: () => identity.record.machineId!, name: async () => machine },
     // This computer's Always allow is its own file, read for each request (decides); the Mac's setting never applies.
     settings: { alwaysAllow: () => false, setAlwaysAllow: () => {} },
@@ -348,7 +390,8 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
       if (line.startsWith("registered") && !ready) {
         ready = true; failing = undefined;
         out(`Serving commands on "${shownText(machine)}" for its linked Cloud workspaces. Press Ctrl-C to stop.`);
-        const pins = identity.record.approvers.length, allowed = always.read(machineId) !== null;
+        out(`Commands run on ${label}.${always ? "" : " Each command needs one-time approval."}`);
+        const pins = identity.record.approvers.length, allowed = !!always?.read(machineId);
         if (deps.terminal) out(`Approve each command here${pins ? ", or in the Zeros app" : ""}.${allowed ? " Always allow is on: commands run without asking." : ""}`);
         else if (pins || allowed) out(`No terminal here, so this computer takes approvals ${[pins ? "from the Zeros app" : "", allowed ? "by Always allow, which is on" : ""].filter(Boolean).join(" and ")}.`);
         else out("No terminal here, no Zeros app approves commands for this computer, and Always allow is off: requests will expire unanswered. Run zeros connect in a terminal to approve them here.");

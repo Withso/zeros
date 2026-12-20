@@ -12,7 +12,12 @@ import { openMachineStore } from "../../../cli-machine-store";
 
 const preview = "zd-1234abcd/12345678abcd", lease = "zd-1234abcd-12345678abcd";
 const code = "zc-abcde-fghij-kmnpq-rstuv-wxyz23";
-const machineStore = { platform: "linux" as const, exists: () => false };
+const onWindows = process.platform === "win32";
+// The real Windows vault checks its ACL in PowerShell. Only key sealing is simulated.
+if (onWindows) vi.setConfig({ testTimeout: 120_000 });
+const machineStore = onWindows
+  ? { platform: "win32" as const, dpapi: (_method: "Protect" | "Unprotect", data: Buffer) => Buffer.from(data.map(byte => byte ^ 0x5a)) }
+  : { platform: "linux" as const, exists: () => false };
 const SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const raw = (key: KeyObject) => key.export({ format: "der", type: "spki" }).subarray(SPKI.length).toString("base64url");
 const keyOf = (value: string) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(value, "base64url")]), format: "der", type: "spki" });
@@ -199,6 +204,15 @@ it("pairs only after the person compares codes, and pins the app's key after ver
   // The machine key never reaches the record file or the output.
   const files = readdirSync(join(t.home, ".zeros-cli-dev")).sort();
   expect(files).toEqual(expect.arrayContaining([`${lease}.machine-key`, `${lease}.machine.json`]));
+});
+
+it("shows the Windows shell signed during pairing", async () => {
+  const t = setup();
+  t.answers.push("yes");
+  expect(await runMachineCli(["connect", code, "--preview", preview], { ...t.deps, platform: "win32" })).toBe(0);
+  expect(t.login.deviceRequest).toHaveBeenCalledWith("POST", "/v1/cloud-v2/device-pairings/redeem",
+    expect.objectContaining({ platform: "win32", shell: "powershell" }));
+  expect(t.lines.join("\n")).toContain("Windows (PowerShell)");
 });
 
 it("pins nothing when the app confirmed a different machine key than this one", async () => {
