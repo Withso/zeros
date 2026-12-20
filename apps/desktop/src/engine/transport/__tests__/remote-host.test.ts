@@ -472,8 +472,7 @@ describe("remote host transport: events", () => {
     const a = h.controllers.issue({ repositories: { web: FULL } });
     const { client, principal } = await admit(h, a.controllerId, a.secret);
     const { chatId, turnId, workspaceId } = await startTurn(client, principal, "web");
-    let release!: () => void;
-    h.port.holdGet = new Promise(resolve => { release = resolve; });
+    const { release } = h.port.holdGets();
     const destination = workspaceDestination(workspaceId);
     const reads = Promise.allSettled(Array.from({ length: 32 }, () =>
       client.call("read", { request: { principal, operation: "workspace.get", destination } })));
