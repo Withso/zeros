@@ -108,13 +108,15 @@ export function workspaceSyncLabel(status: WorkspaceSyncStatus): string {
   if (status.state === "paused") return status.reason === "unreachable" ? "Can't reach the workspace, retrying" : "Paused (workspace asleep)";
   // Access revocation ends retries but leaves existing local files intact.
   if (status.state === "error" && status.reason === "access_revoked") return "Stopped: you no longer have access";
-  return `Error (${SYNC_REASONS[status.reason ?? ""] ?? "sync failed"})`;
+  // A workspace of several repositories names the repository's subfolder the error came from.
+  const reason = SYNC_REASONS[status.reason ?? ""] ?? "sync failed";
+  return `Error (${typeof status.repository === "string" ? `${status.repository}: ${reason}` : reason})`;
 }
 const SYNC_REASONS: Record<string, string> = {
   too_many_files: "more than 200,000 files", too_many_bytes: "more than 5 GB", update_required: "restart the workspace to update it",
   folder_not_directory: "folder missing", folder_not_empty: "folder not empty", folder_other_workspace: "folder belongs to another workspace",
   folder_unsafe_root: "folder not usable", write_failed: "could not write files", not_connected: "connect this Mac",
-  unreachable: "can't reach the workspace",
+  unreachable: "can't reach the workspace", repositories_changed: "the workspace's repositories changed; choose another folder",
 };
 export const SYNC_CHOOSE_ERRORS: Record<string, string> = {
   not_empty: "Choose an empty folder, or this workspace's earlier sync folder.", other_workspace: "That folder syncs another workspace.",
