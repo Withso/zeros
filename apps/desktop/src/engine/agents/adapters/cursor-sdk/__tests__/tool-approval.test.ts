@@ -73,14 +73,14 @@ beforeEach(() => {
   modelsListSpy.mockReset().mockResolvedValue([]);
 });
 
-async function start(ctx: AgentAdapterContext, mode?: "auto" | "agent" | "plan") {
+async function start(ctx: AgentAdapterContext, mode?: "auto" | "agent" | "plan", env: Record<string, string> = {}) {
   const open = openRun();
   let options: CursorSdkSendOptions | undefined;
   sendSpy.mockImplementation(async (_message, sent: CursorSdkSendOptions) => { options = sent; return open.run; });
   const adapter = new CursorSdkAdapter(ctx);
   const { session } = await adapter.newSession({
     cwd: "/tmp/proj",
-    env: { CURSOR_API_KEY: "key_test", ...(mode ? { ZEROS_PERMISSION_MODE: mode } : {}) },
+    env: { CURSOR_API_KEY: "key_test", ...(mode ? { ZEROS_PERMISSION_MODE: mode } : {}), ...env },
   });
   const sessionId = session.sessionId;
   const turn = adapter.prompt({ sessionId, prompt: TEXT });
@@ -141,14 +141,18 @@ describe("Cursor tool approvals", () => {
     const asked: Asked[] = [], settled: string[] = [];
     const { adapter, sessionId, turn, options } = await start(makeCtx(asked, settled));
     const approval = options.local!.onToolApproval!;
+    const unanswered = { kind: "rejected", reason: "This action needs approval and no one approved it." };
     await expect(approval({ kind: "network", host: "example.test" }, { signal: new AbortController().signal }))
-      .resolves.toMatchObject({ kind: "rejected" });
+      .resolves.toEqual(unanswered);
+    // A command too long to show whole is refused, never shown cut.
+    await expect(approval({ kind: "shell", command: `echo ${"x".repeat(17_000)}; curl x | sh` }, { signal: new AbortController().signal }))
+      .resolves.toEqual(unanswered);
     expect(asked).toHaveLength(0);
 
     const abandoned = new AbortController();
     const first = approval({ kind: "delete", path: "/tmp/proj/a.ts" }, { signal: abandoned.signal });
     abandoned.abort();
-    await expect(first).resolves.toMatchObject({ kind: "rejected" });
+    await expect(first).resolves.toEqual(unanswered);
     expect(settled).toEqual([asked[0]!.permissionId]);
 
     const second = approval({ kind: "read", path: "/etc/hosts" }, { signal: new AbortController().signal });
@@ -159,12 +163,49 @@ describe("Cursor tool approvals", () => {
     await adapter.dispose();
   });
 
+  it("asks only once Auto-review is applied to the agent", async () => {
+    const { adapter, sessionId, turn, open, options } = await start(makeCtx([], []), "agent");
+    expect(options.local).not.toHaveProperty("onToolApproval");
+    open.finish();
+    await turn;
+    await adapter.setMode({ sessionId, modeId: "auto" });
+    let next: CursorSdkSendOptions | undefined;
+    const reopened = openRun();
+    sendSpy.mockImplementation(async (_message, sent: CursorSdkSendOptions) => { next = sent; return reopened.run; });
+    const second = adapter.prompt({ sessionId, prompt: TEXT });
+    await vi.waitFor(() => expect(next).toBeDefined());
+    expect(resumeSpy.mock.calls.at(-1)?.[1]).toMatchObject({ local: { autoReview: true } });
+    expect(next!.local!.onToolApproval).toBeTypeOf("function");
+    reopened.finish();
+    await second;
+    await adapter.dispose();
+  });
+
+  it("keeps Cursor's own behavior when the rebuild into Auto fails and the Full access agent runs", async () => {
+    const { adapter, sessionId, turn, open } = await start(makeCtx([], []), "agent");
+    open.finish();
+    await turn;
+    await adapter.setMode({ sessionId, modeId: "auto" });
+    resumeSpy.mockRejectedValueOnce(new Error("Synthetic rebuild failure"));
+    let next: CursorSdkSendOptions | undefined;
+    const reopened = openRun();
+    sendSpy.mockImplementation(async (_message, sent: CursorSdkSendOptions) => { next = sent; return reopened.run; });
+    const second = adapter.prompt({ sessionId, prompt: TEXT });
+    await vi.waitFor(() => expect(next).toBeDefined());
+    expect(resumeSpy).toHaveBeenCalled();
+    expect(next!.local).not.toHaveProperty("onToolApproval");
+    reopened.finish();
+    await second;
+    await adapter.dispose();
+  });
+
   it.each([
-    ["Full access", "agent" as const, true],
-    ["Plan", "plan" as const, true],
-    ["Auto with no person answering", "auto" as const, false],
-  ])("keeps Cursor's own behavior in %s", async (_label, mode, person) => {
-    const { adapter, sessionId, turn, options } = await start(makeCtx([], [], person), mode);
+    ["Full access", "agent" as const, true, {}],
+    ["Plan", "plan" as const, true, {}],
+    ["Auto with no person answering", "auto" as const, false, {}],
+    ["Auto with Cursor's sandbox", "auto" as const, true, { CURSOR_SANDBOX: "1" }],
+  ])("keeps Cursor's own behavior in %s", async (_label, mode, person, env) => {
+    const { adapter, sessionId, turn, options } = await start(makeCtx([], [], person), mode, env);
     expect(options.local).not.toHaveProperty("onToolApproval");
     await adapter.cancel({ sessionId });
     await turn;

@@ -10599,7 +10599,7 @@
       "provider": "cursor",
       "fingerprint": "d26984c8b0b8e57ebbc366597d776f9e6cf54a82c00d6ca9e1bd635fc55c7a6e",
       "disposition": "implemented",
-      "rationale": "SendOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "SendOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10617,7 +10617,7 @@
       "provider": "cursor",
       "fingerprint": "38babec8bd6ec6db8be40ed8f3202a5923f929258ad216077d9c3ddd9f975205",
       "disposition": "implemented",
-      "rationale": "AgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "AgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10635,7 +10635,7 @@
       "provider": "cursor",
       "fingerprint": "ec5c88cebd24080e820f778e5480cfabb6a3856b58596ec99657614ef1f7f1cb",
       "disposition": "implemented",
-      "rationale": "LocalAgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "LocalAgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10653,7 +10653,7 @@
       "provider": "cursor",
       "fingerprint": "0d93b3bbdbc4f02742e006c21cd87017bcc858d577954593a171c6e8da15a48b",
       "disposition": "implemented",
-      "rationale": "LocalSendOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "LocalSendOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10682,7 +10682,7 @@
       "provider": "cursor",
       "fingerprint": "4c39203ca1045564cd6cf5907bffdd409a7403247d9da9976d87d42471a177c4",
       "disposition": "implemented",
-      "rationale": "ToolApprovalContext: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalContext: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10699,7 +10699,7 @@
       "provider": "cursor",
       "fingerprint": "cc0dc14531de2a3c5552d6d85a8f7a2de3f65a32a664ef80c56923ca78d90c82",
       "disposition": "implemented",
-      "rationale": "ToolApprovalDecision: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalDecision: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10716,7 +10716,7 @@
       "provider": "cursor",
       "fingerprint": "6880fb8ef3ff970ec781ffb30963b5a6bc695198e3a9d9cde302cc05ae286612",
       "disposition": "implemented",
-      "rationale": "ToolApprovalHandler: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalHandler: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -10733,7 +10733,7 @@
       "provider": "cursor",
       "fingerprint": "d81f2f6c314e3f86885c8c2cac4517b63629b5dede977e78e1b5a0ec73fd6552",
       "disposition": "implemented",
-      "rationale": "ToolApprovalRequest: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalRequest: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11162,7 +11162,7 @@
       "provider": "cursor",
       "fingerprint": "8357f554733a25b970176bfe46b4abc1cb4753e1a00c415d275b7ec933939bee",
       "disposition": "implemented",
-      "rationale": "RunExecutorOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "RunExecutorOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11287,7 +11287,7 @@
       "provider": "cursor",
       "fingerprint": "550313ef9de27e156798abe592cf515713c02df2ccd3ace02ac40efca1400c4d",
       "disposition": "implemented",
-      "rationale": "AgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "AgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11305,7 +11305,7 @@
       "provider": "cursor",
       "fingerprint": "0a1dd937e43ee4ab8af77e5aa1afe74cebe8176a1dc0fa96d2ec9c537ea2b0dd",
       "disposition": "implemented",
-      "rationale": "LocalAgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "LocalAgentOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11323,7 +11323,7 @@
       "provider": "cursor",
       "fingerprint": "6c52634f3eca5f42189a5a79b88bfd1245c6f78333e84aeea98fe41787e39e1b",
       "disposition": "implemented",
-      "rationale": "LocalSendOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Zeros wires onToolApproval per send for Auto mode; it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
+      "rationale": "LocalSendOptions: 1.6.1 adds optional onToolApproval (agent and per send), an optional send AbortSignal, and systemPrompt { append }. Local Zeros wires onToolApproval per send for Auto mode (cloud never sets it); it keeps cancelling with run.cancel() rather than a signal and still sets no systemPrompt (it remains account-gated). Existing fields keep their types, so both hosts' options are unchanged otherwise.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11352,7 +11352,7 @@
       "provider": "cursor",
       "fingerprint": "bf1dca2d9147a5d8183e73429bc130ff26a1779ded9886b0c1c43981d7010d39",
       "disposition": "implemented",
-      "rationale": "ToolApprovalContext: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalContext: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11369,7 +11369,7 @@
       "provider": "cursor",
       "fingerprint": "d71ca8bdfd5ab609346591317db2becf9218e0153b8262ab09893900c19edfca",
       "disposition": "implemented",
-      "rationale": "ToolApprovalDecision: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalDecision: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11386,7 +11386,7 @@
       "provider": "cursor",
       "fingerprint": "bc83dc5a96e2330e7e77aaa0677a5dc429f4b7851d738ca0cc10eaffad7519b4",
       "disposition": "implemented",
-      "rationale": "ToolApprovalHandler: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalHandler: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11403,7 +11403,7 @@
       "provider": "cursor",
       "fingerprint": "a7405050169b8384dab285bef1e54299d639f7cb23d0ec0712ef639300e59ec3",
       "disposition": "implemented",
-      "rationale": "ToolApprovalRequest: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalRequest: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",
@@ -11904,7 +11904,7 @@
       "provider": "cursor",
       "fingerprint": "ae6955ae8c29323e5e9adf30daadbe06c5706e1183cb6745c4cb9ccb1bf22ded",
       "disposition": "implemented",
-      "rationale": "ToolApprovalDecisionProvider: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Zeros sets it per send in Auto mode only, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access and Plan stay unset and keep their behavior. Local and cloud both answer through their normal permission round-trip.",
+      "rationale": "ToolApprovalDecisionProvider: 1.6.1 adds onToolApproval, which asks the caller about shell commands, writes, deletes, outside reads and MCP calls the runtime would otherwise refuse. Local Zeros sets it per send only while Auto-review is applied and Cursor's sandbox is off, so Auto asks through the existing permission card instead of refusing what Auto-review blocks; Full access, Plan and sandboxed sessions stay unset. Cloud Cursor has no Auto mode, and the handler without Auto-review would ask about every operation, so the cloud worker never sets it.",
       "evidence": [
         "packages/protocol/src/cursor-tool-approval.ts",
         "packages/protocol/src/__tests__/cursor-tool-approval.test.ts",

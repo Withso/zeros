@@ -65,7 +65,7 @@ import type {
   CursorMcpElicitationAction,
   CursorToolApprovalRequest,
 } from "../adapter";
-import { CURSOR_TOOL_APPROVAL_REJECTED, type CursorToolApprovalDecision } from "@zeros/protocol/cursor-tool-approval";
+import { CURSOR_TOOL_APPROVAL_UNANSWERED, type CursorToolApprovalDecision } from "@zeros/protocol/cursor-tool-approval";
 
 /** A reconstructed SDK error carrying the fields the adapter's classifier
  *  keys on (status / name / code), rebuilt from the host's JSON serialization
@@ -428,7 +428,7 @@ export class CursorHostClient {
       this.toolApprovals.delete(approvalId);
       void this.request("approval.respond", { approvalId, decision }).catch(() => {});
     };
-    const rejected: CursorToolApprovalDecision = { kind: "rejected", reason: CURSOR_TOOL_APPROVAL_REJECTED };
+    const rejected: CursorToolApprovalDecision = { kind: "rejected", reason: CURSOR_TOOL_APPROVAL_UNANSWERED };
     const handler = callbacks?.onToolApproval;
     const request = m.request;
     if (!handler || !request || typeof request !== "object" || Array.isArray(request)) {
@@ -440,7 +440,11 @@ export class CursorHostClient {
     void Promise.resolve()
       .then(() => handler(request as CursorToolApprovalRequest, { signal: controller.signal }))
       .then(
-        (decision) => answer(decision?.kind === "approved" ? { kind: "approved" } : rejected),
+        (decision) => answer(
+          decision?.kind === "approved" ? { kind: "approved" }
+            : decision?.kind === "rejected" && typeof decision.reason === "string" && decision.reason ? { kind: "rejected", reason: decision.reason }
+              : rejected,
+        ),
         () => answer(rejected),
       );
   }

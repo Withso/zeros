@@ -407,8 +407,8 @@ export interface CursorMcpElicitation {
 }
 export type CursorMcpElicitationAction = "accept" | "decline" | "cancel";
 
-/** SDK 1.6.1 `ToolApprovalRequest`, bounded by the host. Kinds may grow in
- *  minor releases; unknown ones are rejected. */
+/** SDK 1.6.1 `ToolApprovalRequest`. Kinds may grow in minor releases;
+ *  unknown ones, and anything too large to show whole, are rejected. */
 export type CursorToolApprovalRequest = Record<string, unknown>;
 
 /** The callback-shaped `local` send options. They cannot cross the host's JSON
@@ -2940,8 +2940,9 @@ export class CursorSdkAdapter implements AgentAdapter {
             },
             onMcpElicitation: this.mcpElicitationHandler(session, ownsUpdates, opts.sessionId),
             // Only where Auto-review is baked into the agent: with neither it
-            // nor a sandbox, Cursor would ask about every operation instead.
-            ...(this.ctx.personAnswersPermissions && session.appliedAutoReview
+            // nor a sandbox, Cursor would ask about every operation, and with
+            // a sandbox it would also ask about what the sandbox refuses.
+            ...(this.ctx.personAnswersPermissions && session.appliedAutoReview && session.env?.CURSOR_SANDBOX !== "1"
               ? { onToolApproval: this.toolApprovalHandler(session, ownsUpdates, opts.sessionId) }
               : {}),
           },
@@ -3653,9 +3654,8 @@ export class CursorSdkAdapter implements AgentAdapter {
     return key;
   }
 
-  /** @cursor/sdk LocalAgentOptions. Enables the SDK's coarse sandbox —
-   *  the closest native substitute for a permission round-trip (which the
-   *  SDK doesn't expose) — when CURSOR_SANDBOX=1 is in the session env.
+  /** @cursor/sdk LocalAgentOptions. Enables the SDK's coarse sandbox when
+   *  CURSOR_SANDBOX=1 is in the session env.
    *  Default OFF: full tool access, matching the CLI's behaviour. Set at
    *  create time, so it applies for the whole session.
    *  `autoReview` is the "Auto" mode's classifier gate — also create-time,

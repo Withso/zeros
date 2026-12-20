@@ -87,7 +87,7 @@ describe("Cursor host send observers", () => {
     const sent = f.transport.requests.at(-1)!, runId = sent.args.runId;
     f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApproval", runId, approvalId: "a3", request: { kind: "delete", path: "/x" } }) + "\n");
     expect(f.transport.requests.at(-1)).toMatchObject({
-      op: "approval.respond", args: { approvalId: "a3", decision: { kind: "rejected", reason: "The person declined this action." } },
+      op: "approval.respond", args: { approvalId: "a3", decision: { kind: "rejected", reason: "This action needs approval and no one approved it." } },
     });
     f.transport.line?.(JSON.stringify({ k: "res", id: sent.id, ok: true, result: { sdkRunId: "native-run" } }) + "\n");
     await pending;

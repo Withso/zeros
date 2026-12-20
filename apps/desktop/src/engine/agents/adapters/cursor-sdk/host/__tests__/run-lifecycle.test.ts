@@ -202,8 +202,20 @@ describe("cursor-host run lifecycle", () => {
     expect(settled).toMatchObject({ runId: "r23", approvalId: asked.approvalId });
     await sending;
     await expect(host.request("run.wait", { runId: "r23" })).resolves.toMatchObject({
-      result: JSON.stringify({ kind: "rejected", reason: "The person declined this action." }),
+      result: JSON.stringify({ kind: "rejected", reason: "This action needs approval and no one approved it." }),
     });
+  });
+
+  it("refuses without asking a command too long to show whole", async () => {
+    const { host, agent } = await start();
+    await host.request("agent.send", {
+      ...agent, runId: "r24", message: { text: "approve-long" }, options: {},
+      observers: { toolApproval: true },
+    });
+    await expect(host.request("run.wait", { runId: "r24" })).resolves.toMatchObject({
+      result: JSON.stringify({ kind: "rejected", reason: "This action needs approval and no one approved it." }),
+    });
+    expect(host.events.some((event) => event.ev === "run.toolApproval" && event.runId === "r24")).toBe(false);
   });
 
   it("carries rate-limit and blocked-server details across the boundary", async () => {

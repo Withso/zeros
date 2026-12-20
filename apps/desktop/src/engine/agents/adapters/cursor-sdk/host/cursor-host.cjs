@@ -1683,29 +1683,41 @@ function settleElicitations(runId) {
 // was lost.
 const TOOL_APPROVAL_TIMEOUT_MS = 35 * 60_000;
 const MAX_PENDING_TOOL_APPROVALS = 16;
-const TOOL_APPROVAL_REJECTED = "The person declined this action.";
+// Same text as @zeros/protocol/cursor-tool-approval, which this CommonJS
+// host cannot import.
+const TOOL_APPROVAL_DECLINED = "The person declined this action.";
+const TOOL_APPROVAL_UNANSWERED = "This action needs approval and no one approved it.";
 const toolApprovals = new Map();
-const rejectedApproval = () => ({ kind: "rejected", reason: TOOL_APPROVAL_REJECTED });
-function approvalText(value, limit) {
-  return typeof value === "string" ? value.slice(0, limit) : undefined;
-}
+const rejectedApproval = () => ({ kind: "rejected", reason: TOOL_APPROVAL_UNANSWERED });
+// What would run is forwarded whole or not at all: a longer value is refused
+// without asking. Display-only text is cut above the card's own limit, so the
+// card marks the cut.
+const EXACT_APPROVAL_FIELDS = [
+  ["kind", 40], ["toolCallId", 200], ["command", 16_384], ["workingDirectory", 4096],
+  ["path", 4096], ["serverName", 200], ["toolName", 200],
+];
+const DISPLAY_APPROVAL_FIELDS = [["reason", 65_536], ["diff", 65_536]];
 function approvalRequest(request) {
   if (!request || typeof request !== "object") return null;
-  const out = { kind: approvalText(request.kind, 40) };
-  for (const [key, limit] of [
-    ["toolCallId", 200], ["command", 16_384], ["workingDirectory", 4096], ["reason", 2000],
-    ["path", 4096], ["diff", 65_536], ["serverName", 200], ["toolName", 200],
-  ]) {
-    const value = approvalText(request[key], limit);
-    if (value !== undefined) out[key] = value;
+  const out = {};
+  for (const [key, limit] of EXACT_APPROVAL_FIELDS) {
+    const value = request[key];
+    if (typeof value !== "string") continue;
+    if (value.length > limit) return null;
+    out[key] = value;
+  }
+  for (const [key, limit] of DISPLAY_APPROVAL_FIELDS) {
+    if (typeof request[key] === "string") out[key] = request[key].slice(0, limit);
   }
   if (typeof request.isNewFile === "boolean") out.isNewFile = request.isNewFile;
-  if (request.args && typeof request.args === "object" && !Array.isArray(request.args)) {
+  if (request.args !== undefined) {
+    if (!request.args || typeof request.args !== "object" || Array.isArray(request.args)) return null;
     try {
       const json = JSON.stringify(request.args);
-      out.args = json.length <= 32_768 ? JSON.parse(json) : { truncated: true };
+      if (json.length > 32_768) return null;
+      out.args = JSON.parse(json);
     } catch {
-      out.args = {};
+      return null;
     }
   }
   return out;
@@ -1985,7 +1997,7 @@ async function handle(m) {
                 reason:
                   decision && typeof decision.reason === "string" && decision.reason.trim()
                     ? decision.reason.slice(0, 2000)
-                    : TOOL_APPROVAL_REJECTED,
+                    : TOOL_APPROVAL_DECLINED,
               },
           false,
         );

@@ -101,7 +101,7 @@ export function agentExecutionActivity(
  * permission gate or a plan review waits for an answer, and the turn cannot
  * move until it comes. Codex's async questions don't park: the agent keeps
  * working while they wait. A running multi-agent workflow keeps the session
- * working beside the ask. Cursor's SDK never asks. */
+ * working beside the ask. Cursor asks only through permission gates. */
 export function parkedOnUser(slot: AgentSessionState | undefined): boolean {
   if (!slot) return false;
   const asking =
