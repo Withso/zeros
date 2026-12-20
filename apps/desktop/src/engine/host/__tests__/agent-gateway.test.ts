@@ -171,9 +171,9 @@ describe("host sessions through the Local agent gateway", () => {
     }
 
     const permission = published.find(event => event.kind === "permission")!;
-    // The path the provider will change, relative to the checkout; the provider's own title after it, labeled.
+    // The path the provider will change, relative to the checkout with the host's own separator; the provider's own title after it, labeled.
     expect(permission).toEqual({
-      kind: "permission", turnId, providerRequestId: "permission-1", title: "Edit: ./notes.md\nAgent's description: Edit notes.md",
+      kind: "permission", turnId, providerRequestId: "permission-1", title: `Edit: .${path.sep}notes.md\nAgent's description: Edit notes.md`,
     });
     expect(sessions.answer("permission-1", "permission", { decision: "allow" })).toBe(true);
     await vi.waitFor(() => expect(published.at(-1)).toEqual({ kind: "done", turnId, stopReason: "end_turn" }));
