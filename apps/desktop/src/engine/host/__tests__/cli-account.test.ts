@@ -1112,8 +1112,13 @@ it("ends a running mirror that is disconnected while it holds its lock", async (
   expect(lines).toContain("Cloud mirror disconnected.");
 });
 
-// The user-only file needs no Keychain, DPAPI or systemd-creds, so these run anywhere.
-const keyStore = { platform: "linux" as const, exists: () => false };
+// The user-only file needs no Keychain or systemd-creds. Windows keeps no POSIX file modes, so there the key is
+// stored as a Windows host stores it, with a stand-in for DPAPI and the access-list check.
+const onWindows = process.platform === "win32";
+const xorDpapi = (_method: "Protect" | "Unprotect", data: Buffer) => Buffer.from(data.map(byte => byte ^ 0x5a));
+const keyStore = onWindows ? { platform: "win32" as const, dpapi: xorDpapi, windowsStorage: () => {} }
+  : { platform: "linux" as const, exists: () => false };
+const keyStorage = onWindows ? "dpapi" : "user-file";
 const unlockKey = (deps: Parameters<typeof runCliAccount>[1], verb: string, ...extra: string[]) =>
   runCliAccount(["login", "unlock-key", verb, "--preview", preview, ...extra], deps);
 
@@ -1128,9 +1133,10 @@ it("stores, reports and removes a CLI login key, and a stored key opens the logi
   expect(await unlockKey({ ...keyed, secret: async () => "a different phrase entirely" }, "store")).toBe(1);
   expect(lines.at(-1)).toBe("That is not this CLI login's unlock phrase.");
   expect(await unlockKey(keyed, "store")).toBe(0);
-  expect(lines.at(-1)).toMatch(/^Stored the CLI login key: user-file\. The CLI login key is kept in a file only your account can read/);
+  expect(lines.at(-1)).toMatch(onWindows ? /^Stored the CLI login key: dpapi\. The CLI login key is sealed by Windows for your account/
+    : /^Stored the CLI login key: user-file\. The CLI login key is kept in a file only your account can read/);
   expect(await unlockKey(keyed, "status")).toBe(0);
-  expect(lines.at(-1)).toMatch(/^CLI login key stored: user-file\. /);
+  expect(lines.at(-1)).toMatch(new RegExp(`^CLI login key stored: ${keyStorage}\\. `));
   const prompts: string[] = [];
   const unattended = { ...keyed, secret: async (label: string) => { prompts.push(label); throw new Error("no terminal"); } };
   expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], unattended)).toBe(0);
@@ -1151,10 +1157,14 @@ it("stores, reports and removes a CLI login key, and a stored key opens the logi
 it("never reads the terminal under --service --stored-unlock, and exits with a service code in every state", async () => {
   const { args, deps, runCloudCli, dial, lines, folder, home } = await mirrorFixture();
   const { accountVault } = await import("../../../cli-vault");
+  const { DpapiTimeoutError } = await import("../platform-secrets");
   const { mkdirSync, renameSync } = await import("node:fs");
-  // A fake systemd-creds: sealing is the identity, and the credentials service may not be running yet.
+  // A fake systemd-creds, or on Windows DPAPI: sealing is the identity, and the store may not be ready yet.
   let socket = true;
-  const creds = { platform: "linux" as const, exists: (file: string) => file.endsWith("systemd-creds") || socket,
+  const creds = onWindows ? { ...keyStore, dpapi: (method: "Protect" | "Unprotect", data: Buffer) => {
+    if (!socket) throw new DpapiTimeoutError();
+    return xorDpapi(method, data);
+  } } : { platform: "linux" as const, exists: (file: string) => file.endsWith("systemd-creds") || socket,
     run: (_file: string, _args: readonly string[], input: Buffer) => ({ status: 0, stdout: Buffer.from(input) }) };
   const prompts: string[] = [];
   const stdin = [vi.spyOn(process.stdin, "on"), vi.spyOn(process.stdin, "read"), vi.spyOn(process.stdin, "resume")];
@@ -1181,7 +1191,8 @@ it("never reads the terminal under --service --stored-unlock, and exits with a s
   for (const spy of stdin) expect(spy).not.toHaveBeenCalled();
   expect(lines).toEqual(expect.arrayContaining([
     "No CLI login key is stored for this CLI login. Run zeros login unlock-key store first.",
-    "systemd's credentials service is not running yet. Retry shortly.",
+    onWindows ? "Windows did not answer in time while opening the stored CLI login key. Retry shortly."
+      : "systemd's credentials service is not running yet. Retry shortly.",
     "Another zeros command is using this CLI login. Wait for it to finish, then try again.",
     "Cloud mirror folder or metadata changed. Choose a new folder.",
   ]));
@@ -1495,7 +1506,7 @@ it.each([["--service"], ["--resume"]])("resumes a new folder a run created but s
   writeFileSync(join(other.folder, "planted.txt"), "not ours");
   expect(await other.runCloudCli([...other.args.slice(0, -1), "--service"], { ...other.deps, dial: other.dial })).toBe(8);
   expect(other.lines.at(-1)).toBe("Cloud mirror folder changed. Choose a new folder.");
-});
+}, onWindows ? 240_000 : undefined);
 
 it.each([["the folder", ""], ["its metadata", ".zeros-sync"], ["an entry", "sub"]])(
   "never downloads into, forgets a file in or reseals a mirror when %s cannot be read", async (_, part) => {
