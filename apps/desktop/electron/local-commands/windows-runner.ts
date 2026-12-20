@@ -118,17 +118,20 @@ export async function runWindowsCommand(request: LocalCommandRun, options: Local
       stream.bytes += part.length; stream.text += stream.decoder.write(part);
     };
     child.stdout!.on("data", take("stdout")); child.stderr!.on("data", take("stderr"));
-    let ended: "command_timed_out" | "cancelled" | undefined, settled = false, killer: ReturnType<typeof setTimeout> | undefined;
+    let ended: "command_timed_out" | "cancelled" | undefined, settled = false, exited = false;
+    let killer: ReturnType<typeof setTimeout> | undefined, drained: ReturnType<typeof setTimeout> | undefined;
     const report = (code: number | null) => {
       const stdout = streams.stdout.text + streams.stdout.decoder.end(), stderr = streams.stderr.text + streams.stderr.decoder.end();
       finish({ outcome: ended ?? "completed", code: ended ? null : code, cwd, stdout, stderr,
         stdoutTruncated: streams.stdout.cut, stderrTruncated: streams.stderr.cut, ...(ended === "command_timed_out" ? { timedOut: true } : {}) });
     };
-    // Gate on close, not the shell's exit: a process it started that holds the output keeps the command open. After
-    // a timeout or cancel the tree is ended at once; a process the tree no longer names, because the process that
-    // started it already exited, can still hold the output, so the run reports after the grace time regardless.
+    // Report on close, once the output has ended. A process the shell started can hold the output after the shell
+    // exits, and Windows has no process group to end it with; taskkill /T only reaches processes whose parent still
+    // runs. So once the shell has exited, the run waits the grace time for its output and then reports the shell's
+    // exit code, leaving that process running. After a timeout or cancel the tree is ended at once, and the run
+    // reports after the grace time even if something still holds the output.
     const end = (reason: "command_timed_out" | "cancelled") => {
-      if (ended || settled) return;
+      if (ended || settled || exited) return;
       ended = reason;
       if (child.pid !== undefined) try { killTree(child.pid); } catch { /* Already gone. */ }
       killer = setTimeout(() => {
@@ -143,11 +146,20 @@ export async function runWindowsCommand(request: LocalCommandRun, options: Local
     const finish = (result: LocalCommandMacResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer); if (killer) clearTimeout(killer);
+      clearTimeout(timer); if (killer) clearTimeout(killer); if (drained) clearTimeout(drained);
       options.signal?.removeEventListener("abort", abort);
       settle(result);
     };
     child.once("error", () => finish({ outcome: "failed", error: "spawn_failed", cwd }));
+    child.once("exit", code => {
+      if (ended) return;
+      exited = true;
+      drained = setTimeout(() => {
+        child.stdout?.destroy(); child.stderr?.destroy();
+        report(code);
+      }, grace);
+      drained.unref?.();
+    });
     child.once("close", code => report(code));
   });
 }

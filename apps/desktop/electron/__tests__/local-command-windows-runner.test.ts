@@ -144,6 +144,28 @@ describe("Windows local command runner", () => {
     expect(shell.killed).toEqual([4242, 4242]);
   });
 
+  it("reports the shell's exit code once its output ends, or after the grace time when a process it started still holds it", async () => {
+    const h = await home(), shell = fakeShell();
+    const run = runWindowsCommand({ command: "Start-Process -NoNewWindow ping; exit 4", timeoutMs: 60_000 }, { home: h, env }, shell.deps);
+    await expect.poll(() => shell.started.length).toBe(1);
+    shell.child().stdout.write("started");
+    // The shell exits; the process it started keeps the pipes open, so no close follows.
+    shell.child().emit("exit", 4, null);
+    const begin = Date.now();
+    expect(await run).toEqual({ outcome: "completed", code: 4, cwd: h, stdout: "started", stderr: "", stdoutTruncated: false, stderrTruncated: false });
+    expect(Date.now() - begin).toBeLessThan(5_000);
+    expect(shell.child().stdout.destroyed).toBe(true);
+    expect(shell.killed).toEqual([]);
+    // A cancel after the shell exited does not change what it reported.
+    const controller = new AbortController();
+    const late = runWindowsCommand({ command: "x", timeoutMs: 60_000 }, { home: h, env, signal: controller.signal }, shell.deps);
+    await expect.poll(() => shell.started.length).toBe(2);
+    shell.child().emit("exit", 0, null);
+    controller.abort();
+    expect(await late).toMatchObject({ outcome: "completed", code: 0 });
+    expect(shell.killed).toEqual([]);
+  });
+
   it("caps each stream at 1 MiB of UTF-8 and never claims the command may have run", async () => {
     const h = await home(), shell = fakeShell();
     const run = runWindowsCommand({ command: "x", timeoutMs: 10_000 }, { home: h, env, streamBytes: 8 }, shell.deps);
@@ -174,6 +196,20 @@ describe.runIf(process.platform === "win32")("Windows local command runner on Wi
     expect(where!.toLowerCase()).toBe(join(h, "src", "app").toLowerCase());
     expect(said.slice(0, 2)).toEqual(["é ✓ \"quoted\" \\\\back", "[]"]);
     expect(result.stderr).toContain("err");
+  }, 90_000);
+
+  it("reports a shell that exited while a process it started still holds the output, leaving that process running", async () => {
+    const h = await home(), pidFile = join(h, "held.pid");
+    const begin = Date.now();
+    const result = await runWindowsCommand({
+      command: `$p = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','60','127.0.0.1'; $p.Id | Set-Content '${pidFile}'; exit 5`,
+      timeoutMs: 60_000,
+    }, { home: h });
+    expect(result).toMatchObject({ outcome: "completed", code: 5 });
+    expect(Date.now() - begin).toBeLessThan(30_000);
+    const held = Number((await readFile(pidFile, "utf8")).trim());
+    expect(alive(held)).toBe(true);
+    execFileSync("taskkill", ["/F", "/PID", String(held)], { stdio: "ignore" });
   }, 90_000);
 
   it("ends a grandchild on timeout and on cancel", async () => {
