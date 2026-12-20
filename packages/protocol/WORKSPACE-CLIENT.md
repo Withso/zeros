@@ -30,7 +30,9 @@ never permits an attempt on a different destination.
 2. Generate a new connection UUID for every attachment, even after switching
    back to the same destination. Offer versions and capabilities. The server
    calls `negotiateWorkspaceSession` with its independently checked scope and
-   available capabilities. The client calls `acceptWorkspaceSession` with the
+   available capabilities. Both peers must support status lookup to enable
+   prompt delivery. Status lookup can remain available on its own after a
+   reconnect. The client calls `acceptWorkspaceSession` with the
    **current** offer. Discard the offer and session on suspension or revocation.
 3. Give every request a fresh request UUID. Preserve a separate operation UUID
    across receipt lookup and any authorized retry. Check each request with

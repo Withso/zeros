@@ -90,6 +90,18 @@ describe("workspace client compatibility", () => {
       expect(acceptWorkspaceSession(offered, { ...session, capabilities: limited })).toEqual(error("unsupported"));
     }
   });
+
+  it("requires status lookup before sending a prompt and keeps read-only recovery available", () => {
+    const offer = { ...hello, capabilities: ["history", "prompt"] };
+    const limited: typeof session = { ...session, capabilities: ["history", "prompt"] };
+    for (const result of [negotiateWorkspaceSession(offer, remote, capabilities), negotiateWorkspaceSession(hello, remote, limited.capabilities)]) {
+      expect(result).toEqual({ ok: true, value: { ...session, capabilities: ["history"] } });
+    }
+    expect(acceptWorkspaceSession(offer, limited)).toEqual(error("unsupported"));
+    expect(checkWorkspaceRequest(limited, { ...frame, method: "prompt", operationId, text: "hi" }, 1)).toEqual(error("unsupported"));
+    const recovery = negotiateWorkspaceSession(hello, remote, ["status"]);
+    expect(recovery.ok && checkWorkspaceRequest(recovery.value, { ...frame, method: "status", operationId }, 1).ok).toBe(true);
+  });
 });
 
 describe("bounded client operations", () => {
