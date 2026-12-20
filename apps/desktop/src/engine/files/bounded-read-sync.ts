@@ -75,7 +75,7 @@ function openWindowsFileNoFollow(target: string): number {
     if (info.isSymbolicLink()) throw Object.assign(new Error("Refusing to follow a link."), { code: "ELOOP" });
     seen = info;
   }
-  const fd = openSync(target, constants.O_RDONLY);
+  const fd = openSync(target, constants.O_RDONLY, 0o600);
   try {
     const opened = fstatSync(fd, { bigint: true });
     if (!seen || opened.dev !== seen.dev || opened.ino !== seen.ino) throw Object.assign(new Error("File changed while opening."), { code: "ELOOP" });
