@@ -41,6 +41,9 @@ export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode"] as const s
 
 /** Agents a chat or workspace may name: the offline fixture, or a provider whose sessions the host runs. */
 const HostAgentSchema = z.enum(["fixture", ...HOST_SESSION_PROVIDERS]);
+/** The providers a controller can sign in to on a host, through the provider's own login in a host terminal. */
+export const HostSignInProviderSchema = z.enum(["claude", "codex", "opencode"]);
+export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
 
 const EmptyParams = z.object({}).strict();
 
@@ -63,6 +66,8 @@ export const HOST_OPERATION_PARAMS = {
       .refine(prompt => Buffer.byteLength(prompt, "utf8") <= TRANSCRIPT_ENTRY_MAX_BYTES, "too-large"),
   }).strict(),
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
+  /** Opens a terminal running the provider's own login on the host; it is then read and written as a terminal. */
+  AGENT_SIGN_IN: terminalChanges.PTY_CREATE.extend({ provider: HostSignInProviderSchema }),
 } as const;
 
 export const HOST_READ_PARAMS = {

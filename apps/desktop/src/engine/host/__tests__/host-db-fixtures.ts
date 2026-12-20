@@ -32,6 +32,17 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
     DROP TABLE IF EXISTS host_relay_routes;
     DROP TABLE IF EXISTS host_sealed_keys;
     DROP TABLE IF EXISTS host_relay_generations;
+    DROP TRIGGER IF EXISTS remote_receipts_digest_redacted_only;
+    DROP TRIGGER remote_receipts_identity_immutable;
+    CREATE TRIGGER remote_receipts_identity_immutable
+      BEFORE UPDATE OF operation_id, controller_id, host_id, profile_id, payload_digest, target_kind,
+        repository_id, native_workspace_id, binding_generation, boot_id, accepted_at ON remote_receipts
+      BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
+    DROP TRIGGER remote_receipts_final;
+    CREATE TRIGGER remote_receipts_final
+      BEFORE UPDATE ON remote_receipts
+      WHEN OLD.state <> 'accepted'
+      BEGIN SELECT RAISE(ABORT, 'A settled remote receipt cannot change'); END;
     DELETE FROM schema_migrations WHERE version >= 9;
     DROP TRIGGER host_transcript_appended; DROP TRIGGER host_transcript_fixed; DROP TRIGGER host_transcript_kept;
     ALTER TABLE host_transcript RENAME TO host_transcript_v8_old;

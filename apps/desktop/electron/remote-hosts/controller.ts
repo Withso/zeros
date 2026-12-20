@@ -354,6 +354,7 @@ const OPERATION_RESULTS = {
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
   AGENT_CANCEL: z.object({ cancelled: z.boolean() }).strict(),
+  AGENT_SIGN_IN: terminalResults.PTY_CREATE,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -1497,6 +1498,9 @@ export function remoteLocalRefusal(input: {
   if (!allowed.includes(capability)) return "capability-not-granted";
   if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
+  // A provider sign-in runs outside the workspace sandbox on the host: every grant a real agent turn takes.
+  if (input.operation === "AGENT_SIGN_IN" && !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
+    return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }

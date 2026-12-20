@@ -505,6 +505,17 @@ describe("local checks before anything is sent", () => {
       grant: { grantEpoch: 1, repositories: { web: ["create-workspace", "run-agent"] } }, principal: session.principal,
       operation: "AGENT_PROMPT", destination: inWorkspace, now: 0, repositoryOf: () => "web",
     })).toBe("capability-not-granted");
+    // A provider sign-in takes every grant a real agent turn does.
+    for (const missing of ["read", "edit", "terminal", "run-agent"] as const) {
+      expect(remoteLocalRefusal({
+        grant: { grantEpoch: 1, repositories: { web: (["read", "edit", "terminal", "run-agent"] as const).filter(capability => capability !== missing) } },
+        principal: session.principal, operation: "AGENT_SIGN_IN", destination: inWorkspace, now: 0, repositoryOf: () => "web",
+      }), missing).toBe("capability-not-granted");
+    }
+    expect(remoteLocalRefusal({
+      grant: { grantEpoch: 1, repositories: { web: ["read", "edit", "terminal", "run-agent"] } },
+      principal: session.principal, operation: "AGENT_SIGN_IN", destination: inWorkspace, now: 0, repositoryOf: () => "web",
+    })).toBeNull();
     expect(sends).toBe(counted);
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
 

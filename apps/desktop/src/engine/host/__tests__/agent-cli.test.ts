@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -43,7 +43,6 @@ it.skipIf(process.platform === "win32")("signs in to OpenCode without starting i
   const { options, bin } = harness();
   writeFileSync(join(bin,"opencode"), '#!/bin/sh\ntest "$1" = "--version" && { echo "opencode v2.4.4"; exit 0; }\necho "$*" > "$HOME/argv"', {mode:0o700});
   expect(await agentCli(["login","opencode"],options)).toBe(0);
-  const { readFileSync } = await import("node:fs");
   expect(readFileSync(join(options.home,"argv"),"utf8").trim()).toBe("auth login --standalone");
 });
 
