@@ -77,6 +77,7 @@ export async function discoverHostCliLogin(
         maxBuffer: provider === "antigravity" ? USAGE_MAX_STDOUT_BYTES : 64 * 1024,
         env: {
           ...launch, ...target.homes, HOME: home, TMPDIR: cwd, LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true" }),
           ...(provider === "opencode" && {
             OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
           }),

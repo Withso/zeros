@@ -141,6 +141,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       : { PATH: (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin" };
     if (!paths) return 1;
     const env = { ...paths, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
+      ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true" }),
       OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
     let version = "";
     if (provider === "opencode" || provider === "antigravity") {
