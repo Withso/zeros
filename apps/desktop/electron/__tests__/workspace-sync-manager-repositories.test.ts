@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SyncRepository, SyncRepositoryList } from "@zeros/protocol/workspace-sync";
 import { SyncEngine, SyncRootError, type SyncIdentity } from "../workspace-sync/engine";
 import { SyncManager, type SyncManagerDeps } from "../workspace-sync/manager";
+import * as projectIndex from "../workspace-sync/project-index";
 import { listedRepositories, SyncConnectError } from "../workspace-sync/connection";
 import { DeviceControlError } from "../local-commands/control";
 import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
@@ -215,6 +216,31 @@ describe("SyncManager for a workspace of several repositories (sync-repositories
     await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "in_sync", problems: 1 }]));
     expect(f.manager.itemFolderFor(WS)).toBe(folder);
     await f.manager.stop();
+  });
+
+  it("reports all refused folders even when no lane remains", async () => {
+    const f = fixture([[WEB, API]], { refuse: () => true });
+    try {
+      await f.manager.enable(WS, emptyFolder());
+      await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "in_sync", problems: 2 }]));
+    } finally { await f.manager.stop(); }
+  });
+
+  it("reports a partial mirror when the next folder cannot be recorded, then recovers", async () => {
+    const write = projectIndex.writeProjectIndex;
+    const record = vi.spyOn(projectIndex, "writeProjectIndex").mockImplementation(async (root, identity, entries) => {
+      if (entries.length === 2) throw new Error("temporary write failure");
+      await write(root, identity, entries);
+    });
+    const f = fixture([[WEB, API]]);
+    try {
+      await f.manager.enable(WS, emptyFolder());
+      await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "in_sync", problems: 1 }]));
+      record.mockRestore();
+      for (const wait of f.waits.splice(0)) wait.resolve();
+      await vi.waitFor(() => expect(f.opened).toHaveLength(2));
+      await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "in_sync", problems: 0 }]));
+    } finally { record.mockRestore(); await f.manager.stop(); }
   });
 
   it("a repository the workspace cannot name a folder for yet is counted, not mirrored", async () => {
