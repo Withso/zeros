@@ -10,7 +10,7 @@ import { localUserAuthority, notFound, type CloudLocalDevices } from "./devices.
 import { DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode,
   normalizeDevicePairingCode, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest, type DevicePairingRedeemRequest,
   type DevicePairingState } from "./machine-contract.js";
-import { ed25519Verified, insertMachine, proven } from "./machines.js";
+import { ed25519Verified, insertMachine, proven, requireMachineExecutor } from "./machines.js";
 
 const machineProofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
 const approverProofInvalid = () => new HttpError(403, "approver_proof_invalid", "This app's approver key did not sign the request");
@@ -108,11 +108,14 @@ export class CloudDevicePairings {
       if (!proven(input.machineKey, { action: "redeem", userId: user.id, sessionId, code: body, requestId: input.requestId, machineKey: input.machineKey,
         name: input.name, platform: input.platform, shell: input.shell, hardwareHash: input.hardwareHash, machineId: input.machineId }, input.signature))
         return { failed: await this.failed(tx, row) };
+      requireMachineExecutor(input);
       if (input.machineId) {
-        const machine = (await tx.query<{ public_key: string; provider_session_id: string }>(`SELECT public_key,provider_session_id FROM cloud_v2_device_machines
+        const machine = (await tx.query<{ public_key: string; provider_session_id: string } & Pick<DevicePairingRedeemRequest, "platform" | "shell">>(
+          `SELECT public_key,provider_session_id,platform,shell FROM cloud_v2_device_machines
           WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, [user.id, input.machineId])).rows[0];
         if (!machine) throw notFound();
         if (machine.public_key !== input.machineKey) return { failed: await this.failed(tx, row) };
+        requireMachineExecutor(input, machine);
         if (machine.provider_session_id !== sessionId) throw new HttpError(409, "machine_session_changed", "This machine is signed in with another login");
       }
       await ownWorkspace(tx, row.workspace_id, user.id);
@@ -268,7 +271,8 @@ export class CloudDevicePairings {
     let machineId = row.machine_ref;
     if (machineId) {
       const machine = await tx.query(`SELECT 1 FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND public_key=$3
-        AND provider_session_id=$4 FOR UPDATE`, [user.id, machineId, row.machine_key, row.redeem_session_id]);
+        AND provider_session_id=$4 AND platform=$5 AND shell=$6 FOR UPDATE`,
+      [user.id, machineId, row.machine_key, row.redeem_session_id, row.machine_platform, row.machine_shell]);
       if (!machine.rowCount) throw new HttpError(409, "machine_session_changed", "This machine changed since the code was entered; ask for a new one");
     } else machineId = await insertMachine(tx, user.id, row.redeem_session_id!, { publicKey: row.machine_key!, name: row.machine_name!,
       platform: row.machine_platform!, shell: row.machine_shell!, hardwareHash: row.machine_hardware_hash });

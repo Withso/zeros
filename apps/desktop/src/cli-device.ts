@@ -19,7 +19,7 @@ import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } f
 import { APPROVER_USAGE, runDevApprover } from "./cli-dev-approver";
 import { alwaysAllowFile } from "./cli-device-approvals";
 import { vaultRoot } from "./cli-vault";
-import { serveMachineCommands, shownText, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
+import { machineRuntime, serveMachineCommands, shownText, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
 import { MachineBusyError, openMachineStore, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 
@@ -151,7 +151,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
         out(`Machine key ${fingerprint(record.publicKey)}, sealed: ${store.storage() ?? "unknown"}. ${store.storage() ? store.protection[store.storage()!] : ""}`.trim());
         for (const approver of record.approvers)
           out(`Approves commands: Zeros app key ${fingerprint(approver.publicKey)}, pinned ${approver.pinnedAt} for workspace ${approver.workspaceId}.`);
-        const always = alwaysAllowFile(store.root, lease).read(record.machineId);
+        const always = alwaysAllowFile(store.root, lease, { platform: deps.platform ?? process.platform }).read(record.machineId);
         out(always ? `Always allow is on (since ${always.enabledAt}, from ${always.via === "app" ? "the Zeros app" : "this terminal"}): commands from its paired workspaces run without asking. zeros machine always-allow off turns it off.`
           : "Always allow is off: each command is approved here or in the Zeros app.");
         out("zeros logout keeps this pairing. The next zeros login moves it to the new login.");
@@ -239,8 +239,7 @@ function rawTerminal(): ApprovalTerminal {
 async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: string | undefined, open: () => MachineStore | null,
   account: NonNullable<DeviceCliDeps["account"]>, out: (line: string) => void): Promise<number> {
   const platform = deps.platform ?? process.platform;
-  if (platform === "win32") { out("Serving commands on Windows comes in a later release. This computer's pairing is kept."); return 1; }
-  if (platform !== "darwin" && platform !== "linux") { out("Serving commands needs macOS or Linux."); return 1; }
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") { out("Serving commands needs macOS, Linux or Windows."); return 1; }
   // Without a terminal, only an approver (the Zeros app) and Always allow decide; serving says which at its start.
   const terminal = deps.serve?.terminal === null ? undefined : deps.serve?.terminal ?? (process.stdin.isTTY && process.stdout.isTTY ? rawTerminal() : undefined);
   return account(preview, async login => {
@@ -281,7 +280,7 @@ async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: 
 async function pair(login: MachineAccount, store: MachineStore, typed: string, name: string, platform: "darwin" | "linux" | "win32",
   prompt: (question: string) => Promise<string>, deps: DeviceCliDeps): Promise<number> {
   const out = deps.out ?? console.log, wait = deps.wait ?? sleep, pollMs = deps.pollMs ?? 2_000;
-  const shell = platform === "win32" ? "powershell" : "posix";
+  const { shell, label } = machineRuntime[platform];
   const state = await store.read();
   if (state.kind === "damaged" || state.kind === "retry") { out(state.message); return 1; }
   let identity: { record: MachineRecord; signer: MachineSigner };
@@ -338,7 +337,7 @@ async function pair(login: MachineAccount, store: MachineStore, typed: string, n
     const read = again.status === 200 ? DevicePairingDeviceViewSchema.safeParse(again.data) : undefined;
     if (!read?.success || read.data.machineNonce !== machineNonce) { await cancel(); out(confirmRefused(sent.code)); return 1; }
   }
-  out(`Pair "${shown(name)}" with the Cloud workspace "${shown(view.workspace.name)}"?`);
+  out(`Pair "${shown(name)}" on ${label} with the Cloud workspace "${shown(view.workspace.name)}"?`);
   out("Waiting for the Zeros app to show its code for this pairing…");
   const unchanged = (current: typeof view) => current.pairingId === pairingId && current.approverKey === approverKey && current.chatId === view.chatId
     && current.approverCommitment === approverCommitment && current.machineNonce === machineNonce && current.workspace.id === view.workspace.id;

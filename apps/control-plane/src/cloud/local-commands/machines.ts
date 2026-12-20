@@ -15,6 +15,14 @@ const sessionChanged = () => new HttpError(409, "machine_session_changed", "This
 const registrationChanged = () => new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
 const challengeNeeded = () => new HttpError(409, "machine_challenge_required", "Ask for a new registration challenge, then register again");
 
+/** A registration renews the paired machine. Changing its executor needs a new pairing. */
+export function requireMachineExecutor(input: Pick<DeviceMachine, "platform" | "shell">,
+  paired?: Pick<DeviceMachine, "platform" | "shell">): void {
+  if (input.shell !== (input.platform === "win32" ? "powershell" : "posix") ||
+      (paired && (paired.platform !== input.platform || paired.shell !== input.shell)))
+    throw new HttpError(409, "device_registration_conflict", "The platform or shell changed. Pair this computer again.");
+}
+
 type MachineRow = { id: string; user_id: string; public_key: string; hardware_hash: string | null; name: string;
   platform: DeviceMachine["platform"]; shell: DeviceMachine["shell"]; provider_session_id: string; created_at: Date;
   last_seen_at: Date | null; revoked_at: Date | null; session_expires_at?: Date | null; registration_challenge: string | null;
@@ -56,6 +64,7 @@ export async function insertMachine(tx: Tx, userId: string, sessionId: string, i
     [userId])).rows[0]!.count;
   if (live >= DEVICE_MACHINE_LIMITS.listed) throw limited();
   const id = randomUUID();
+  requireMachineExecutor(input);
   const inserted = await tx.query(`INSERT INTO cloud_v2_device_machines(id,user_id,public_key,hardware_hash,name,platform,shell,provider_session_id)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,public_key) DO NOTHING`,
   [id, userId, input.publicKey, input.hardwareHash, input.name, input.platform, input.shell, sessionId]);
@@ -118,6 +127,7 @@ export class CloudDeviceMachines {
       if (!proven(machine.public_key, { action: "register", userId: user.id, machineId, sessionId, requestId: input.requestId,
         name: input.name, platform: input.platform, shell: input.shell, challenge: machine.registration_challenge }, input.signature)) throw proofInvalid();
       if (machine.provider_session_id !== sessionId) throw sessionChanged();
+      requireMachineExecutor(input, machine);
       // One registration per challenge: another request id needs a new one.
       if (machine.registration_challenge_used_by !== null && machine.registration_challenge_used_by !== input.requestId) throw challengeNeeded();
       const old = (await tx.query<DeviceRow & { machine_ref: string | null }>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE",
@@ -143,9 +153,9 @@ export class CloudDeviceMachines {
             liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,revoked_at=NULL,reachable_until=NULL,online_until=NULL,
             presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp()`,
         [user.id, deviceId, sessionId, registrationId, instanceId, input.requestId, hash, input.name, machineId]);
-        await tx.query(`UPDATE cloud_v2_device_machines SET name=$3,platform=$4,shell=$5,registration_challenge_used_by=$6,
+        await tx.query(`UPDATE cloud_v2_device_machines SET name=$3,registration_challenge_used_by=$4,
             last_seen_at=clock_timestamp(),updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2`,
-        [user.id, machineId, input.name, input.platform, input.shell, input.requestId]);
+        [user.id, machineId, input.name, input.requestId]);
       }
       const row = (await tx.query<DeviceRow>(`SELECT d.*,${presenceSql} AS presence_required FROM local_command_devices d WHERE user_id=$1 AND device_id=$2`,
         [user.id, deviceId])).rows[0]!;
