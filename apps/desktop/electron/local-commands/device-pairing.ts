@@ -15,7 +15,7 @@ import {
 } from "@zeros/protocol/device-commands";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import type { ApproverKeys } from "./approver-key";
-import type { DeviceControl } from "./control";
+import { DeviceControlError, type DeviceControl } from "./control";
 
 const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
 /** Pairings this app holds a nonce for at once; a pairing lives at most 10 minutes. */
@@ -80,10 +80,19 @@ export class AppDevicePairing {
     const { session, device } = this.ready();
     const held = this.held.get(`${session.accountId}:${pairingId}`);
     let view = await this.deps.control.pairingRead(device, workspaceId, pairingId);
-    if (held && !held.revealed && view.machine && view.machineNonce && !view.approverNonce && view.state === "redeemed") {
-      // Recorded before the nonce leaves this app: after it, nothing the server relays changes this side's code.
-      held.revealed = { machineKey: view.machine.key, machineNonce: view.machineNonce };
-      view = await this.deps.control.pairingReveal(device, workspaceId, pairingId, { nonce: held.nonce });
+    if (held && view.machine && view.machineNonce && !view.approverNonce && view.state === "redeemed") {
+      // Recorded before the nonce leaves this app: after it, nothing the server relays changes this side's code. A
+      // reveal whose reply was lost is sent again, the same nonce for the same values only.
+      if (!held.revealed) held.revealed = { machineKey: view.machine.key, machineNonce: view.machineNonce };
+      else if (view.machine.key !== held.revealed.machineKey || view.machineNonce !== held.revealed.machineNonce) throw changed();
+      try {
+        view = await this.deps.control.pairingReveal(device, workspaceId, pairingId, { nonce: held.nonce });
+      } catch (error) {
+        // The server takes a nonce once: an earlier reveal of ours landed after all. Continue only with our own value;
+        // the check below refuses any other.
+        if (!(error instanceof DeviceControlError && error.code === "pairing_nonce_set")) throw error;
+        view = await this.deps.control.pairingRead(device, workspaceId, pairingId);
+      }
     }
     let comparisonCode: string | null = null;
     if (held?.revealed && view.approverNonce !== null) {
