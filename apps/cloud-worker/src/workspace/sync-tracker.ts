@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, readlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { SYNC_LIMITS, isSyncLinkTarget, isSyncPath, type SyncEntry, type SyncSnapshotReply, type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
+import { WorkspaceError } from "./scope";
 
 type Skip = NonNullable<SyncSnapshotReply["skipped"]>[number];
 type Stop = NonNullable<SyncSnapshotReply["stopped"]>;
@@ -43,6 +44,8 @@ export class SyncTracker {
   private scanning: Promise<boolean> | undefined;
   private again = false;
   private scanned = false;
+  /** Keep the last measured usage for the shared budget while a new inventory is pending. */
+  private scannedRoot?: string;
   private readonly limits: Required<NonNullable<SyncTrackerOptions["limits"]>>;
   constructor(private readonly options: SyncTrackerOptions) {
     this.limits = { fileBytes: SYNC_LIMITS.fileBytes, totalBytes: SYNC_LIMITS.totalBytes, totalFiles: SYNC_LIMITS.totalFiles,
@@ -52,7 +55,18 @@ export class SyncTracker {
 
   /** A watcher dropped events or the checkout was replaced: nothing before now
    * can be trusted as a delta, so every Mac takes a full inventory. */
-  lossy(): void { this.epoch = randomUUID(); this.deltas = []; this.pages.clear(); }
+  lossy(): void {
+    this.epoch = randomUUID();
+    this.scannedRoot = undefined;
+    this.deltas = [];
+    this.pages.clear();
+    this.hashes.clear();
+  }
+
+  private async rootIdentity(): Promise<string | undefined> {
+    const root = await lstat(this.options.root, { bigint: true }).catch(() => undefined);
+    return root?.isDirectory() ? `${root.dev}:${root.ino}` : undefined;
+  }
 
   /** Rescan once more after any running scan; true when a batch was recorded. */
   refresh(): Promise<boolean> {
@@ -66,8 +80,11 @@ export class SyncTracker {
   }
 
   async snapshot(request: SyncSnapshotRequest): Promise<SyncSnapshotReply> {
-    if (!this.scanned) await this.refresh();
-    else if (this.scanning) await this.scanning;
+    if (this.scanning) await this.scanning;
+    if (this.scannedRoot && await this.rootIdentity() !== this.scannedRoot) this.lossy();
+    if (!this.scannedRoot) await this.refresh();
+    // An unavailable checkout must never look like a successful empty inventory.
+    if (!this.scannedRoot) throw new WorkspaceError("SYNC_CHANGED", "The checkout changed. Sync will try again.");
     const base = { epoch: this.epoch, seq: this.seq };
     if (this.stopped) return { ...base, stopped: this.stopped };
     if (request.page) return this.page(request.page) ?? this.full("page_expired");
@@ -95,7 +112,7 @@ export class SyncTracker {
   totalBytes(): number { let total = 0; for (const entry of this.entries.values()) total += entry.size; return total; }
 
   /** The current sha256 of one mirrored file (sync.read binds to it). */
-  current(path: string): SyncEntry | undefined { return this.entries.get(path); }
+  current(path: string): SyncEntry | undefined { return this.scannedRoot ? this.entries.get(path) : undefined; }
 
   private full(resyncReason?: NonNullable<SyncSnapshotReply["resyncReason"]>): SyncSnapshotReply {
     const now = this.now();
@@ -126,8 +143,13 @@ export class SyncTracker {
   }
 
   private async scan(): Promise<boolean> {
+    const root = await this.rootIdentity();
+    if (!root) { this.lossy(); return false; }
+    if (this.scannedRoot && root !== this.scannedRoot) this.lossy();
+    const epoch = this.epoch;
     let listed: string[], context: { paths: string[]; overflow: boolean } = { paths: [], overflow: false };
-    try { [listed, context] = await Promise.all([this.options.list(), this.options.listContext?.() ?? context]); } catch { return false; }
+    try { [listed, context] = await Promise.all([this.options.list(), this.options.listContext?.() ?? context]); }
+    catch { this.lossy(); return false; }
     listed = [...listed, ...context.paths];
     const next = new Map<string, SyncEntry>(), skipped: Skip[] = [];
     const paths = [...new Set(listed)].filter(isSyncPath).sort();
@@ -136,6 +158,9 @@ export class SyncTracker {
     const allowed = this.options.allowance?.();
     const totalFiles = Math.min(this.limits.totalFiles, allowed?.files ?? Infinity), totalBytes = Math.min(this.limits.totalBytes, allowed?.bytes ?? Infinity);
     const results = await pool(paths, HASH_CONCURRENCY, path => this.entry(path));
+    // A scan that straddled a replacement or lost event cannot publish files or deletions.
+    if (results.includes(null) || await this.rootIdentity() !== root || this.epoch !== epoch) { this.lossy(); return false; }
+    this.scannedRoot = root;
     for (const [index, result] of results.entries()) {
       if (!result) continue;
       if ("reason" in result) { skipped.push({ path: paths[index]!, reason: result.reason }); continue; }
@@ -164,14 +189,19 @@ export class SyncTracker {
     return true;
   }
 
-  private async entry(path: string): Promise<SyncEntry | { reason: Skip["reason"] } | undefined> {
+  // A tracked path may be absent from the working tree (undefined).
+  // A failed read (null) invalidates the scan, never the mirrored file.
+  private async entry(path: string): Promise<SyncEntry | { reason: Skip["reason"] } | undefined | null> {
     const absolute = resolve(this.options.root, ...path.split("/"));
     let info;
-    try { info = await lstat(absolute); } catch { return undefined; } // listed but gone (deleted, index-only)
+    try { info = await lstat(absolute); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === "ENOENT" || code === "ENOTDIR" ? undefined : null;
+    }
     const mode = info.mode & 0o777, mtimeMs = Math.max(0, Math.round(info.mtimeMs));
     if (info.isSymbolicLink()) {
       let target: string;
-      try { target = await readlink(absolute); } catch { return undefined; }
+      try { target = await readlink(absolute); } catch { return null; }
       if (!isSyncLinkTarget(path, target)) return { reason: "symlink_outside" };
       return { path, size: Buffer.byteLength(target), mode, mtimeMs, sha256: createHash("sha256").update(target).digest("hex"), symlink: target };
     }
@@ -181,7 +211,7 @@ export class SyncTracker {
     const cached = this.hashes.get(path);
     let sha256 = cached?.key === key ? cached.sha256 : undefined;
     if (!sha256) {
-      try { sha256 = await hashFile(absolute); } catch { return undefined; }
+      try { sha256 = await hashFile(absolute); } catch { return null; }
       this.hashes.set(path, { key, sha256 });
     }
     return { path, size: info.size, mode, mtimeMs, sha256 };

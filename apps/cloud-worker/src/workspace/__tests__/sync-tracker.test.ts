@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, constants, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -59,6 +59,92 @@ describe("SyncTracker", () => {
     const after = await f.tracker.snapshot({ epoch: before.epoch, seq: before.seq });
     expect(after.epoch).not.toBe(before.epoch);
     expect(after).toMatchObject({ resyncReason: "unknown_epoch", full: [{ path: "a.txt" }] });
+  });
+
+  it("discards a scan across watcher loss and rebuilds the new epoch before serving a page", async () => {
+    const f = await fixture();
+    await f.put("a.txt", "a"); await f.put("b.txt", "b");
+    let paths = ["a.txt", "b.txt"];
+    let interrupt = false;
+    const tracker = new SyncTracker({ root: f.root, limits: { pageEntries: 1 }, list: async () => {
+      const before = paths;
+      if (interrupt) {
+        interrupt = false;
+        paths = ["b.txt"];
+        tracker.lossy();
+      }
+      return before;
+    } });
+    const first = await tracker.snapshot({});
+    interrupt = true;
+    await tracker.refresh();
+    expect(await tracker.snapshot({ page: first.nextPage! })).toMatchObject({
+      resyncReason: "page_expired", full: [{ path: "b.txt", sha256: sha("b") }],
+    });
+  });
+
+  it("does not turn a checkout lost during a scan into deletions", async () => {
+    const f = await fixture();
+    await f.put("repo/a.txt", "a");
+    const parked = join(f.root, "offline");
+    const checkout = join(f.root, "repo");
+    let unavailable = false;
+    const tracker = new SyncTracker({ root: checkout, list: async () => {
+      if (unavailable) await rename(checkout, parked);
+      return ["a.txt"];
+    } });
+    const { epoch, seq } = await tracker.snapshot({});
+    unavailable = true;
+    await tracker.refresh();
+    await expect(tracker.snapshot({ epoch, seq })).rejects.toMatchObject({ code: "SYNC_CHANGED" });
+    expect(tracker.usage()).toEqual({ files: 1, bytes: 1 });
+    unavailable = false;
+    await rename(parked, checkout);
+    expect(await tracker.snapshot({ epoch, seq })).toMatchObject({ resyncReason: "unknown_epoch", full: [{ path: "a.txt" }] });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a listed but unreadable file out of the deletion stream", async context => {
+      const f = await fixture();
+      await f.put("work.txt", "before");
+      const first = await f.tracker.snapshot({});
+      const file = join(f.root, "work.txt");
+      await f.put("work.txt", "changed");
+      await chmod(file, 0);
+      try {
+        if (await access(file, constants.R_OK).then(() => true, () => false)) context.skip("Process can read mode 000 files");
+        expect(await f.tracker.refresh()).toBe(false);
+        expect(f.tracker.usage()).toEqual({ files: 1, bytes: 6 });
+        await expect(f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).rejects.toMatchObject({ code: "SYNC_CHANGED" });
+      } finally { await chmod(file, 0o600); }
+      expect(await f.tracker.snapshot({ epoch: first.epoch, seq: first.seq })).toMatchObject({
+        resyncReason: "unknown_epoch", full: [{ path: "work.txt", sha256: sha("changed") }],
+      });
+    });
+
+  it("distinguishes a failed source listing from a confirmed empty checkout", async () => {
+    const f = await fixture();
+    let offline = true;
+    const tracker = new SyncTracker({ root: f.root, list: async () => {
+      if (offline) throw new Error("checkout unavailable");
+      return [];
+    } });
+    await expect(tracker.snapshot({})).rejects.toMatchObject({ code: "SYNC_CHANGED" });
+    offline = false;
+    expect(await tracker.snapshot({})).toMatchObject({ full: [] });
+  });
+
+  it("reports a changed checkout at the same path on the first refresh after a remount", async () => {
+    const f = await fixture();
+    await f.put("repo/a.txt", "before");
+    const root = join(f.root, "repo");
+    const tracker = new SyncTracker({ root, list: async () => ["a.txt"] });
+    const { epoch, seq } = await tracker.snapshot({});
+    await rename(root, join(f.root, "offline"));
+    await f.put("repo/a.txt", "after");
+    expect(await tracker.refresh()).toBe(true);
+    expect(await tracker.snapshot({ epoch, seq })).toMatchObject({ resyncReason: "unknown_epoch",
+      full: [{ path: "a.txt", sha256: sha("after") }] });
   });
 
   it("pages a full inventory from a frozen copy that later changes cannot tear, and expires an abandoned page", async () => {

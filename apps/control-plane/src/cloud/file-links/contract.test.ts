@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
+import { CloudFileLinkPasses, FILE_LINK_PASS } from "./passes.js";
+import type { CloudFileLinks, FileLinkSnapshot } from "./store.js";
 import * as local from "./contract.js";
 
 let protocol: Record<string, any>;
@@ -53,4 +55,21 @@ it("keeps reads, writes and the open frame closed", () => {
   expect(local.FileLinkWriteParamsSchema.safeParse({ path: "a", mirrorText: "x", expectedMissing: false }).success).toBe(false);
   expect(local.FileLinkOpenFrameSchema.safeParse({ t: "link-open", clientId: crypto.randomUUID(), grant: "v1.eA.eA", paths: ["a"] }).success).toBe(true);
   expect(local.FileLinkOpenFrameSchema.safeParse({ t: "link-open", clientId: crypto.randomUUID(), grant: "v1.eA.eA", paths: ["a"], role: "source" }).success).toBe(false);
+});
+
+it("waits without dialing when the source stops between claiming and loading a file link", async () => {
+  const side = { repository: null, access: true, repositoryHeld: true, accessEpoch: "1" };
+  const link: FileLinkSnapshot = {
+    id: "link", passId: "pass", creatorUserId: "owner", cursor: null, waiting: null, failures: 1,
+    source: { ...side, workspaceId: "source", state: "stopped", bootId: null },
+    destination: { ...side, workspaceId: "destination", state: "running", bootId: "boot" },
+    paths: [{ path: "notes.md", confirmed: null, sending: null }],
+  };
+  const finish = vi.fn(), route = vi.fn(), dial = vi.fn();
+  const store = { load: async () => link, finish } as unknown as CloudFileLinks;
+  const passes = new CloudFileLinkPasses({ store, route, dial, mintLink: vi.fn() });
+  await passes.pass(link.id, link.passId);
+  expect(finish).toHaveBeenCalledWith(link.id, link.passId, { waiting: null, failures: 1, nextMs: FILE_LINK_PASS.intervalMs, passed: false });
+  expect(route).not.toHaveBeenCalled();
+  expect(dial).not.toHaveBeenCalled();
 });
