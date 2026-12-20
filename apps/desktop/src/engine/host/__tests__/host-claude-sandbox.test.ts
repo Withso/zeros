@@ -192,18 +192,24 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
 
   it("won't let Claude's file tools make a new file in the host's folders, though the account's rule allows every write", async () => {
     const link = path.join(checkout, "to-profile");
+    const runtime = path.join(checkout, "to-runtime");
     symlinkSync(profile, link);
+    symlinkSync(path.join(profile, "runtime"), runtime);
     const made = [path.join(profile, "new-file"), path.join(profile, "workspaces", "c", "f"), path.join(link, "via-link")];
+    // The kernel takes `..` after following a link, here to the profile, while the host's check collapses it first.
+    // Claude Code 2.1.341 collapses it too, so the file lands in the checkout; a Claude that doesn't fails here.
+    const dotted = `${runtime}/../dotted.txt`;
     try {
-      const { outputs, asked } = await turn([...made, path.join(checkout, "made.txt")].map(file => ({ name: "Write", input: { file_path: file, content: "x" } })));
+      const { outputs, asked } = await turn([...made, dotted, path.join(checkout, "made.txt")].map(file => ({ name: "Write", input: { file_path: file, content: "x" } })));
       expect(asked).toEqual([]);
-      expect(outputs).toHaveLength(4);
+      expect(outputs).toHaveLength(5);
       for (const output of outputs.slice(0, 3)) expect(output).toContain("that folder belongs to the host");
       for (const file of made) expect(existsSync(file.replace(link, profile))).toBe(false);
+      expect(existsSync(path.join(profile, "dotted.txt"))).toBe(false);
+      expect(existsSync(path.join(checkout, "dotted.txt"))).toBe(true);
       expect(readFileSync(path.join(checkout, "made.txt"), "utf8")).toBe("x");
     } finally {
-      rmSync(link);
-      rmSync(path.join(checkout, "made.txt"), { force: true });
+      for (const file of [link, runtime, path.join(checkout, "made.txt"), path.join(checkout, "dotted.txt"), path.join(profile, "dotted.txt")]) rmSync(file, { force: true });
     }
   }, 90_000);
 
