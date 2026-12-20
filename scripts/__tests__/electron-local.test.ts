@@ -342,14 +342,15 @@ describe("Local launch ownership", () => {
     30_000,
   );
 
-  async function launchOnce(root: string, home: string) {
+  async function launchOnce(root: string, home: string, independentEngine = false) {
     const prepared: Array<Record<string, unknown>> = [];
     let env: Record<string, string> = {};
     await runLocalDevelopment({
       root,
       home,
       platform: "darwin",
-      environment: { ZEROS_LOCAL_LAYOUT: "legacy" },
+      independentEngine,
+      environment: { ZEROS_LOCAL_LAYOUT: "legacy", ZEROS_INDEPENDENT_ENGINE: "1" },
       prepareBundle: (identity: Record<string, unknown>) => {
         prepared.push(identity);
         return "/local/Electron";
@@ -361,6 +362,31 @@ describe("Local launch ownership", () => {
     });
     return { env, bundle: prepared[0]?.paths as Record<string, string> };
   }
+
+  it("requires an explicit launch choice for an independent engine", async () => {
+    const root = directory(), home = directory();
+    const initial = await launchOnce(root, home);
+    expect(initial.env.ZEROS_INDEPENDENT_ENGINE).toBeUndefined();
+    const opted = await launchOnce(root, home, true);
+    expect(opted.env.ZEROS_INDEPENDENT_ENGINE).toBe("1");
+    expect(opted.env.ZEROS_INSTANCE).toBe(initial.env.ZEROS_INSTANCE);
+  });
+
+  it("addresses the same Local identity from the CLI without starting Electron", async () => {
+    const root = directory(), home = directory();
+    const commands: string[][] = [];
+    await runLocalDevelopment({
+      root, home, platform: "darwin", environment: {}, engineCommand: "status",
+      prepareBundle: () => { throw new Error("unexpected bundle"); },
+      run: async (command: string, args: string[], options: { env: Record<string, string> }) => {
+        expect(options.env.ZEROS_INSTANCE).toBe(checkoutIdentity(root).slug);
+        expect(options.env.ZEROS_LOCAL_DEVELOPMENT).toBe("1");
+        commands.push([command, ...args]);
+        return { code: 0, cancelled: false };
+      },
+    });
+    expect(commands).toEqual([["bun", path.join(root, "apps/desktop/src/cli.ts"), "engine", "status", "--root", root]]);
+  });
 
   it("lays out a new checkout in the consolidated family and registers it", async () => {
     const root = directory(), home = directory();

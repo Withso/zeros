@@ -10,7 +10,6 @@ import {
   readFileSync,
   renameSync,
   statSync,
-  unlinkSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -82,6 +81,11 @@ import { packageVersionAbove } from "./agent-runtime-versions";
 // that seed, so deferring the lookup preserves one source of truth in
 // apps/desktop/src/engine/runtime.ts and gives Stable, Alpha, Dev, and per-worktree overrides
 // the exact same block in both host and engine.
+// Only the unpackaged Local launcher can request the independent owner.
+// The supervised child is then a disposable attachment, never the writer.
+const independentEngine = IS_LOCAL_DEVELOPMENT && process.platform === "darwin" &&
+  process.env.ZEROS_INDEPENDENT_ENGINE === "1";
+let attachedOwner: { child: ChildProcess; pid: number } | null = null;
 let resolvedEngineBasePort: number | null = null;
 function currentEngineBasePort(): number {
   resolvedEngineBasePort ??= engineBasePort();
@@ -126,7 +130,7 @@ let mcpControlClient: McpControlClient | null = null;
 /** Current engine child identity for read-only diagnostics. Null while the
  * sidecar is stopped or between crash-recovery generations. */
 export function getEnginePid(): number | null {
-  const pid = state.child?.pid;
+  const pid = attachedOwner && state.child === attachedOwner.child ? attachedOwner.pid : state.child?.pid;
   return typeof pid === "number" && pid > 0 ? pid : null;
 }
 
@@ -1110,19 +1114,16 @@ async function doSpawnEngine(
   console.log(
     `[Zeros] engine spawn prerequisites complete; requesting ${requestedPort}-${requestedPort + portSpan - 1}`,
   );
-  await killCurrentChild();
-
+  if (independentEngine && state.child && state.root && state.root !== projectRoot)
+    throw new Error("Stop the independent engine before changing its project root.");
   const { cmd, args: engineArgs } = resolveEngineSpawn();
-  // The engine writes its bootstrap manifest (port + boot identity, never the
-  // /ws bearer) here — in the app-data dir keyed by repo, NOT into
-  // <projectRoot>/.zeros. We read the port back below. Delete a stale one first
-  // so a slow boot can't read the previous run's port.
+  if (independentEngine && !engineArgs.length) throw new Error("Independent Local requires Bun and the source CLI.");
+  await killCurrentChild();
+  attachedOwner = null;
+  let attachedManifest: ReturnType<typeof parseOwnedEngineManifest> = null;
+  // Never delete another launcher's discovery record before writer
+  // admission. Legacy readiness is still bound to this child's PID and nonce.
   const manifestFile = path.join(engineRuntimeDir(projectRoot), "engine.json");
-  try {
-    unlinkSync(manifestFile);
-  } catch {
-    /* file may not exist; fine */
-  }
 
   // Pipe both modes through main.log; packaged builds also retain raw engine.log.
   const isPackaged = IS_PACKAGED;
@@ -1296,7 +1297,7 @@ async function doSpawnEngine(
     cmd,
     [
       ...engineArgs,
-      "serve",
+      ...(independentEngine ? ["engine", "attach"] : ["serve"]),
       "--root",
       projectRoot,
       "--port",
@@ -1432,6 +1433,25 @@ async function doSpawnEngine(
         controlValue = JSON.parse(line) as unknown;
       } catch {
         controlValue = null;
+      }
+      if (independentEngine && controlValue && typeof controlValue === "object" && "type" in controlValue) {
+        if (controlValue.type === "engine.profileReady" && "ownerPid" in controlValue) {
+          const pid = controlValue.ownerPid;
+          const manifest = parseOwnedEngineManifest(controlValue, child.pid);
+          if (manifest && typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && !attachedManifest) {
+            attachedManifest = manifest;
+            attachedOwner = { child, pid };
+          }
+          return;
+        }
+        if (controlValue.type === "engine.profileStopping") {
+          // An explicit full shutdown must not trigger watchdog replacement.
+          state.port = null;
+          state.instance = null;
+          state.localToken = null;
+          attachedManifest = null;
+          return;
+        }
       }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "mcp.request") {
         void mcpControl.receive(controlValue);
@@ -1604,8 +1624,8 @@ async function doSpawnEngine(
         `engine did not bind within ${ENGINE_STARTUP_TIMEOUT_MS / 60_000} minutes`,
       );
     }
-    let manifest: ReturnType<typeof parseOwnedEngineManifest> = null;
-    try {
+    let manifest: ReturnType<typeof parseOwnedEngineManifest> = attachedManifest;
+    if (!independentEngine) try {
       const raw = readFileSync(manifestFile, "utf-8");
       manifest = parseOwnedEngineManifest(
         JSON.parse(raw) as unknown,
@@ -1623,7 +1643,9 @@ async function doSpawnEngine(
     // a manifest written by the child we just spawned.
     if (manifest && state.localToken) {
       const rangeEnd = requestedPort + portSpan - 1;
-      const port = selectEnginePort(manifest.port, requestedPort, portSpan);
+      // Reopening Local reserves a fresh port block. Only the authenticated
+      // owner can provide an existing port on the private control pipe.
+      const port = independentEngine ? manifest.port : selectEnginePort(manifest.port, requestedPort, portSpan);
       if (port === null) {
         console.error(
           `[Zeros] engine child ${child.pid ?? "unknown"} published out-of-range port ` +
@@ -1638,7 +1660,7 @@ async function doSpawnEngine(
         state.spawnGeneration,
         manifest.instance,
       );
-      if (!reachable) {
+      if (!reachable || !currentMcpChild() || !state.localToken) {
         await killCurrentChild();
         throw new EngineHealthUnreachableError(manifest.port);
       }
@@ -1674,7 +1696,7 @@ export function shutdown(): void {
     // 3s-capped clean stop() and the hosts reap their detached agent groups; a
     // stranded leftover is caught by reapOrphanEngines() on the next cold start.
     signalEngineTree(child, child.pid, "SIGTERM");
-    console.log("[Zeros] engine stopped");
+    console.log(independentEngine ? "[Zeros] engine detached" : "[Zeros] engine stopped");
   }
   state.child = null;
   state.port = null;
@@ -1822,7 +1844,7 @@ export function currentRoot(): string | null {
  * failure detection. Debounce, cooldown and path filtering coalesce editor and
  * checkout bursts; packaged builds never watch source. */
 export function startEngineCodeWatcher(): void {
-  if (IS_PACKAGED) return;
+  if (IS_PACKAGED || independentEngine) return;
   // Escape hatch for "develop in one place, TEST in another" setups
   // (e.g. a file-sync tool mirroring an active worktree's edits into the
   // checkout you're running): set ZEROS_NO_ENGINE_HMR=1 to disable

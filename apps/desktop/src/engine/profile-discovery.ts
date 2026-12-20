@@ -1,9 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "@zeros/protocol/version";
-import { pidAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
 import { latestSchemaVersion } from "./db/migrations";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosStateRoot, zerosWorkspacesRoot } from "./db/paths";
 import { sealedKeyStore } from "./host/sealed-key-store";
@@ -19,30 +18,13 @@ const keys = sealedKeyStore({
 });
 const digest = (inputs: string[]) => createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 
-function privateDirectory(directory: string) {
-  try { mkdirSync(directory, { mode: 0o700 }); }
+function privateDirectory(directory: string, create: boolean) {
+  try { if (create) mkdirSync(directory, { mode: 0o700 }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const st = lstatSync(directory);
   if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o077))
     throw new Error("The engine needs a private directory.");
   return directory;
-}
-
-/** Pre-service builds publish per-project discovery files but hold no
- * profile lock. Require positive evidence of exit before first adoption. */
-export function checkLegacyOwners(data: string): void {
-  const engines = path.join(data, "engines");
-  const dir = lstatSync(engines, { throwIfNoEntry: false });
-  if (!dir) return;
-  if (!dir.isDirectory()) throw new Error("Unknown engine discovery directory.");
-  for (const item of readdirSync(engines, { withFileTypes: true })) {
-    if (item.isSymbolicLink()) throw new Error("Ambiguous engine directory.");
-    if (!item.isDirectory()) continue;
-    const raw = readRegularFile(path.join(engines, item.name, "engine.json"));
-    if (raw === null) continue;
-    const manifest = z.object({ pid: z.int().positive() }).parse(JSON.parse(raw));
-    if (pidAlive(manifest.pid)) throw new Error("Quit the previous engine before adopting this profile.");
-  }
 }
 
 export function requireProfileRuntime(): void {
@@ -63,15 +45,25 @@ export async function discoverProfile(
     path.resolve(zerosStateRoot()), path.resolve(zerosWorkspacesRoot()), path.resolve(zerosDesignWorkspacesRoot()),
     path.resolve(process.env.ZEROS_USER_SETTINGS_DIR ?? zerosStateRoot()),
   ]);
-  const dir = privateDirectory(path.join(data, "engine-service"));
-  // A short per-user socket directory also works with long Application Support paths.
-  const socketDir = privateDirectory(path.join(realpathSync("/tmp"), `zeros-${process.getuid?.()}-${profile.slice(0, 24)}`));
-  const location = path.join(socketDir, `${bootId}.sock`);
+  const dir = privateDirectory(path.join(data, "engine-service"), !!ownership);
+  // macOS has a 104-byte sockaddr_un field, including the NUL.
+  const filename = z.uuid().parse(bootId) + ".sock";
+  const socketDir = Buffer.byteLength(path.join(dir, filename)) < 104 ? dir :
+    privateDirectory(path.join(realpathSync("/tmp"), `zeros-${process.getuid?.()}-${profile.slice(0, 24)}`), !!ownership);
+  const location = path.join(socketDir, filename);
+  if (!ownership && !lstatSync(location, { throwIfNoEntry: false })?.isSocket())
+    throw Object.assign(new Error("Profile service is not yet listening."), { code: "ENOENT" });
   const binding = { bootId, path: location, profile, root: digest([realpathSync(project)]),
+    cleanup: socketDir !== dir && ownership ? () => {
+      try { rmdirSync(socketDir); } catch { /* never remove any remaining contents */ }
+    } : undefined,
     protocol: PROTOCOL_VERSION, schema: latestSchemaVersion() };
   const existing = await keys.load(dir, profile);
   if (existing.ok) {
-    if (existing.storage === "user-file" && !allowUserFile) throw new Error("Private file storage requires explicit consent.");
+    if (existing.storage === "user-file" && !allowUserFile) {
+      existing.key.fill(0);
+      throw new Error("Private file storage requires explicit consent.");
+    }
     return { ...binding, key: existing.key };
   }
   if (!ownership || existing.reason !== "none") throw new Error("The engine attachment key is unavailable.");

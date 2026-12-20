@@ -28,6 +28,20 @@ async function fixture() {
 }
 
 describe.skipIf(process.platform === "win32")("private engine admission", () => {
+  it("does not publish readiness for a failed desktop attachment", async () => {
+    const { endpoint, attach } = await fixture();
+    attach.mockImplementationOnce(() => { throw new Error("controller unavailable"); });
+    await expect(connectProfile(endpoint, "attach")).rejects.toThrow();
+    const next = await connectProfile(endpoint, "attach");
+    cleanup.push(next.close);
+  });
+
+  it("does not confirm shutdown if the writer could not be sealed", async () => {
+    const { endpoint, shutdown } = await fixture();
+    shutdown.mockImplementationOnce(() => { throw new Error("could not seal"); });
+    await expect(connectProfile(endpoint, "stop")).rejects.toThrow();
+  });
+
   it.each(["profile", "root", "bootId", "schema", "protocol", "key"] as const)("refuses a different %s before attaching", async field => {
     const { endpoint, attach, shutdown } = await fixture();
     const changed = field === "key" ? randomBytes(32) : typeof endpoint[field] === "string" ? "c".repeat(64) : 100;
@@ -53,8 +67,10 @@ describe.skipIf(process.platform === "win32")("private engine admission", () => 
     const next = await connectProfile(endpoint, "attach");
     cleanup.push(next.close);
     expect(next.ready).toEqual(first.ready);
+    const retiring = expect(next.receive().then(line => JSON.parse(line))).resolves.toEqual({ type: "engine.profileStopping" });
     const stop = await connectProfile(endpoint, "stop");
     stop.close();
+    await retiring;
     await vi.waitFor(() => expect(shutdown).toHaveBeenCalledTimes(1));
   });
 });

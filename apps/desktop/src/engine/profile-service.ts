@@ -21,7 +21,7 @@ const hello = identity.extend({ method, desktop: desktop.optional() });
 const ready = identity.extend({ port: z.int().min(1).max(65535), instance: z.string().min(1).max(128) });
 type Identity = z.infer<typeof identity>;
 export type DesktopAccess = z.infer<typeof desktop>;
-export type ServiceEndpoint = Omit<Identity, "version"> & { path: string; key: Buffer };
+export type ServiceEndpoint = Omit<Identity, "version"> & { path: string; key: Buffer; cleanup?: () => void };
 export interface DesktopController {
   accept(line: string): void;
   detach(): void;
@@ -30,7 +30,8 @@ interface ProfileRuntime {
   port: number;
   instance: string;
   attach(write: (line: string) => void, access: DesktopAccess): DesktopController;
-  shutdown(): void;
+  shutdown(): void | Promise<void>;
+  finished?(clean: boolean): void;
 }
 
 function address({ bootId, profile, root, protocol, schema }: ServiceEndpoint): Identity {
@@ -43,8 +44,8 @@ function verify(endpoint: ServiceEndpoint, actual: Identity) {
     if (expected[field] !== actual[field]) throw new Error("Incompatible profile service");
 }
 
-function deadline(socket: Socket) {
-  const timer = setTimeout(() => socket.destroy(), 10_000);
+function deadline(socket: Socket, timeout = 10_000) {
+  const timer = setTimeout(() => socket.destroy(), timeout);
   socket.once("close", () => clearTimeout(timer));
   return () => clearTimeout(timer);
 }
@@ -52,6 +53,7 @@ function deadline(socket: Socket) {
 export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: ProfileOwnership, runtime: ProfileRuntime) {
   const sockets = new Set<Socket>();
   let controller: Socket | null = null;
+  let retire: (() => void) | undefined;
   let stopping = false;
   const serve = async (socket: Socket) => {
     const admitted = deadline(socket);
@@ -62,19 +64,26 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     if (stopping || socket.destroyed || ownership.bootId !== endpoint.bootId) return;
     if (request.method === "attach" && controller) return;
     admitted();
-    channel.send(JSON.stringify({ ...address(endpoint), port: runtime.port, instance: runtime.instance }));
-    if (request.method !== "attach") {
+    const ready = () => channel.send(JSON.stringify({ ...address(endpoint), port: runtime.port, instance: runtime.instance }));
+    if (request.method === "stop") {
+      await shutdown(socket, ready);
+      return;
+    }
+    if (request.method === "status") {
+      ready();
       socket.end();
-      if (request.method === "stop") {
-        stopping = true;
-        runtime.shutdown();
-      }
       return;
     }
     controller = socket;
+    retire = () => channel.send(JSON.stringify({ type: "engine.profileStopping" }) + "\n");
     let lease: DesktopController | undefined;
     try {
-      lease = runtime.attach(line => channel.send(line), request.desktop ?? {});
+      // Attachment can synchronously publish the private loopback bearer.
+      // Buffer it until the entire attachment succeeds.
+      const initial: string[] = [];
+      lease = runtime.attach(line => lease ? channel.send(line) : initial.push(line), request.desktop ?? {});
+      ready();
+      for (const line of initial) channel.send(line);
       while (!stopping) {
         const line = await channel.receive();
         if (stopping || controller !== socket || socket.destroyed) break;
@@ -83,6 +92,7 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
       }
     } finally {
       controller = null;
+      retire = undefined;
       lease?.detach();
     }
   };
@@ -106,21 +116,54 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     for (const socket of sockets) socket.destroy();
     throw error;
   }
-  server.on("error", () => runtime.shutdown());
-  return {
-    async close() {
-      stopping = true;
-      const closed = new Promise<void>(resolve => server.close(() => resolve()));
-      for (const socket of sockets) socket.destroy();
+  function close(except?: Socket) {
+    stopping = true;
+    const closed = new Promise<void>(resolve => server.close(() => {
+      endpoint.cleanup?.();
+      resolve();
+    }));
+    for (const socket of sockets) {
+      if (socket === except) continue;
+      if (socket === controller && retire) {
+        try {
+          retire();
+          socket.setTimeout(1000, () => socket.destroy());
+          socket.end(() => socket.destroy());
+          continue;
+        } catch { /* a disconnected desktop already lost its grant */ }
+      }
+      socket.destroy();
+    }
+    endpoint.key.fill(0);
+    return closed;
+  }
+
+  async function shutdown(caller?: Socket, confirm?: () => void) {
+    if (stopping) return;
+    const closed = close(caller);
+    let clean = false;
+    try {
+      await runtime.shutdown();
+      clean = true;
+      // Never acknowledge a failed flush, failed close or timeout.
+      if (caller && confirm && !caller.destroyed) {
+        confirm();
+        caller.end();
+      }
+    } catch {
+      caller?.destroy();
+    } finally {
       await closed;
-      endpoint.key.fill(0);
-    },
-  };
+      runtime.finished?.(clean);
+    }
+  }
+  server.on("error", () => void shutdown());
+  return { close: () => close(), shutdown: () => shutdown() };
 }
 
 export async function connectProfile(endpoint: ServiceEndpoint, action: z.infer<typeof method>, access?: DesktopAccess) {
   const socket = connect(endpoint.path);
-  const admitted = deadline(socket);
+  const admitted = deadline(socket, action === "stop" ? 25_000 : 10_000);
   try {
     await once(socket, "connect");
     const channel = await openProfileChannel(socket, endpoint.key, "client");

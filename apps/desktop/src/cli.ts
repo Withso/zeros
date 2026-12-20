@@ -61,7 +61,10 @@ async function runServe(
   const { ZerosEngine } = await import("./engine/zeros-engine");
   const engine = new ZerosEngine({ root, port, portStart, portSpan });
 
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     console.log("\n[Zeros] Shutting down...");
     // Leave enough time to retire owned provider process groups and flush
     // durable state before exiting. A wedged provider round-trip remains
@@ -167,6 +170,8 @@ function showHelp() {
 
   \x1b[1mCommands:\x1b[0m
     serve         Start the Zeros engine (design server)
+    engine        Local development service: start, status or stop with --root <dir>
+                  Linux without secure storage needs explicit --allow-user-file
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
     local         Coordinate agents in Zeros Local workspaces
@@ -210,7 +215,7 @@ function getFlag(flag: string): string | undefined {
   return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
 }
 
-if (command === "serve") {
+if (command === "serve" || command === "engine") {
   const port = getFlag("--port")
     ? parseInt(getFlag("--port")!, 10)
     : engineBasePort();
@@ -221,7 +226,13 @@ if (command === "serve") {
     ? parseInt(getFlag("--port-span")!, 10)
     : ENGINE_PORT_SPAN;
   const root = getFlag("--root");
-  void runServe(process.cwd(), port, portStart, portSpan, root).catch(() => {
+  const start = command === "engine"
+    ? import("./engine/profile-launcher").then(({ runProfileCommand }) => runProfileCommand(args[1], {
+        root: path.resolve(root ?? findProjectRoot(process.cwd())), port, portStart, portSpan,
+        allowUserFile: args.includes("--allow-user-file"),
+      }))
+    : runServe(process.cwd(), port, portStart, portSpan, root);
+  void start.catch(() => {
     console.error("Could not start the engine. Check whether the profile already has an owner.");
     process.exit(1);
   });

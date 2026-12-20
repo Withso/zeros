@@ -292,8 +292,8 @@ export function runOwnedProcess(
         )?.[1];
         engineReady ||=
           readyPort !== undefined &&
-          Number(readyPort) >= startup.engineBase &&
-          Number(readyPort) < startup.engineBase + 8;
+          (env.ZEROS_INDEPENDENT_ENGINE === "1" ||
+            (Number(readyPort) >= startup.engineBase && Number(readyPort) < startup.engineBase + 8));
         if ((viteReady && engineReady) || Date.now() >= startupDeadline) {
           startupArmed = false;
           return;
@@ -363,6 +363,8 @@ export async function runLocalDevelopment({
   environment = process.env,
   signal,
   run = runOwnedProcess,
+  independentEngine = false,
+  engineCommand,
   prepareBundle = bundle.prepareLocalInstanceBundle,
   portProber = portFree,
   listProcesses = () =>
@@ -378,6 +380,15 @@ export async function runLocalDevelopment({
   assertCheckoutAvailable(root, listProcesses);
   const identity = checkoutIdentity(root);
   const layout = localLayout({ slug: identity.slug, home, platform });
+  if (engineCommand !== undefined) {
+    if (!["start", "status", "stop"].includes(engineCommand)) throw new Error("Unknown Local engine command.");
+    const ports = engineCommand === "start" ? await pickLocalPorts(identity.slug, 0, { portFree: portProber }) :
+      { vitePort: 5193, engineBase: 24293 };
+    const env = localEnvironment({ identity, ...ports, layout, environment });
+    const result = await run("bun", [path.join(root, "apps/desktop/src/cli.ts"), "engine", engineCommand, "--root", root],
+      { cwd: root, env, signal });
+    return result.code;
+  }
   const unlock = launcherLock(root, identity.slug);
   try {
     registerDevelopmentLaunch({
@@ -418,6 +429,7 @@ export async function runLocalDevelopment({
           excluded,
         });
       env = localEnvironment({ identity, ...ports, layout, environment });
+      if (independentEngine) env.ZEROS_INDEPENDENT_ENGINE = "1";
       const launch =
         env.ZEROS_NO_MAIN_HMR === "1"
           ? `${quote(binary)} .`
@@ -489,7 +501,12 @@ if (isMainModule()) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])
     process.on(signal, () => controller.abort());
   try {
-    const code = await runLocalDevelopment({ signal: controller.signal });
+    const args = process.argv.slice(2);
+    const code = await runLocalDevelopment({
+      signal: controller.signal,
+      independentEngine: args.includes("--independent-engine"),
+      engineCommand: args.find(arg => arg.startsWith("--engine-"))?.slice("--engine-".length),
+    });
     process.exitCode = failed ? 1 : code;
   } catch (error) {
     if (!failed) console.error(`[electron:local] ${error.message}`);
