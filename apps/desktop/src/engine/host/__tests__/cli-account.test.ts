@@ -1331,6 +1331,44 @@ it("waits out a 503 from the sync connection as its Retry-After says, then keeps
   expect(readFileSync(join(folder, "readme.txt"), "utf8")).toMatch(/^synthetic host contents/);
 });
 
+it("warns from 14 days before the CLI login's sign-in ends, and not otherwise", async () => {
+  const { run, deps, lines, account } = setup();
+  expect(await run("login")).toBe(0);
+  const day = 24 * 60 * 60_000;
+  for (const [expiresAt, warned] of [[100 + 3 * day, true], [100 + 15 * day, false], [null, false], ["soon", false], [undefined, false]] as const) {
+    deps.send.mockImplementation(async () => Response.json({ user: { id: account },
+      ...expiresAt !== undefined && { session: { expiresAt: typeof expiresAt === "number" ? new Date(expiresAt).toISOString() : expiresAt } } }));
+    lines.length = 0;
+    expect(await run("whoami")).toBe(0);
+    expect(lines).toEqual(["Zeros Dev account " + account,
+      ...warned ? ["This CLI login ends on 1970-01-04 00:00 UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in."] : []]);
+  }
+});
+
+it("names the login's end at each mirror start, and once a day while a service mirror runs", async () => {
+  const { args, deps, runCloudCli, dial, lines, account, setTime, session, grant } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!, day = 24 * 60 * 60_000;
+  let clock = 100;
+  // Tokens and grants last minutes, so each is renewed as the days pass.
+  deps.client.refresh.mockImplementation(async () => ({ status: "active", session: { ...session, expiresAt: clock + 300_000 } }));
+  deps.send.mockImplementation(async (url, init) => url.endsWith("/v1/me")
+    ? Response.json({ user: { id: account }, session: { expiresAt: new Date(100 + 10 * day).toISOString() } })
+    : url.endsWith("/grant") ? Response.json({ ...grant, expiresAt: new Date(clock + 60_000).toISOString() }) : send(url, init));
+  const notice = "This CLI login ends on 1970-01-11 00:00 UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.";
+  for (const [extra, expected] of [[[], 1], [["--service"], 3]] as const) {
+    let cycles = 0;
+    setTime(clock = 100);
+    lines.length = 0;
+    const stop = new AbortController();
+    // Each cycle passes 12 hours: a run of five cycles spans more than two days.
+    expect(await runCloudCli([...args.slice(0, -1), ...extra], { ...deps, dial, signal: stop.signal, wait: async () => {
+      setTime(clock += 12 * 60 * 60_000);
+      if (++cycles === 5) stop.abort();
+    } })).toBe(0);
+    expect(lines.filter(line => line === notice)).toHaveLength(expected);
+  }
+});
+
 it("says when Zeros sign-in is briefly unavailable to a one-time command", async () => {
   const { run, deps, lines } = setup();
   expect(await run("login")).toBe(0);

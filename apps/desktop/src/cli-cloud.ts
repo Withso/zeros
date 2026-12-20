@@ -10,7 +10,7 @@ import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocke
 import { SyncEngine, SyncChangedError, type SyncResult } from "../electron/workspace-sync/engine";
 import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
-import { CliLoginEnded, CliLoginPending, runCliAccount, type VerifiedCliAccount } from "./cli-account";
+import { CliLoginEnded, CliLoginPending, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
 } from "./engine/host/profile";
@@ -454,7 +454,13 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         active = undefined;
       }
     };
-    let ready = false, retries = 0, waiting = false;
+    let ready = false, retries = 0, waiting = false, warnedAt = -Infinity;
+    // Named at each start, and once a day while a service runs, from 14 days before the sign-in ends.
+    const warnLogin = () => {
+      const notice = loginEndingNotice(account.sessionEndsAt, now());
+      if (notice && now() - warnedAt >= 24 * 60 * 60_000) { out(notice); warnedAt = now(); }
+    };
+    warnLogin();
     for (;;) {
       try { await pull(); }
       catch (error) {
@@ -480,6 +486,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         ready = true;
       }
       if (once) break;
+      if (service) warnLogin();
       await wait(30_000);
     }
     return 0;

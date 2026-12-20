@@ -92,6 +92,15 @@ async function json(response: Response): Promise<unknown> {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
+const LOGIN_WARNING_MS = 14 * 24 * 60 * 60_000;
+/** A warning once the CLI login's sign-in ends within 14 days, naming when; otherwise undefined. Unattended mirrors stop when it ends;
+ * a host keeps running until it must register its Relay room again. */
+export function loginEndingNotice(endsAt: number | undefined, now = Date.now()): string | undefined {
+  if (endsAt === undefined || endsAt - now > LOGIN_WARNING_MS || endsAt <= now) return undefined;
+  const when = new Date(endsAt).toISOString().slice(0, 16).replace("T", " ");
+  return `This CLI login ends on ${when} UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.`;
+}
+
 export type VerifiedCliAccount = {
   accountId: string;
   base: string;
@@ -105,6 +114,8 @@ export type VerifiedCliAccount = {
   mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
   /** The current access token's expiry on this computer's clock. Each request renews the login shortly before it. */
   readonly expiresAt: number;
+  /** When Zeros says this login's sign-in ends (ms), if it knows. See loginEndingNotice. */
+  readonly sessionEndsAt?: number;
   /** `retryAfter`: on a refusal, how long the server asked to wait (ms, at most five minutes). */
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
@@ -172,9 +183,13 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       throw new Refused("Zeros Dev did not confirm this account.", code?.success && ENDED_CODES.has(code.data.error.code) ? SERVICE_EXIT.needsSignIn
         : reply.status === 401 || reply.status === 429 || reply.status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
     }
-    return z.object({ user: z.object({ id: z.string().uuid() }) }).parse(await json(reply)).user.id;
+    const body = z.object({ user: z.object({ id: z.string().uuid() }),
+      // Newer servers say when a desktop sign-in ends; an unreadable value is treated as unknown.
+      session: z.object({ expiresAt: z.iso.datetime().nullable() }).optional().catch(undefined) }).parse(await json(reply));
+    const ends = body.session?.expiresAt ? Date.parse(body.session.expiresAt) : undefined;
+    return { id: body.user.id, ends };
   };
-  const identify = async (access: string) => confirmed(await me(access));
+  const identify = async (access: string) => (await confirmed(await me(access))).id;
   const revoke = async (access: string) => {
     const reply = await request(base + "/v1/auth/sessions/end-current", {
       method: "POST", headers: { authorization: "Bearer " + access },
@@ -221,7 +236,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     try { return await step(vault); } finally { vault.release(); }
   };
   // The typed phrase, or the stored CLI login key: either opens the login and its mirror records.
-  let phrase: VaultUnlock, record: z.infer<typeof saved>, id: string, keyed = false;
+  let phrase: VaultUnlock, record: z.infer<typeof saved>, id: string, keyed = false, sessionEndsAt: number | undefined;
   // How far the issuer's clock runs ahead of this computer's, measured from each token received in this run. A token's
   // expiry is judged by its lifetime as received, so a slow local clock never presents an expired token.
   let skew = 0;
@@ -341,7 +356,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       }
       record = opened;
       const reply = await me(record.session.accessToken);
-      if (reply.status !== 503 || !options.waitForZeros) { id = await confirmed(reply); break; }
+      if (reply.status !== 503 || !options.waitForZeros) { ({ id, ends: sessionEndsAt } = await confirmed(reply)); break; }
       if (!attempt) out("Zeros sign-in is temporarily unavailable. Retrying.");
       const delay = retryAfter(reply, now()) ?? [1_000, 3_000, 10_000, 30_000, 60_000][Math.min(attempt, 4)]!;
       await reply.body?.cancel().catch(() => {});
@@ -356,6 +371,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   }
   if (!onVerified) {
     out("Zeros Dev account " + id);
+    const notice = loginEndingNotice(sessionEndsAt, now());
+    if (notice) out(notice);
     return 0;
   }
   // A long-running command renews its own login. Each renewal takes the
@@ -446,6 +463,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   // another process needs the same vault.
   return onVerified({
     accountId: id,
+    ...(sessionEndsAt !== undefined && { sessionEndsAt }),
     get expiresAt() { return deadline(live); },
     serverNow: () => now() + skew,
     base,
