@@ -157,6 +157,11 @@ export const REMOTE_AGENT_SIGN_IN_OUTCOME_TEXT: Readonly<Record<RemoteAgentSignI
  * Each provider's link is pinned here, one entry per provider, so neither side
  * shows an address its provider doesn't use. Codex 0.175.0's app-server
  * `account/login/start` (`chatgptDeviceCode`) answers this address and code.
+ *
+ * A device code signs the host in to whichever account enters it, and hands
+ * that host's login to whoever started the code. A controller that shows a
+ * link must name the host and say "Only continue if you started this sign-in
+ * on <host>".
  */
 export const RemoteAgentSignInLinkSchema = z.discriminatedUnion('provider', [
   z.object({
