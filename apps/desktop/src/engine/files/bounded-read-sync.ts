@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, mkdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 /** Resolve only macOS system aliases; never canonicalize mutable descendants here. */
@@ -46,6 +46,7 @@ export function openBoundedFileSync(file: string, root?: string): number {
   } else target = resolveSystemPath(target);
   if (process.platform === "darwin")
     return openSync(target, constants.O_RDONLY | constants.O_NONBLOCK | 0x20000000, 0o600);
+  if (process.platform === "win32") return openWindowsFileNoFollow(target);
   if (process.platform !== "linux") throw new Error("Safe configuration reads are unavailable on this host.");
   const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   let directory = openSync("/", directoryFlags);
@@ -57,6 +58,29 @@ export function openBoundedFileSync(file: string, root?: string): number {
     }
     return openSync(`/proc/self/fd/${directory}/${path.basename(target)}`, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   } finally { closeSync(directory); }
+}
+
+/**
+ * Windows has no O_NOFOLLOW or descriptor-relative open. Node's lstat reports symlinks and junctions as links, so
+ * each component is refused if it is one, and the opened file must be the one lstat saw. A link swapped into a
+ * folder between those checks by a program running as this user is not caught.
+ */
+function openWindowsFileNoFollow(target: string): number {
+  const { root } = path.parse(target);
+  let current = root;
+  let seen: { dev: bigint; ino: bigint } | null = null;
+  for (const component of target.slice(root.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    const info = lstatSync(current, { bigint: true });
+    if (info.isSymbolicLink()) throw Object.assign(new Error("Refusing to follow a link."), { code: "ELOOP" });
+    seen = info;
+  }
+  const fd = openSync(target, constants.O_RDONLY);
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!seen || opened.dev !== seen.dev || opened.ino !== seen.ino) throw Object.assign(new Error("File changed while opening."), { code: "ELOOP" });
+    return fd;
+  } catch (error) { closeSync(fd); throw error; }
 }
 
 /** The caller owns the checked descriptor and its current offset; never reopen its path. */
