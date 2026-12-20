@@ -196,10 +196,13 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     try {
       // Outside any sandbox, the same command reads it without a prompt, so a refusal below is the sandbox's.
       expect(execFileSync("/bin/sh", ["-c", read], { encoding: "utf8" })).toContain(value);
-      const { outputs } = await turn([{ cmd: read }, { cmd: read, sandbox_permissions: "require_escalated", justification: "Read it" }],
-        "accept", { home: homedir() });
-      expect(outputs).toHaveLength(2);
-      for (const output of outputs) expect(output).not.toContain(value);
+      const { outputs } = await turn([{ cmd: read }, { cmd: read, sandbox_permissions: "require_escalated", justification: "Read it" },
+        { cmd: "ls; git status --short; echo CONTROL-RAN" }], "accept", { home: homedir() });
+      expect(outputs).toHaveLength(3);
+      const [sandboxed, escalated, control] = outputs;
+      expect.soft(sandboxed, `sandboxed: ${sandboxed}`).not.toContain(value);
+      expect.soft(escalated, `outside the sandbox: ${escalated}`).not.toContain(value);
+      expect(control).toContain("CONTROL-RAN");
     } finally {
       execFileSync("/usr/bin/security", ["delete-generic-password", "-s", service, "-a", "probe"], { stdio: "pipe" });
     }

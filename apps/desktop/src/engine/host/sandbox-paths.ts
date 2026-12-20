@@ -17,6 +17,14 @@ const HOME_CREDENTIALS = [
   ".config/gh", ".git-credentials", ".netrc",
 ];
 
+/**
+ * macOS login Keychain items the `security` command wrote, such as the host's
+ * unlock key and Claude Code's login, trust only that command, which reads
+ * them without a prompt. With it hidden, any other program needs a Keychain
+ * prompt no one at a host can answer, so the read is refused.
+ */
+const MACOS_KEYCHAIN_TOOL = "/usr/bin/security";
+
 /** Public keys and known hosts stay readable, as Claude's preset leaves them, so `ssh` can still check a host. */
 const SSH_PUBLIC = /(^known_hosts|\.pub$)/;
 
@@ -25,7 +33,8 @@ const SSH_PUBLIC = /(^known_hosts|\.pub$)/;
  * write: the host profile (its database, keys, admin channel, logs and other
  * checkouts; a session's own checkout inside it stays reachable through the
  * sandbox's workspace root), the Zeros desktop, Local and CLI data of this
- * account, each provider's login, and the account's other credentials. Each
+ * account, each provider's login, the account's other credentials and, on
+ * macOS, the Keychain's command-line tool. Each
  * path appears as given and through links, since a command can name either.
  *
  * A path that doesn't exist yet is listed too, so a login made during the
@@ -54,6 +63,7 @@ export function hostSandboxDenied(
     ...providerCredentialSources(env, home).flatMap(source => source.watch),
     ...HOME_CREDENTIALS.map(file => path.join(home, file)),
     ...(sshEntries === null ? [ssh] : sshEntries.filter(name => !SSH_PUBLIC.test(name)).map(name => path.join(ssh, name))),
+    ...(platform === "darwin" ? [MACOS_KEYCHAIN_TOOL] : []),
   ];
   const shared = new Set([home, ...[path.join(home, ".config"), path.join(home, ".local"), path.join(home, ".local", "share"),
     path.join(home, ".cache"), path.join(home, "Library"), env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, env.XDG_CACHE_HOME,
