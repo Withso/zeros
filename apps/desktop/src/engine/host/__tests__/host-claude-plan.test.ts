@@ -44,6 +44,12 @@ beforeAll(async () => {
       if (block.type === "tool_result") results.push(JSON.stringify(block.content));
     // Side requests, such as a title, get text and leave the script alone.
     const next = body.tools?.length ? script.shift() : undefined;
+    // The CLI chooses a different plan filename for each session. Write
+    // through the provider's tool, constrained to this fixture's plan folder.
+    if (next?.name === "Write") {
+      const name = /\.claude\/plans\/([a-zA-Z0-9_-]+\.md)/.exec(JSON.stringify(body))?.[1];
+      if (name) next.input.file_path = path.join(root, "home", ".claude", "plans", name);
+    }
     res.writeHead(200, { "content-type": "text/event-stream" });
     const event = (type: string, fields: object = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
     event("message_start", { message: { id: `msg_${results.length}_${script.length}`, type: "message", role: "assistant", model: "claude-haiku-4-5",
@@ -77,7 +83,8 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
     const env = { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), ANTHROPIC_BASE_URL: modelUrl, ANTHROPIC_API_KEY: "offline",
       DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", PATH: process.env.PATH ?? "/usr/bin:/bin" };
     script = [
-      { name: "ExitPlanMode", input: { plan: "1. Change README.md." } },
+      { name: "Write", input: { content: "1. Change README.md." } },
+      { name: "ExitPlanMode", input: {} },
       { name: "Edit", input: { file_path: path.join(checkout, "README.md"), old_string: "before", new_string: "after" } },
     ];
     // Each mode Claude reports for the session, each tool it asks about, and each mode the host sets, in order.
