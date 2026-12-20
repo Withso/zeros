@@ -373,6 +373,7 @@
         "scripts/fix-node-pty-helper.cjs",
         "scripts/packaged-pty-smoke.mjs",
         "scripts/smoke-engine.mjs",
+        "scripts/smoke-engine-profile.mjs",
         "scripts/verify-macos-release-artifacts.mjs",
         "scripts/compute-version.mjs",
         "scripts/stage-claude-cli.mjs",
@@ -961,6 +962,8 @@
       "execution_group": "build",
       "commands": [
         "pnpm build:engine",
+        "node scripts/smoke-engine-profile.mjs",
+        "node scripts/smoke-engine-profile.mjs --bun \"$(command -v bun)\"",
         "pnpm electron:compile",
         "bun build apps/desktop/src/cli.ts --compile --target=bun-darwin-arm64 --outfile <binary>",
         "node scripts/build-internal-host.mjs <new-directory>",

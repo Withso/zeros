@@ -10,6 +10,7 @@ import {
   type BrowserToolResult,
 } from "@zeros/protocol/browser-tools";
 
+import { browserHostSignal } from "../browser/browser-tool-client";
 import type { DesignMcpToolHandler } from "../design/design-agent-mcp";
 
 export type ZerosBrowserToolPolicy =
@@ -111,7 +112,14 @@ export class ZerosBrowserTools implements DesignMcpToolHandler {
   private browserSessionId: string | null = null;
   private usedSinceHandoff = false;
 
-  constructor(private readonly ports: ZerosBrowserToolPorts) {}
+  constructor(private readonly ports: ZerosBrowserToolPorts) {
+    // Rotation closes the original bindings itself. A later stop or handoff
+    // would resolve the replacement desktop, even for an identical session ID.
+    browserHostSignal().addEventListener("abort", () => this.retired.abort(), {
+      once: true,
+      signal: this.retired.signal,
+    });
+  }
 
   assertActive(token: string): void {
     const supplied = Buffer.from(token);
@@ -153,6 +161,7 @@ export class ZerosBrowserTools implements DesignMcpToolHandler {
     this.inFlight += 1;
     try {
       const session = await untilAborted(this.ports.acquire(), call);
+      call.throwIfAborted();
       if (!session) {
         return errorResult(
           "The Zeros browser is unavailable. Restart Zeros and try again.",
@@ -161,17 +170,17 @@ export class ZerosBrowserTools implements DesignMcpToolHandler {
       browserSessionId = session.browserSessionId;
       this.browserSessionId = browserSessionId;
       this.usedSinceHandoff = true;
-      return toCallToolResult(
-        await untilAborted(
-          this.ports.invoke({
-            browserSessionId,
-            tool: name,
-            arguments: input as BrowserJsonValue,
-            signal: call,
-          }),
-          call,
-        ),
+      const result = await untilAborted(
+        this.ports.invoke({
+          browserSessionId,
+          tool: name,
+          arguments: input as BrowserJsonValue,
+          signal: call,
+        }),
+        call,
       );
+      call.throwIfAborted();
+      return toCallToolResult(result);
     } catch (error) {
       if (!call.aborted) {
         return errorResult(
@@ -197,6 +206,7 @@ export class ZerosBrowserTools implements DesignMcpToolHandler {
 
   /** Stop: fail pending calls now and interrupt the page's current action. */
   cancel(): void {
+    if (this.retired.signal.aborted) return;
     const busy = this.inFlight > 0;
     this.turn.abort();
     if (busy && this.browserSessionId) this.interrupt(this.browserSessionId);

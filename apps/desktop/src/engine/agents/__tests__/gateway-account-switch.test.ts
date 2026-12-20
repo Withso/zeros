@@ -61,6 +61,7 @@ type SwitchInternals = {
   adapters: Map<string, AgentAdapter>;
   executionToAgent: Map<string, string>;
   executionToCwd: Map<string, string>;
+  adoptProviderConnection(): Promise<string | undefined>;
   executionAuthFingerprint: Map<string, string>;
   runtimeAuthFailed: Map<string, { configFingerprint: string }>;
   providerAuthConfigFingerprint: (agentId: string) => string;
@@ -115,6 +116,62 @@ describe("Local provider connection changes", () => {
     );
     return { gateway, internals, selection, prompt, updateCredentials, disposeSession, listTools };
   }
+
+  it("does not adopt another desktop's account while waiting for startup", async () => {
+    const c = liveClaudeExecution();
+    const desktop = new AbortController();
+    try {
+      const sent = c.gateway.prompt("claude", "live", [{ type: "text", text: "old" }],
+        "turn-a", undefined, undefined, undefined, desktop.signal);
+      desktop.abort();
+      c.selection.configDir = "/tmp/zeros-account-switch/account-b";
+      await expect(sent).resolves.toEqual({ stopReason: "cancelled" });
+      expect(c.updateCredentials).not.toHaveBeenCalled();
+      expect(c.prompt).not.toHaveBeenCalled();
+      expect(c.disposeSession).not.toHaveBeenCalled();
+    } finally {
+      await c.gateway.dispose();
+    }
+  });
+
+  it("stops both the adopter and a waiting prompt at rotation, keeping the last applied connection", async () => {
+    const c = liveClaudeExecution();
+    const desktop = new AbortController();
+    const send = (turn: string, signal: AbortSignal) => c.gateway.prompt(
+      "claude", "live", [{ type: "text", text: turn }], turn, undefined, undefined, undefined, signal,
+    );
+    c.selection.revision++;
+    const renewed = c.internals.providerAuthConfigFingerprint("claude");
+    const adopt = vi.spyOn(c.internals, "adoptProviderConnection");
+    let release!: () => void;
+    c.updateCredentials.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    try {
+      const first = send("first", desktop.signal);
+      await vi.waitFor(() => expect(c.updateCredentials).toHaveBeenCalledOnce());
+      const second = send("second", desktop.signal);
+      await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(2));
+      desktop.abort();
+      c.selection.configDir = "/tmp/zeros-account-switch/account-b";
+      release();
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        { stopReason: "cancelled" }, { stopReason: "cancelled" },
+      ]);
+      expect(c.updateCredentials).toHaveBeenCalledOnce();
+      expect(c.internals.executionAuthFingerprint.get("live")).toBe(renewed);
+      expect(c.prompt).not.toHaveBeenCalled();
+      expect(c.disposeSession).not.toHaveBeenCalled();
+
+      await expect(send("fresh", new AbortController().signal)).resolves.toEqual({ stopReason: "end_turn" });
+      expect(c.updateCredentials).toHaveBeenCalledTimes(2);
+      expect(c.updateCredentials).toHaveBeenLastCalledWith(expect.objectContaining({
+        env: expect.objectContaining({ CLAUDE_CONFIG_DIR: c.selection.configDir }),
+      }));
+      expect(c.prompt).toHaveBeenCalledOnce();
+    } finally {
+      release?.();
+      await c.gateway.dispose();
+    }
+  });
 
   it("runs the next prompt under a newly selected account without a reconnect", async () => {
     const c = liveClaudeExecution();

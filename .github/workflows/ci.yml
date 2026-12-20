@@ -694,6 +694,11 @@ jobs:
         # degrades without cargo, so no Rust is needed in CI.
         run: pnpm build:engine
 
+      - name: Verify Local engine recovery with Node and Bun
+        run: |
+          node scripts/smoke-engine-profile.mjs
+          node scripts/smoke-engine-profile.mjs --bun "$(command -v bun)"
+
       - name: Compile Electron main + preload (tsup)
         run: pnpm electron:compile
 

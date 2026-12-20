@@ -54,20 +54,31 @@ async function runServe(
   console.log("  \x1b[36mZeros\x1b[0m  Starting engine...");
   console.log("");
 
-  // Dynamic import to avoid loading heavy deps for other commands
+  // Constructors and startup recovery can touch SQLite before the transport binds.
+  const { claimProfile } = await import("./engine/profile-owner");
+  const { zerosDataDir } = await import("./engine/db/paths");
+  const owner = claimProfile(zerosDataDir(), "sidecar");
   const { ZerosEngine } = await import("./engine/zeros-engine");
-  const engine = new ZerosEngine({ root, port, portStart, portSpan });
+  const engine = new ZerosEngine({ root, port, portStart, portSpan, ownerBootId: owner.bootId });
 
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     console.log("\n[Zeros] Shutting down...");
     // Leave enough time to retire owned provider process groups and flush
     // durable state before exiting. A wedged provider round-trip remains
     // bounded; Electron's parent SIGKILL ceiling stays above this cap.
-    await Promise.race([
-      engine.stop().catch(() => {}),
-      new Promise<void>((resolve) => setTimeout(resolve, 12_000)),
+    const clean = await Promise.race([
+      engine.stop().then(async () => {
+        const { sealZerosDbForRuntimeHandoff } = await import("./engine/db/database");
+        sealZerosDbForRuntimeHandoff();
+        owner.release();
+        return true;
+      }).catch(() => false),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 12_000)),
     ]);
-    process.exit(0);
+    process.exit(clean ? 0 : 1);
   };
 
   process.on("SIGTERM", shutdown);
@@ -160,6 +171,9 @@ function showHelp() {
 
   \x1b[1mCommands:\x1b[0m
     serve         Start the Zeros engine (design server)
+    engine        Start, check or stop the Local development service
+                  engine start|status|stop --root <dir>
+                  Linux without secure storage needs explicit --allow-user-file
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
     local         Coordinate agents in Zeros Local workspaces
@@ -203,7 +217,7 @@ function getFlag(flag: string): string | undefined {
   return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
 }
 
-if (command === "serve") {
+if (command === "serve" || command === "engine") {
   const port = getFlag("--port")
     ? parseInt(getFlag("--port")!, 10)
     : engineBasePort();
@@ -214,7 +228,21 @@ if (command === "serve") {
     ? parseInt(getFlag("--port-span")!, 10)
     : ENGINE_PORT_SPAN;
   const root = getFlag("--root");
-  runServe(process.cwd(), port, portStart, portSpan, root);
+  const start = command === "engine"
+    ? import("./engine/profile-launcher").then(({ runProfileCommand }) => runProfileCommand(args[1], {
+        root: path.resolve(root ?? findProjectRoot(process.cwd())), port, portStart, portSpan,
+        allowUserFile: args.includes("--allow-user-file"),
+      }))
+    : runServe(process.cwd(), port, portStart, portSpan, root);
+  void start.catch(() => {
+    const error = command !== "engine"
+      ? "Could not start the engine. Check whether the profile already has an owner."
+      : args[1] === "stop"
+        ? "Engine shutdown unconfirmed. Reconnect the matching Local desktop, finish pending saves and retry."
+        : "Local engine unavailable. Check the checkout, profile owner, version and secure storage.";
+    console.error(error);
+    process.exit(1);
+  });
 } else if (command === "design") {
   void import("./engine/design/verification-cli").then(({ runDesignVerificationCli }) =>
     runDesignVerificationCli(args.slice(1)),

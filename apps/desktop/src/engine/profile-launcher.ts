@@ -1,0 +1,176 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fstatSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { zerosDataDir } from "./db/paths";
+import { claimProfile, inspectProfileOwner } from "./profile-owner";
+import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
+import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
+import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
+
+interface Launch {
+  root: string;
+  port: number;
+  portStart: number;
+  portSpan: number;
+  allowUserFile: boolean;
+}
+
+function takeDesktopAccess(): DesktopAccess {
+  const take = (name: string) => {
+    const value = process.env[name];
+    delete process.env[name];
+    return value;
+  };
+  return {
+    browserUrl: take("ZEROS_BROWSER_SERVICE_URL"), browserToken: take("ZEROS_BROWSER_SERVICE_TOKEN"),
+    controlUrl: take("ZEROS_AGENT_CONTROL_SERVICE_URL"), controlToken: take("ZEROS_AGENT_CONTROL_SERVICE_TOKEN"),
+    captureUrl: take("ZEROS_DESIGN_CAPTURE_URL"), captureToken: take("ZEROS_DESIGN_CAPTURE_TOKEN"),
+    renderer: take("ZEROS_DESIGN_CAPTURE_RENDERER"), recorder: take("ZEROS_DESIGN_CAPTURE_RECORDER"),
+    vitePort: Number(process.env.ZEROS_VITE_PORT || 5193),
+  };
+}
+
+function holdPower() {
+  if (process.platform !== "darwin") return;
+  // -s applies only on external power. -w also retires the assertion after
+  // an ungraceful owner exit, without requiring a desktop or display.
+  const child = spawn("/usr/bin/caffeinate", ["-s", "-w", String(process.pid)], {
+    env: { PATH: "/usr/bin:/bin" }, stdio: "ignore",
+  });
+  child.on("error", () => console.warn("Engine power assertion unavailable."));
+  return child;
+}
+
+async function serve(options: Launch) {
+  const data = zerosDataDir();
+  const owner = claimProfile(data, "service");
+  const { openZerosDb, preflightZerosDb, sealZerosDbForRuntimeHandoff } = await import("./db/database");
+  owner.verify();
+  preflightZerosDb();
+  const endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile, owner);
+  owner.verify();
+  const { ZerosEngine } = await import("./zeros-engine");
+  owner.verify();
+  openZerosDb({ requireMigrationBackup: true });
+  const engine = new ZerosEngine({ ...options, independent: true, ownerBootId: owner.bootId });
+  await engine.start();
+  owner.verify();
+  const server = await listenForDesktop(endpoint, owner, {
+    ...engine.desktopEndpoint(),
+    async shutdown() {
+      setTimeout(() => process.exit(1), 15_000);
+      owner.verify();
+      await engine.stop();
+      owner.verify();
+      sealZerosDbForRuntimeHandoff();
+      clearInterval(guard);
+      if (power && power.exitCode === null && power.signalCode === null) power.kill();
+      owner.release();
+    },
+    finished: clean => process.exit(clean ? 0 : 1),
+  });
+  const power = holdPower();
+  // Never try to recover or unlink files on a replacement volume.
+  const guard = setInterval(() => {
+    try { owner.verify(); } catch { process.exit(1); }
+  }, 2000);
+  process.on("SIGINT", server.shutdown);
+  process.on("SIGTERM", server.shutdown);
+  process.on("SIGHUP", server.shutdown);
+  console.log("Local profile service ready");
+}
+
+function launch(options: Launch) {
+  const args = [
+    path.resolve(process.argv[1]!), "engine", "start", "--root", options.root,
+    "--port", String(options.port), "--port-start", String(options.portStart), "--port-span", String(options.portSpan),
+  ];
+  if (options.allowUserFile) args.push("--allow-user-file");
+  const child = spawn(process.execPath, args, { detached: true, stdio: "ignore" });
+  child.unref();
+  return child;
+}
+
+async function desktop(options: Launch, access: DesktopAccess) {
+  const data = zerosDataDir();
+  const deadline = Date.now() + 60_000;
+  const starter = !inspectProfileOwner(data) ? launch(options) : null;
+  if (starter) await once(starter, "spawn");
+  while (Date.now() < deadline) {
+    const owner = inspectProfileOwner(data);
+    if (!owner) {
+      if (!starter || starter.exitCode !== null || starter.signalCode !== null) break;
+    } else {
+      if (owner.mode !== "service") throw new Error("Incompatible engine owner");
+      let endpoint: ServiceEndpoint | undefined;
+      try {
+        endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile);
+        const client = await connectProfile(endpoint, "attach", access);
+        try {
+          if (inspectProfileOwner(data)?.bootId !== owner.bootId) throw new Error("Engine owner changed");
+          writeFileSync(3, JSON.stringify({ type: "engine.profileReady", pid: process.pid, ownerPid: owner.pid, instance: client.ready.instance, port: client.ready.port }) + "\n");
+          const forward = async () => {
+            for (;;) {
+              const line = await client.receive();
+              writeFileSync(3, line);
+              if (JSON.parse(line).type === "engine.profileStopping") return;
+            }
+          };
+          await Promise.race([forward(), forwardDesktop(client.send)]);
+          return;
+        } finally { client.close(); }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      } finally { endpoint?.key.fill(0); }
+    }
+    await wait(75);
+  }
+  throw new Error("Engine did not accept attachment");
+}
+
+async function forwardDesktop(send: (line: string) => void) {
+  process.stdin.setEncoding("utf8");
+  let buffer = "";
+  for await (const chunk of process.stdin) {
+    buffer += chunk;
+    if (Buffer.byteLength(buffer) > PROFILE_CONTROL_LIMIT) throw new Error("Desktop control overflow");
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (line) send(line);
+    }
+  }
+}
+
+export async function runProfileCommand(action: string | undefined, options: Launch) {
+  requireProfileRuntime();
+  const access = takeDesktopAccess();
+  const control = process.env.ZEROS_CONTROL_FD;
+  delete process.env.ZEROS_CONTROL_FD;
+  delete process.env.ZEROS_PARENT_PID;
+  if (action === "start") return serve(options);
+  if (action === "attach" && control === "3" && !process.stdin.isTTY) {
+    const output = fstatSync(3);
+    if (!output.isFIFO() && !output.isSocket()) throw new Error("Missing private desktop pipe.");
+    await desktop(options, access);
+    process.exit(0);
+  }
+  if (action !== "status" && action !== "stop") throw new Error("Expected start, status or stop.");
+  const data = zerosDataDir();
+  const owner = inspectProfileOwner(data);
+  if (!owner) { console.log("Engine stopped"); return; }
+  if (owner.mode !== "service") throw new Error("Another launcher owns this profile.");
+  const endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile);
+  try {
+    const client = await connectProfile(endpoint, action);
+    client.close();
+    if (action === "status") {
+      console.log(`Engine running • PID ${owner.pid} • protocol ${client.ready.protocol} • schema ${client.ready.schema}`);
+      return;
+    }
+    console.log("Engine stopped");
+  } finally { endpoint.key.fill(0); }
+}

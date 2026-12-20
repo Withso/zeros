@@ -210,7 +210,7 @@ import {
 } from "./containment/warm-session-boundary-pool";
 import { AcpModelInventory } from "./adapters/acp/inventory";
 import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
-import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile } from "./provider-credentials";
+import { acpCredentialSnapshot, acpCredentialUnavailable, desktopProviderDetached, desktopProviderSignal, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv, preserveAmbientConfigRoots } from "./adapters/shared/config-isolation";
 import { withoutAgentGitCredentialBroker } from "../git/credential-broker";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
@@ -228,6 +228,25 @@ import {
  * boundary retired. Boundary preparation is intentionally outside this clock
  * because kernel-boundary recovery has its own backend deadline. */
 const ADAPTER_START_TIMEOUT_MS = 90_000;
+
+function assertDesktopProviderAvailable(agentId: string) {
+  if (desktopProviderDetached(agentId)) {
+    throw new AgentFailureError({
+      kind: "auth-required",
+      agentId,
+      message: "Reconnect the desktop before using this provider.",
+    });
+  }
+}
+
+function startupCancelled(agentId: string, stage: "newSession" | "loadSession" | "forkSession") {
+  return new AgentFailureError({
+    kind: "lifecycle-superseded",
+    stage,
+    agentId,
+    message: "The agent session was closed while its provider was starting.",
+  });
+}
 
 async function awaitAdapterStartup<T>(options: {
   readonly agentId: string;
@@ -296,12 +315,7 @@ async function awaitAdapterStartup<T>(options: {
     if (!options.signal) return;
     abort = () => {
       abandoned = true;
-      reject(new AgentFailureError({
-        kind: "lifecycle-superseded",
-        stage: options.stage,
-        agentId: options.agentId,
-        message: "The agent session was closed while its provider was starting.",
-      }));
+      reject(startupCancelled(options.agentId, options.stage));
     };
     options.signal.addEventListener("abort", abort, { once: true });
     if (options.signal.aborted) abort();
@@ -2975,10 +2989,8 @@ export class AgentGateway {
       const admissionStartedAt = Date.now();
       let prepared: PreparedBoundary | null = null;
       let adoptedWarmBoundary = false;
+      if (options.admissionSignal?.aborted) throw new AdmissionCancelledError();
       if (warmSession) {
-        if (options.admissionSignal?.aborted) {
-          throw new AdmissionCancelledError();
-        }
         const adopted = this.warmSessionBoundaries.adopt(
           request,
           warmSession.contributions,
@@ -3039,6 +3051,7 @@ export class AgentGateway {
         });
       }
       try {
+        if (options.admissionSignal?.aborted) throw new AdmissionCancelledError();
         if (stage !== "forkSession") {
           this.observeBoundaryPorts(executionId, adapter.agentId, prepared);
         }
@@ -4079,14 +4092,16 @@ export class AgentGateway {
     agentId: string,
     sessionId: string,
     adapter: AgentAdapter,
-    options: { retireUnsupported: boolean },
+    options: { retireUnsupported: boolean; desktopSignal?: AbortSignal },
   ): Promise<string | undefined> {
     if (!this.connectionAdoptionNeeded(agentId, sessionId))
       return this.executionAuthFingerprint.get(sessionId);
     // A concurrent read or prompt joins the restart already under way.
     for (let flight = this.connectionAdoptions.get(sessionId); flight;
-      flight = this.connectionAdoptions.get(sessionId))
+      flight = this.connectionAdoptions.get(sessionId)) {
       await flight.catch(() => undefined);
+      options.desktopSignal?.throwIfAborted();
+    }
     const adopted = this.executionAuthFingerprint.get(sessionId);
     if (!adopted || adopted === this.providerAuthConfigFingerprint(agentId))
       return adopted;
@@ -4104,7 +4119,7 @@ export class AgentGateway {
       });
     }
     const flight = this.applyProviderConnection(
-      agentId, sessionId, adopted, updateCredentials, keys,
+      agentId, sessionId, adopted, updateCredentials, keys, options.desktopSignal,
     );
     this.connectionAdoptions.set(sessionId, flight);
     try {
@@ -4123,12 +4138,16 @@ export class AgentGateway {
       NonNullable<AgentCapabilityPorts["runtimeConfiguration"]>["updateCredentials"]
     >,
     keys: readonly string[],
+    desktopSignal?: AbortSignal,
   ): Promise<string> {
     let adopted = previous;
-    // Settings can change again while the adapter applies one connection.
+    // Record a completed update even across detach, but never follow it
+    // with a new selection on behalf of the previous desktop.
     for (let attempt = 0; attempt < 3; attempt++) {
+      desktopSignal?.throwIfAborted();
       const fingerprint = this.providerAuthConfigFingerprint(agentId);
       if (fingerprint === adopted) break;
+      assertDesktopProviderAvailable(agentId);
       const connection = this.currentProviderConnection(agentId, sessionId, keys);
       try {
         await this.raceBoundaryAttestation(
@@ -4146,7 +4165,8 @@ export class AgentGateway {
       } catch (error) {
         // Each iteration can target another account. A late rejection belongs
         // to this attempted identity, never the selection at rejection time.
-        if ((error as { failure?: { kind?: string } }).failure?.kind === "auth-required" &&
+        if (!desktopSignal?.aborted &&
+            (error as { failure?: { kind?: string } }).failure?.kind === "auth-required" &&
             this.executionToAgent.get(sessionId) === agentId &&
             fingerprint === this.providerAuthConfigFingerprint(agentId)) {
           this.markAuthFailed(agentId);
@@ -5365,7 +5385,10 @@ export class AgentGateway {
       executionBoundary: PreparedBoundary;
     }) => Promise<T>;
   }): Promise<T> {
+    const desktop = desktopProviderSignal();
+    assertDesktopProviderAvailable(opts.agentId);
     const adapter = await this.adapterFor(opts.agentId);
+    desktop.throwIfAborted();
     const cwd = resolveAgentCwd(
       opts.cwd ?? this.projectRoot,
       "newSession",
@@ -5429,7 +5452,9 @@ export class AgentGateway {
           env,
           "newSession",
         );
-        return opts.operation({
+        desktop.throwIfAborted();
+        assertDesktopProviderAvailable(opts.agentId);
+        const result = await opts.operation({
           adapter,
           cwd,
           env,
@@ -5437,6 +5462,8 @@ export class AgentGateway {
           territory: territorySet.territory,
           executionBoundary: boundary,
         });
+        desktop.throwIfAborted();
+        return result;
       },
       opts.leasePurpose,
     );
@@ -5549,7 +5576,11 @@ export class AgentGateway {
     },
     start: (boundary: PreparedBoundary) => Promise<T>,
   ): Promise<T> {
-    if (!this.isNativeCodeActor("agent-code")) return start(launch.executionBoundary);
+    if (!this.isNativeCodeActor("agent-code")) {
+      launch.assertCurrent();
+      assertDesktopProviderAvailable(agentId);
+      return start(launch.executionBoundary);
+    }
     const recovery = new LocalLaunchPathRecovery(
       launch.env, launch.cwd, stage, launch.assertCurrent, launch.originalPath, launch.pathFilter,
     );
@@ -5569,6 +5600,7 @@ export class AgentGateway {
         if (!resolveCursorHostExecutable(launch.env)) throw missingExecutableError("node");
       }
       launch.assertCurrent();
+      assertDesktopProviderAvailable(agentId);
       return start(observedBoundary);
     });
   }
@@ -5582,9 +5614,10 @@ export class AgentGateway {
   private async sessionSpawn(
     agentId: string,
     cwd: string,
-    opts: { env?: Record<string, string>; cliBinary?: string; workspaceId?: string },
+    opts: NewAgentSessionOptions,
     managedWorkspace: ReturnType<typeof getWorkspaceById> | null,
   ) {
+    opts.admissionSignal?.throwIfAborted();
     const mainRepoRoot = managedWorkspace?.repoRoot;
     const host = this.hostPolicy;
     const merged = await withTargetBranchEnv(
@@ -5594,6 +5627,7 @@ export class AgentGateway {
       ),
       opts.workspaceId,
     );
+    opts.admissionSignal?.throwIfAborted();
     const spawn = normalizeProviderSpawn(host ? { env: merged, cliBinary: opts.cliBinary } :
       applyUserProviderConfig(
         cwd,
@@ -5657,6 +5691,7 @@ export class AgentGateway {
     agentId: string,
     opts: NewAgentSessionOptions,
   ): Promise<NewSessionResponse> {
+    opts.admissionSignal?.throwIfAborted();
     this.assertSelectedAccountConnected(agentId);
     const sessionStartedAt = Date.now();
     const authFingerprint = this.providerAuthConfigFingerprint(agentId);
@@ -5696,6 +5731,7 @@ export class AgentGateway {
     const mainRepoRoot = managedWorkspace?.repoRoot;
     const canonicalWorkspaceRoot = managedWorkspace?.path;
     const { merged, spawn } = await this.sessionSpawn(agentId, cwd, opts, managedWorkspace);
+    opts.admissionSignal?.throwIfAborted();
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -5710,6 +5746,7 @@ export class AgentGateway {
     // The actor router owns the complete provider lifecycle before any wrapper,
     // MCP server, hook, plugin, or `/add-dir` child starts. Local sessions use
     // native host execution; qualified cloud workers retain their own policy.
+    opts.admissionSignal?.throwIfAborted();
     const sessionEnv = spawn.env;
     const territorySet = await this.resolveTerritorySet(
       primaryTerritory,
@@ -5719,6 +5756,7 @@ export class AgentGateway {
       "newSession",
       { actor },
     );
+    opts.admissionSignal?.throwIfAborted();
     this.reportNativeContextDiagnostics(adapter, territorySet);
     const territory = territorySet.territory;
     const providerEnv = this.sanitizeProviderEnv(sessionEnv) ?? {};
@@ -5755,6 +5793,7 @@ export class AgentGateway {
         territorySet.contributions,
         async () => {
           let mcpServers = await this.resolveSessionMcp(agentId, cwd, mainRepoRoot, providerEnv, opts.workspaceId, opts.admissionSignal, unavailableMcp, executionId);
+          opts.admissionSignal?.throwIfAborted();
           configuredMcp = mcpServers;
           this.bindMcpGatewayCaller(mcpServers, providerEnv, { agentId, executionId });
           if (actor === "agent-code") {
@@ -5771,6 +5810,7 @@ export class AgentGateway {
               providerEnv,
             );
           }
+          opts.admissionSignal?.throwIfAborted();
           const preparedBoundary = await this.prepareExecutionBoundary(
             executionId,
             cwd,
@@ -5841,6 +5881,7 @@ export class AgentGateway {
     // Keep the provider, user MCP registry, hooks and plugins in the same
     // session. Product tools have separately revocable engine authority.
     try {
+      opts.admissionSignal?.throwIfAborted();
       opts.onExecutionCreated?.(executionId);
       opts.admissionSignal?.throwIfAborted();
     } catch (error) {
@@ -5889,6 +5930,7 @@ export class AgentGateway {
         }),
         () => this.disposeRejectedExecutions(adapter, [executionId]),
       ));
+      if (startupSignal.aborted) throw startupCancelled(agentId, "newSession");
     } catch (err) {
       await this.disposeRejectedExecutions(adapter, [executionId]);
       throw err;
@@ -5992,6 +6034,7 @@ export class AgentGateway {
     bindingOrLegacyId: ProviderBinding | string,
     opts: NewAgentSessionOptions,
   ): Promise<LoadSessionResponse> {
+    opts.admissionSignal?.throwIfAborted();
     this.assertSelectedAccountConnected(agentId);
     const sessionStartedAt = Date.now();
     const authFingerprint = this.providerAuthConfigFingerprint(agentId);
@@ -6023,6 +6066,7 @@ export class AgentGateway {
     const mainRepoRoot = managedWorkspace?.repoRoot;
     const canonicalWorkspaceRoot = managedWorkspace?.path;
     const { merged, spawn } = await this.sessionSpawn(agentId, cwd, opts, managedWorkspace);
+    opts.admissionSignal?.throwIfAborted();
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -6033,6 +6077,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
       },
     );
+    opts.admissionSignal?.throwIfAborted();
     const sessionEnv = spawn.env;
     const territorySet = await this.resolveTerritorySet(
       primaryTerritory,
@@ -6041,6 +6086,7 @@ export class AgentGateway {
       sessionEnv,
       "loadSession",
     );
+    opts.admissionSignal?.throwIfAborted();
     this.reportNativeContextDiagnostics(adapter, territorySet);
     const territory = territorySet.territory;
     const providerEnv = this.sanitizeProviderEnv(sessionEnv) ?? {};
@@ -6079,6 +6125,7 @@ export class AgentGateway {
             unavailableMcp,
             executionId,
           );
+          opts.admissionSignal?.throwIfAborted();
           configuredMcp = configuredMcpServers;
           this.bindMcpGatewayCaller(configuredMcpServers, providerEnv, { agentId, executionId });
           const mcpServers = await this.sessionTools.admit(
@@ -6093,6 +6140,7 @@ export class AgentGateway {
             configuredMcpServers,
             providerEnv,
           );
+          opts.admissionSignal?.throwIfAborted();
           const preparedBoundary = await this.prepareExecutionBoundary(
             executionId,
             cwd,
@@ -6149,6 +6197,7 @@ export class AgentGateway {
     const boundary = preparedBoundary.status;
     const browserUse = await this.resolveBrowserUse(agentId, cwd, mainRepoRoot);
     try {
+      opts.admissionSignal?.throwIfAborted();
       opts.onExecutionCreated?.(executionId);
       opts.admissionSignal?.throwIfAborted();
     } catch (error) {
@@ -6205,6 +6254,7 @@ export class AgentGateway {
         }),
         () => this.disposeRejectedExecutions(adapter, [executionId]),
       );
+      if (startupSignal.aborted) throw startupCancelled(agentId, "loadSession");
     } catch (err) {
       // Adapters may allocate a subprocess/session directory before discovering
       // that the provider locator is invalid. A rejected load must not strand
@@ -6333,6 +6383,8 @@ export class AgentGateway {
     binding: ProviderBinding,
     opts: NewAgentSessionOptions & { sourceConversationId?: string },
   ): Promise<ProviderBinding> {
+    opts.admissionSignal?.throwIfAborted();
+    assertDesktopProviderAvailable(agentId);
     const providerBinding = coerceProviderBinding(binding);
     if (!providerBinding || providerBinding.providerId !== agentId) {
       throw new AgentFailureError({
@@ -6913,6 +6965,7 @@ export class AgentGateway {
   /** The local gate every session start and prompt applies: a selected
    * account that is signed out or expired cannot run (an API key can). */
   selectedAccountConnected(agentId: string): boolean {
+    if (desktopProviderDetached(agentId)) return false;
     const profile = usesProviderApiKey(this.projectRoot, agentId) ? null : providerAccountProfile(agentId);
     return !profile || profile.state === "connected";
   }
@@ -6975,14 +7028,23 @@ export class AgentGateway {
     onNativePromptStage?: (stage: NativePromptStage) => void,
     onNativeOutput?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void,
     reservation?: LocalPromptReservation,
+    // The desktop owns preparation only. A dispatched turn belongs to the execution.
+    desktopSignal?: AbortSignal,
   ): Promise<PromptResponse> {
+    if (desktopSignal?.aborted) {
+      reservation?.release();
+      return { stopReason: "cancelled" };
+    }
     const cancellation = new AbortController();
     const prompts = this.promptCancellations.get(sessionId) ?? new Set<AbortController>();
     this.promptCancellations.set(sessionId, prompts);
     prompts.add(cancellation);
     try {
       this.sessionTools.beginPrompt(sessionId);
-      return await this.promptAfterBegin(agentId, sessionId, prompt, cancellation.signal, turnId, onNativePromptStage, onNativeOutput, reservation);
+      return await this.promptAfterBegin(
+        agentId, sessionId, prompt, cancellation.signal, turnId, onNativePromptStage,
+        onNativeOutput, reservation, desktopSignal,
+      );
     } finally {
       reservation?.release();
       prompts.delete(cancellation);
@@ -7003,10 +7065,11 @@ export class AgentGateway {
     onNativePromptStage?: (stage: NativePromptStage) => void,
     onNativeOutput?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void,
     reservation?: LocalPromptReservation,
+    desktopSignal?: AbortSignal,
   ): Promise<PromptResponse> {
     await this.awaitAdapterStartupSettled(sessionId);
     const boundary = this.executionBoundaries.get(sessionId);
-    if (signal.aborted) return { stopReason: "cancelled" };
+    if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
     this.assertSelectedAccountConnected(agentId);
     this.assertBoundaryAttestationHealthy(sessionId);
     const adapter = this.adapterForSession(sessionId, agentId, {
@@ -7016,39 +7079,38 @@ export class AgentGateway {
     if (!reservation && this.connectionAdoptionNeeded(agentId, sessionId)) {
       try {
         authFingerprint = await this.adoptProviderConnection(
-          agentId, sessionId, adapter, { retireUnsupported: true },
+          agentId, sessionId, adapter, { retireUnsupported: true, desktopSignal },
         );
       } catch (error) {
-        if (signal.aborted) return { stopReason: "cancelled" };
+        if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
         throw error;
       }
     }
-    if (signal.aborted) return { stopReason: "cancelled" };
-    const updateBrowserUse =
-      resolveAgentCapabilityPorts(adapter).browser?.updateUse;
-    if (!reservation && updateBrowserUse) {
-      if (this.executionToCwd.has(sessionId)) {
+    if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
+    let productInstruction: string | undefined;
+    try {
+      const updateBrowserUse = resolveAgentCapabilityPorts(adapter).browser?.updateUse;
+      if (!reservation && updateBrowserUse && this.executionToCwd.has(sessionId)) {
         const enabled = this.browserEnabled(agentId, sessionId);
         await this.raceBoundaryAttestation(
           sessionId,
           Promise.resolve(
             updateBrowserUse({
               sessionId,
-              ...(enabled
-                ? { browserUse: { kind: "claude-agent-sdk" as const } }
-                : {}),
+              ...(enabled ? { browserUse: { kind: "claude-agent-sdk" as const } } : {}),
             }),
           ),
         );
+        if (desktopSignal?.aborted) return { stopReason: "cancelled" };
       }
+      prompt = expandVisualize(prompt);
+      productInstruction = await this.sessionTools.preparePrompt(sessionId);
+    } catch (error) {
+      if (desktopSignal?.aborted) return { stopReason: "cancelled" };
+      throw error;
     }
-    // First-turn orientation for EVERY agent (workspace preamble + /add-dir +
-    // repo prompts.general), then the cwd hint for agents that don't self-report
-    // their cwd. Both one-shot per session; system instruction goes outermost so
-    // it's the very first block the model reads.
-    prompt = expandVisualize(prompt);
-    const productInstruction = await this.sessionTools.preparePrompt(sessionId);
-    if (signal.aborted) return { stopReason: "cancelled" };
+    if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
+    assertDesktopProviderAvailable(agentId);
     const outgoing = this.withSystemInstruction(
       sessionId,
       this.withCwdHint(sessionId, adapter.agentId, productInstruction

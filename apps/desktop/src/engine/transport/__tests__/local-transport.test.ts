@@ -156,6 +156,26 @@ function httpRequest(
 }
 
 describe("LocalTransport — C1 /ws upgrade auth gate", () => {
+  it("retires the previous desktop's sockets, origin and authority before a replacement connects", async () => {
+    const t = await startTransport({ token: TOKEN, allowedOrigins: [DEV_ORIGIN] });
+    const closed = vi.fn();
+    t.onDisconnect(closed);
+    const peer = new WebSocket(`ws://127.0.0.1:${t.actualPort}/ws?token=${TOKEN}`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        peer.once("open", resolve);
+        peer.once("error", reject);
+      });
+      const next = "b".repeat(64);
+      t.replaceDesktopAuthority(next, ["http://localhost:5194"]);
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(t.connectionCount).toBe(0);
+      expect(await attemptUpgrade(t.actualPort, { path: `/ws?token=${TOKEN}` })).toBe("rejected");
+      expect(await attemptUpgrade(t.actualPort, { path: `/ws?token=${next}`, origin: DEV_ORIGIN })).toBe("rejected");
+      expect(await attemptUpgrade(t.actualPort, { path: `/ws?token=${next}`, origin: "http://localhost:5194" })).toBe("accepted");
+    } finally { peer.terminate(); }
+  });
+
   it("accepts a legitimate renderer (allowed origin + loopback host + token)", async () => {
     const t = await startTransport({
       token: TOKEN,
@@ -278,6 +298,21 @@ describe("LocalTransport — C1 HTTP route gate", () => {
       host: "attacker.example",
     });
     expect(res.status).toBe(403);
+  });
+
+  it("drops an admitted read if the desktop detached before delivery", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const handleHttp = vi.fn(async () => {
+      await gate;
+      return { status: 200, headers: { "Content-Type": "text/html" }, body: Buffer.from("private") };
+    });
+    const t = await startTransport({ token: TOKEN, handleHttp });
+    const read = httpRequest(t.actualPort, { path: "/design/ws-a/home.html", engineToken: TOKEN });
+    await vi.waitFor(() => expect(handleHttp).toHaveBeenCalledOnce());
+    t.replaceDesktopAuthority("d".repeat(64), []);
+    finish();
+    expect((await read).status).toBe(403);
   });
 
   it("keeps design resources behind the host-only launch token", async () => {

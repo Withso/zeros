@@ -36,10 +36,16 @@ export interface DesignCaptureConfig {
   recorder?: string;
 }
 let configuredHost: DesignCaptureConfig | undefined;
+let hostLifetime = new AbortController();
+export function designHostSignal(signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([hostLifetime.signal, signal]) : hostLifetime.signal;
+}
 /** Engine/main ownership only; this setter is never a bridge or tool method. */
 export function setDesignCaptureConfig(
   value: DesignCaptureConfig | undefined,
 ): void {
+  hostLifetime.abort();
+  hostLifetime = new AbortController();
   configuredHost = value;
 }
 export function resolveDesignCaptureConfig(
@@ -105,9 +111,11 @@ export function createDesignCaptureRenderer(
   } = {},
 ): DesignEvidenceRenderer | undefined {
   if (!config) return undefined;
+  const desktop = designHostSignal();
   const renderComposed: NonNullable<
     DesignEvidenceRenderer["renderComposed"]
-  > = async ({ state, viewport, signal, html, sourceVersion, rasterSize }) => {
+  > = async ({ state, viewport, signal: requested, html, sourceVersion, rasterSize }) => {
+    const signal = requested ? AbortSignal.any([desktop, requested]) : desktop;
     signal?.throwIfAborted();
     const composed = { sanitized: html, sourceVersion };
     const raster = rasterSize ?? viewport;
@@ -222,6 +230,7 @@ export function createDesignCaptureRenderer(
       await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
+    signal.throwIfAborted();
     const reply = designCaptureReplySchema.parse(
       JSON.parse(Buffer.concat(chunks).toString("utf8")),
     );

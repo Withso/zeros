@@ -83,6 +83,20 @@ interface StopZerosBrowserActionOptions {
 
 const activeBindings = new Map<string, ActiveBrowserBinding>();
 const ownerGenerations = new Map<string, number>();
+let host = new AbortController();
+
+export function browserHostSignal(): AbortSignal {
+  return host.signal;
+}
+
+export function replaceBrowserHost(url?: string, token?: string): void {
+  host.abort();
+  host = new AbortController();
+  inheritedServiceEnv[URL_ENV] = url;
+  inheritedServiceEnv[TOKEN_ENV] = token;
+  for (const binding of activeBindings.values()) void closeBinding(binding).catch(() => false);
+  activeBindings.clear();
+}
 
 export function resolveBrowserServiceConfig(
   env: BrowserServiceEnv = inheritedServiceEnv,
@@ -151,6 +165,7 @@ export async function acquireZerosBrowserToolSession(
   }
   const key = ownerKey(options.workspaceId, options.conversationId);
   const generation = ownerGenerations.get(key) ?? 0;
+  const desktop = host.signal;
   const config = resolveBrowserServiceConfig(options.env);
   if (!config) return null;
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -175,7 +190,7 @@ export async function acquireZerosBrowserToolSession(
     fetchImpl,
   };
   // If deletion wins the acquire race, close the new session instead of publishing an orphan.
-  if ((ownerGenerations.get(key) ?? 0) !== generation) {
+  if (desktop.aborted || (ownerGenerations.get(key) ?? 0) !== generation) {
     await closeBinding(binding).catch(() => false);
     return null;
   }
@@ -201,21 +216,22 @@ export async function invokeZerosBrowserTool(
       "The Zeros browser is unavailable; restart the desktop app.",
     );
   }
-  return parseToolResult(
-    await requestJson(
-      options.fetchImpl ?? fetch,
-      `${config.baseUrl}/v1/sessions/${encodeURIComponent(options.browserSessionId)}/invoke`,
-      config,
-      {
-        version: BROWSER_SERVICE_VERSION,
-        tool: options.tool,
-        arguments: options.arguments,
-        ...(options.agent ? { agent: options.agent } : {}),
-      },
-      INVOKE_TIMEOUT_MS,
-      options.signal,
-    ),
+  const desktop = host.signal;
+  const result = await requestJson(
+    options.fetchImpl ?? fetch,
+    `${config.baseUrl}/v1/sessions/${encodeURIComponent(options.browserSessionId)}/invoke`,
+    config,
+    {
+      version: BROWSER_SERVICE_VERSION,
+      tool: options.tool,
+      arguments: options.arguments,
+      ...(options.agent ? { agent: options.agent } : {}),
+    },
+    INVOKE_TIMEOUT_MS,
+    options.signal ? AbortSignal.any([desktop, options.signal]) : desktop,
   );
+  desktop.throwIfAborted();
+  return parseToolResult(result);
 }
 
 /** Stop interrupts the action without closing the page. */

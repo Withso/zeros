@@ -68,6 +68,13 @@ it("keeps the first format until a key is stored, then opens the login and its m
   expect(() => held(vault(), v => v.open(new StoredVaultKey(randomBytes(32))))).toThrow();
 });
 
+it.skipIf(onWindows)("enforces private file consent at the actual storage choice", async () => {
+  const { home, phrase } = setup();
+  const options = { ...store, allowUserFile: false };
+  await expect(storeVaultKey(home, lease, phrase, options)).rejects.toThrow(/private file/i);
+  expect(storedVaultKey(home, lease, store)).toBeNull();
+});
+
 it("refuses a slot or file moved to another login or mirror, and any change to the header", async () => {
   const { home, phrase, vault, held, file } = setup();
   await storeVaultKey(home, lease, phrase, store);

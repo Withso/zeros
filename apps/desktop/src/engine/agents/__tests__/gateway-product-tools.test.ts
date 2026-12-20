@@ -127,6 +127,29 @@ describe("native Code product tool admission", () => {
     expect(admitted[0]!.dispose).toHaveBeenCalledOnce();
   });
 
+  it.each(["resolve", "reject"])("abandons only the pending send when tools %s after detach", async (outcome) => {
+    const desktop = new AbortController();
+    const { executionId } = await gateway.newSession("fixture", { cwd: root, conversationId: "durable-chat" });
+    const adapter = (gateway as unknown as { adapters: Map<string, AgentAdapter> }).adapters.get("fixture")!;
+    const tools = admitted[0]!;
+    vi.mocked(tools.preparePrompt!).mockImplementationOnce(async () => {
+      desktop.abort();
+      if (outcome === "reject") throw new Error("Old desktop disconnected");
+      return "obsolete";
+    });
+    const send = (signal: AbortSignal) => gateway.prompt("fixture", executionId,
+      [{ type: "text", text: "hello" }], undefined, undefined, undefined, undefined, signal);
+    await expect(send(desktop.signal)).resolves.toEqual({ stopReason: "cancelled" });
+    expect(adapter.prompt).not.toHaveBeenCalled();
+    expect(adapter.cancel).not.toHaveBeenCalled();
+    expect(tools.endPrompt).toHaveBeenCalledOnce();
+    expect(tools.revoke).not.toHaveBeenCalled();
+    expect(tools.dispose).not.toHaveBeenCalled();
+    await expect(send(new AbortController().signal)).resolves.toEqual({ stopReason: "end_turn" });
+    expect(adapter.prompt).toHaveBeenCalledOnce();
+    expect(tools.preparePrompt).toHaveBeenCalledTimes(2);
+  });
+
   it("refreshes product instructions on every native prompt and fences tools on Stop", async () => {
     const created = await gateway.newSession("fixture", { cwd: root, conversationId: "durable-chat" });
     const adapter = (gateway as unknown as { adapters: Map<string, AgentAdapter> }).adapters.get("fixture")!;

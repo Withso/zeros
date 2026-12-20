@@ -289,6 +289,61 @@ describe("workspace archive agent retirement", () => {
     expect(state.workspaceIdForAgentSession("nested-session")).toBe(owners[1].id);
   });
 
+  it("keeps established workspace tools when their admitting desktop leaves", async () => {
+    Object.assign(state, { independent: true, running: true });
+    const controller = (state as unknown as ZerosEngine).desktopEndpoint().attach(vi.fn(), {});
+    upsertChat(chat("established", owners[0].path));
+    vi.spyOn(state, "agentSpawnOpts").mockResolvedValue({ cwd: owners[0].path, workspaceId: owners[0].id });
+    vi.spyOn(state.agents, "ensureAgent").mockResolvedValue({ protocolVersion: 1, agentCapabilities: {} });
+    const revoke = vi.fn();
+    vi.spyOn(state.agents, "newSession").mockImplementation(async (_agentId, options) => {
+      options!.admissionSignal!.addEventListener("abort", revoke);
+      options!.onExecutionCreated?.("established-session");
+      return { executionId: "established-session", sessionId: "established-session" };
+    });
+    await state.handleAgentMessage({ type: "AGENT_NEW_SESSION", id: "request", source: "browser",
+      timestamp: 1, agentId: "claude", chatId: "established", workspaceId: owners[0].id, cwd: owners[0].path,
+    } as EngineMessage, peer);
+    controller.detach();
+    expect(state.sessionAgent.get("established-session")).toBe("claude");
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["newSession", "loadSession"] as const)("retires pending %s admission when a desktop is replaced", async operation => {
+    Object.assign(state, { independent: true, running: true });
+    const endpoint = (state as unknown as ZerosEngine).desktopEndpoint();
+    const first = endpoint.attach(vi.fn(), {});
+    bind("running", owners[2], "running-chat");
+    upsertChat(chat("pending", owners[0].path));
+    const gate = deferred<void>();
+    const spawn = vi.spyOn(state, "agentSpawnOpts").mockImplementation(async () => {
+      if (operation === "loadSession") await gate.promise;
+      return { cwd: owners[0].path, workspaceId: owners[0].id };
+    });
+    const initialize = vi.spyOn(state.agents, "ensureAgent").mockImplementation(async () => {
+      await gate.promise;
+      return { protocolVersion: 1, agentCapabilities: {} };
+    });
+    const create = vi.spyOn(state.agents, "newSession").mockRejectedValue(new Error("stale launch"));
+    const load = vi.spyOn(state.agents, "loadSession").mockRejectedValue(new Error("stale launch"));
+    const starting = state.handleAgentMessage({
+      type: operation === "newSession" ? "AGENT_NEW_SESSION" : "AGENT_LOAD_SESSION",
+      id: "request", source: "browser", timestamp: 1, agentId: "claude", chatId: "pending",
+      workspaceId: owners[0].id, cwd: owners[0].path,
+      ...(operation === "loadSession" ? { providerBinding: chat("pending", owners[0].path).providerBinding! } : {}),
+    } as EngineMessage, peer);
+    await vi.waitFor(() => expect(operation === "loadSession" ? spawn : initialize).toHaveBeenCalled());
+    first.detach();
+    const second = endpoint.attach(vi.fn(), {});
+    gate.resolve();
+    try {
+      await starting;
+      expect(create).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+      expect(state.sessionAgent.get("running")).toBe("claude");
+    } finally { second.detach(); }
+  });
+
   it.each(["newSession", "loadSession"] as const)("cancels only the target's in-flight %s admission before draining", async (operation) => {
     vi.useFakeTimers();
     upsertChat(chat("starting-chat", owners[0].path));

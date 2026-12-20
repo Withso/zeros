@@ -4,9 +4,10 @@ import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
 import { hostGitEnvironment, setHostGitEnvironment } from "../git/host-git-environment";
-import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, readHostLedgerId } from "./host-db";
+import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, preflightHostLedger, readHostLedgerId } from "./host-db";
 import { localWindowsPath, publishWindowsLedger } from "./windows-profile";
 import { acquireHostProfileLock } from "./profile-lock";
+import { claimProfile, type ProfileOwnership } from "../profile-owner";
 import {
   applyHostProfile,
   assertHostProfileIsolated,
@@ -159,6 +160,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     setHostGitEnvironment(previousGit);
   };
   let ownedUntilExit = false;
+  let writer: ProfileOwnership | undefined;
   try {
     assertExpectedRoot(layout.root, deps.expectRoot);
     // Before data/ is created or zeros.db opens: a profile that lost its
@@ -176,9 +178,11 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     }
     assertHostProfilePathsSafe(layout);
     if (isZerosDbOpen()) throw new Error("A database is already open in this process; a host profile needs its own process.");
+    writer = claimProfile(layout.dataDir, "host");
     applyHostProfile(layout, env);
     setHostGitEnvironment({ ...git, workspacesRoot: canonicalHostPath(layout.workspacesRoot) });
     if (!deps.openDb) assertEffectiveRoots(layout);
+    if (!deps.openHostDb && existsSync(hostDbFile)) preflightHostLedger(hostDbFile, ledgerId ?? undefined);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
     const closeHostDb = deps.closeHostDb ?? ((handle: Database.Database) => handle.close());
@@ -227,6 +231,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
         closeDb();
         released = true;
         restoreEnv();
+        writer?.release();
         ownership.release();
       },
     };
@@ -235,6 +240,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     // applied until this process exits.
     if (ownedUntilExit || error instanceof DatabaseCloseUncertainError) throw error;
     restoreEnv();
+    writer?.release();
     ownership.release();
     throw error;
   }

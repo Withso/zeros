@@ -213,11 +213,11 @@ export class LocalTransport implements Transport {
   private readonly basePort: number;
   /** Per-launch secret the renderer must present (?token=…) on the /ws
    *  upgrade. Empty string disables the token gate (standalone/test only). */
-  private readonly token: string;
+  private token: string;
   /** Web origins explicitly permitted to reach loopback (the dev renderer).
    *  file://, null and absent Origin are always allowed; any OTHER http(s)
    *  origin (a website, an embedded-browser tab) is rejected. */
-  private readonly allowedOrigins: ReadonlySet<string>;
+  private allowedOrigins: ReadonlySet<string>;
   /** Trusted host-only HTTP routes. The custom design protocol is the first
    * caller; renderer documents never receive the launch token that gates it. */
   private readonly handleHttp:
@@ -325,6 +325,20 @@ export class LocalTransport implements Transport {
 
       this.onConnectCb?.(client);
     });
+  }
+
+  replaceDesktopAuthority(token: string, origins: readonly string[]): void {
+    if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid desktop authority");
+    this.token = token;
+    this.allowedOrigins = new Set(origins);
+    // close events arrive later. Retire the old generation synchronously so
+    // buffered requests cannot run with the next desktop's credentials.
+    for (const [socket, client] of this.clients) {
+      client.retired = true;
+      this.clients.delete(socket);
+      socket.terminate();
+      this.onDisconnectCb?.(client);
+    }
   }
 
   onConnect(handler: (client: TransportClient) => void): void {
@@ -477,7 +491,13 @@ export class LocalTransport implements Transport {
         res.end(JSON.stringify({ error: "forbidden" }));
         return;
       }
+      const admitted = this.token;
       const result = await this.handleHttp({ method: req.method, url });
+      if (this.token !== admitted) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
       if (!result) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Not found.");

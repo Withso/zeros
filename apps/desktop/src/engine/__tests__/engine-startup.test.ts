@@ -44,6 +44,8 @@ vi.mock("../design/workspace-lock", async original => ({ ...await original<objec
   legacyDesignAclCleanupDue: maintenance.cleanupDue }));
 
 import { ZerosEngine } from "../zeros-engine";
+import { McpVaultConfirmation } from "../agents/gateway/vault-confirmation";
+import { engineGithubTokenStore, seedGithubCredential } from "../git/engine-token-store";
 import { McpGateway } from "../agents/gateway/server";
 import * as registry from "../agents/mcp-registry";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
@@ -93,6 +95,93 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("engine startup readiness", () => {
+  it("drops Git secrets on detach while keeping the actor selected against ambient helpers", async () => {
+    const engine = fixture();
+    Object.assign(engine, { independent: true, running: true, mcpHost: { reset: vi.fn() } });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const controller = engine.desktopEndpoint().attach(vi.fn(), {});
+    try {
+      seedGithubCredential({ method: "pat", gitHost: "github.com", gitHttpUsername: "x-access-token", accessToken: "fixture-a" });
+      controller.detach();
+      expect(await engineGithubTokenStore.get()).toBeNull();
+      expect(await engineGithubTokenStore.ownsGitHost?.("github.com")).toBe(true);
+    } finally { seedGithubCredential(null); }
+  });
+
+  it("does not invent an encrypted write when a read-only vault operation finishes", async () => {
+    const engine = fixture();
+    Object.assign(engine, { independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0 });
+    const release = engine.holdMcpVaultPersist();
+    release();
+    try {
+      expect(engine.pendingVaultRevision).toBeUndefined();
+      await expect(engine.desktopEndpoint().prepareShutdown()).resolves.toBeUndefined();
+    } finally { clearTimeout(engine.vaultPersistTimer); }
+  });
+
+  it("requires confirmation of a pending encrypted write before full shutdown", async () => {
+    const engine = fixture();
+    const writes: string[] = [];
+    Object.assign(engine, {
+      independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0,
+      mcpHost: { reset: vi.fn(), accept: () => false },
+      vaultConfirmation: new McpVaultConfirmation(line => engine.writeHostControl(line)),
+    });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const endpoint = engine.desktopEndpoint();
+    engine.ensureMcpVault().setHeader("test", { name: "test", value: "rotation" });
+    try {
+      await expect(endpoint.prepareShutdown()).rejects.toThrow();
+      const controller = endpoint.attach((line: string) => writes.push(line), {});
+      try {
+        const draining = endpoint.prepareShutdown();
+        await vi.waitFor(() => expect(writes.some(line => JSON.parse(line).requestId)).toBe(true));
+        const { requestId } = JSON.parse(writes.at(-1)!);
+        controller.accept(JSON.stringify({ type: "host.mcpVaultPersisted", requestId, ok: true }));
+        await draining;
+      } finally { controller.detach(); }
+      await expect(endpoint.prepareShutdown()).resolves.toBeUndefined();
+    } finally { clearTimeout(engine.vaultPersistTimer); }
+  });
+
+  it("resends a vault rotation interrupted by detach before trusting the next seed", async () => {
+    const engine = fixture();
+    const writes: string[] = [];
+    const attach = () => engine.desktopEndpoint().attach((line: string) => writes.push(line), {});
+    Object.assign(engine, {
+      independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0,
+      mcpHost: { reset: vi.fn(), accept: () => false }, markMcpVaultSeeded: vi.fn(),
+      vaultConfirmation: new McpVaultConfirmation(line => engine.writeHostControl(line)),
+    });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const seed = JSON.stringify({ type: "host.mcpVault", data: { test: { header: { name: "test", value: "old" } } } });
+    let controller = attach();
+    try {
+      controller.accept(seed);
+      const vault = engine.ensureMcpVault();
+      const before = vault.revision("test");
+      controller.accept(seed);
+      expect(vault.revision("test")).toBe(before);
+      vault.setHeader("test", { name: "test", value: "rotated" });
+      controller.detach();
+      controller = attach();
+      controller.accept(seed);
+      expect(vault.snapshot().test.header.value).toBe("rotated");
+      await vi.waitFor(() => expect(writes.some(line => JSON.parse(line).type === "mcp.vault")).toBe(true));
+      const save = JSON.parse(writes.at(-1)!);
+      expect(save.requestId).toEqual(expect.any(String));
+      controller.accept(JSON.stringify({ type: "host.mcpVaultPersisted", requestId: save.requestId, ok: true }));
+      await Promise.resolve();
+      controller.detach();
+      controller = attach();
+      controller.accept(seed);
+      expect(vault.snapshot().test.header.value).toBe("old");
+    } finally {
+      controller.detach();
+      clearTimeout(engine.vaultPersistTimer);
+    }
+  });
+
   it("keeps cloud rows out of Local transition and filesystem maintenance", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "zeros-startup-placement-"));
     const localPath = path.join(root, "local");
@@ -366,6 +455,26 @@ describe("engine startup readiness", () => {
     await expect(engine.start()).rejects.toThrow("unretired process");
     expect(engine.local.start).not.toHaveBeenCalled();
     expect(engine.running).toBe(false);
+  });
+
+  it("starts an independent OAuth gateway only after the first durable vault arrives", async () => {
+    const engine = fixture();
+    let seed!: () => void;
+    Object.assign(engine, {
+      independent: true, mcpVaultSeeded: new Promise<void>(resolve => { seed = resolve; }),
+      importMcpServersOnce: vi.fn().mockResolvedValue(undefined),
+      purgeRemovedMcpServers: vi.fn(), checkpointProfile: vi.fn(),
+    });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    try {
+      await engine.start();
+      await Promise.resolve();
+      expect(engine.startGateway).not.toHaveBeenCalled();
+      expect(engine.importMcpServersOnce).not.toHaveBeenCalled();
+      seed();
+      await engine.gatewayReloadChain;
+      expect(engine.startGateway).toHaveBeenCalledOnce();
+    } finally { seed(); await engine.stop(); }
   });
 
   it("publishes readiness while an MCP gateway backend is still connecting", async () => {

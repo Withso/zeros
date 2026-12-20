@@ -175,3 +175,17 @@ export function zeroContactRespawnBackoffMs(
   if (respawnsWithoutContact <= 1) return 0;
   return Math.min(probeWindowMs * 2 ** (respawnsWithoutContact - 1), capMs);
 }
+
+/** Exit can arrive before the last control-pipe line. A clean attachment
+ * exit means explicit retirement. Crashes still need watchdog recovery. */
+export function retireStoppedProfile(
+  state: { port: number | null; instance: string | null; localToken: string | null; shuttingDown: boolean },
+  independent: boolean,
+  exitCode: number | null,
+): void {
+  if (!independent || exitCode !== 0) return;
+  state.shuttingDown = true;
+  state.port = null;
+  state.instance = null;
+  state.localToken = null;
+}

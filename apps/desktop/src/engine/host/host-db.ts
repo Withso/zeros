@@ -954,6 +954,25 @@ function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecogn
   );
 }
 
+function checkHostLedger(handle: Database.Database, file: string, ledgerId?: string) {
+  const latest = latestHostSchemaVersion();
+  const schema = classifyDatabaseSchema(handle, latest);
+  if (schema.kind === "unrecognized") throw unsupportedHostSchema(schema, latest);
+  if (ledgerId !== undefined) {
+    if (schema.kind === "empty") throw new HostLedgerMissingError(file);
+    // Checked before any journal change or receipt recovery, so a foreign
+    // ledger is refused without being written.
+    if (readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
+  }
+}
+
+/** Check both stores under the profile lock before migrating either one. */
+export function preflightHostLedger(file: string, ledgerId?: string): void {
+  const handle = openSqlite(file, { readonly: true, fileMustExist: true });
+  try { checkHostLedger(handle, file, ledgerId); }
+  finally { handle.close(); }
+}
+
 /**
  * Opens the host database with the same rules as a host's zeros.db: the
  * schema is admitted before any journal change, and a schema this engine
@@ -970,14 +989,7 @@ export function openHostStateDb(
   const handle = open(file);
   try {
     const latest = latestHostSchemaVersion();
-    const schema = classifyDatabaseSchema(handle, latest);
-    if (schema.kind === "unrecognized") throw unsupportedHostSchema(schema, latest);
-    if (ledgerId !== undefined) {
-      if (schema.kind === "empty") throw new HostLedgerMissingError(file);
-      // Checked before any journal change or receipt recovery, so a foreign
-      // ledger is refused without being written.
-      if (readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
-    }
+    checkHostLedger(handle, file, ledgerId);
     handle.pragma("journal_mode = WAL");
     // A receipt must survive a power loss once claimed, or a retry could run the work twice.
     handle.pragma("synchronous = FULL");

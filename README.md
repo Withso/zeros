@@ -31,6 +31,16 @@ Linux, iOS, and Android applications are not present in this repository yet;
 their app directories will be added when implementation begins.
 
 Zeros Local (`pnpm electron:local`) is account-free and Local-only.
+On a disposable Mac development checkout with Bun, use
+`pnpm electron:local --independent-engine` to try an engine that survives
+desktop quit. To start from the terminal first, run
+`pnpm electron:local --engine-start` in the foreground. The desktop uses the
+same checkout identity and accepts one controller at a time. Check it with
+`pnpm electron:local --engine-status`. Native tools need a connected desktop.
+Use `pnpm electron:local --engine-stop` to shut down the writer before
+reopening with the default launcher. If a secure save is outstanding,
+reattach the desktop and retry. This preview does not install a login service.
+
 Zeros Dev (`pnpm electron:dev`) runs this branch's headless control plane and
 database for cloud workspace development. It requires a private Dev profile
 and never silently connects a new clone to Alpha.

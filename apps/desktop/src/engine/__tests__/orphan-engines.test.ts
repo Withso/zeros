@@ -110,6 +110,13 @@ describe("dev orphan engine matching", () => {
 });
 
 describe("range-listener reaping (shouldReapRangeListener)", () => {
+  it("keeps a detached profile engine even after the desktop exits", () => {
+    for (const command of [
+      '/opt/homebrew/bin/bun "/Users/dev/Zeros copy/apps/desktop/src/cli.ts" engine start --root /repo',
+      "/Applications/Zeros Dev.app/Contents/Resources/zeros-engine engine start --root /repo",
+    ]) expect(shouldReapRangeListener({ command, ppid: 1 })).toBe(false);
+  });
+
   const packagedEngine =
     "/Applications/Zeros Alpha.app/Contents/Resources/zeros-engine serve --root /Users/dev/proj --port 24193";
   const devEngine =

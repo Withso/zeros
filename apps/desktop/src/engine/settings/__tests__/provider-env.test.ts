@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { applyUserProviderConfig, usesProviderApiKey } from "../provider-env";
 import { opSettingsWriteRaw } from "../ops";
-import { seedProviderCredentials } from "../../agents/provider-credentials";
+import { clearDesktopCredentials, seedProviderCredentials } from "../../agents/provider-credentials";
 import { CODEX_AUTH_ENV } from "../../agents/adapters/shared/provider-connection";
 import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
@@ -130,6 +130,26 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
       authMethods: { cursor: "apiKey" },
     });
     expect(applyUserProviderConfig(dir, "cursor", { env: { CURSOR_API_KEY: "old-fixture-key" } }).env?.CURSOR_API_KEY).toBe("");
+  });
+
+  it("does not switch to an ambient key or device login when the desktop leaves", () => {
+    writeUser('[providers.codex]\nauth = "cli"\n');
+    expect(seedProviderCredentials({
+      claude: null, codex: { apiKey: "selected" }, cursor: null, cursorSubscription: { apiKey: "subscription" },
+      authMethods: { claude: "cli", codex: "apiKey", cursor: "account" },
+    })).toBe(true);
+    clearDesktopCredentials();
+    expect(applyUserProviderConfig(dir, "codex", { env: { OPENAI_API_KEY: "ambient" } }).env)
+      .toMatchObject({ OPENAI_API_KEY: "", [CODEX_AUTH_ENV]: "api-key" });
+    expect(applyUserProviderConfig(dir, "cursor", { env: { CURSOR_API_KEY: "ambient" } }).env?.CURSOR_API_KEY).toBe("");
+    expect(applyUserProviderConfig(dir, "claude", { env: { ANTHROPIC_API_KEY: "ambient" } }).env?.ANTHROPIC_API_KEY).toBe("");
+  });
+
+  it("keeps a key selected by trusted settings from falling through to the shell on detach", () => {
+    writeUser('[providers.codex]\nauth = "api-key"\n');
+    seedProviderCredentials({ claude: null, codex: { apiKey: "selected" }, cursor: null, cursorSubscription: null });
+    clearDesktopCredentials();
+    expect(applyUserProviderConfig(dir, "codex", { env: { OPENAI_API_KEY: "ambient" } }).env?.OPENAI_API_KEY).toBe("");
   });
 
   it("retains managed authentication policy over a shared user selection", () => {

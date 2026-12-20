@@ -415,6 +415,13 @@ describe("CI scope path ownership", () => {
     },
   );
 
+  it("exercises both engine runtimes when the profile rehearsal changes", () => {
+    const decision = decide([change("scripts/smoke-engine-profile.mjs")]);
+    expect(decision.full).toBe(false);
+    expect(selectChecks(POLICY, decision)).toContain("engine-and-electron-build");
+    expect(decision.lanes.packaging).toBe(true);
+  });
+
   it("fails closed for global, unknown, empty, oversized or unreadable changes", () => {
     for (const changes of [
       [change("package.json")],

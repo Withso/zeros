@@ -359,13 +359,12 @@ describe("opening a host profile", () => {
 
   it("keeps the profile owned when zeros.db fails to close after the host database fails", () => {
     const root = profileRoot();
-    const file = path.join(root, "data", "host.db");
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const existing = openSqlite(file);
-    existing.exec("CREATE TABLE remote_receipts (operation_id TEXT PRIMARY KEY)");
-    existing.close();
+    // A schema mismatch now stops at preflight. Inject a later failure
+    // so this still exercises an actual writer that fails to close.
     const stuck = () => { throw new Error("close failed"); };
-    expect(() => openHostProfile({ root }, { closeDb: stuck })).toThrow("close failed");
+    expect(() => openHostProfile({ root }, {
+      closeDb: stuck, openHostDb: () => { throw new Error("ledger open failed"); },
+    })).toThrow("close failed");
     expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
     expect(process.env.ZEROS_HOST_PROFILE).toBe(hostProfileLayout(root).root);
   });

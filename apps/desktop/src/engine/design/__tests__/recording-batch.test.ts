@@ -86,6 +86,23 @@ describe("Design recordings", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("removes returned layer files after cancellation during recording", async () => {
+    const frames = await versions(["page-1/a.html"]);
+    const host = recorder();
+    const controller = new AbortController();
+    await expect(renderDesignRecordings(root, { workspaceId: "w", directoryId, theme: null, frames }, {
+      signal: controller.signal,
+      recorder: RECORDER,
+      record: async request => {
+        const answer = await host.record(request);
+        controller.abort();
+        return answer;
+      },
+    })).rejects.toThrow();
+    expect(recorderFolders).toHaveLength(1);
+    await expect(stat(recorderFolders[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("records missing frames, stores them as chunks, and answers later requests from the store", async () => {
     const frames = await versions(["page-1/a.html", "page-1/b.html"]);
     const host = recorder();
