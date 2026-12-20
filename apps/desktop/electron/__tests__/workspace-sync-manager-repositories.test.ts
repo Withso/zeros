@@ -27,6 +27,7 @@ function fixture(answers: Answer[], options: { pull?: (folder: string) => Promis
   const settings = new Map<string, string>(), published: WorkspaceSyncStatus[][] = [], logs: string[] = [];
   const waits: Array<{ ms: number; resolve(): void }> = [];
   const opened: Array<[string, SyncIdentity, string | undefined]> = [], grants: Array<SyncRepository | undefined> = [];
+  const completedAt: number[] = [];
   const closed = vi.fn();
   let listed = 0;
   const repositories = vi.fn(() => listedRepositories(async () => {
@@ -44,7 +45,10 @@ function fixture(answers: Answer[], options: { pull?: (folder: string) => Promis
       return { snapshot: async () => { throw new Error("unused"); }, read: async () => { throw new Error("unused"); }, close: closed };
     }),
     setSyncing: async () => {},
-    publish: statuses => { published.push(statuses); },
+    publish: statuses => {
+      published.push(statuses);
+      if (statuses.some(status => status.state === "in_sync")) completedAt.push(opened.length);
+    },
     open: (async (folder: string, identity: SyncIdentity, _deps: unknown, repository?: { repository: string }) => {
       opened.push([folder, identity, repository?.repository]);
       if (options.refuse?.(folder)) throw new SyncRootError("other_workspace");
@@ -53,12 +57,21 @@ function fixture(answers: Answer[], options: { pull?: (folder: string) => Promis
     wait: (ms, wake) => new Promise<void>(resolve => { waits.push({ ms, resolve }); void wake.promise.then(resolve); }),
     log: line => { logs.push(line); },
   });
-  return { manager, settings, published, logs, waits, opened, grants, repositories, pull, closed, last: () => published.at(-1) ?? [] };
+  return { manager, settings, published, completedAt, logs, waits, opened, grants, repositories, pull, closed, last: () => published.at(-1) ?? [] };
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 const index = (folder: string) => JSON.parse(readFileSync(join(folder, ".zeros-sync-project.json"), "utf8"));
 
 describe("SyncManager for a workspace of several repositories (sync-repositories-v1)", () => {
+  it("never publishes in sync while a second repository is still being prepared", async () => {
+    const f = fixture([[WEB, API]]);
+    try {
+      await f.manager.enable(WS, emptyFolder());
+      await vi.waitFor(() => expect(f.completedAt).toContain(2));
+      expect(f.completedAt).not.toContain(1);
+    } finally { await f.manager.stop(); }
+  });
+
   it("a passing list error creates nothing in the folder; the workspace's answer then settles it as several", async () => {
     const folder = emptyFolder();
     const f = fixture([new DeviceControlError(503, "unavailable"), [WEB, API]]);
@@ -195,9 +208,9 @@ describe("SyncManager for a workspace of several repositories (sync-repositories
     await f.manager.stop();
   });
 
-  it("a subfolder whose engine refuses it is counted as not mirrored, never an error for the whole folder", async () => {
+  it.each(["web", "api"])("counts a refused %s subfolder even when another repository starts later", async refused => {
     const folder = emptyFolder();
-    const f = fixture([[WEB, API]], { refuse: sub => sub.endsWith("api") });
+    const f = fixture([[WEB, API]], { refuse: sub => sub.endsWith(refused) });
     await f.manager.enable(WS, folder);
     await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "in_sync", problems: 1 }]));
     expect(f.manager.itemFolderFor(WS)).toBe(folder);

@@ -496,13 +496,17 @@ export class SyncManager {
     const lanes = new Map<string, { synced: SyncedRepository; lane: Lane; done: Promise<LaneEnd> }>();
     // A repository that changed, or whose subfolder is another's, until it is tried again.
     const cooling = new Map<string, number>();
-    let notMirrored = 0, finished = false;
+    let notMirrored = 0, finished = false, preparing = false;
     // The list's own pacing; its waits also end when a repository changes.
     const own = this.newLane(run);
     const aggregate = () => {
       if (!lanes.size) return;
       const parts = [...lanes.values()].sort((a, b) => a.synced.identity.position - b.synced.identity.position);
       const worst = parts.reduce((state, part) => STATE_RANK[part.lane.status.state] > STATE_RANK[state] ? part.lane.status.state : state, "in_sync" as WorkspaceSyncStatus["state"]);
+      // A fast pull may settle while we are still admitting other folders.
+      // Keep reporting progress and failures, but publish completion only
+      // after this list's lanes and skipped repository count are final.
+      if (preparing && worst === "in_sync") return;
       const named = parts.find(part => part.lane.status.state === worst && part.lane.status.reason);
       const files = parts.reduce((sum, part) => sum + (part.lane.status.files ?? 0), 0);
       const storage = combinedStorage(parts.flatMap(part => part.lane.status.storage ? [part.lane.status.storage] : []));
@@ -548,6 +552,7 @@ export class SyncManager {
           first = undefined;
           if (finished || !this.isCurrent(run, workspaceId)) break;
           if (!listed) throw new LayoutChanged();
+          preparing = true;
           let index = await readProjectIndex(root, identity);
           if (!index) { await writeProjectIndex(root, identity, []); index = { version: 1, ...identity, repositories: [] }; }
           const recorded = [...index.repositories];
@@ -575,27 +580,32 @@ export class SyncManager {
           for (const synced of wanted) {
             const key = repositoryKey(synced.identity), until = cooling.get(key);
             if (lanes.has(key)) continue;
-            if (until !== undefined && until > this.now()) { skipped++; nextTry = Math.min(nextTry, until - this.now()); continue; }
+            if (until !== undefined && until > this.now()) { nextTry = Math.min(nextTry, until - this.now()); continue; }
             cooling.delete(key);
             const sub = join(root, synced.identity.folder);
             const here = recorded.some(entry => entry.folder === synced.identity.folder);
             // A local file or folder this mirror did not create is never synced over.
-            if (!here && await lstat(sub).catch(() => null)) { skipped++; continue; }
+            if (!here && await lstat(sub).catch(() => null)) continue;
             if (!here) { recorded.push(synced.identity); await writeProjectIndex(root, identity, recorded); }
             // A subfolder this mirror created and the person removed is created again, empty.
             if (!await lstat(sub).catch(() => null)) await mkdir(sub, { mode: 0o755 });
             const info = await lstat(sub);
-            if (!info.isDirectory() || await realpath(sub) !== sub) { skipped++; continue; }
+            if (!info.isDirectory() || await realpath(sub) !== sub) continue;
             if (finished || !this.isCurrent(run, workspaceId)) break;
             start(synced);
           }
-          notMirrored = skipped;
+          if (finished || !this.isCurrent(run, workspaceId)) break;
+          // An earlier lane can already have refused its folder while the
+          // next one opens. Count each missing lane once at publication.
+          notMirrored = skipped + wanted.filter(item => !lanes.has(repositoryKey(item.identity))).length;
+          preparing = false;
           pace.reset(); pace.unreachable = 0;
           if (lanes.size) aggregate();
           else ownStatus({ state: "in_sync", problems: notMirrored });
           await pace.wait(nextTry);
         } catch (error) {
           if (finished || !this.isCurrent(run, workspaceId)) break;
+          preparing = false;
           if (error instanceof LayoutChanged) await stopLanes();
           // Running lanes speak for themselves; the list is asked again later.
           if (lanes.size && !(error instanceof SyncConnectError && (error.kind === "signed_out" || error.kind === "access_revoked"))) {
