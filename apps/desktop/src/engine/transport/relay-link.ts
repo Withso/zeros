@@ -15,8 +15,24 @@ export type Route = z.infer<typeof route>;
 export type StreamInfo = z.infer<typeof streamInfo>;
 export const keyOf = (p: Route) => p.stream + ":" + p.generation;
 
+/** A request header naming what this peer can read; the room then says what it does. */
+export const RELAY_FEATURES = { "x-relay-features": "split-rates" } as const;
+/** What a host asks for on `/host`: also recovery passes, which only a host restores. */
+export const HOST_RELAY_FEATURES = { "x-relay-features": "split-rates, recovery" } as const;
+/** The room charges each socket only for its own records. */
+const rates = z.literal("split").optional();
+/** The room keeps recovery passes and takes restores from this host socket. */
+const features = z.tuple([z.literal("recovery")]).optional();
+/** Why a room did not take a restored pass; the host keeps no pass it refused. */
+export const restoreRefusal = z.enum(["expired", "invalid", "conflict", "revoked", "limit"]);
+export type RestoreRefusal = z.infer<typeof restoreRefusal>;
+/** The room answered a restore by name; the connection stays up. */
+export class RelayRestoreRefused extends Error {
+  constructor(readonly reason: RestoreRefusal) { super("relay-restore-refused"); }
+}
+
 export const controlHello = z.strictObject({
-  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(),
+  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(), rates, features,
 });
 export const dataHello = streamInfo.extend({ kind: z.literal("attach"), token: encoded(32) });
 const stage = route.extend({ kind: z.enum(["pairing-verified", "admitted"]) });
@@ -24,16 +40,20 @@ export const engineCommand = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("connected"), token: encoded(32) }),
   z.strictObject({ kind: z.literal("issue"), id: uuid, scope: passSchema.shape.scope, until: z.int().positive().optional() }),
   z.strictObject({ kind: z.literal("revoke"), id: uuid, passId: encoded(16) }),
+  // A recovery pass of an earlier registration: the connector signs it again with the room key.
+  z.strictObject({ kind: z.literal("restore"), id: uuid, passId: encoded(16), epoch: z.int().positive(), exp: z.int().positive() }),
   z.strictObject({ kind: z.literal("certificate"), id: uuid, certificate }),
   stage.extend({ id: uuid }),
 ]);
 export const connectorReply = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ack"), id: uuid, pass: passSchema.optional() }),
-  z.strictObject({ kind: z.literal("refused"), id: uuid }),
+  z.strictObject({ kind: z.literal("refused"), id: uuid, reason: restoreRefusal.optional() }),
 ]);
 export const roomNotice = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid }),
+  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid, rates, features }),
   z.strictObject({ kind: z.literal("published"), passId: encoded(16) }),
+  z.strictObject({ kind: z.literal("restored"), passId: encoded(16) }),
+  z.strictObject({ kind: z.literal("restore-refused"), passId: encoded(16), reason: restoreRefusal }),
   z.strictObject({ kind: z.literal("revoked"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("stored"), generation: z.uint32() }),
   streamInfo.extend({ kind: z.literal("stream") }),

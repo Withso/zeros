@@ -17,7 +17,7 @@ import { signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
-export async function relayFixture(rotateSoon = false) {
+export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities"> = {}) {
   const dir = tempDir("zrw-");
   const { headers, slot, pair, roomId, ledger, owner } = await ticket();
   const room = { roomId, environment: "dev" as const };
@@ -28,7 +28,7 @@ export async function relayFixture(rotateSoon = false) {
   const clock = { now: Date.now() - (rotateSoon ? 1000 : 0) };
   const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
   let ingress!: RelayIngress;
-  const h = await startHarness(dir, { clock, device: { signer: host, relay(db, controllers) {
+  const h = await startHarness(dir, { ...harness, clock, device: { signer: host, relay(db, controllers) {
     return ingress = new RelayIngress({
       enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, invitationKey: randomBytes(32),
     });
@@ -97,5 +97,13 @@ export async function relayFixture(rotateSoon = false) {
   }
   /** Removes the room as its owner would, or as Relay does when it expires. */
   const forget = () => ledger.remove(owner, roomId, slot);
-  return { h, port, connector, restartConnector, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
+  /** Removes the room, then registers the same room again with a new epoch and connects a new connector to it. */
+  async function registerAgain() {
+    await ledger.remove(owner, roomId, options.slot);
+    const again = await ticket(owner, roomId, pair);
+    options.slot = again.slot;
+    await registerDevRoom(options, again.headers.Authorization.slice(7));
+    return restartConnector();
+  }
+  return { h, port, connector, restartConnector, registerAgain, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
 }

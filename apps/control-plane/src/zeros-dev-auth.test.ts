@@ -82,6 +82,15 @@ describe("zeros-dev web session lifecycle stays inside its fixed Alpha admission
     expect(f.provider.issue).not.toHaveBeenCalled();
   });
 
+  it("keeps a session proof that can't be verified for now unavailable, not denied", async () => {
+    const f = webLifecycle();
+    f.verifySessionProof.mockRejectedValue(new ZerosDevAuthError("unavailable"));
+    expect((await f.send("refresh")).status).toBe(503);
+    expect(f.refresh).not.toHaveBeenCalled();
+    f.verifySessionProof.mockRejectedValue(new Error("signature"));
+    expect((await f.send("refresh")).status).toBe(401);
+  });
+
   it("refuses a session without its zeros-dev issuance receipt before forwarding a refresh", async () => {
     const f = webLifecycle();
     f.repository.begin.mockRejectedValue(new ZerosDevAuthError("denied"));

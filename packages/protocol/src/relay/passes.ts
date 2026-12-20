@@ -12,14 +12,22 @@ import {
 export const passSchema = z.strictObject({
   roomId: encoded(16),
   passId: encoded(16),
-  scope: z.enum(["pairing", "session", "reentry"]),
+  // `recovery` outlives a room's re-registration: only its host restores it into the new room.
+  scope: z.enum(["pairing", "session", "reentry", "recovery"]),
   exp: z.int().positive(),
   epoch: z.int().positive(),
   signature: encoded(64),
 });
 export type Pass = Readonly<z.infer<typeof passSchema>>;
+
+/** The answer to `REMOTE_RELAY_RECOVERY_PASS_READ` (remote-agents.ts). */
+export const RelayRecoveryPassResultSchema = z.union([
+  z.strictObject({ pass: passSchema.refine(pass => pass.scope === "recovery", "Not a recovery pass") }),
+  /** The pass the controller named as held is still its live one: keep it. */
+  z.strictObject({ current: z.literal(true) }),
+]);
 const hour = 3_600_000;
-const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day };
+const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day, recovery: 365 * day };
 
 // The room retains a sequence on the authenticated host socket. Each
 // publication consumes one number, including across hibernation. A new
@@ -45,6 +53,18 @@ export class PassPublisher {
     const latest = now + lifetime[scope] - 5000;
     const pass = issue(this, this.signer, passId, scope, now, Math.min(latest, until ?? Infinity));
     return { kind: "publish" as const, sequence, salt, pass };
+  }
+
+  /**
+   * A recovery pass of an earlier registration as its device holds it, for
+   * `{kind: "restore", pass}`. Ed25519 signatures are deterministic, so
+   * signing the same body with the room key again gives the same pass; the
+   * host keeps only its ID, epoch and expiry.
+   */
+  resign(pass: { passId: string; epoch: number; exp: number }): Pass {
+    const body = { roomId: this.roomId, scope: "recovery" as const, passId: pass.passId, exp: pass.exp, epoch: pass.epoch };
+    if (body.epoch === this.epoch) throw new Error("current-epoch");
+    return Object.freeze(passSchema.parse({ ...body, signature: this.signer.sign(signedBytes("room-pass", body)) }));
   }
 }
 
@@ -122,7 +142,7 @@ export class PassBook {
       this.revoke(pass.passId);
       throw new Error("pairing-exhausted");
     }
-    if (pass.scope === "reentry") {
+    if (pass.scope === "reentry" || pass.scope === "recovery") {
       m.attempts = m.attempts.filter((t) => t > now - hour);
       if (m.active || m.attempts.length >= 6)
         throw new Error("reentry-limited");

@@ -6,7 +6,9 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { hostProfileLayout } from "../profile";
+import { assertWindowsStorage } from "../windows-profile";
 import { lockOwnerIdentity } from "../../../../../../scripts/exclusive-file-lock.mjs";
+import { onWindows, profileRoot } from "./profile-fixtures";
 
 const repo = path.resolve(__dirname, "../../../../../..");
 const fixture = path.join(__dirname, "fixtures", "host-race-child.ts");
@@ -74,13 +76,15 @@ describe("host profile ownership", () => {
   }, 30_000);
 
   it("refuses a second owner in the same process and admits one after release", () => {
-    const layout = hostProfileLayout(tempRoot());
+    const layout = hostProfileLayout(profileRoot(path.join(fs.realpathSync.native(path.dirname(tempRoot())), "profile")));
     const first = acquireHostProfileLock(layout);
     expect(first.bootId).toMatch(/^[0-9a-f-]{36}$/);
     expect(() => acquireHostProfileLock(layout)).toThrow(HostProfileBusyError);
     const owner = JSON.parse(fs.readFileSync(layout.lockFile, "utf8"));
     expect(owner).toMatchObject({ kind: "zeros-host", bootId: first.bootId, profileRoot: layout.root, pid: process.pid, token: first.token });
-    expect(fs.statSync(layout.lockFile).mode & 0o777).toBe(0o600);
+    // Windows reports 0666 for every writable file; the lock inherits the profile's private access list instead.
+    if (onWindows) assertWindowsStorage(layout.root, [layout.runtimeDir, layout.lockFile]);
+    else expect(fs.statSync(layout.lockFile).mode & 0o777).toBe(0o600);
     first.release();
     const second = acquireHostProfileLock(layout);
     expect(second.bootId).not.toBe(first.bootId);

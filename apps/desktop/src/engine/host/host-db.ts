@@ -620,6 +620,135 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'Removals are retained'); END;
     `,
   },
+  {
+    version: 15,
+    name: "transcript provider session updates",
+    sql: `
+      -- 'update': a provider session's activity, as version 4 shapes it (JSON:
+      -- reply and thinking text, tool calls, plans, mode changes). A session
+      -- that doesn't speak agent sessions is shown its reply text or nothing.
+      -- As in schema 8, SQLite cannot widen a CHECK in place, so the table is
+      -- rebuilt in this migration's transaction with every row copied as it
+      -- was and the append-only protections recreated unchanged.
+      CREATE TABLE host_transcript_v15 (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        seq                INTEGER NOT NULL CHECK (seq > 0),
+        turn_id            TEXT NOT NULL,
+        kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap', 'refused', 'update')),
+        body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+        recorded_at        INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, chat_id, seq),
+        CHECK (kind <> 'refused' OR body = 'edit'),
+        CHECK (kind <> 'update' OR json_valid(body))
+      ) WITHOUT ROWID;
+      INSERT INTO host_transcript_v15 (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+        SELECT workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at FROM host_transcript;
+      DROP TABLE host_transcript;
+      ALTER TABLE host_transcript_v15 RENAME TO host_transcript;
+      CREATE TRIGGER host_transcript_appended
+        BEFORE INSERT ON host_transcript
+        WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+        BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+      CREATE TRIGGER host_transcript_fixed
+        BEFORE UPDATE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+      CREATE TRIGGER host_transcript_kept
+        BEFORE DELETE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+    `,
+  },
+  {
+    version: 16,
+    name: "redacted sign-in terminal receipts",
+    sql: `
+      -- A provider sign-in terminal's writes carry what a person typed there,
+      -- such as a code or a key, and one key press is one write: its digest
+      -- gives it away. Once that terminal ends the host replaces each settled
+      -- write receipt's digest with 64 zeros, which no request has, so a retry
+      -- is refused as changed and never runs again. Nothing else of a receipt
+      -- can change, and no receipt can be removed.
+      DROP TRIGGER remote_receipts_identity_immutable;
+      CREATE TRIGGER remote_receipts_identity_immutable
+        BEFORE UPDATE OF operation_id, controller_id, host_id, profile_id, target_kind,
+          repository_id, native_workspace_id, binding_generation, boot_id, accepted_at ON remote_receipts
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
+      CREATE TRIGGER remote_receipts_digest_redacted_only
+        BEFORE UPDATE OF payload_digest ON remote_receipts
+        WHEN NEW.payload_digest IS NOT OLD.payload_digest AND (NEW.payload_digest IS NOT '0000000000000000000000000000000000000000000000000000000000000000' OR OLD.state = 'accepted')
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
+      DROP TRIGGER remote_receipts_final;
+      CREATE TRIGGER remote_receipts_final
+        BEFORE UPDATE ON remote_receipts
+        WHEN OLD.state <> 'accepted' AND NOT (NEW.payload_digest = '0000000000000000000000000000000000000000000000000000000000000000' AND NEW.state IS OLD.state
+          AND NEW.outcome IS OLD.outcome AND NEW.recorded_at IS OLD.recorded_at)
+        BEGIN SELECT RAISE(ABORT, 'A settled remote receipt cannot change'); END;
+    `,
+  },
+  {
+    version: 17,
+    name: "relay recovery passes",
+    sql: `
+      -- 'recovery': a pass that outlives the room's registration. Its host
+      -- restores it into a room registered again; it keeps the epoch the
+      -- pass was signed under and the registration it was last restored
+      -- into, never the pass or its signature. As in schema 8, SQLite cannot
+      -- widen a CHECK in place, so the table is rebuilt in this migration's
+      -- transaction with every row copied as it was and its triggers
+      -- recreated, now also keeping a recovery pass's epoch fixed.
+      CREATE TABLE host_relay_routes_v17 (
+        room_id        TEXT NOT NULL,
+        pass_id        TEXT NOT NULL,
+        scope          TEXT NOT NULL CHECK (scope IN ('pairing', 'session', 'reentry', 'recovery')),
+        expires_at     INTEGER NOT NULL CHECK (expires_at > 0),
+        revoked        INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+        controller_id  TEXT REFERENCES host_controllers(controller_id),
+        invitation_id  TEXT,
+        mode           TEXT CHECK (mode IN ('pair', 'reentry')),
+        claimed_key    TEXT,
+        deadline       INTEGER,
+        issue_set      INTEGER NOT NULL DEFAULT 0 CHECK (issue_set >= 0 AND (scope <> 'pairing' OR issue_set = 0)),
+        epoch          INTEGER CHECK (epoch > 0),
+        restored_epoch INTEGER CHECK (restored_epoch > 0),
+        PRIMARY KEY (room_id, pass_id),
+        UNIQUE (room_id, invitation_id),
+        CHECK ((scope = 'pairing' AND invitation_id IS NOT NULL AND mode IS NOT NULL
+                 AND deadline IS NOT NULL AND deadline <= expires_at
+                 AND (controller_id IS NULL OR claimed_key IS NOT NULL))
+            OR (scope <> 'pairing' AND controller_id IS NOT NULL AND invitation_id IS NULL
+                 AND mode IS NULL AND deadline IS NULL AND claimed_key IS NULL)),
+        CHECK ((scope = 'recovery') = (epoch IS NOT NULL)),
+        CHECK (scope = 'recovery' OR restored_epoch IS NULL)
+      ) WITHOUT ROWID;
+      INSERT INTO host_relay_routes_v17 (room_id, pass_id, scope, expires_at, revoked, controller_id, invitation_id, mode,
+          claimed_key, deadline, issue_set)
+        SELECT room_id, pass_id, scope, expires_at, revoked, controller_id, invitation_id, mode, claimed_key, deadline, issue_set
+        FROM host_relay_routes;
+      -- The revocation trigger lives on host_controllers but names this table; it is recreated unchanged.
+      DROP TRIGGER host_relay_controller_revoked;
+      DROP TABLE host_relay_routes;
+      ALTER TABLE host_relay_routes_v17 RENAME TO host_relay_routes;
+      CREATE TRIGGER host_relay_routes_fixed
+        BEFORE UPDATE ON host_relay_routes WHEN
+          OLD.revoked = 1 OR NEW.pass_id IS NOT OLD.pass_id OR NEW.room_id IS NOT OLD.room_id
+          OR NEW.scope IS NOT OLD.scope OR NEW.invitation_id IS NOT OLD.invitation_id
+          OR NEW.mode IS NOT OLD.mode OR NEW.expires_at IS NOT OLD.expires_at OR NEW.epoch IS NOT OLD.epoch
+          OR (OLD.claimed_key IS NOT NULL AND NEW.claimed_key IS NOT OLD.claimed_key)
+          OR (OLD.controller_id IS NOT NULL AND NEW.controller_id IS NOT OLD.controller_id)
+          OR (NEW.claimed_key IS OLD.claimed_key AND NEW.controller_id IS OLD.controller_id AND NEW.deadline IS NOT OLD.deadline)
+        BEGIN SELECT RAISE(ABORT, 'A relay route cannot be assigned again'); END;
+      CREATE TRIGGER host_relay_issue_set_fixed BEFORE UPDATE OF issue_set ON host_relay_routes
+        WHEN NEW.issue_set IS NOT OLD.issue_set
+        BEGIN SELECT RAISE(ABORT, 'A relay pass cannot change generations'); END;
+      CREATE TRIGGER host_relay_controller_revoked
+        AFTER UPDATE OF revoked_at ON host_controllers WHEN NEW.revoked_at IS NOT NULL
+        BEGIN
+          UPDATE host_relay_routes SET revoked = 1
+          WHERE controller_id = NEW.controller_id AND revoked = 0;
+        END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never
@@ -856,6 +985,9 @@ export function openHostStateDb(
     handle.pragma("busy_timeout = 5000");
     // REPLACE then fires the delete triggers that keep receipts.
     handle.pragma("recursive_triggers = ON");
+    // A changed or removed row's old bytes are zeroed, not left in free space:
+    // a digest a sign-in's receipts had then can't outlive its redaction.
+    handle.pragma("secure_delete = FAST");
     const backup = prepareMigrationBackup(handle, file, latest);
     if (backup.outcome === "failed")
       throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);

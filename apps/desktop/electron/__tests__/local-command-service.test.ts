@@ -249,6 +249,40 @@ describe("local command service", () => {
     await s.service.stop();
   });
 
+  it("reports a Mac's recovered request as interrupted alone, and a paired machine's with whether it may have run", async () => {
+    for (const machine of [false, true]) {
+      const root = await mkdtemp(join(tmpdir(), "local-command-service-")); directories.push(root);
+      const journal = await LocalCommandJournal.open(root, account);
+      await journal.begin(R1); await journal.mark(R1, "approved");
+      await journal.begin(R2); await journal.mark(R2, "approved"); await journal.mark(R2, "running");
+      const h = harness({ journalRoot: root });
+      const service = new LocalCommandService({ ...h.deps, ...(machine ? { reportsMayHaveRun: true } : {}) });
+      await service.start();
+      await until(() => h.results.length === 2);
+      expect(h.results).toEqual(machine
+        ? [{ requestId: R1, result: { outcome: "interrupted", mayHaveRun: false } }, { requestId: R2, result: { outcome: "interrupted", mayHaveRun: true } }]
+        : [{ requestId: R1, result: { outcome: "interrupted" } }, { requestId: R2, result: { outcome: "interrupted" } }]);
+      expect(h.calls.some(call => call.startsWith("run") || call.startsWith("claim"))).toBe(false);
+      await service.stop();
+    }
+  });
+
+  it("reads approval deadlines on the clock it is given, so a device whose clock runs behind never runs a late request", async () => {
+    const root = await mkdtemp(join(tmpdir(), "local-command-service-")); directories.push(root);
+    const h = harness({ journalRoot: root });
+    // The control plane's clock is 3 minutes ahead of this computer's: a 2-minute deadline already passed.
+    const service = new LocalCommandService({ ...h.deps, now: () => Date.now() + 180_000 });
+    await service.start();
+    await until(() => h.calls.includes("register"));
+    h.push({ event: "request", data: notice(R1) });
+    await until(() => h.calls.includes(`received ${R1}`));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(h.notified).toEqual([]);
+    await service.decide(R1, "yes");
+    expect(h.calls.some(call => call.startsWith("claim") || call.startsWith("run"))).toBe(false);
+    await service.stop();
+  });
+
   it("unregisters before sign-out, withdraws approvals and stops running work", async () => {
     let seen: AbortSignal | undefined;
     const s = await setup({ run: async (_input, signal) => { seen = signal; return new Promise(resolve => signal.addEventListener("abort", () => resolve({ outcome: "cancelled" }), { once: true })); } });

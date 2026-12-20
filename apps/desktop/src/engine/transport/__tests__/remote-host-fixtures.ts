@@ -309,6 +309,8 @@ export async function startHarness(
     };
     /** Another host than HOST, for a controller paired with several. */
     hostId?: string;
+    /** `RemoteHostTransportDeps.sessionCapabilities`: null stands in for a host from before negotiation. */
+    sessionCapabilities?: readonly import("@zeros/protocol/remote-agents").RemoteSessionCapability[] | null;
   } = {},
 ): Promise<Harness> {
   const clock = options.clock ?? { now: START };
@@ -344,6 +346,7 @@ export async function startHarness(
     ...(options.replayLimit === undefined ? {} : { replayLimit: options.replayLimit }),
     ...(options.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: options.handshakeTimeoutMs }),
     ...(options.closeFlushMs === undefined ? {} : { closeFlushMs: options.closeFlushMs }),
+    ...(options.sessionCapabilities === undefined ? {} : { sessionCapabilities: options.sessionCapabilities }),
     ...(hostSigner && pairings ? { admission: { kind: "device" as const, signer: hostSigner, pairings, relay: options.device?.relay?.(db, controllers) } } : {}),
   });
   await transport.start();

@@ -98,6 +98,8 @@ import { CloudApiCredentials } from "./api/credentials.js";
 import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
+import { CloudDeviceMachines } from "./local-commands/machines.js";
+import { CloudDevicePairings } from "./local-commands/pairings.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
@@ -123,6 +125,9 @@ import { CloudExecutionLogins } from "./execution/logins.js";
 import { readCloudAgentOptions } from "./agent-options.js";
 import { startWorkerSessionCache } from "./worker-session-cache.js";
 import { activityLoginRefresh } from "./activity-logins.js";
+import { CloudFileLinks } from "./file-links/store.js";
+import { CloudFileLinkPasses, startFileLinkRunner } from "./file-links/passes.js";
+import { fileLinkDialer } from "./file-links/worker-session.js";
 
 const PROXY_TOKEN_TTL_MS = 24 * 60 * 60_000;
 
@@ -224,6 +229,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const presenceLease = v2.devicePresenceLease ? processLease : undefined;
   const deployDrain = v2.deployDrain ? new DeployDrain({ log: line => console.log(line) }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
+  // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
+  const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
+  // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
+  localCommands.machineTargets = devicePairings !== undefined && v2.deviceCommands === true;
+  const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
+  // File links stay in Dev previews too: off, nothing below is built, so no route answers and no runner queries.
+  const fileLinks = config.previewWorkOS && v2.fileLinks ? new CloudFileLinks(pool) : undefined;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;
@@ -447,8 +459,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   workspaceSync.design = v2.directDesign === true;
   workspaceSync.reads = v2.directReads === true;
   workspaceSync.grantLife = v2.directGrantLife === true;
+  workspaceSync.repositories = v2.syncRepositories === true;
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token,
     config.github?.accountConnection === true);
+  workspaceGithubReadTokens.repositories = v2.syncRepositories === true;
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);
   const execution: CloudExecutionContexts = new CloudExecutionContexts(pool, {
@@ -730,6 +744,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}), ...(deployDrain ? { drain: deployDrain } : {}) },
     workspaceSync,
     ...(config.previewWorkOS ? { cliMirrors: true } : {}),
+    // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
+    ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings } : {}),
+    // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
+    ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines } } : {}),
+    ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };
@@ -745,6 +764,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return { ...route, bootId: handoff.blocked ? null : route.bootId, ...(handoff.stopBootIds ? { stopBootIds: handoff.stopBootIds } : {}),
       token: route.portToken ? openPortToken(route.portToken, id, keys) : null };
   };
+  const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
+    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
   const liveSignals = new LiveRecoverySignals(pool, listenerPool);
   const liveStore = new LiveRecoveryStore(pool);
   const liveRecovery = roles.relay ? new CloudLiveRecovery({ route: workerRoute,
@@ -1265,8 +1286,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
-      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true);
+      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
-      return async () => { await Promise.all([local(), acting()]); };
+      const links = fileLinkPasses ? startFileLinkRunner(fileLinkPasses) : async () => {};
+      return async () => { await Promise.all([local(), acting(), links()]); };
     } };
 }

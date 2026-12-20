@@ -1,11 +1,13 @@
 import { runCliAccount } from "./cli-account";
 import { runCloudCli } from "./cli-cloud";
+import { runMachineCli } from "./cli-device";
 import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
-import { removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
+import { manageMirrorService } from "./engine/host/mirror-service";
+import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
 
 async function main(args: string[]) {
   const [action, ...options] = args;
@@ -13,18 +15,25 @@ async function main(args: string[]) {
     if (options[0] === "relay" && options.length === 1) return runInstalledRelay();
     if (options[0] === "start" && options.includes("--relay")) return runRelayHost(options.slice(1));
     if (options[0] === "remove-room") return removeRelayRoom(options.slice(1));
+    if (options[0] === "invite") return inviteRelayDevice(options.slice(1));
     if (options[0] === "doctor") return hostDoctor(options.slice(1));
     if (options[0] === "attach") return runHostAttach(options.slice(1), process);
     return runInternalHost(options);
   }
   if (action === "agents") return agentCli(options);
+  if (action === "mirror" && options[0] === "service") return manageMirrorService(options.slice(1));
   if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
+  if (action === "machine" || (action === "connect" && (/^zc-/i.test(options[0] ?? "") || options[0] === "--preview"))) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
-  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, agents or host.\n" +
-    "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal].\n" +
+  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
+    "To pair this computer from a Cloud chat, use connect zc-<code> --preview <slot>/<lease>, then connect --preview <slot>/<lease> serves its commands; host pair <code> --profile <folder> approves a device.\n" +
+    "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
-    "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.");
+    "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
+    "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
+    "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.\n" +
+    "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.");
   return action === "--help" ? 0 : 2;
 }
 

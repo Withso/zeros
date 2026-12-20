@@ -1,5 +1,7 @@
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
+import type { HostSignIns } from "./agent-sign-in";
+import { HOST_SESSION_MODES, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -7,13 +9,16 @@ import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
+import { pathspecBatches } from "./checkout-pathspecs";
 import { abortInProgress, concludeMerge, mergeIncoming } from "./checkout-merge";
 import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
-import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
+import {
+  clearChatProviderIdentity, getChat, listChatsForFolder, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
+} from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
@@ -29,10 +34,12 @@ import type {
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
-import type { HostGatewayFactory } from "./agent-gateway";
-import { HostAgentSessions, isHostSessionProvider } from "./agent-sessions";
-import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import type { HostSessionsOptions } from "./agent-gateway";
+import { HostAgentSessions, isHostSessionProvider, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
+import { hostProfileLayout } from "./profile";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
 export type RetiredCheckoutRemoval =
@@ -54,6 +61,50 @@ const chatView = (row: ChatRow): HostChatView => ({
 });
 
 /**
+ * The host's chats keep their provider bindings where Local keeps them, in
+ * the host profile's engine database. A binding is the chat's own only when
+ * it is its provider's and the chat is still in the checkout it ran in.
+ */
+export const hostChatBindings: HostSessionBindings = {
+  get(chatId, provider, cwd) {
+    const chat = getChat(chatId);
+    const binding = coerceProviderBinding(chat?.providerBinding);
+    if (!chat || !binding) return null;
+    if (chat.agentId === provider && binding.providerId === provider && chat.folder === cwd) return binding;
+    if (chat.agentId) clearChatProviderIdentity(chatId, chat.agentId, binding);
+    return null;
+  },
+  set: (chatId, provider, binding) => { updateChatProviderIdentity(chatId, provider, binding); },
+  clear: (chatId, provider, binding) => { clearChatProviderIdentity(chatId, provider, binding); },
+};
+
+/**
+ * The host's chats keep their chosen mode and model in Local's own fields:
+ * the provider's exact mode id (`lastModeId`) and the model. Only the host
+ * writes them; nothing a controller sends with a chat does.
+ */
+export const hostChatChoices: HostChatChoices = {
+  get(chatId) {
+    const chat = getChat(chatId);
+    return { modeId: chat?.lastModeId ?? null, modelId: chat?.model ?? null };
+  },
+  set(chatId, choice) {
+    const folder = getChat(chatId)?.folder;
+    if (!folder) return;
+    // Read and written in one transaction, so a binding saved meanwhile is kept.
+    upsertChatIfOwnedOrAbsent(chatId, folder, existing => {
+      if (!existing) throw new HostEnginePortError("The chat is gone.");
+      return {
+        ...existing,
+        ...(choice.modeId !== undefined ? { lastModeId: choice.modeId } : {}),
+        ...(choice.modelId !== undefined ? { model: choice.modelId } : {}),
+        updatedAt: Date.now(),
+      };
+    });
+  },
+};
+
+/**
  * The real engine behind the host adapter for the gate 1 proof: worktrees are
  * created by the engine's own create path with repository automation off,
  * chats are scoped to one workspace's folder. Turns run on the offline fixture
@@ -72,6 +123,15 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
+  /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
+  readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null) => Promise<"saved" | "invalid" | "not-available">;
+  /**
+   * Provider sign-ins, on a host with an inventory: terminals that run a
+   * provider's own login outside any workspace sandbox. They need no terminal
+   * backend; workspace shells stay in `terminals`.
+   */
+  private readonly signIns: HostSignIns | null;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -83,14 +143,32 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
     private readonly publishing?: PublishBinding,
     private readonly agents?: HostAgentInventory,
-    gateway?: HostGatewayFactory,
+    sessions?: HostSessionsOptions,
+    // Built where the inventory is, so this module never loads a provider's
+    // login code: a bundle of the port alone stays free of provider SDKs.
+    signIns?: HostSignIns,
   ) {
-    if (agents) this.listAgents = params => agents.list(params);
+    if (agents) this.listAgents = params => this.agentRows(agents, params);
+    this.signIns = signIns ?? null;
     const profile = repositories.profileRoot;
-    this.sessions = agents && gateway && !textTurns
-      ? new HostAgentSessions(events => gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
-        provider => agents.runtime(provider), emit)
+    this.sessions = agents && sessions && !textTurns
+      ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
+        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices)
       : null;
+    const chooser = this.sessions;
+    if (chooser) {
+      this.setChatMode = async (native, chatId, modeId) => {
+        const provider = await this.sessionChatProvider(native, chatId);
+        return provider ? chooser.chooseMode(chatId, provider, modeId) : "not-available";
+      };
+      this.setChatModel = async (native, chatId, modelId) => {
+        const provider = await this.sessionChatProvider(native, chatId);
+        return provider ? chooser.chooseModel(chatId, provider, modelId) : "not-available";
+      };
+    }
+    // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
+    // and its admin channel token is covered too.
+    if (this.sessions && profile) sessions?.tripwire.useRuntime?.(hostProfileLayout(profile).runtimeDir);
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -422,19 +500,21 @@ export class RealHostEnginePort implements HostEnginePort {
         folder,
         agentId,
         agentName: agentName ?? existing?.agentName ?? agentId,
-        model: null,
-        effort: "",
+        // The mode and model the host saved for the chat stay: a rename doesn't change them.
+        model: existing?.model ?? null,
+        effort: existing?.effort ?? "",
         permissionMode: existing?.permissionMode ?? "default",
-        lastModeId: null,
-        prePlanModeId: null,
-        fast: false,
+        lastModeId: existing?.lastModeId ?? null,
+        prePlanModeId: existing?.prePlanModeId ?? null,
+        fast: existing?.fast ?? false,
         additionalDirectories: [],
         title: chat.title ?? existing?.title ?? "",
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
-        sessionId: null,
-        providerBinding: null,
-        providerMetadata: null,
+        // The binding the host's own sessions wrote stays: a rename doesn't end the chat's provider session.
+        sessionId: existing?.sessionId ?? null,
+        providerBinding: existing?.providerBinding ?? null,
+        providerMetadata: existing?.providerMetadata ?? null,
         pinned: existing?.pinned ?? false,
         archived: false,
         sourceChatId: null,
@@ -442,6 +522,32 @@ export class RealHostEnginePort implements HostEnginePort {
       };
     });
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
+  }
+
+  /**
+   * The inventory's rows, with the modes a person may choose for each
+   * provider whose sessions the host runs and, when asked, the models it
+   * lists now. A provider lists none until one of its sessions has run since
+   * the host started.
+   */
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean }): Promise<RemoteAgentsList> {
+    const list = await agents.list(params);
+    const sessions = this.sessions;
+    if (!sessions) return list;
+    const rows = await Promise.all(list.agents.map(async row => {
+      if (!isHostSessionProvider(row.provider)) return row;
+      const modes = HOST_SESSION_MODES[row.provider];
+      const models = params.models ? await sessions.models(row.provider) : null;
+      return { ...row, ...(modes.length ? { permissionModes: modes.map(mode => ({ ...mode })) } : {}), ...(models ? { models } : {}) };
+    }));
+    return { ...list, agents: rows };
+  }
+
+  /** The provider of a chat of the providers' own sessions in this workspace; null for another agent's chat. */
+  private async sessionChatProvider(nativeWorkspaceId: string, chatId: string) {
+    if ((await this.chatWorkspace(chatId)) !== nativeWorkspaceId) throw new HostEnginePortError("That chat belongs to another workspace.");
+    const provider = getChat(chatId)?.agentId;
+    return isHostSessionProvider(provider) ? provider : null;
   }
 
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
@@ -504,7 +610,45 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async stopTurns(): Promise<void> {
-    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop()]);
+    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop(), this.signIns?.stop()]);
+  }
+
+  /**
+   * Opens a terminal running `provider`'s own login (`HostSignIns`) for a
+   * controller that may run agents and use terminals in this workspace's
+   * repository, while that holds and the checkout is still the one the host
+   * made. Null when the provider can't be signed in to here now.
+   */
+  async signIn(native: string, repository: string, scope: HostTerminalScope,
+    request: { provider: HostSignInProvider; cols: number; rows: number }, authorized: () => boolean) {
+    const signIns = this.signIns;
+    if (!signIns) return null;
+    const proof = await this.ownedCheckout(native, repository);
+    if (!proof || !authorized()) return null;
+    return signIns.open(scope, request.provider, { cols: request.cols, rows: request.rows }, () => this.stillInPlace(proof) && authorized());
+  }
+
+  /** For a sign-in terminal this host issued, settles once it has ended; otherwise null. */
+  signInEnded(terminalId: string): Promise<void> | null {
+    return this.signIns?.ended(terminalId) ?? null;
+  }
+
+  /** As `signIn`, for a link and code with no terminal (`HostSignIns.openLink`). */
+  async signInLink(native: string, repository: string, scope: HostTerminalScope, provider: HostLinkSignInProvider,
+    authorized: () => boolean) {
+    const signIns = this.signIns;
+    if (!signIns) return null;
+    const proof = await this.ownedCheckout(native, repository);
+    if (!proof || !authorized()) return null;
+    return signIns.openLink(scope, provider, () => this.stillInPlace(proof) && authorized());
+  }
+
+  signInLinkState(scope: HostTerminalScope, signInId: string): RemoteAgentSignInState {
+    return this.signIns?.linkState(scope, signInId) ?? { state: "ended", outcome: null };
+  }
+
+  cancelSignInLink(scope: HostTerminalScope, signInId: string): boolean {
+    return this.signIns?.cancelLink(scope, signInId) ?? false;
   }
 
   /** Folders whose executables a session's PATH never includes: the profile and every repository, retired ones too. */
@@ -519,6 +663,13 @@ export class RealHostEnginePort implements HostEnginePort {
 
   async terminal(native: string, repository: string, scope: HostTerminalScope,
     command: TerminalChange | { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean) {
+    // A sign-in terminal is read, written and closed like the workspace's own, by the controller that opened it; it isn't listed with them.
+    if (command.operation !== "PTY_CREATE" && "terminalId" in command.params && this.signIns?.issuedTerminal(command.params.terminalId)) {
+      const proof = await this.ownedCheckout(native, repository);
+      if (!proof || !authorized()) return null;
+      if (command.operation !== "PTY_LIST") return this.signIns.control(scope, command);
+      return this.signIns.list(scope, command.params as Extract<TerminalQuery, { terminalId: string }>);
+    }
     if (!this.terminals) return null;
     const proof = await this.ownedCheckout(native, repository);
     if (!proof || !authorized()) return null;
@@ -688,10 +839,11 @@ export class RealHostEnginePort implements HostEnginePort {
           return { name, sha: expectedHead };
         }
         const { paths } = request.params;
-        const args = await stageArguments(proof.path, paths, request.operation === "git.stage");
+        const write = await stageArguments(proof.path, paths, request.operation === "git.stage");
         const eligible = () => paths.every(file => regularPath(proof.path, file, true));
-        if (!args || !eligible()) return null;
-        await runGit(proof.path, args, {
+        if (!write || !eligible()) return null;
+        await runGit(proof.path, write.args, {
+          input: write.input,
           beforeSpawn: () => {
             if (!eligible()) throw new HostEnginePortError("Files changed.");
             beforeSpawn();
@@ -720,9 +872,11 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!files.length) return { files, patch: "", truncated };
     let patch = "";
     try {
-      ({ stdout: patch } = await runGitRead(checkout, [...base, "HEAD", "--", ...files.map(file => `:(literal)${file.path}`)], {
-        maxBufferBytes: limits.maxBytes * 4 + 64 * 1024,
-      }));
+      // Each batch is a separate diff of the same commit, so the parts join in the order the files are listed.
+      for (const specs of pathspecBatches(files.map(file => `:(literal)${file.path}`))) {
+        patch += (await runGitRead(checkout, [...base, "HEAD", "--", ...specs], { maxBufferBytes: limits.maxBytes * 4 + 64 * 1024 })).stdout;
+        if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) break;
+      }
     } catch {
       // Larger than the read would ever return: the file list stands alone.
       return { files, patch: "", truncated: true };

@@ -172,6 +172,9 @@ export class WorkspaceAgentTools implements AgentToolSet {
   private async runLocalCommand(local: NonNullable<WorkspaceAgentToolOptions["localCommands"]>, raw: unknown, signal: AbortSignal): Promise<ToolResult> {
     const parsed = LocalCommandInputSchema.safeParse(raw ?? {});
     if (!parsed.success) return failure("INVALID_INPUT", parsed.error.issues[0]?.message ?? "Invalid RunLocalCommand input.");
+    // A paired computer is not a target this worker offers (device commands are off here): never let the field fall
+    // through to the default Mac.
+    if (parsed.data.device !== undefined) return failure("INVALID_INPUT", "Unrecognized key: \"device\"");
     // Without v1.3 the control plane would refuse the field: it never leaves this worker.
     if (!local.reason) delete (parsed.data as { reason?: string }).reason;
     let outcome: { result: LocalCommandResult; acknowledge(): Promise<void> };

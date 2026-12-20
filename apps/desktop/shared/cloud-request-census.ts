@@ -30,11 +30,12 @@ export type CloudPrDeclineReason = "no_session" | "not_app_connection" | "no_pin
 export type CloudControlRoute =
   | "device_register" | "device_unregister" | "device_heartbeat" | "device_events" | "device_connections"
   | "command_get" | "command_received" | "command_claim" | "command_result" | "command_ack"
-  | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "terminal_grant" | "read_grant" | "design_grant"
+  | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "sync_repositories" | "terminal_grant" | "read_grant" | "design_grant"
   | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events"
   | "auth_events_resume"
   | "github_oauth_refresh" | "github_account_token" | "account_me" | "org_settings" | "catalog_list" | "relay_connect" | "workspace_events"
-  | "computer_repositories" | "computer_repositories_warm" | "environment_copy";
+  | "computer_repositories" | "computer_repositories_warm" | "environment_copy" | "device_pairing"
+  | "device_approval";
 
 export const CLOUD_REQUEST_WINDOW_MS = 60_000;
 export interface CloudRequestWindow {

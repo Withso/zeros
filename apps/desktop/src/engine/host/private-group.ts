@@ -64,3 +64,17 @@ export function groupWriteIsPrivate(stat: { gid: number }, source?: PrivateGroup
   if (known === undefined) cache.set(stat.gid, known = lookup(stat.gid, system()));
   return known;
 }
+
+/** The macOS `admin` group, whose members can already act as root through sudo. */
+export const DARWIN_ADMIN_GID = 80;
+
+/**
+ * Whether group write on something this user owns lets no one change it who
+ * could not already act as root or as this user: a private group as above, or
+ * on macOS the `admin` group. Homebrew makes its folders writable by `admin`,
+ * and every member of `admin` can use sudo, so that write grants nothing new.
+ * The owner rule is unchanged: the folder still belongs to this user or root.
+ */
+export function groupWriteIsTrusted(stat: { gid: number }, platform: NodeJS.Platform = process.platform): boolean {
+  return (platform === "darwin" && stat.gid === DARWIN_ADMIN_GID) || groupWriteIsPrivate(stat);
+}

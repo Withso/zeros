@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
@@ -7,6 +7,7 @@ import {
   FULL, answerRequest, operation, repoDestination, workspaceDestination,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { inspect } from "../../../../../apps/relay/test/client";
+import { RelayPump, RELAY_SPLIT_RATE_SHARE } from "../../../src/engine/transport/relay-wire";
 import { openDevRelay } from "../relay-carrier";
 import { relayFixture as fixture } from "./relay-fixture";
 
@@ -137,4 +138,22 @@ it("keeps stale and offline room evidence separate from a signed end of access",
     evidence: { kind: "relay-notice", code: "host-offline" },
   });
   expect(h.controllers.grant(grant.controllerId)).toEqual(grant);
+});
+
+it("paces both ends at the split share, reads a used daily allowance as quota-daily, and keeps the host connected", async () => {
+  const shares = vi.spyOn(RelayPump.prototype, "setShare");
+  const { authority, cert, open, h, device } = await fixture();
+  // The host's connector reported the room's split rates to the engine before any device connected.
+  expect(shares.mock.calls).toEqual([[RELAY_SPLIT_RATE_SHARE]]);
+  const grant = h.controllers.register({ deviceKey: device.publicKey, displayName: "Mac", repositories: { web: FULL } });
+  const active = await open((await authority.issueFor(grant, () => true)).session);
+  expect(shares.mock.calls).toEqual([[RELAY_SPLIT_RATE_SHARE], [RELAY_SPLIT_RATE_SHARE]]);
+  const room = await inspect(cert.roomId);
+  await room.impair("daily");
+  active.send({ type: "introduce" });
+  expect(await active.link.ended).toEqual({ kind: "relay-notice", code: "quota-daily", resetIn: expect.any(Number) });
+  await room.impair("rollover");
+  const next = await open((await authority.issueFor(grant, () => true)).session);
+  expect(next.link.closed).toBe(false);
+  shares.mockRestore();
 });

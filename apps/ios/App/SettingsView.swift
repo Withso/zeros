@@ -3,97 +3,162 @@ import UIKit
 import ZerosCore
 
 /// One plain list, pushed from the avatar menu as on the Settings board: your account on top, then the
-/// organization, Support and the two policies, and Sign out last, in red.
+/// organization, Support and the two policies, and Sign out last, in red. The app's version sits at the bottom.
 struct SettingsView: View {
     let session: SessionStore
     @Environment(\.dismiss) private var dismiss
     @State private var signingOut = false
 
+    private var organization: (current: String, name: String)? {
+        guard let current = session.scope?.key.organizationID, session.organizations.count > 1,
+              let name = session.organizations.first(where: { $0.id == current })?.name else { return nil }
+        return (current, name)
+    }
+
     var body: some View {
         List {
             Group {
+                ScreenHeading(title: Text("Settings"), top: 2, bottom: 10)
                 if let user = session.identity.value?.user {
-                    Section {
-                        NavigationLink {
-                            AccountView(session: session, user: user)
-                        } label: {
-                            AccountHeader(user: user)
+                    NavigationLink {
+                        AccountView(session: session, user: user)
+                    } label: {
+                        HStack(spacing: 14) {
+                            AccountRow(user: user)
+                            Spacer(minLength: 8)
+                            RowChevron()
                         }
-                        .accessibilityIdentifier("settings-account")
+                        .padding(.top, 6).padding(.bottom, 16)
                     }
+                    .navigationLinkIndicatorVisibility(.hidden)
+                    .accessibilityIdentifier("settings-account")
+                    .settingsRow(last: organization == nil)
                 }
-                if let current = session.scope?.key.organizationID, session.organizations.count > 1 {
-                    Section {
-                        Picker("Organization", selection: Binding(get: { current }, set: { id in
+                if let organization {
+                    Menu {
+                        Picker("Organization", selection: Binding(get: { organization.current }, set: { id in
                             dismiss()
                             session.select(id)
                         })) {
                             ForEach(session.organizations, id: \.id) { Text($0.name).tag($0.id) }
                         }
-                        .pickerStyle(.menu)
-                        .accessibilityIdentifier("settings-organization")
+                        .pickerStyle(.inline)
+                    } label: {
+                        SettingsValueRow(title: "Organization", value: Text(verbatim: organization.name)) {
+                            Image("lucide-chevrons-up-down").font(.caption2).foregroundStyle(ZerosColor.quiet)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .accessibilityLabel("Organization")
+                    .accessibilityValue(organization.name)
+                    .accessibilityIdentifier("settings-organization")
+                    .settingsRow(last: true)
                 }
-                Section {
-                    NavigationLink("Support") { SupportView() }
-                    PolicyRow(title: "Privacy Policy", address: "https://zeros.build/privacy")
-                    PolicyRow(title: "Terms of Service", address: "https://zeros.build/terms")
+                NavigationLink {
+                    SupportView()
+                } label: {
+                    SettingsValueRow(title: "Support") { RowChevron() }
                 }
+                .navigationLinkIndicatorVisibility(.hidden)
+                .settingsRow(first: true)
+                PolicyRow(title: "Privacy Policy", address: "https://zeros.build/privacy").settingsRow()
+                PolicyRow(title: "Terms of Service", address: "https://zeros.build/terms")
+                    .settingsRow(last: true)
                 if let account = session.native, account.phase == .signedIn {
-                    Section {
-                        SignOutRow(title: "Sign out") { signingOut = true }
+                    SignOutRow(title: "Sign out") { signingOut = true }
+                        .settingsRow(first: true, last: true, line: false)
+                    if let notice = account.notice {
+                        Text(notice).boardFont(13).foregroundStyle(ZerosColor.secondary)
+                            .settingsRow(line: false)
                     }
-                    if let notice = account.notice { Section { Text(notice).foregroundStyle(ZerosColor.secondary) } }
-                }
-                Section {
-                    Text(verbatim: AppDetails.current.footer)
-                        .font(.footnote).foregroundStyle(ZerosColor.secondary)
-                        .frame(maxWidth: .infinity)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
                 }
             }
-            .listRowBackground(ZerosColor.canvas)
         }
-        // Plain rows on the canvas with separators, as the Settings board draws them.
+        // Plain rows on the canvas with hairlines, as the Settings board draws them.
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
+        .headingTitle(String(localized: "Settings"))
+        // At the bottom of the screen, as on the board; a long list scrolls above it.
+        .safeAreaInset(edge: .bottom) {
+            Text(verbatim: AppDetails.current.footer)
+                .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                .frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 8)
+                .background(ZerosColor.canvas)
+        }
         .disabled(session.native?.working == true)
         .tint(Color(uiColor: .label))
-        .navigationTitle("Settings")
         .signOutDialog(session: session, isPresented: $signingOut)
     }
 }
 
-/// The avatar, name and email, as the Settings and Account boards draw the account.
-private struct AccountHeader: View {
-    let user: CloudMeUser
-    @ScaledMetric(relativeTo: .title3) private var avatarSide = 44.0
+/// A Settings row as the board draws it: 17pt words, the value in 16pt grey, and the row's small glyph at the end.
+private struct SettingsValueRow<Accessory: View>: View {
+    let title: LocalizedStringKey
+    var value: Text?
+    var tone = ZerosColor.ink
+    @ViewBuilder let accessory: () -> Accessory
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(verbatim: (user.displayName ?? user.email).first.map { String($0).uppercased() } ?? "·")
-                .font(.title3.weight(.semibold)).foregroundStyle(Color("violet-text"))
-                .frame(width: avatarSide, height: avatarSide)
-                .background(Color("violet-bg"), in: .circle)
-                .accessibilityHidden(true)
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(tone).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let value {
+                value.font(.callout).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            accessory()
+        }
+        .frame(minHeight: 52).contentShape(.rect)
+    }
+}
+
+extension SettingsValueRow where Accessory == EmptyView {
+    init(title: LocalizedStringKey, value: Text?) {
+        self.init(title: title, value: value, accessory: { EmptyView() })
+    }
+}
+
+private extension View {
+    /// The board's rows: the 20pt margin and a hairline from the row's edge between rows; a group's last row draws it
+    /// the full width, and the next group starts 15pt below.
+    func settingsRow(first: Bool = false, last: Bool = false, line: Bool = true) -> some View {
+        listRowInsets(EdgeInsets(top: first ? 15 : 0, leading: 20, bottom: 0, trailing: 20))
+            .listRowBackground(ZerosColor.canvas)
+            .listRowSeparatorTint(ZerosColor.ink.opacity(0.08))
+            .listRowSeparator(.hidden, edges: .top)
+            .listRowSeparator(line ? .visible : .hidden, edges: .bottom)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in last ? -20 : 0 }
+    }
+}
+
+/// The avatar, name and email, as the Settings board draws the account: a 52pt avatar, the name in 19pt, the email
+/// under it.
+private struct AccountRow: View {
+    let user: CloudMeUser
+
+    var body: some View {
+        HStack(spacing: 14) {
+            AvatarDisc(name: user.displayName ?? user.email, side: 52)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: user.displayName ?? user.email).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                Text(verbatim: user.displayName ?? user.email)
+                    .boardFont(19, weight: .semibold, relativeTo: .title3).foregroundStyle(ZerosColor.ink)
                 if user.displayName != nil {
-                    Text(verbatim: user.email).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    Text(verbatim: user.email).font(.subheadline).foregroundStyle(ZerosColor.quiet)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 4)
         // Leading words keep the row human-readable for VoiceOver: an email address alone fails the audit.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Account, \(spoken)"))
+        .accessibilityLabel(Text("Account, \(user.spoken)"))
     }
+}
 
-    private var spoken: String {
-        guard let name = user.displayName else { return user.email }
-        return name + ", " + user.email
+private extension CloudMeUser {
+    var spoken: String {
+        guard let name = displayName else { return email }
+        return name + ", " + email
     }
 }
 
@@ -106,39 +171,60 @@ struct AccountView: View {
     var body: some View {
         List {
             Group {
-                Section { AccountHeader(user: user) }
-                Section {
-                    // How and when this iPhone signed in, as the board writes them; a sign-in saved before the app kept
-                    // them shows neither.
-                    if let method = session.native?.signIn?.method.flatMap(Self.methodName) {
-                        LabeledContent { Text(method) } label: { Text("Signed in with") }
+                ScreenHeading(title: Text("Account"), top: 2, bottom: 10)
+                // The account in the middle, as on the board: a 76pt avatar, the name in 22pt bold, the email under it.
+                VStack(spacing: 0) {
+                    AvatarDisc(name: user.displayName ?? user.email, side: 76)
+                    Text(verbatim: user.displayName ?? user.email)
+                        .boardFont(22, weight: .bold, relativeTo: .title2).foregroundStyle(ZerosColor.ink)
+                        .padding(.top, 14)
+                    if user.displayName != nil {
+                        Text(verbatim: user.email).font(.subheadline).foregroundStyle(ZerosColor.quiet).padding(.top, 8)
                     }
-                    if let since = session.native?.signIn?.since {
-                        LabeledContent { Text("Signed in \(since, format: .dateTime.day().month())") } label: { Text("This iPhone") }
-                    }
-                    LabeledContent("Organizations", value: session.organizations.count.formatted())
                 }
-                Section {
-                    // Delete account joins this row once the server can schedule a deletion (App Store decision 12).
-                    if let account = session.native, account.phase == .signedIn {
-                        SignOutRow(title: "Sign out…") { signingOut = true }
-                        // The dialog opens from here, so what "My other devices" did shows here too.
-                        if let notice = account.notice { Text(notice).foregroundStyle(ZerosColor.secondary) }
-                    }
-                } footer: {
-                    Text("Name and email are changed where you signed up.")
-                        .foregroundStyle(ZerosColor.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10).padding(.bottom, 22)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Account, \(user.spoken)"))
+                .settingsRow()
+                // How and when this iPhone signed in, as the board writes them; a sign-in saved before the app kept them
+                // shows neither.
+                if let method = session.native?.signIn?.method.flatMap(Self.methodName) {
+                    SettingsValueRow(title: "Signed in with", value: Text(method)).settingsRow()
+                        .accessibilityElement(children: .combine)
                 }
+                if let since = session.native?.signIn?.since {
+                    SettingsValueRow(title: "This iPhone", value: Text("Signed in \(since, format: .dateTime.day().month())"))
+                        .settingsRow()
+                        .accessibilityElement(children: .combine)
+                }
+                SettingsValueRow(title: "Organizations", value: Text(session.organizations.count.formatted()))
+                    .settingsRow(last: true)
+                    .accessibilityElement(children: .combine)
+                // Delete account joins this group once the server can schedule a deletion (App Store decision 12).
+                if let account = session.native, account.phase == .signedIn {
+                    SignOutRow(title: "Sign out…") { signingOut = true }.settingsRow(first: true)
+                    // The dialog opens from here, so what "My other devices" did shows here too.
+                    if let notice = account.notice {
+                        Text(notice).boardFont(13).foregroundStyle(ZerosColor.secondary).settingsRow(line: false)
+                    }
+                }
+                Text("Name and email are changed where you signed up.")
+                    .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 10)
+                    .settingsRow(line: false)
             }
-            .listRowBackground(ZerosColor.canvas)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
+        .headingTitle(String(localized: "Account"))
         .tint(Color(uiColor: .label))
         // As in Settings: one account action at a time, or a sign-out picked meanwhile would be dropped.
         .disabled(session.native?.working == true)
-        .navigationTitle("Account")
         .signOutDialog(session: session, isPresented: $signingOut)
     }
 }
@@ -160,20 +246,14 @@ extension AccountView {
     }
 }
 
-/// A policy opens its live web page; the arrow says it leaves the app's list.
+/// A policy opens its live web page; the small arrow says it leaves the app's list.
 private struct PolicyRow: View {
     let title: LocalizedStringKey
     let address: String
 
     var body: some View {
         Link(destination: URL(string: address)!) {
-            HStack {
-                Text(title).foregroundStyle(ZerosColor.ink)
-                Spacer()
-                Image("lucide-arrow-up-right").font(.footnote).foregroundStyle(ZerosColor.secondary)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(.rect)
+            SettingsValueRow(title: title) { RowChevron(image: "lucide-arrow-up-right") }
         }
     }
 }
@@ -185,12 +265,9 @@ private struct SignOutRow: View {
 
     var body: some View {
         Button(role: .destructive, action: action) {
-            HStack {
-                Text(title)
-                Spacer()
-                Image("lucide-log-out").accessibilityHidden(true)
+            SettingsValueRow(title: title, tone: Color("red-text")) {
+                Image("lucide-log-out").font(.subheadline).foregroundStyle(Color("red-text")).accessibilityHidden(true)
             }
-            .foregroundStyle(Color("red-text"))
         }
     }
 }
@@ -218,7 +295,11 @@ struct SupportView: View {
     var body: some View {
         let details = AppDetails.current
         return List {
-            Section {
+            Group {
+                ScreenHeading(title: Text("Support"), top: 2, bottom: 10)
+                // A quiet title over the rows, as on the board; the default grey header fails the contrast audit.
+                BoardSectionTitle(title: "About this app", top: 2, bottom: 4)
+                    .listRowSeparator(.hidden)
                 row("Version", details.version)
                 row("iOS", details.system)
                 row("Device", details.device)
@@ -226,34 +307,26 @@ struct SupportView: View {
                     UIPasteboard.general.string = details.summary
                     copied = true
                 } label: {
-                    HStack {
-                        Text("Copy details").foregroundStyle(Color("accent-text"))
-                        Spacer()
+                    SettingsValueRow(title: "Copy details", tone: Color("accent-text")) {
                         if copied { Image(systemName: "checkmark").foregroundStyle(.primary).accessibilityLabel("Copied") }
                     }
                 }
                 .accessibilityIdentifier("copy-details")
-            } header: {
-                // The default grey header fails the contrast audit, as in the agent sheet.
-                Text("About this app").font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
+                .settingsRow(last: true)
             }
-            .listRowBackground(ZerosColor.canvas)
         }
         // Pushed screens don't inherit Settings' tint, and the accent colour on a grey row only nearly passes contrast.
         .tint(Color(uiColor: .label))
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
-        .navigationTitle("Support")
+        .headingTitle(String(localized: "Support"))
     }
 
     private func row(_ label: LocalizedStringKey, _ value: String) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(value)
-        }
-        .accessibilityElement(children: .combine)
+        SettingsValueRow(title: label, value: Text(verbatim: value))
+            .accessibilityElement(children: .combine)
+            .settingsRow()
     }
 }
 

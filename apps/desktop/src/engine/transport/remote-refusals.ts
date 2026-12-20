@@ -1,40 +1,97 @@
 import { REMOTE_REFUSAL_FALLBACK_TEXT, REMOTE_STRUCTURED_REFUSALS_VERSION } from "@zeros/protocol/remote-pairing";
+import { remoteUpdateText, RemoteStopReasonSchema } from "@zeros/protocol/remote-agents";
 import type { HostResult, RemoteHostEvent } from "../host/adapter";
 import type { HostTranscriptEntry } from "../host/transcript";
 
-// host.db keeps one structured refusal. A session negotiated before
-// structured refusals is sent fixed agent text in its place, at the same
-// cursor sequence and transcript seq, so its view of the conversation has
-// exactly the entries and numbering every other controller's has.
+// host.db keeps every event in full. Each session is sent the form its
+// version takes, live, replayed, in a snapshot and in `messages.window`:
+// - A session negotiated before structured refusals is sent fixed agent text
+//   in place of a refusal, at the same cursor sequence and transcript seq.
+// - A session that doesn't speak agent sessions is sent a provider update as
+//   its reply text, or nothing at all, and a turn that failed or was
+//   interrupted as cancelled. A session speaks them only once it announced
+//   them with `session.capabilities` and the host accepted (the transport's
+//   `Session.agentSessions`); no version number stands for them, since a
+//   Relay session's own version 4 is the Relay protocol's.
+// - Such a session is refused the operations and reads only agent sessions
+//   have (the sign-ins), and `agents.list` rows reach it without `lastSignIn`.
+// A left-out event or entry is skipped, as an event a controller can't see
+// is: cursor sequences and transcript seqs only grow, with gaps allowed.
 
 /** Whether a device-key session takes structured refusals; fixture sessions are the same build's test harness, so they do. */
 export function speaksStructuredRefusals(admission: "fixture" | "device", version: number): boolean {
   return admission === "fixture" || version >= REMOTE_STRUCTURED_REFUSALS_VERSION;
 }
 
-export function eventForSession(event: RemoteHostEvent, structured: boolean): RemoteHostEvent {
+/** An ending as a session without agent sessions knows it: only a completed turn stays one. */
+function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
+  return stopReason === "end_turn" ? "end_turn" : "cancelled";
+}
+
+export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean): RemoteHostEvent | null {
+  if (!agentSessions) {
+    if (event.kind === "update") {
+      const text = remoteUpdateText(event.update);
+      return text === null ? null : { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text };
+    }
+    if (event.kind === "done") return { ...event, stopReason: earlierStopReason(event.stopReason) };
+  }
   if (structured || event.kind !== "refused") return event;
   return { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text: REMOTE_REFUSAL_FALLBACK_TEXT };
 }
 
-export function entryForSession(entry: HostTranscriptEntry, structured: boolean): HostTranscriptEntry {
+export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions: boolean): HostTranscriptEntry | null {
+  if (!agentSessions) {
+    if (entry.kind === "update") {
+      const text = remoteUpdateText(entry.update);
+      return text === null ? null : { seq: entry.seq, turnId: entry.turnId, kind: "text", text, recordedAt: entry.recordedAt };
+    }
+    if (entry.kind === "done") return { ...entry, stopReason: earlierStopReason(entry.stopReason) };
+  } else if (entry.kind === "done" && !RemoteStopReasonSchema.safeParse(entry.stopReason).success) {
+    return { ...entry, stopReason: "cancelled" };
+  }
   if (structured || entry.kind !== "refused") return entry;
   return { seq: entry.seq, turnId: entry.turnId, kind: "text", text: REMOTE_REFUSAL_FALLBACK_TEXT, recordedAt: entry.recordedAt };
 }
 
 type WithEntries = { entries: HostTranscriptEntry[] };
-const entriesFor = <T extends WithEntries>(window: T, structured: boolean): T =>
-  ({ ...window, entries: window.entries.map(entry => entryForSession(entry, structured)) });
+const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean): T =>
+  ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions) ?? []) });
 
-export function snapshotForSession(result: object, structured: boolean): object {
+export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean): object {
   const transcripts = (result as { transcripts?: unknown }).transcripts;
-  if (structured || !Array.isArray(transcripts)) return result;
-  return { ...result, transcripts: (transcripts as WithEntries[]).map(window => entriesFor(window, structured)) };
+  if (!Array.isArray(transcripts)) return result;
+  return { ...result, transcripts: (transcripts as WithEntries[]).map(window => entriesFor(window, structured, agentSessions)) };
 }
 
-/** Only `messages.window` among reads carries transcript entries. */
-export function readForSession(request: unknown, result: HostResult, structured: boolean): HostResult {
-  if (structured || !result.ok) return result;
-  if ((request as { operation?: unknown } | null)?.operation !== "messages.window") return result;
-  return { ...result, result: entriesFor(result.result as WithEntries, structured) };
+const operationOf = (request: unknown) => (request as { operation?: unknown } | null)?.operation;
+
+/** Operations and reads only a session that speaks agent sessions may send. */
+const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
+  "AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+]);
+
+/** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
+export function operationForSession(request: unknown, agentSessions: boolean): HostResult | null {
+  return !agentSessions && AGENT_SESSION_OPERATIONS.has(operationOf(request)) ? { ok: false, reason: "not-available" } : null;
+}
+
+/** Fields of an `agents.list` row that only agent sessions know. */
+function rowForSession(row: Record<string, unknown>, agentSessions: boolean): Record<string, unknown> {
+  if (agentSessions) return row;
+  const { lastSignIn: _lastSignIn, ...earlier } = row;
+  return earlier;
+}
+
+/** `messages.window` carries transcript entries, and `agents.list` rows may carry agent-session fields. */
+export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean): HostResult {
+  if (!result.ok) return result;
+  const operation = operationOf(request);
+  if (operation === "agents.list") {
+    const list = result.result as { agents?: unknown };
+    if (!Array.isArray(list?.agents)) return result;
+    return { ...result, result: { ...list, agents: (list.agents as Record<string, unknown>[]).map(row => rowForSession(row, agentSessions)) } };
+  }
+  if (operation !== "messages.window") return result;
+  return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions) };
 }

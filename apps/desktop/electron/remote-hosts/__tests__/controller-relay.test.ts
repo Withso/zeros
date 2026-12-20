@@ -4,18 +4,22 @@ import { setTimeout as delay } from "node:timers/promises";
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished } from "vitest";
 import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { RemoteHostController, type ConnectOptions } from "../controller";
+import { RemoteHostController, type ConnectOptions, type ControllerRelay, type RemoteControllerDeps } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
+import { randomToken } from "@zeros/protocol/relay/credentials";
+import { PassBook, type Pass } from "@zeros/protocol/relay/passes";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { pairWithHarness, profileText, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
 import { relayFixture } from "./relay-fixture";
 
-async function setup(script: CarrierScript = {}, rotateSoon = false) {
-  const { h, port, connector, authority, restartConnector, publish, forget } = await relayFixture(rotateSoon);
+async function setup(script: CarrierScript = {}, rotateSoon = false,
+  wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay })) {
+  const { h, port, connector, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
   const relay = new DevControllerRelay({ enabled: true, port, store, sealing, keys });
-  const controller = c.controller = new RemoteHostController({ profile, store, keys, notices, open, relay, timeoutMs: 3000 });
+  const controller = c.controller = new RemoteHostController({ profile, store, keys, notices, open, timeoutMs: 3000, ...wrap(relay) });
   onTestFinished(() => {
     controller.shutdown();
     rmSync(c.dir, { recursive: true, force: true });
@@ -27,7 +31,7 @@ async function setup(script: CarrierScript = {}, rotateSoon = false) {
     if (!result.ok) throw new Error("connect failed: " + result.reading.state + "/" + result.reading.cause);
     return result.session;
   };
-  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, publish, forget };
+  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, registerAgain, publish, forget, relay };
 }
 
 it("adds Relay explicitly over SSH, recovers a lost create result and returns to SSH with one pairing", async () => {
@@ -108,6 +112,71 @@ it("reads a room Relay no longer knows as expired, and opens nothing else", asyn
   const opened = c.open.opened;
   expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-room-expired" } });
   expect(c.open.opened).toBe(opened);
+});
+
+const DAY = 86_400_000, MINUTE = 60_000;
+// Tomorrow's 00:00 UTC, so pairing and grants made now stay valid.
+const nextMidnight = () => (Math.floor(Date.now() / DAY) + 2) * DAY;
+
+/** A relay host whose room, `skew` behind the controller, refuses with quota-daily until its own clock reaches `roomMidnight`. */
+async function dailyRefusal(roomMidnight: number, skew: number, resetIn: (roomNow: number) => number | undefined) {
+  const clock: { now?: number } = {};
+  let dials = 0;
+  const c = await setup({}, false, relay => ({
+    now: () => clock.now ?? Date.now(),
+    random: () => 0.5,
+    relay: {
+      invitations: relay.invitations,
+      enable: input => relay.enable(input),
+      admit: async input => {
+        dials += 1;
+        const roomNow = (clock.now ?? Date.now()) - skew;
+        if (clock.now === undefined || roomNow >= roomMidnight) return relay.admit(input);
+        const remaining = resetIn(roomNow);
+        return { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily", ...(remaining === undefined ? {} : { resetIn: remaining }) } };
+      },
+    },
+  }));
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  return { c, clock, dials: () => dials };
+}
+
+async function holdsUntil(r: Awaited<ReturnType<typeof dailyRefusal>>, from: number, retryAt: number, checks: number[]) {
+  r.clock.now = from;
+  const held = { ok: false, reading: { state: "relay-allowance-used", cause: "relay-quota-daily", retryAt } };
+  expect(await r.c.controller.connect(HOST)).toEqual(held);
+  expect(r.c.controller.status(HOST).reading).toEqual(held.reading);
+  const dials = r.dials();
+  for (const at of [...checks, retryAt - 1]) {
+    r.clock.now = at;
+    expect(await r.c.controller.connect(HOST)).toEqual(held);
+  }
+  expect(r.dials()).toBe(dials);
+  r.clock.now = retryAt;
+  expect((await r.c.connect()).closed).toBe(false);
+  expect(r.dials()).toBe(dials + 1);
+}
+
+it.each([
+  ["no reset time", undefined],
+  ["a reset time of zero", 0],
+  ["a reset time over a day", DAY + 1],
+])("dials a room that used its daily allowance and gave %s only after the next local 00:00 UTC, at a random point in the next ten minutes", async (_, resetIn) => {
+  const midnight = nextMidnight();
+  const r = await dailyRefusal(midnight, 0, () => resetIn);
+  await holdsUntil(r, midnight - 10 * MINUTE, midnight + 5 * MINUTE, [midnight - 1_000, midnight]);
+});
+
+it.each([
+  ["before", -10 * MINUTE],
+  ["just after", MINUTE],
+])("waits for the room's own reset when a controller 15 minutes ahead is refused %s its local midnight", async (_, offset) => {
+  const midnight = nextMidnight(), skew = 15 * MINUTE;
+  // The room's day turns at local midnight + 15 min, so a dial at local midnight + 5 min would be refused again.
+  const r = await dailyRefusal(midnight, skew, roomNow => midnight - roomNow);
+  const reset = midnight + skew;
+  await holdsUntil(r, midnight + offset, reset + 5 * MINUTE, [midnight + 5 * MINUTE, reset - 1_000, reset]);
 });
 
 it("rejects a damaged SSH request without issuing passes", async () => {
@@ -330,4 +399,142 @@ it("lists a paired Relay host in main and connects without any SSH fallback", as
   expect(service.hosts(owner).hosts[0]?.connected).toBe(true);
   service.setEnabled(owner, false);
   expect(open.opened).toBe(count);
+});
+
+it("asks at every session start for the recovery pass, naming the one it holds, and replaces one whose answer was lost", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const held = () => c.store.recoveryPass(c.store.get(HOST)!, c.sealing, Date.now(), () => true);
+  // Each session's request, what it named, and whether a new pass was kept.
+  const runs: { named?: string; kept: Promise<boolean> }[] = [];
+  let lose = false;
+  const recover = c.relay.recover.bind(c.relay);
+  c.relay.recover = input => {
+    const run: { named?: string; kept: Promise<boolean> } = { kept: Promise.resolve(false) };
+    runs.push(run);
+    run.kept = recover({ ...input, read: async named => {
+      run.named = named;
+      // A lost answer: the host replaced the pass (here asked as if none were held), and nothing came back.
+      if (!lose) return input.read(named);
+      await input.read();
+      return null;
+    } });
+    return run.kept;
+  };
+  const session = async (announce = true) => {
+    const s = await c.connect(announce ? { announce: ["relay-recovery"] } : {});
+    expect((await s.read("workspace.list")).ok).toBe(true);
+    const kept = runs.length ? await runs.at(-1)!.kept : undefined;
+    s.close();
+    await s.ended;
+    return kept;
+  };
+  // Not negotiated: never asked.
+  await session(false);
+  expect(runs).toEqual([]);
+  expect(await held()).toBeNull();
+  expect(await session()).toBe(true);
+  expect(runs.at(-1)!.named).toBeUndefined();
+  const first = (await held())!;
+  expect(first).toMatchObject({ scope: "recovery", roomId: c.store.get(HOST)!.carriers.relay!.roomId });
+  // Held and live: the host answers current, and the same pass is kept.
+  expect(await session()).toBe(false);
+  expect(runs.at(-1)!.named).toBe(first.passId);
+  expect(await held()).toEqual(first);
+  // The host replaced it but the answer was lost; the next session names the revoked pass and gets a new one.
+  c.h.clock.now += 10 * 60_000;
+  lose = true;
+  expect(await session()).toBe(false);
+  expect(await held()).toEqual(first);
+  lose = false;
+  c.h.clock.now += 10 * 60_000;
+  expect(await session()).toBe(true);
+  expect(runs.at(-1)!.named).toBe(first.passId);
+  const replaced = (await held())!;
+  expect(replaced.passId).not.toBe(first.passId);
+  expect(await session()).toBe(false);
+  expect(runs.at(-1)!.named).toBe(replaced.passId);
+
+  // Only a recovery pass of this room, ending within the grant, is kept.
+  const book = new PassBook(generateDeviceKey().signer, replaced.roomId, 1);
+  const grantEnd = Date.now() + 15 * 86_400_000;
+  const other = new PassBook(generateDeviceKey().signer, randomToken(16), 1);
+  const refused: unknown[] = [
+    null, { ok: false, reason: "not-available" }, { ok: true, result: { current: true } },
+    { ok: true, result: { pass: book.issue("reentry", Date.now()) } },
+    { ok: true, result: { pass: book.issue("recovery", Date.now(), grantEnd + 1) } },
+    { ok: true, result: { pass: book.issue("recovery", Date.now()), extra: 1 } },
+    { ok: true, result: { pass: other.issue("recovery", Date.now(), grantEnd) } },
+  ];
+  const ask = (answer: unknown) => recover({
+    host: c.store.get(HOST)!, grant: { grantEpoch: 1, repositories: {}, expiresAt: grantEnd }, current: () => true,
+    read: async () => answer as never,
+  });
+  for (const answer of refused) {
+    expect(await ask(answer), JSON.stringify(answer)).toBe(false);
+    expect(await held()).toEqual(replaced);
+  }
+  const valid: Pass = book.issue("recovery", Date.now(), grantEnd);
+  expect(await ask({ ok: true, result: { pass: valid } })).toBe(true);
+  expect(await held()).toEqual(valid);
+});
+
+it("presents the recovery pass once both passes of the pair ended, keeps it, and admits on the new pair", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect({ announce: ["relay-recovery"] });
+  const held = () => c.store.recoveryPass(c.store.get(HOST)!, c.sealing, Date.now(), () => true);
+  await expect.poll(held).not.toBeNull();
+  const recovery = (await held())!;
+  session.close();
+  await session.ended;
+  // Age both local references and their sealed copies: neither may be presented again.
+  const entry = c.store.get(HOST)!;
+  const credentials = await c.store.relayCredentials(entry, c.sealing, () => true);
+  if (!("session" in credentials)) throw new Error("missing credentials");
+  const expired = Date.now() - 1;
+  for (const pass of [entry.carriers.relay!.session, entry.carriers.relay!.reentry, credentials.session, credentials.reentry]) pass.exp = expired;
+  await c.store.saveRelay(entry, credentials, c.sealing, Date.now(), () => true);
+  const again = await c.connect();
+  expect((await again.read("workspace.list")).ok).toBe(true);
+  const renewed = c.store.get(HOST)!.carriers.relay!;
+  expect(renewed.session.exp).toBeGreaterThan(Date.now());
+  expect(renewed.reentry.exp).toBeGreaterThan(Date.now());
+  expect(await held()).toEqual(recovery);
+});
+
+it("keeps the recovery pass while the room registered again does not know it yet, and is let in once the host restores it", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect({ announce: ["relay-recovery"] });
+  const held = () => c.store.recoveryPass(c.store.get(HOST)!, c.sealing, Date.now(), () => true);
+  await expect.poll(held).not.toBeNull();
+  const recovery = (await held())!;
+  // Hold the host's restore round back, as between the new registration and its first round.
+  const restore = c.authority.restore.bind(c.authority);
+  let epoch: number | undefined;
+  c.authority.restore = async next => {
+    epoch = next;
+    return { restored: 0, refused: {}, limited: false, interrupted: false };
+  };
+  const reads = c.store.recoveryPass.bind(c.store);
+  let presented = 0;
+  c.store.recoveryPass = async (...args) => { presented++; return reads(...args); };
+  await c.registerAgain();
+  await session.ended;
+  await expect.poll(() => epoch).toBeDefined();
+  // The room refuses a pass it does not hold as it refuses a revoked one; each Connect presents it once, and keeps it.
+  for (let i = 0; i < 2; i++) {
+    presented = 0;
+    expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-pass-revoked" } });
+    expect(presented).toBe(1);
+    expect(await held()).toEqual(recovery);
+  }
+  expect(await restore(epoch!, { live: () => true })).toMatchObject({ restored: 1 });
+  const again = await c.connect();
+  expect((await again.read("workspace.list")).ok).toBe(true);
+  expect(await held()).toEqual(recovery);
 });

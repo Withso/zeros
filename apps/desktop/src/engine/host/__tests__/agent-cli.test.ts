@@ -1,8 +1,10 @@
-import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { agentCli, hostDoctor } from "../agent-cli";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
+import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
 function harness() {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "agents-"));
@@ -36,6 +38,13 @@ it.skipIf(process.platform === "win32")("lists known binaries without executing 
   expect(existsSync(join(options.home,"ran"))).toBe(false);
   expect(await agentCli(["login","codex"],options)).toBe(0);
   expect(existsSync(join(options.home,"ran"))).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("signs in to OpenCode without starting its background service", async () => {
+  const { options, bin } = harness();
+  writeFileSync(join(bin,"opencode"), '#!/bin/sh\ntest "$1" = "--version" && { echo "opencode v2.4.4"; exit 0; }\necho "$*" > "$HOME/argv"', {mode:0o700});
+  expect(await agentCli(["login","opencode"],options)).toBe(0);
+  expect(readFileSync(join(options.home,"argv"),"utf8").trim()).toBe("auth login --standalone");
 });
 
 it.skipIf(process.platform === "win32")("rejects a shared writable provider and redacts status details", async () => {
@@ -75,4 +84,58 @@ it.runIf(process.platform === "win32")("recognizes Git for Windows in Program Fi
   onTestFinished(() => { vi.unstubAllEnvs(); });
   expect(await hostDoctor(["--json"], options)).toBe(0);
   expect(JSON.parse(lines[0]!)).toMatchObject({ git: true });
+});
+
+describe.skipIf(process.platform === "win32")("a trusted CLI location", () => {
+  /** A CLI in a folder this account owns, its folders and file made under `umask`. */
+  function installed(umask: number) {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), "trusted-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "lib", "bin");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "claude");
+    writeFileSync(file, "#!/bin/sh\n");
+    for (const path of [root, join(root, "lib"), dir]) chmodSync(path, 0o777 & ~umask);
+    chmodSync(file, 0o777 & ~umask);
+    return file;
+  }
+  /**
+   * Linux group facts for the group the CLI's files got, as the account's
+   * primary group alone or with another member. Injected, so it runs on macOS
+   * too, where new files take their folder's group (usually the shared `staff`).
+   */
+  const source = (file: string, members: string): PrivateGroupSource => {
+    const gid = statSync(file).gid;
+    return {
+      platform: "linux", uid: process.getuid!(), gid, user: "ada",
+      getent: database => database === "group" ? `ada:x:${gid}:${members}\n` : `ada:x:${process.getuid!()}:${gid}::/home/ada:/bin/sh\n`,
+    };
+  };
+
+  it("accepts folders made under umask 022", async () => {
+    expect(await trustedExecutable(installed(0o022), "claude", () => false)).toBe(true);
+  });
+
+  it("accepts group-writable folders under umask 002 when the group is this account's own", async () => {
+    const file = installed(0o002);
+    const own = source(file, "");
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, own))).toBe(true);
+    // Other-writable is never accepted.
+    chmodSync(file, 0o777);
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, own))).toBe(false);
+  });
+
+  // macOS only: the folders need the real admin group, as Homebrew leaves them. Run by an admin account.
+  it.runIf(process.platform === "darwin")("accepts folders writable by macOS admin, as Homebrew's are, and not by staff", async () => {
+    const file = installed(0o002), root = join(file, "..", "..", "..");
+    execFileSync("chgrp", ["-R", "staff", root]);
+    expect(await trustedExecutable(file, "claude")).toBe(false);
+    execFileSync("chgrp", ["-R", "admin", root]);
+    expect(await trustedExecutable(file, "claude")).toBe(true);
+  });
+
+  it("refuses group-writable folders when the group has another member", async () => {
+    const file = installed(0o002);
+    expect(await trustedExecutable(file, "claude", stat => groupWriteIsPrivate(stat, source(file, "ada,mallory")))).toBe(false);
+  });
 });

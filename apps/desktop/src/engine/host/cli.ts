@@ -27,6 +27,8 @@ export interface HostCliDeps {
   onReady?: (status: HostStatus) => void;
   /** Asks the owner one question at the terminal; `pairing review` needs it. Resolves to the typed line. */
   prompt?: (question: string) => Promise<string>;
+  /** The exit code when another process holds the profile; an unattended start retries later. */
+  busyExit?: number;
 }
 
 const USAGE = `Usage:
@@ -35,6 +37,7 @@ const USAGE = `Usage:
   zeros host status --profile <dir> [--json]
   zeros host grants list --profile <dir> [--json]
   zeros host grants revoke <controller-id> --profile <dir>
+  zeros host pair <comparison-code> --profile <dir>
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
   zeros host repositories approve <repository-id> <folder> --profile <dir>
@@ -112,7 +115,8 @@ const consoleIo: HostCliIo = {
 };
 
 const DEVICE_USAGE = `Usage:
-  zeros connect <comparison-code> --profile <dir>
+  zeros host pair <comparison-code> --profile <dir>   (also: zeros connect <comparison-code> --profile <dir>)
+  zeros connect zc-<code> --preview <slot>/<lease> [--name <name>]
   zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder> [--once]
   zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
   zeros devices [--json] --profile <dir>
@@ -151,6 +155,8 @@ export async function runDeviceCli(args: readonly string[], deps: HostCliDeps = 
 
 export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}): Promise<number> {
   const io = deps.io ?? consoleIo;
+  // Approving a device's pairing with its comparison code; `zeros connect <code> --profile` is the older name.
+  if (args[0] === "pair") return runDeviceCli(["connect", ...args.slice(1)], deps);
   let command: Command;
   try {
     command = parseHostArgs(args);
@@ -198,12 +204,17 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
     io.err(error instanceof HostProfileBusyError
       ? "This host profile is in use by another host process that is starting or stopping. Try again in a moment."
       : `zeros host: ${error instanceof Error ? error.message : "failed"}`);
-    return HOST_CLI_EXIT.failed;
+    return error instanceof HostProfileBusyError ? deps.busyExit ?? HOST_CLI_EXIT.failed : HOST_CLI_EXIT.failed;
   }
 }
 
 /** Serves in the foreground until stopped. Controllers are admitted only once recovery finished. */
 async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise<number> {
+  // A direct host listens on Unix sockets with owner-only modes; Windows serves only as a Relay host.
+  if (process.platform === "win32") {
+    io.err("Direct SSH hosting requires macOS or Linux.");
+    return HOST_CLI_EXIT.failed;
+  }
   const running = await serveHost(hostServeSteps({
     ...deps.launch,
     root: profile,

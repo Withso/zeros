@@ -36,7 +36,7 @@ it("signs only for the host-selected agent and exact approved device, grant and 
   await agent.stop();
 });
 
-it.each(["claude", "codex", "cursor", "opencode", "antigravity"] as const)(
+it.each(["cursor", "antigravity"] as const)(
   "uses the selected host %s login without exposing credentials or controller identity", async provider => {
     const owner = scope();
     const selected = { ...owner };
@@ -106,6 +106,14 @@ it.each(["antigravity", "opencode"] as const)("rejects %s as a Cloud login befor
   expect(execute).not.toHaveBeenCalled();
 });
 
+// Claude Code, Codex and OpenCode run on a host only as real sessions.
+it.each(["claude", "codex", "opencode"] as const)("has no one-turn host %s login", provider => {
+  const generate = vi.fn();
+  const stale = { source: "host", provider, scope: scope(), generate } as unknown as Parameters<typeof devAgentLogin>[0];
+  expect(() => devAgentLogin(stale, vi.fn())).toThrow();
+  expect(generate).not.toHaveBeenCalled();
+});
+
 it("never guesses a login source or an unknown host provider", () => {
   const { signer } = generateDeviceKey();
   const sign = vi.spyOn(signer, "sign");
@@ -128,7 +136,7 @@ it("only an explicitly allowed agent can run commands, and only while its turn a
   const command = vi.fn(async () => ({ output: "verified", exitCode: 0 }));
   const turn = { ...request(), scope: owner, command, mayRunCommand: () => allowed };
   const attempt = async (agentCommands: boolean) => {
-    const agent = devAgentLogin({ source: "host", provider: "opencode", scope: owner, agentCommands,
+    const agent = devAgentLogin({ source: "host", provider: "antigravity", scope: owner, agentCommands,
       generate: async function* ({ runCommand }) {
         if (!runCommand) { yield "no command"; return; }
         again = runCommand;

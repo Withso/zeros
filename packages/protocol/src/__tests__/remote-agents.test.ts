@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_SESSIONS_VERSION, REMOTE_AGENT_UPDATE_MAX_BYTES,
+  acceptedSessionCapabilities, authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_UPDATE_MAX_BYTES, REMOTE_RELAY_RECOVERY_PASS_READ, REMOTE_SESSION_CAPABILITIES_READ,
+  RemoteSessionCapabilitiesParamsSchema, RemoteSessionCapabilitiesResultSchema,
   RemoteAgentPathSchema, RemoteAgentRowSchema, RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema,
   RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
-  remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonForVersion, remoteUpdateText, speaksAgentSessions,
+  remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
   type RemoteAgentRow, type RemotePermissionOption,
+  RemoteAgentLinkProviderSchema, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema,
+  RemoteAgentModelSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
 } from '../remote-agents';
 import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
 import { remoteOperationCapability, RemoteGrantSchema, type RemoteGrant, type RemotePrincipal } from '../remote-host';
@@ -26,12 +29,27 @@ const row = (change: Partial<RemoteAgentRow> = {}): RemoteAgentRow => ({
   ...change,
 });
 
-describe('agent sessions version', () => {
-  it('is defined but not yet offered by either side', () => {
-    expect(REMOTE_AGENT_SESSIONS_VERSION).toBe(REMOTE_STRUCTURED_REFUSALS_VERSION + 1);
-    expect(REMOTE_DEVICE_KEY_VERSIONS).not.toContain(REMOTE_AGENT_SESSIONS_VERSION);
-    expect(speaksAgentSessions(3)).toBe(false);
-    expect(speaksAgentSessions(4)).toBe(true);
+describe('session capabilities', () => {
+  it('accepts only what was both announced and implemented, never a version', () => {
+    expect(acceptedSessionCapabilities(['agent-sessions'], ['agent-sessions'])).toEqual(['agent-sessions']);
+    expect(acceptedSessionCapabilities(['later-thing', 'agent-sessions', 'agent-sessions'], ['agent-sessions'])).toEqual(['agent-sessions']);
+    expect(acceptedSessionCapabilities(['later-thing'], ['agent-sessions'])).toEqual([]);
+    expect(acceptedSessionCapabilities(['agent-sessions'], [])).toEqual([]);
+    // No device-key version stands for agent sessions.
+    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+  });
+
+  it('bounds what may be announced and answered', () => {
+    const params = RemoteSessionCapabilitiesParamsSchema;
+    expect(params.safeParse({ announce: ['agent-sessions', 'later-thing'] }).success).toBe(true);
+    for (const announce of [[], ['Agent'], ['a'.repeat(33)], Array(9).fill('x'), [4]])
+      expect(params.safeParse({ announce }).success, JSON.stringify(announce)).toBe(false);
+    expect(params.safeParse({ announce: ['agent-sessions'], extra: 1 }).success).toBe(false);
+    expect(RemoteSessionCapabilitiesResultSchema.safeParse({ accepted: ['later-thing'] }).success).toBe(false);
+    expect(RemoteSessionCapabilitiesResultSchema.safeParse({ accepted: ['agent-sessions', 'relay-recovery'] }).success).toBe(true);
+    expect(REMOTE_RELAY_RECOVERY_PASS_READ).toBe('relay.recoveryPass');
+    expect(REMOTE_SESSION_CAPABILITIES_READ).toBe('session.capabilities');
+    expect(remoteOperationCapability(REMOTE_SESSION_CAPABILITIES_READ)).toBeUndefined();
   });
 
   it('registers agents.list under Run agent', () => {
@@ -69,6 +87,7 @@ describe('agents.list', () => {
       agents: [
         row({ models: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', efforts: ['low', 'high'] }],
           permissionModes: [{ id: 'default', name: 'Ask each time' }, { id: 'plan', name: 'Plan' }] }),
+        row({ provider: 'claude', installed: null, runtime: null, signIn: 'unavailable', unavailable: ['untrusted-location'] }),
         row({ provider: 'cursor', actsWithoutAsking: false, unavailable: ['needs-opt-in'], runtime: { source: 'bundled', version: null, supported: true } }),
         row({ provider: 'antigravity', installed: null, runtime: null, signIn: 'unavailable', unavailable: ['not-installed'] }),
         row({ provider: 'opencode', runtime: { source: 'managed', version: '2.4.4', supported: true }, repinnedAt: NOW - 5, models: [{ id: 'anthropic/claude-haiku', name: 'Haiku' }] }),
@@ -91,6 +110,45 @@ describe('agents.list', () => {
     expect(RemoteAgentRowSchema.safeParse(row({ unavailable: ['changed', 'changed'] })).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ models: [{ id: 'has space', name: 'x' }] })).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ permissionModes: [{ id: '1plan', name: 'x' }] })).success).toBe(false);
+  });
+});
+
+describe('link sign-ins', () => {
+  const link = { provider: 'codex', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234' };
+  it("carries only each provider's own address and a code of its shape", () => {
+    expect(RemoteAgentLinkProviderSchema.options).toEqual(['codex']);
+    expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link }).success).toBe(true);
+    for (const bad of [
+      { ...link, url: 'https://auth.openai.com/codex/device?next=https://example.invalid' },
+      { ...link, url: 'http://auth.openai.com/codex/device' },
+      { ...link, provider: 'claude' },
+      { ...link, code: 'abcd-1234' },
+      { ...link, code: 'AB' },
+      { ...link, extra: true },
+    ]) expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link: bad }).success, JSON.stringify(bad)).toBe(false);
+  });
+
+  it('names a sign-in by a lowercase id, and ends with an outcome or none', () => {
+    const id = '0000000a-0000-4000-8000-00000000000b';
+    expect(RemoteAgentSignInLinkResultSchema.safeParse({ signInId: id, expiresAt: 1 }).success).toBe(true);
+    expect(RemoteAgentSignInLinkResultSchema.safeParse({ signInId: id.toUpperCase(), expiresAt: 1 }).success).toBe(false);
+    for (const state of [{ state: 'starting', expiresAt: 1 }, { state: 'checking' }, { state: 'ended', outcome: null }, { state: 'ended', outcome: 'device-code-unavailable' }])
+      expect(RemoteAgentSignInStateSchema.safeParse(state).success, JSON.stringify(state)).toBe(true);
+    for (const state of [{ state: 'ended' }, { state: 'checking', link }, { state: 'starting', expiresAt: 1, link }])
+      expect(RemoteAgentSignInStateSchema.safeParse(state).success, JSON.stringify(state)).toBe(false);
+  });
+});
+
+describe('chat modes and models', () => {
+  it('names a choice as saved for the next turn, and a model by its provider id', () => {
+    expect(RemoteAgentSetModeResultSchema.parse({ modeId: 'plan', appliesTo: 'next-turn' })).toEqual({ modeId: 'plan', appliesTo: 'next-turn' });
+    expect(RemoteAgentSetModelResultSchema.parse({ modelId: null, appliesTo: 'next-turn' })).toEqual({ modelId: null, appliesTo: 'next-turn' });
+    expect(RemoteAgentSetModelResultSchema.parse({ modelId: 'claude-opus-5[1m]', appliesTo: 'next-turn' }).modelId).toBe('claude-opus-5[1m]');
+    for (const bad of [{ modeId: 'plan' }, { modeId: 'plan', appliesTo: 'now' }, { modeId: '1x', appliesTo: 'next-turn' }])
+      expect(RemoteAgentSetModeResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    expect(RemoteAgentSetModelResultSchema.safeParse({ modelId: 'has space', appliesTo: 'next-turn' }).success).toBe(false);
+    expect(RemoteAgentModelSchema.safeParse({ id: 'claude-opus', name: 'Opus', efforts: ['low', 'high'] }).success).toBe(true);
+    expect(RemoteAgentModelSchema.safeParse({ id: 'claude-opus', name: '' }).success).toBe(false);
   });
 });
 
@@ -120,10 +178,10 @@ describe('permission options', () => {
 
 describe('stop reasons', () => {
   it('shows earlier sessions failed and interrupted turns as cancelled', () => {
-    expect(remoteStopReasonForVersion('end_turn', 3)).toBe('end_turn');
-    expect(remoteStopReasonForVersion('failed', 3)).toBe('cancelled');
-    expect(remoteStopReasonForVersion('interrupted', 2)).toBe('cancelled');
-    expect(remoteStopReasonForVersion('interrupted', 4)).toBe('interrupted');
+    expect(remoteStopReasonFor('end_turn', false)).toBe('end_turn');
+    expect(remoteStopReasonFor('failed', false)).toBe('cancelled');
+    expect(remoteStopReasonFor('interrupted', false)).toBe('cancelled');
+    expect(remoteStopReasonFor('interrupted', true)).toBe('interrupted');
   });
 });
 
@@ -148,6 +206,19 @@ describe('agent activity', () => {
     expect(remoteUpdateText(RemoteAgentUpdateSchema.parse({ sessionUpdate: 'agent_thought_chunk', text: 'hm' }))).toBeNull();
     expect(RemoteAgentUpdateSchema.parse({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' }))
       .toEqual({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' });
+  });
+
+  it("carries a plan's items on its tool call and a subagent's text apart from the reply", () => {
+    const plan = {
+      sessionUpdate: 'tool_call', toolCallId: 'p1', title: 'Plan', kind: 'task', status: 'completed',
+      todos: [{ content: 'Read the code', status: 'completed' }, { content: 'Fix it', status: 'in_progress' }],
+    } as const;
+    expect(RemoteAgentUpdateSchema.parse(plan)).toEqual(plan);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...plan, todos: [{ content: 'x', status: 'done' }] }).success).toBe(false);
+    expect(RemoteAgentUpdateSchema.safeParse({ ...plan, todos: Array(65).fill({ content: 'x', status: 'pending' }) }).success).toBe(false);
+    const subagent = RemoteAgentUpdateSchema.parse({ sessionUpdate: 'agent_message_chunk', parentToolId: 'task-1', text: 'Found it.' });
+    // An earlier session sees only the assistant's own reply.
+    expect(remoteUpdateText(subagent)).toBeNull();
   });
 
   it('refuses raw provider fields, host paths, unknown kinds and oversized updates', () => {

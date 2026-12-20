@@ -13,6 +13,8 @@ import { deviceSigner, generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
+import type { RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
+import { posixOnly } from "./profile-fixtures";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const PROFILE = "00000000-0000-4000-8000-000000000002";
@@ -57,7 +59,7 @@ const memory = (initial: KeyObject | null = null): HostKeyStore => {
 };
 
 describe("fixture device key store", () => {
-  it("creates a private 0600 key once and never overwrites it", () => {
+  posixOnly("creates a private 0600 key once and never overwrites it", () => {
     const dir = fixtureDir();
     const store = new FixtureFileKeyStore(dir);
     expect(store.load()).toBeNull();
@@ -68,7 +70,7 @@ describe("fixture device key store", () => {
     expect(deviceSigner(store.load()!).publicKey).toBe(deviceSigner(key).publicKey);
   });
 
-  it("refuses a key file readable by others, a link, or one with a second name", () => {
+  posixOnly("refuses a key file readable by others, a link, or one with a second name", () => {
     const dir = fixtureDir();
     const store = new FixtureFileKeyStore(dir);
     store.create();
@@ -88,7 +90,7 @@ describe("fixture device key store", () => {
 describe("fixture device key store boundary and durability", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("exists only in a source build and a profile a harness marked as a fixture", () => {
+  posixOnly("exists only in a source build and a profile a harness marked as a fixture", () => {
     expect(() => new FixtureFileKeyStore(tempDir())).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_FIXTURE_ONLY" }));
     const dir = fixtureDir();
     expect(() => new FixtureFileKeyStore(dir)).not.toThrow();
@@ -106,14 +108,14 @@ describe("fixture device key store boundary and durability", () => {
     expect(() => new FixtureFileKeyStore(open)).toThrow(/marked as fixtures/);
   });
 
-  it("refuses a FIFO in place of the key without blocking", () => {
+  posixOnly("refuses a FIFO in place of the key without blocking", () => {
     const dir = fixtureDir();
     const store = new FixtureFileKeyStore(dir);
     execFileSync("mkfifo", ["-m", "600", store.file]);
     expect(() => store.load()).toThrow(/private 0600 file/);
   });
 
-  it("refuses an incomplete or unreadable key and never replaces it", () => {
+  posixOnly("refuses an incomplete or unreadable key and never replaces it", () => {
     const dir = fixtureDir();
     const store = new FixtureFileKeyStore(dir);
     const pem = (store.create().export({ format: "pem", type: "pkcs8" }) as string);
@@ -127,7 +129,7 @@ describe("fixture device key store boundary and durability", () => {
     if (process.getuid?.() !== 0) expect(() => store.load()).toThrow(HostDeviceKeyError);
   });
 
-  it("creates its temporary key file exclusively and leaves an existing file, link or FIFO untouched", () => {
+  posixOnly("creates its temporary key file exclusively and leaves an existing file, link or FIFO untouched", () => {
     const outside = tempDir();
     const cases: Array<[string, (temp: string) => () => void]> = [
       ["a readable file", temp => {
@@ -158,7 +160,7 @@ describe("fixture device key store boundary and durability", () => {
     }
   });
 
-  it("refuses a FIFO at the temporary or published name in a process that never blocks", () => {
+  posixOnly("refuses a FIFO at the temporary or published name in a process that never blocks", () => {
     const child = path.join(__dirname, "fixtures", "key-store-child.ts");
     const run = (dir: string, op: "create" | "load") => spawnSync(process.execPath, ["--import", "tsx", child, dir, "planted", op], {
       cwd: path.resolve(__dirname, "../../../../../.."), encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL",
@@ -176,7 +178,7 @@ describe("fixture device key store boundary and durability", () => {
     expect(loaded.stdout.trim()).toBe("refused HOST_DEVICE_KEY_UNSAFE");
   }, 60_000);
 
-  it("refuses to return a key whose published file is not the one it wrote", () => {
+  posixOnly("refuses to return a key whose published file is not the one it wrote", () => {
     const dir = fixtureDir();
     const other = new FixtureFileKeyStore(fixtureDir()).create().export({ format: "pem", type: "pkcs8" }) as string;
     const store = new FixtureFileKeyStore(dir, {
@@ -209,7 +211,7 @@ describe("fixture device key store boundary and durability", () => {
     }
   });
 
-  it("finishes or restarts a provisioning a crash interrupted, and records only a complete key", () => {
+  posixOnly("finishes or restarts a provisioning a crash interrupted, and records only a complete key", () => {
     const dir = fixtureDir();
     const db = open(path.join(tempDir(), "host.db"));
     // Crash after the key was written under its temporary name: nothing is published or recorded.
@@ -299,7 +301,7 @@ describe("host.db schema 5", () => {
 
   it("ties each credential kind to its own fields and keeps device keys unique, fixed and final", () => {
     const db = open(path.join(tempDir(), "host.db"));
-    expect(latestHostSchemaVersion()).toBe(14);
+    expect(latestHostSchemaVersion()).toBe(17);
     const key = generateDeviceKey().signer.publicKey;
     const hash = "a".repeat(64);
     expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key })).toThrow(/CHECK/);
@@ -434,5 +436,25 @@ describe("host.db schema 6", () => {
     } finally {
       plain.close();
     }
+  });
+});
+
+describe("host.db schema 15", () => {
+  it("records provider session updates in full, keeps them append-only, and reads an unreadable one as a lost entry", () => {
+    const file = path.join(tempDir(), "host.db");
+    const db = open(file);
+    const transcript = new HostTranscript(db, () => 7);
+    const entry = { workspaceId: "w", bindingGeneration: 1, chatId: "c", turnId: "t" };
+    const update: RemoteAgentUpdate = { sessionUpdate: "tool_call", toolCallId: "plan", title: "Plan", todos: [{ content: "Fix", status: "in_progress" }] };
+    transcript.append({ ...entry, kind: "update", update });
+    transcript.append({ ...entry, kind: "done", stopReason: "failed" });
+    expect(transcript.window({ workspaceId: "w", bindingGeneration: 1, chatId: "c" }).entries).toEqual([
+      { seq: 1, turnId: "t", kind: "update", update, recordedAt: 7 },
+      { seq: 2, turnId: "t", kind: "done", stopReason: "failed", recordedAt: 7 },
+    ]);
+    expect(() => db.prepare("INSERT INTO host_transcript VALUES ('w', 1, 'c', 3, 't', 'update', 'not json', 9)").run()).toThrow(/CHECK/);
+    db.prepare("INSERT INTO host_transcript VALUES ('w', 1, 'c', 3, 't', 'update', '{\"sessionUpdate\":\"provider_binding_update\"}', 9)").run();
+    expect(transcript.window({ workspaceId: "w", bindingGeneration: 1, chatId: "c" }).entries.at(-1)).toEqual({ seq: 3, turnId: "t", kind: "gap", missing: 1, recordedAt: 9 });
+    expect(() => db.exec("UPDATE host_transcript SET body = '{}' WHERE seq = 1")).toThrow(/cannot change/);
   });
 });

@@ -6,8 +6,8 @@ import { HostWorkspaceBindings } from "./bindings";
 import { hiddenLine } from "../../cli-vault";
 import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
-import { hostAgentInventory } from "./agent-inventory";
-import { hostSessionGateway } from "./agent-gateway";
+import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
+import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
@@ -16,9 +16,11 @@ import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPa
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
 import { protectedHostKeys } from "./protected-host";
+import { manageHostService } from "./service-cli";
+import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
-import { manageUnlockKey, offerToStoreUnlock, visibleLine } from "./unlock-cli";
+import { manageUnlockKey, offerToStoreUnlock, storedStartExit, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
@@ -172,16 +174,20 @@ async function manageWorkspaces(args: readonly string[], deps: Options): Promise
 
 /** Only the standalone internal host can request protected-key provisioning. */
 export async function runInternalHost(args: readonly string[], deps: Options = {}): Promise<number> {
-  const [action, flag, root, extra] = args;
+  const [action, flag, root, ...extra] = args;
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
   if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
+  if (action === "service") return manageHostService(args.slice(1), { io: deps.io, store: deps.unlockStore });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;
-  const terminal = action === "start" && extra === "--terminal";
-  if (!root || flag !== "--profile" || !isAbsolute(root) || args.length !== (terminal ? 4 : 3)) {
-    err("Expected host init --profile <new-folder> or host start --profile <folder> [--terminal]");
+  const terminal = action === "start" && extra.includes("--terminal");
+  // Unattended: the stored unlock key, never a prompt, and the service exit codes.
+  const stored = action === "start" && extra.includes("--stored-unlock");
+  if (!root || flag !== "--profile" || !isAbsolute(root) || extra.length !== Number(terminal) + Number(stored)) {
+    err("Expected host init --profile <new-folder> or host start --profile <folder> [--terminal] [--stored-unlock]");
     return 2;
   }
+  let held: Buffer | undefined;
   try {
     const layout = hostProfileLayout(root);
     assertHostProfileIsolated(layout);
@@ -211,23 +217,44 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     }
     if (process.platform === "win32") {
       err("Direct SSH hosting requires macOS or Linux.");
-      return 1;
+      return stored ? SERVICE_EXIT.usage : 1;
     }
+    // Before the unlock: a host that can't run agents says so, and asks for nothing.
+    const sessions = hostSessions();
     const identity = lstatSync(root, { bigint: true });
     assertHostProfilePathsSafe(layout);
     if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
-    const phrase = await ask("Host unlock phrase: ");
-    if (phrase.length < 12 || phrase.length > 1024) throw new Error();
+    let unlockFor: (profileId: string) => Buffer;
+    if (stored) {
+      // Read and confirmed under the profile lock, which the host takes again to serve.
+      const profile = openHostProfile({ root }, { expectRoot: identity });
+      let loaded;
+      try { loaded = await storedUnlockFor(profile, deps.unlockStore); } finally { profile.release(); }
+      if (!loaded.ok) {
+        err(loaded.message);
+        return unlockExitCode(loaded);
+      }
+      const key = held = loaded.key;
+      // A copy each time: admission clears what it is given.
+      unlockFor = () => Buffer.from(key);
+    } else {
+      const phrase = await ask("Host unlock phrase: ");
+      if (phrase.length < 12 || phrase.length > 1024) throw new Error();
+      unlockFor = profileId => hostUnlockKey(phrase, profileId);
+    }
     return await runHostCli(args.slice(0, 3), {
       ...deps,
+      // Another start can take the profile between reading the key and serving.
+      ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();
-          const unlock = hostUnlockKey(phrase, id.profileId);
+          const unlock = unlockFor(id.profileId);
           try {
             const keys = protectedHostKeys(db, unlock, "resume");
+            sessions.tripwire.addHostKeys({ unlock, store: keys.store });
             keys.invitationKey.fill(0);
             return { store: keys.store };
           } finally { unlock.fill(0); }
@@ -237,12 +264,17 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
             : process.platform === "linux" ? linuxWorkspaceShell("/usr/bin/bwrap") : undefined);
           if (terminal && !shell) throw new Error();
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
-            undefined, undefined, hostAgentInventory(), hostSessionGateway);
+            undefined, undefined, hostAgentInventory(hostPrivateRoots(repos)), sessions);
         },
       },
     });
   } catch (error) {
-    err(error instanceof HostProfileRealPathError ? error.message : "Host unavailable. Check the private profile, platform and unlock phrase.");
-    return 1;
+    err(error instanceof HostProfileRealPathError || error instanceof HostPackageIncompleteError ||
+      (stored && error instanceof HostProfileBusyError) ? error.message
+      : "Host unavailable. Check the private profile, platform and unlock phrase.");
+    // Unattended, only a failure that can clear on its own is worth restarting.
+    return stored ? storedStartExit(root, error) : 1;
+  } finally {
+    held?.fill(0);
   }
 }

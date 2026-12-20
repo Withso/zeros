@@ -320,3 +320,22 @@ it.each(["lasted", "brief"] as const)("reconnects quietly only when the relay en
   expect(lines.filter(line => /interrupted|resumed/.test(line))).toEqual(kind === "lasted" ? []
     : ["Cloud file sync interrupted. Retrying.", "Cloud file sync resumed."]);
 });
+
+it("waits out a 503 from Zeros as its Retry-After says, at most five minutes, and carries on", async () => {
+  const { CliRequestRefused } = await vi.importActual<typeof import("../../apps/desktop/src/cli-account")>("../../apps/desktop/src/cli-account");
+  const { args, sockets, openEditor } = sharedCopyFixture(() => {});
+  const account = vi.mocked(runCliAccount).getMockImplementation()!;
+  let refusals = 0;
+  vi.mocked(runCliAccount).mockImplementation(async (a, o, run) => account(a, o, async verified => run!({ ...verified,
+    async editor(...input) {
+      if (refusals < 2) throw new CliRequestRefused(503, "authentication_temporarily_unavailable", ++refusals === 1 ? 90_000 : 300_000);
+      return verified.editor(...input);
+    } })));
+  const stop = new AbortController(), lines: string[] = [], waits: number[] = [];
+  const code = await runCloudCopy(args, { out: line => lines.push(line), openEditor: openEditor as never, signal: stop.signal,
+    wait: async ms => { waits.push(ms); if (ms === 30_000) stop.abort(); } });
+  expect(code).toBe(0);
+  expect(waits).toEqual([90_000, 300_000, 30_000]);
+  expect(sockets).toHaveLength(2);
+  expect(lines).toEqual(["Cloud file sync interrupted. Retrying.", "Cloud file synchronized. Watching for changes until Ctrl+C.", "Cloud file sync stopped."]);
+});

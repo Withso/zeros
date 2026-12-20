@@ -2,17 +2,19 @@
 // Only HostControllers can commit a registration or authorize a session.
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { REMOTE_RELAY_RECOVERY_RENEW_MS } from "@zeros/protocol/remote-agents";
 import { remoteGrantStanding, type RemoteGrant } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { RelayChallenge, type RelayHost, type VerifiedRequest } from "@zeros/protocol/relay/admission";
 import { encoded, type RelayCertificate } from "@zeros/protocol/relay/credentials";
 import type { RelaySession } from "@zeros/protocol/relay/noise";
 import { openInvitation } from "@zeros/protocol/relay/pairing";
+import type { Pass } from "@zeros/protocol/relay/passes";
 import { BODY } from "@zeros/protocol/relay/records";
 import { comparisonCode, signReply, verifyDecision, type SignedReply } from "@zeros/protocol/relay/replies";
 import type { EngineStream } from "../transport/relay-sockets";
 import { HostControllers, principalOf } from "./controllers";
-import { RelayRoutes, type RelayBroker } from "./relay-routes";
+import { RECOVERY_ISSUE_INTERVAL_MS, RECOVERY_PASS_MS, RelayRoutes, type RelayBroker } from "./relay-routes";
 
 type Approval = Pick<RemoteGrant, "repositories" | "expiresAt">;
 interface Options {
@@ -54,6 +56,8 @@ export class HostRelayAdmission {
   private readonly room;
   private readonly active = new Map<RelaySession, string>();
   private readonly seen = new WeakSet<RelaySession>();
+  /** When each controller was last issued a recovery pass by this run. */
+  private readonly recoveryIssued = new Map<string, number>();
   private attempt?: Attempt;
 
   constructor(private readonly options: Options) {
@@ -118,6 +122,11 @@ export class HostRelayAdmission {
     this.options.removed?.(controllerId);
   }
 
+  /** See RelayRoutes.restore: this room's recovery passes, brought into the registration `epoch`. */
+  restore(epoch: number, options: Parameters<RelayRoutes["restore"]>[1]) {
+    return this.routes.restore(epoch, options);
+  }
+
   flush() {
     const a = this.attempt;
     if (a && !this.routes.find(a.passId)) {
@@ -146,6 +155,37 @@ export class HostRelayAdmission {
     const passes = await this.routes.issue(current.controllerId, current.expiresAt, validate);
     validate();
     return passes;
+  }
+
+  /**
+   * The controller's recovery pass, for a session that negotiated
+   * `relay-recovery`: it lasts a year, never past the grant, and replaces the
+   * controller's previous one. It only lets the controller ask this host for
+   * a new pair after the room was registered again; admission still proves
+   * the device key and the grant. While `held` is the controller's live pass
+   * and lasts beyond REMOTE_RELAY_RECOVERY_RENEW_MS, or as long as the grant,
+   * the answer is `current`: nothing is issued or written, and the limit is
+   * not used. A new pass is refused within RECOVERY_ISSUE_INTERVAL_MS of the
+   * controller's last one, counted from the attempt.
+   */
+  async recoveryFor(grant: RemoteGrant, live: () => boolean, held?: string): Promise<{ pass: Pass } | { current: true }> {
+    const validate = () => {
+      check(live() && this.options.controllers.deviceKey(grant.controllerId));
+      this.assertGrant(grant);
+    };
+    validate();
+    const current = this.options.controllers.grant(grant.controllerId);
+    check(current);
+    const kept = held === undefined ? undefined : this.routes.recoveryExpiry(current.controllerId, held);
+    if (kept !== undefined && (kept - this.now() > REMOTE_RELAY_RECOVERY_RENEW_MS || (current.expiresAt !== undefined && current.expiresAt <= kept)))
+      return { current: true };
+    const last = this.recoveryIssued.get(current.controllerId);
+    check(last === undefined || this.now() - last >= RECOVERY_ISSUE_INTERVAL_MS);
+    this.recoveryIssued.set(current.controllerId, this.now());
+    const year = this.now() + RECOVERY_PASS_MS;
+    const pass = await this.routes.recovery(current.controllerId, Math.min(year, current.expiresAt ?? year), validate);
+    validate();
+    return { pass };
   }
 
   /** Each exchange belongs to exactly one Noise handshake. Transport calls

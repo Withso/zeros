@@ -84,6 +84,8 @@ export interface Transport {
   setDesignHandler?(handler: import("./design").DesignHandler): void;
   setDesignEngine?(engine: import("./inbound-bridge").DesignEngineHost): void;
   setSyncContexts?(contexts: import("./inbound-bridge").SyncContexts): void;
+  /** sync-repositories-v1: the repositories a sync grant may name, after each accepted configuration. */
+  setSyncLayout?(layout: import("./inbound-bridge").SyncLayout): void;
   /** Best-effort diagnostics, independent of strict authority/history frames. */
   reportTiming?: (record: CloudV2WorkerTiming) => void;
 }

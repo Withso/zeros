@@ -25,7 +25,10 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
-import { remoteRepositoriesWith, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import {
+  remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
+  type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
+} from "@zeros/protocol/remote-agents";
 import {
   checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
@@ -33,7 +36,7 @@ import {
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
 import {
-  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
+  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
 } from "./operation-params";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
@@ -112,6 +115,36 @@ export interface HostEnginePort {
    */
   startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
+  /**
+   * Opens a terminal running the provider's own login, while `authorized`
+   * holds. "busy" while another controller signs in to that provider;
+   * "unsupported" for a version whose login the host doesn't know; null when
+   * the provider can't be signed in to here now. Absent on a host that runs
+   * none of the providers' own agents.
+   */
+  signIn?(native: string, repository: string, scope: HostTerminalScope, request: { provider: HostSignInProvider; cols: number; rows: number },
+    authorized: () => boolean): Promise<{ terminalId: string } | "busy" | "unsupported" | null>;
+  /** For a sign-in terminal this host issued, settles once it has ended; otherwise null. */
+  signInEnded?(terminalId: string): Promise<void> | null;
+  /**
+   * Starts the provider's own login for a link and code, with no terminal,
+   * while `authorized` holds. "busy" while another sign-in to that provider
+   * runs; null when it can't be signed in to this way here now.
+   */
+  signInLink?(native: string, repository: string, scope: HostTerminalScope, provider: HostLinkSignInProvider,
+    authorized: () => boolean): Promise<{ signInId: string; expiresAt: number } | "busy" | null>;
+  /** A link sign-in as the controller that started it from this workspace sees it. */
+  signInLinkState?(scope: HostTerminalScope, signInId: string): RemoteAgentSignInState;
+  /** Ends a link sign-in that controller started and that still waits. */
+  cancelSignInLink?(scope: HostTerminalScope, signInId: string): boolean;
+  /**
+   * Saves a chat's permission mode or model for its next turn. `invalid`:
+   * one its provider doesn't offer on a host now; `not-available`: none is
+   * chosen for that chat's agent here. Absent on a host that runs none of
+   * the providers' own agents.
+   */
+  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string): Promise<"saved" | "invalid" | "not-available">;
+  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
@@ -186,14 +219,19 @@ export type HostAgentEvent =
   | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
-  | { kind: "done"; turnId: string; stopReason: "end_turn" | "cancelled" };
+  /** A provider session's activity, as a version 4 controller sees it. */
+  | { kind: "update"; turnId: string; update: RemoteAgentUpdate }
+  | { kind: "done"; turnId: string; stopReason: RemoteStopReason };
 
 /** What a controller may see of agent activity: remote ids only. */
 export type RemoteHostEvent =
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
   | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
   | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
-  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: "end_turn" | "cancelled" }
+  /** A provider session's activity. Recorded in full; a session that doesn't speak agent sessions sees its reply text or nothing. */
+  | { kind: "update"; workspaceId: string; chatId: string; turnId: string; update: RemoteAgentUpdate }
+  /** `failed` and `interrupted` reach a session that doesn't speak agent sessions as `cancelled`. */
+  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: RemoteStopReason }
   /** The agent asked for something the turn's owner isn't granted, so the host never offered it. Visible like text. */
   | { kind: "refused"; workspaceId: string; chatId: string; turnId: string; capability: "edit"; reason: "capability-not-granted" };
 
@@ -254,7 +292,8 @@ export function hostDiagnosticCategory(error: unknown): string {
 export interface HostAdapterDeps {
   hostId: string;
   profileId: string;
-  ledger: RemoteOperationLedger & RemoteReceiptReader;
+  /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
+  ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
   bindings: {
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
     list(hostId: string, profileId: string): RemoteWorkspaceBinding[];
@@ -289,6 +328,11 @@ const FAILURES = {
   "access-changed": "Access to this workspace changed before the host could run it.",
   "binding-failed": "The host created the workspace but could not record it.",
   "host-operation-failed": "The host could not complete this operation.",
+  "sign-in-unavailable": "That agent can't be signed in to on this host now.",
+  "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
+  "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
+  "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
+  "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
   ...CHECKOUT_REFUSALS,
 } as const;
 type FailureCode = keyof typeof FAILURES;
@@ -400,6 +444,9 @@ export class HostAdapter {
    * again, so a chat created in a workspace it already read can't be missed.
    */
   private membershipRevision = 0;
+  /** Write receipts of each provider sign-in terminal, until it ends and they are redacted. */
+  private readonly signInWrites = new Map<string, Set<string>>();
+  private readonly redactions = new Set<Promise<void>>();
   private readonly digest: (canonical: string) => string;
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -419,6 +466,52 @@ export class HostAdapter {
    * grant, binding or repository approval changed meanwhile.
    */
   async operate(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+    try {
+      return await this.operateOnce(session, input, params);
+    } finally {
+      this.recordSignInWrite(input, params);
+    }
+  }
+
+  /**
+   * A write to a provider sign-in terminal carries what a person typed there.
+   * Once that terminal ends, the digests of its write receipts are redacted
+   * from host.db and its log (`HostReceiptLedger.redactDigests`).
+   */
+  private recordSignInWrite(input: unknown, params: unknown): void {
+    const request = RemoteOperationRequestSchema.safeParse(input);
+    if (!request.success || request.data.operation !== "PTY_WRITE" || !this.deps.ledger.redactDigests) return;
+    const write = terminalChanges.PTY_WRITE.safeParse(params);
+    const ended = write.success ? this.deps.port.signInEnded?.(write.data.terminalId) : null;
+    if (!write.success || !ended) return;
+    const { terminalId } = write.data;
+    let writes = this.signInWrites.get(terminalId);
+    if (!writes) {
+      this.signInWrites.set(terminalId, writes = new Set());
+      // Shutdown stops the sign-in first, then waits for this (`drainEdits`) before host.db closes.
+      const redaction = ended.then(() => this.redactSignInWrites(terminalId));
+      this.redactions.add(redaction);
+      void redaction.finally(() => this.redactions.delete(redaction));
+    }
+    writes.add(request.data.operationId);
+  }
+
+  /** Another connection using host.db can hold up the redaction or the checkpoint for a moment: each is tried again. */
+  private async redactSignInWrites(terminalId: string): Promise<void> {
+    let pending = [...this.signInWrites.get(terminalId) ?? []];
+    this.signInWrites.delete(terminalId);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (this.deps.ledger.redactDigests!(pending)) return;
+        // Redacted; only the log's checkpoint is left.
+        pending = [];
+      } catch { /* tried again below */ }
+      if (attempt === 5) return console.error("Host sign-in receipts could not be redacted");
+      await new Promise(resolve => setTimeout(resolve, 200 * attempt));
+    }
+  }
+
+  private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
     const parsed = RemoteOperationRequestSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const request = parsed.data;
@@ -430,6 +523,8 @@ export class HostAdapter {
 
     if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
+    if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
+        (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
 
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
@@ -614,8 +709,10 @@ export class HostAdapter {
     // Held while the turn's start is in flight: a failed start publishes nothing.
     // The host-owned transcript records each entry in the same synchronous
     // step that publishes it, so a snapshot and its cursor always agree.
+    // Recorded and published in full; each session is shown the form its version takes (transport/remote-refusals.ts).
     const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
       if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
+      else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
       else if (payload.kind === "done") this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
       else if (payload.kind === "refused")
         this.recordTranscript(turn, { kind: "refused", capability: payload.capability, reason: payload.reason });
@@ -629,6 +726,9 @@ export class HostAdapter {
     switch (event.kind) {
       case "text":
         publish(scope("transcript"), { kind: "text", ...base, text: event.text });
+        return;
+      case "update":
+        publish(scope("transcript"), { kind: "update", ...base, update: event.update });
         return;
       case "permission":
       case "question": {
@@ -762,7 +862,7 @@ export class HostAdapter {
    */
   async drainEdits(): Promise<void> {
     this.stopping = true;
-    while (this.editing.size) await Promise.allSettled([...this.editing]);
+    while (this.editing.size || this.redactions.size) await Promise.allSettled([...this.editing, ...this.redactions]);
   }
 
   get outstandingEdits(): number {
@@ -1103,6 +1203,20 @@ export class HostAdapter {
       if (!allowed()) return refuse("capability-not-granted");
       return { ok: true, result: terminalView.parse(result) };
     }
+    if (operation === "agents.signIn") {
+      // Answered only under every grant its sign-in took: the link and code are a way into the host's provider account.
+      for (const capability of ["edit", "terminal", "run-agent"] as const) {
+        const held = this.recheck(session, capability, target, binding.workspaceId);
+        if (!held.ok) return refuse(held.reason);
+      }
+      if (!this.deps.port.signInLinkState || target.kind !== "workspace") return refuse("not-available");
+      const { signInId } = params as z.infer<(typeof HOST_READ_PARAMS)["agents.signIn"]>;
+      const state = RemoteAgentSignInStateSchema.safeParse(this.deps.port.signInLinkState({
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch,
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+      }, signInId));
+      return state.success ? { ok: true, result: state.data } : hostFailed();
+    }
     if (operation === "workspace.get") {
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -1260,6 +1374,49 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
+    if (operation === "AGENT_SIGN_IN") {
+      // A sign-in runs the provider's own program outside the workspace sandbox, and is host-wide: the account it
+      // signs in to then serves every controller with Run agent on this host, in every repository. It takes every
+      // grant a real agent turn does, here and on every later read or write of its terminal. That adds no power to
+      // what such a controller already has: an agent's tools run as the host account and can reach its files.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      if (!this.deps.port.signIn) throw new HostFailure("sign-in-unavailable");
+      const { provider, cols, rows } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN"]>;
+      const result = await this.deps.port.signIn(native, target.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
+      }, { provider, cols, rows }, () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      if (result === "busy") throw new HostFailure("sign-in-busy");
+      if (result === "unsupported") throw new HostFailure("sign-in-unsupported");
+      if (result == null) throw new HostFailure("sign-in-unavailable");
+      const verified = terminalResults.PTY_CREATE.safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+
+    if (operation === "AGENT_SIGN_IN_LINK" || operation === "AGENT_SIGN_IN_CANCEL") {
+      // The same login as AGENT_SIGN_IN with no terminal, under the same grants.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      const scope = { controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration };
+      if (operation === "AGENT_SIGN_IN_CANCEL") {
+        if (!this.deps.port.cancelSignInLink) throw new HostFailure("sign-in-unavailable");
+        const { signInId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_CANCEL"]>;
+        return { cancelled: this.deps.port.cancelSignInLink(scope, signInId) };
+      }
+      if (!this.deps.port.signInLink) throw new HostFailure("sign-in-unavailable");
+      const { provider } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_LINK"]>;
+      const result = await this.deps.port.signInLink(native, target.repositoryId, scope, provider,
+        () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      if (result === "busy") throw new HostFailure("sign-in-busy");
+      if (result == null) throw new HostFailure("sign-in-unavailable");
+      const verified = RemoteAgentSignInLinkResultSchema.safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+
     if (Object.hasOwn(terminalChanges, operation)) {
       const command = { operation, params } as TerminalChange;
       this.assertAccess(session, "read", target, workspaceId);
@@ -1392,6 +1549,28 @@ export class HostAdapter {
       this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, { kind: "user", text: prompt });
       for (const deliver of held) deliver();
       return { turnId };
+    }
+    if (operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
+      // A choice for the chat's real agent turns, under every grant such a turn takes.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      const { chatId } = params as { chatId: string };
+      await this.requireChatIn(chatId, native);
+      let saved: "saved" | "invalid" | "not-available" | undefined;
+      let result: { modeId: string; appliesTo: "next-turn" } | { modelId: string | null; appliesTo: "next-turn" };
+      if (operation === "AGENT_SET_MODE") {
+        const { modeId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODE"]>;
+        saved = await this.deps.port.setChatMode?.(native, chatId, modeId);
+        result = { modeId, appliesTo: "next-turn" };
+      } else {
+        const { modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
+        saved = await this.deps.port.setChatModel?.(native, chatId, modelId);
+        result = { modelId, appliesTo: "next-turn" };
+      }
+      if (saved === "invalid") throw new HostFailure("agent-choice-invalid");
+      if (saved !== "saved") throw new HostFailure("agent-choice-unavailable");
+      return result;
     }
     const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
     await this.requireChatIn(chatId, native);

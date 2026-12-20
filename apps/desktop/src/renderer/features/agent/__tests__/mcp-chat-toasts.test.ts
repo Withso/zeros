@@ -41,6 +41,11 @@ describe("MCP chat toast copy", () => {
       .toEqual({ text: "Sentry’s API key was rejected. The agent continued without it.", action: "Fix" });
   });
 
+  it("says a server stopped with the account or organization, with no action, as a new chat brings the rest (D91)", () => {
+    expect(mcpChatToastCopy({ reason: "account-changed", serverName: "Linear" }))
+      .toEqual({ text: "Linear stopped when your account or organization changed. Start a new chat to use it." });
+  });
+
   it("says the chat waits when a cloud chat's sign-in expired (Cust-MCP-Chat #5, D36)", () => {
     expect(mcpChatToastCopy({ reason: "sign-in-expired", serverName: "Linear" }))
       .toEqual({ text: "Linear needs you to sign in again. The chat waits for it.", action: "Sign in" });
@@ -55,12 +60,14 @@ describe("Local chat notices", () => {
       { serverKey: "Sentry", reason: "key-rejected", payload: { serverName: "Sentry" } },
       // A Zeros server under its generated name (D49) keeps its id and label (B9).
       { serverKey: "Linear-acme", reason: "sign-in-needed", payload: { serverName: "Linear · Acme", serverId: "srv_linear" } },
+      { serverKey: "Notion", reason: "account-changed", payload: { serverName: "Notion" } },
       { serverKey: "x", reason: "bogus" },
     ] })).toEqual([
       { key: "Linear:removed", serverKey: "Linear", reason: "removed", serverName: "Linear", source: "local", restoreId: "id-1" },
       { key: "Acme_Wiki:failed", serverKey: "Acme_Wiki", reason: "failed", serverName: "Acme Wiki", source: "local" },
       { key: "Sentry:key-rejected", serverKey: "Sentry", reason: "key-rejected", serverName: "Sentry", source: "local" },
       { key: "Linear-acme:sign-in-needed", serverKey: "Linear-acme", reason: "sign-in-needed", serverName: "Linear · Acme", source: "local", serverId: "srv_linear" },
+      { key: "Notion:account-changed", serverKey: "Notion", reason: "account-changed", serverName: "Notion", source: "local" },
     ]);
     expect(localMcpChatToasts(null)).toEqual([]);
   });

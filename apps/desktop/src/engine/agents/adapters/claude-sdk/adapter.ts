@@ -180,6 +180,7 @@ import type { PreparedBoundary } from "../../containment/types";
 import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-authority";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
+import { claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeHostSandboxStatus, claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus } from "./host-sandbox";
 
 /** Which CLI tier we last logged, so the breadcrumb lands once per engine boot
  *  (and again if the tier ever changes mid-run) instead of once per turn. */
@@ -203,9 +204,25 @@ const CLAUDE_INSTRUCTION_FILES: NonNullable<Settings["pluginConfigs"]> = {
  *  would: CLAUDE.md and AGENTS.md, rules, skills, hooks, plugins and MCP
  *  servers declared in local settings. Restricted actors keep only their
  *  admitted configuration. */
-function claudeSettingSources(boundary?: PreparedBoundary): ClaudeSettingSources {
-  return isNativeCodeActor(boundary) ? ["user", "project", "local"] : [];
+function claudeSettingSources(boundary?: PreparedBoundary, host = false): ClaudeSettingSources {
+  if (!isNativeCodeActor(boundary)) return [];
+  // A remote host loads only its account's own settings: a checkout's hooks,
+  // permissions and MCP servers, which a controller can edit, never load.
+  return host ? ["user"] : ["user", "project", "local"];
 }
+
+/**
+ * Asks before any command Claude would run outside a host's sandbox, even one
+ * an allow rule covers: Claude Code 2.1.341 applies a rule, such as one in the
+ * account's settings, to a command's retry outside the sandbox too.
+ */
+const claudeOutsideSandboxHook: NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] = {
+  matcher: "^(Bash|PowerShell)$",
+  hooks: [async (input) =>
+    input.hook_event_name === "PreToolUse" && claudeToolRunsOutsideSandbox(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>)
+      ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Runs outside the sandbox." } }
+      : {}],
+};
 
 type ClaudeOAuthTokenProvider = (options: {
   readonly forceRefresh: true;
@@ -640,6 +657,8 @@ interface SdkSession {
    * receives the same non-user instruction. */
   designSkill?: boolean;
   systemInstruction?: string;
+  /** On a remote host: whether Claude's own sandbox runs this session's commands. Unknown counts as unavailable. */
+  hostSandbox?: ClaudeHostSandboxStatus;
   browserUse: boolean;
   permissionMode: ClaudeMode;
   /** Live model override set via setModel(). Wins over env.ANTHROPIC_MODEL
@@ -869,7 +888,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         configurationProvenanceFor("claude", {
           protectedTerritory: Boolean(opts.territory),
           suppressUnsafeSources: false,
-          nativeSettingSources: claudeSettingSources(opts.executionBoundary),
+          nativeSettingSources: claudeSettingSources(opts.executionBoundary, Boolean(this.ctx.hostSandboxDenied)),
         }),
     },
   } satisfies AgentCapabilityPorts;
@@ -908,9 +927,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         readConnectorMembership: state.queryConnectorMembership,
         includeInventory,
         plugins: this.queryPlugins.get(query),
-        markLocalServers: claudeSettingSources(
-          state.executionBoundary,
-        ).includes("project"),
+        markLocalServers: claudeSettingSources(state.executionBoundary, Boolean(this.ctx.hostSandboxDenied)).includes("project"),
       });
       if (this.sessions.get(sessionId) !== state || state.query !== query)
         throw new Error("The chat connection changed. Refresh to retry.");
@@ -1176,6 +1193,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       createdAt: Date.now(),
     });
     const state = this.makeState(zerosSessionId, opts, modelState);
+    await this.checkHostSandbox(state);
     this.sessions.set(zerosSessionId, state);
     const session: NewSessionResponse = {
       executionId: zerosSessionId,
@@ -1248,12 +1266,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           existing.pendingRestart = true;
         }
         existing.browserUse = browserUse;
+        await this.checkHostSandbox(existing);
         this.refreshIdleTeardown(existing);
         return loadResponseWithModes(existing.permissionMode, false);
       }
     }
     await ensureSessionDir(executionId);
     const state = this.makeState(executionId, opts, modelState);
+    await this.checkHostSandbox(state);
     // Re-attach the SDK session id so the next prompt resumes the real
     // conversation (the renderer hydrates the transcript from its own
     // SQLite — we never re-replay Claude's JSONL). Survives engine restart.
@@ -3469,7 +3489,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ) {
         return Promise.resolve({ behavior: "allow", updatedInput: input });
       }
-      const requiresExplicitApproval = claudeRequiresExplicitApproval(options);
+      // A rule for this chat or project would also cover a later retry outside the host's sandbox.
+      const requiresExplicitApproval = claudeRequiresExplicitApproval(options) ||
+        (Boolean(this.ctx.hostSandboxDenied) && state.hostSandbox?.available === true && claudeToolRunsOutsideSandbox(toolName, input));
       const permissionId = randomUUID();
       const toolCallId = options.toolUseID ?? `${Date.now()}`;
       // "Allow for this project" persists an ALLOW RULE to localSettings
@@ -4519,6 +4541,16 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
+  /** On a remote host, whether Claude's own sandbox can run this session's commands; an unavailable one runs commands as Local does. */
+  private async checkHostSandbox(state: SdkSession): Promise<void> {
+    if (!this.ctx.hostSandboxDenied) return;
+    const cli = resolveClaudeCli({ override: state.cliBinary, pathValue: state.env?.PATH });
+    const env = preserveAmbientConfigRoots({ ...(process.env as Record<string, string>), ...state.env });
+    state.hostSandbox = cli.path ? await claudeHostSandboxStatus(cli.path, env) : { available: false, reason: "Claude Code isn't installed." };
+    if (!state.hostSandbox.available)
+      this.ctx.emit.onAgentStderr(this.agentId, `[claude-sdk] Claude's sandbox is unavailable on this host: ${state.hostSandbox.reason}`);
+  }
+
   /** Derive the live-mutable knobs (effort ≤ xhigh, fast, ultracode, and the
    *  COMPLETE permissions set) from state.env into a flag-settings object.
    *  This is the single source of truth shared by buildOptions (creation-time,
@@ -4555,7 +4587,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       env?.ZEROS_ADDITIONAL_DIRS,
     );
     const allow = parseToolList(env?.CLAUDE_ALLOWED_TOOLS);
-    const deny = parseToolList(env?.CLAUDE_DISALLOWED_TOOLS);
+    const deny = [
+      ...parseToolList(env?.CLAUDE_DISALLOWED_TOOLS),
+      ...(this.ctx.hostSandboxDenied ? claudeHostDenyRules(this.ctx.hostSandboxDenied(), state.cwd) : []),
+    ];
     return {
       // effortLevel is omitted for the "max"/invalid/absent tier. updateConfig
       // turns an absent effort into explicit null before live apply so the SDK
@@ -4598,7 +4633,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // ride the flag-settings layer so updateConfig can mutate them mid-session
     // via applyFlagSettings — buildFlagSettings is the shared derivation.
     const settings = this.buildFlagSettings(state);
-    const settingSources = claudeSettingSources(state.executionBoundary);
+    const settingSources = claudeSettingSources(state.executionBoundary, Boolean(this.ctx.hostSandboxDenied));
+    const host = this.ctx.hostSandboxDenied ? {
+      // Restricted actors load no instruction files anywhere.
+      instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
+      sandbox: state.hostSandbox?.available ? claudeHostSandbox(this.ctx.hostSandboxDenied(), state.cwd) : undefined,
+    } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
     // (low/medium/high/xhigh/ultracode⇒xhigh) is carried inside `settings`.
@@ -4617,7 +4657,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.territory
         ? buildCodeAgentDesignTerritoryNotice(state.territory.designDirectory)
         : "");
-    const systemAppend = [appendSys, nativeInstruction]
+    const systemAppend = [appendSys, nativeInstruction, host?.instructions]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
     // Zeros no longer configures an overload backup or a spend ceiling.
@@ -4780,7 +4820,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // remains untouched. A loop wake clears its now-fired timer before the
       // new turn starts.
       hooks: {
-        ...(fullAccessQuestions ? { PreToolUse: [{ matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
+        ...(host?.sandbox ? { PreToolUse: [claudeOutsideSandboxHook] } : {}),
+        ...(fullAccessQuestions ? { PreToolUse: [...(host?.sandbox ? [claudeOutsideSandboxHook] : []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
           hooks: [async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};
             const payload = input.tool_input;
@@ -4847,6 +4888,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // restricted actors and the host opt-out; it would also disable claude.ai
       // connector discovery, so ordinary chats never use it.
       settingSources,
+      ...(host?.sandbox ? { sandbox: host.sandbox } : {}),
       ...(nativeMcpPassthroughEnabled(undefined, state.executionBoundary)
         ? {}
         : { strictMcpConfig: true }),

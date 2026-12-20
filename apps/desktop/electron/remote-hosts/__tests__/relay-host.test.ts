@@ -1,17 +1,28 @@
 import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { expect, it, onTestFinished } from "vitest";
+import Database from "better-sqlite3";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { accountVault } from "../../../src/cli-vault";
 import { callHostAdmin, HostNotRunningError } from "../../../src/engine/host/admin-channel";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
-import { RELAY_HOST_USAGE, RELAY_REMOVE_USAGE, RELAY_ROOM_GONE_EXIT, removeRelayRoom, runRelayHost } from "../../../src/engine/host/relay-host";
+import {
+  inviteRelayDevice, RELAY_HOST_USAGE, RELAY_INVITE_USAGE, RELAY_REMOVE_USAGE, RELAY_ROOM_GONE_EXIT, removeRelayRoom, runRelayHost,
+} from "../../../src/engine/host/relay-host";
+import { SERVICE_EXIT } from "../../../src/engine/host/service-exit";
+import { manageUnlockKey } from "../../../src/engine/host/unlock-cli";
+import { HOST_UNLOCK_FILE, type HostUnlockStoreDeps } from "../../../src/engine/host/unlock-store";
+import type { CliAccountDependencies } from "../../../src/cli-account";
+import { accountControllerProfile, sealedPairingKeys } from "../controller-identity";
+import { DevControllerRelay } from "../controller-relay";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { internalController } from "../internal-controller";
+import { PairedHostStore } from "../paired-hosts";
 import type { TestRelayTarget } from "../relay-target";
 import { fixtureSealing } from "./controller-fixtures";
 
@@ -19,6 +30,9 @@ const LEASE = "zd-1/0123456789ab";
 const HOST_PHRASE = "host phrase for tests";
 const CLI_PHRASE = "cli phrase for tests";
 const source = join(__dirname, "../../../src/internal-host-entry.ts");
+// A Linux machine without systemd-creds: a stored unlock key goes to the user-only file.
+const STORE: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
+const never = async (): Promise<string> => { throw new Error("asked for a phrase"); };
 
 /** The typed lines a person enters at the host terminal. */
 function terminal() {
@@ -90,21 +104,33 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }) {
     return new Response(null, { status: 404 });
   };
   const errors: string[] = [], output: string[] = [];
-  function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string } = {}) {
+  // With --stored-unlock nothing may ask for a phrase.
+  const phrases = (args: string[], phrase: string) => args.includes("--stored-unlock") ? never : async () => phrase;
+  function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string;
+    client?: CliAccountDependencies["client"] } = {}) {
     const stop = new AbortController();
     const done = runRelayHost(args, {
-      secret: async () => options.phrase ?? HOST_PHRASE, out: line => output.push(line), err: line => errors.push(line),
-      lines: options.lines ?? terminal().lines, signal: stop.signal,
-      account: { home, secret: async () => CLI_PHRASE, send },
+      secret: phrases(args, options.phrase ?? HOST_PHRASE), out: line => output.push(line), err: line => errors.push(line),
+      lines: options.lines ?? terminal().lines, signal: stop.signal, unlockStore: STORE,
+      account: { home, secret: async () => CLI_PHRASE, send, ...(options.client && { client: options.client }) },
       launch: { file: options.file ?? source, execArgv: ["--import", "tsx"] },
     });
     return { done, stop: () => { stop.abort(); return done; } };
   }
   const base = ["--relay", origin!, "--profile", root];
   const remove = (args: string[]) => removeRelayRoom(args, {
-    secret: async () => HOST_PHRASE, out: line => output.push(line), err: line => errors.push(line),
+    secret: phrases(args, HOST_PHRASE), out: line => output.push(line), err: line => errors.push(line), unlockStore: STORE,
     account: { home, secret: async () => CLI_PHRASE, send },
   });
+  const storeUnlock = async () => expect(await manageUnlockKey(["store", "--profile", root], {
+    io: { out: () => {}, err: line => errors.push(line) }, secret: async () => HOST_PHRASE, store: STORE })).toBe(0);
+  // A login whose access token is about to lapse, so the first Relay request renews it.
+  const expiring = () => {
+    const vault = accountVault(home, LEASE.replace("/", "-"));
+    vault.save(CLI_PHRASE, { account: accountId, session: { accessToken: "access", refreshToken: "refresh",
+      providerSubject: "subject", sessionId: "session", expiresAt: Date.now() + 30_000 } });
+    vault.release();
+  };
   // Fills the account's other room slots directly, as another of its hosts would.
   const reserveElsewhere = async () => {
     const request = issuer.request("reserve", issuer.owner(accountId), randomBytes(16).toString("base64url"),
@@ -113,7 +139,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }) {
       headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": request.proof } });
     expect(await reply.json()).toMatchObject({ status: "issued" });
   };
-  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output,
+  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output, storeUnlock, expiring,
     setStaff: (value: boolean) => { staff = value; }, signAs: (id: string) => { signer = id; }, accountId };
 }
 
@@ -215,10 +241,10 @@ it("needs host init, the profile's phrase, a preview login and a staff account b
     expect(await w.run([...w.base, ...args]).done).toBe(2);
   expect(await w.run([...w.base.slice(0, 2), "--profile", join(w.dir, "missing")]).done).toBe(1);
   expect(await w.run(w.base, { phrase: "not the host phrase" }).done).toBe(1);
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toContain("--preview");
   w.setStaff(false);
-  expect(await w.run([...w.base, "--preview", LEASE]).done).toBe(1);
+  expect(await w.run([...w.base, "--preview", LEASE]).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("This Zeros login cannot reserve a Relay room.");
   expect(w.calls.filter(path => path === "/v1/remote-hosts/relay/ticket")).toEqual([]);
 }, 60_000);
@@ -229,9 +255,9 @@ it("frees the account's room only while the host is stopped", async () => {
   onTestFinished(async () => { await first.stop(); });
   await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
   // The running host holds its profile: neither a second run nor a removal can use the room.
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(SERVICE_EXIT.retryLater);
   expect(w.errors.pop()).toBe("This host is already running. Stop it first.");
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(1);
+  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(SERVICE_EXIT.retryLater);
   expect(w.errors.pop()).toBe("This host is already running. Stop it first.");
   expect(await first.stop()).toBe(0);
   // A child that exits before it answers ends the run instead of leaving it waiting.
@@ -245,7 +271,7 @@ it("frees the account's room only while the host is stopped", async () => {
   const otherBase = ["--relay", w.origin, "--profile", other, "--preview", LEASE];
   await w.reserveElsewhere();
   await w.reserveElsewhere();
-  expect(await w.run(otherBase).done).toBe(1);
+  expect(await w.run(otherBase).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("This account already has three Relay rooms.");
 
   expect(await w.remove(w.base)).toBe(2);
@@ -253,9 +279,9 @@ it("frees the account's room only while the host is stopped", async () => {
   expect(await w.remove([...w.base, "--preview", LEASE])).toBe(0);
   expect(w.output.pop()).toBe("Removed this host's Relay room. Devices paired through it can no longer reach this host.");
   expect(w.calls).toContain("/v1/remote-hosts/relay/remove");
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(1);
+  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("This profile has no Relay room.");
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toContain("--preview");
 
   const freed = w.run(otherBase);
@@ -289,7 +315,11 @@ it("registers the same room again after Relay forgets it, and frees a room Relay
   expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
   expect(w.errors.pop()).toMatch(/^This host's Relay room expired after a long time offline, or was removed\. Start the host again with --preview/);
   expect(w.output.slice(lines)).toEqual([]);
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
+  expect(w.errors.pop()).toMatch(/^This host's Relay room expired/);
+  // Unattended, even a --preview does not reserve the room again: that asks for the login's phrase.
+  await w.storeUnlock();
+  expect(await w.run([...w.base, "--preview", LEASE, "--stored-unlock"]).done).toBe(RELAY_ROOM_GONE_EXIT);
   expect(w.errors.pop()).toMatch(/^This host's Relay room expired/);
   expect(w.calls.length).toBe(calls);
 
@@ -304,15 +334,252 @@ it("registers the same room again after Relay forgets it, and frees a room Relay
 
   // Another login holds no such room, but Relay still knows it: the record is kept.
   w.signAs(randomUUID());
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(1);
+  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("Relay keeps this room for another Zeros login. Sign in with the account that reserved it.");
   expect(existsSync(join(w.root, "relay-room"))).toBe(true);
   w.signAs(w.accountId);
   await forget();
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(0);
+  expect(await w.remove([...w.base, "--preview", LEASE, "--stored-unlock"])).toBe(0);
   expect(w.output.pop()).toBe("Relay no longer had this host's room, so this profile no longer records it.");
   expect(existsSync(join(w.root, "relay-room"))).toBe(false);
 }, 120_000);
+
+it("starts unattended from the stored unlock key, and gives an ended or lapsed login its service code", async () => {
+  const w = await setup();
+  const online = () => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length;
+  expect(await w.run([...w.base, "--stored-unlock", "--stored-unlock"]).done).toBe(2);
+  expect(w.errors.pop()).toBe(RELAY_HOST_USAGE);
+  // Nothing stored yet: a permanent refusal, and nothing is asked.
+  expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.unlockUnavailable);
+  expect(w.errors.pop()).toMatch(/^No unlock key is stored/);
+  await w.storeUnlock();
+  // A database that cannot answer yet, as at boot, keeps the key and retries later.
+  const prepare = Database.prototype.prepare;
+  const busy = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql: string) {
+    if (sql.includes("FROM host_sealed_keys")) throw new Database.SqliteError("database is locked", "SQLITE_BUSY");
+    return prepare.call(this, sql);
+  });
+  try { expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.retryLater); } finally { busy.mockRestore(); }
+  expect(existsSync(join(w.root, HOST_UNLOCK_FILE))).toBe(true);
+  // A profile folder that is not there may be a disk not mounted yet.
+  renameSync(w.root, w.root + ".away");
+  expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.retryLater);
+  renameSync(w.root + ".away", w.root);
+  // No room yet: reserving one asks for the login's phrase, so an unattended start waits for the owner.
+  expect(await w.run([...w.base, "--preview", LEASE, "--stored-unlock"]).done).toBe(SERVICE_EXIT.needsAttention);
+  expect(w.errors.pop()).toMatch(/^This host has no Relay room yet\. Start it once in a terminal/);
+  expect(w.calls).toEqual([]);
+
+  // The login renews as it opens, then again before the first Relay request.
+  const session = (ms: number) => ({ accessToken: "access", refreshToken: "refresh", providerSubject: "subject",
+    sessionId: "session", expiresAt: Date.now() + ms });
+  const client = (then: unknown) => {
+    let calls = 0;
+    return { verifyIssuedSession: never, refresh: async () => calls++ ? then : { status: "active", session: session(5_000) } } as
+      unknown as NonNullable<CliAccountDependencies["client"]>;
+  };
+  const reserving = [...w.base, "--preview", LEASE];
+  // Signed out elsewhere: only a new zeros login continues.
+  w.expiring();
+  expect(await w.run(reserving, { client: client({ status: "terminal", reason: "invalid_grant" }) }).done)
+    .toBe(SERVICE_EXIT.needsSignIn);
+  expect(w.errors.pop()).toBe("Login expired. Run zeros login again.");
+  // The token lapsed before renewal answered: retried later, never given up.
+  w.expiring();
+  expect(await w.run(reserving, { client: client({ status: "transient", reason: "network" }) }).done)
+    .toBe(SERVICE_EXIT.retryLater);
+  expect(w.errors.pop()).toBe("The Zeros login could not be renewed yet. Retry later.");
+  expect(w.calls.filter(path => path.startsWith("/v1/remote-hosts/relay/"))).toEqual([]);
+
+  const renewed = { status: "active", session: session(3_600_000) };
+  const first = w.run(reserving, { client: client(renewed) });
+  onTestFinished(async () => { await first.stop(); });
+  await expect.poll(online, { timeout: 30_000 }).toBe(1);
+  expect(await first.stop()).toBe(0);
+  const calls = w.calls.length;
+  const unattended = w.run([...w.base, "--stored-unlock"]);
+  onTestFinished(async () => { await unattended.stop(); });
+  await expect.poll(online, { timeout: 30_000 }).toBe(2);
+  expect(await unattended.stop()).toBe(0);
+  expect(w.calls.length).toBe(calls);
+
+  // Only a key the profile refuses is removed.
+  const entry = JSON.parse(readFileSync(join(w.root, HOST_UNLOCK_FILE), "utf8"));
+  writeFileSync(join(w.root, HOST_UNLOCK_FILE), JSON.stringify({ ...entry, key: randomBytes(32).toString("hex") }), { mode: 0o600 });
+  expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.unlockUnavailable);
+  expect(existsSync(join(w.root, HOST_UNLOCK_FILE))).toBe(false);
+}, 120_000);
+
+it("lets a paired device back in with a re-entry invitation once the room is registered again", async () => {
+  const w = await setup();
+  const invite = (args: string[]) => inviteRelayDevice(args, { out: line => w.output.push(line), err: line => w.errors.push(line) });
+  const reentry = ["--reentry", "--profile", w.root];
+  expect(await invite(["--profile", w.root])).toBe(2);
+  expect(w.errors.pop()).toBe(RELAY_INVITE_USAGE);
+  expect(await invite(reentry)).toBe(1);
+  expect(w.errors.pop()).toBe("No Relay host is running for this profile. Start it with host start --relay first.");
+
+  const pairing = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
+  const first = w.run(pairing);
+  onTestFinished(async () => { await first.stop(); });
+  await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
+  const invited = await callHostAdmin(w.root, { op: "relay.invite" });
+  if (!invited.ok || !("invitation" in invited)) throw new Error("no invitation");
+  const { roomId } = invited.invitation as { roomId: string };
+  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), w.target);
+  onTestFinished(() => controller.shutdown());
+  let code = "";
+  const paired = controller.pairRelay({ invitation: invited.invitation, label: "Host", source: "copied-text", controllerName: "Peer",
+    confirmCode: async view => { code = view.code; return true; } });
+  const offer = async () => {
+    const reviewed = await callHostAdmin(w.root, { op: "relay.review" });
+    return reviewed.ok && "offer" in reviewed && reviewed.offer?.state === "connected" && reviewed.offer.confirmed ? reviewed.offer : null;
+  };
+  await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
+  expect(await callHostAdmin(w.root, { op: "relay.approve", pairingId: (await offer())!.pairingId, code,
+    repositories: { web: ["read", "create-workspace"] } }))
+    .toMatchObject({ ok: true });
+  const result = await paired;
+  if (!result.ok) throw new Error(result.reason);
+  const { hostId } = result.host;
+  const readable = async () => {
+    const session = await controller.connect(hostId);
+    return session.ok ? (await session.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" })).ok : false;
+  };
+  expect(await readable()).toBe(true);
+  expect(await first.stop()).toBe(0);
+
+  // Relay forgets the room, and the host registers the same room again with a new epoch.
+  const room = await mf.getDurableObjectNamespace("ROOMS");
+  await (room.get(room.idFromName(roomId)) as unknown as { expireRun(): Promise<void> }).expireRun();
+  const probe = Buffer.from(JSON.stringify({ roomId })).toString("base64url");
+  await expect.poll(async () => (await fetch(w.origin + "/certificate", { headers: { Authorization: "Bearer " + probe } })).status,
+    { timeout: 15_000 }).toBe(410);
+  expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
+  expect(w.errors.pop()).toMatch(/host invite --reentry/);
+  const again = w.run([...w.base, "--preview", LEASE]);
+  onTestFinished(async () => { await again.stop(); });
+  await expect.poll(() => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length, { timeout: 30_000 }).toBe(2);
+  expect(w.output).toContain("Registered this host's Relay room again.");
+  expect(await readable()).toBe(false);
+
+  // A re-entry invitation needs no approval: only a device this host already knows can use it, with its own grant.
+  expect(await invite(reentry), w.errors.join("\n")).toBe(0);
+  const text = w.output.pop()!;
+  expect(w.output.pop()).toMatch(/^Re-entry invitation for a device already paired with this host, valid for 10 minutes/);
+  expect(JSON.parse(text)).toMatchObject({ mode: "reentry", roomId, hostId });
+  const stranger = internalController(join(w.dir, "stranger"), "stranger", fixtureSealing(), w.target);
+  onTestFinished(() => stranger.shutdown());
+  expect(await stranger.pairRelay({ invitation: JSON.parse(text), label: "Host", source: "copied-text", controllerName: "Stranger",
+    confirmCode: async () => true })).toMatchObject({ ok: false });
+  expect(await controller.pairRelay({ invitation: JSON.parse(text), label: "Host", source: "copied-text", controllerName: "Peer",
+    confirmCode: async () => true })).toMatchObject({ ok: true });
+  await expect.poll(readable, { timeout: 30_000, interval: 1000 }).toBe(true);
+  const grants = await callHostAdmin(w.root, { op: "grants.list" });
+  expect(grants.ok && "grants" in grants ? grants.grants.map(g => g.controllerId) : []).toEqual([result.host.controllerId]);
+
+  // A device the owner revoked stays out: the host still knows its key, but its grant has ended.
+  expect(await callHostAdmin(w.root, { op: "grants.revoke", controllerId: result.host.controllerId })).toMatchObject({ ok: true });
+  expect(await invite(reentry)).toBe(0);
+  const after = JSON.parse(w.output.pop()!);
+  const ended = await controller.pairRelay({ invitation: after, label: "Host", source: "copied-text", controllerName: "Peer",
+    confirmCode: async () => true });
+  expect(ended).toEqual({ ok: false, reason: "revoked" });
+  expect(await readable()).toBe(false);
+  const listed = await callHostAdmin(w.root, { op: "grants.list" });
+  expect(listed.ok && "grants" in listed ? listed.grants.map(g => g.revokedAt !== undefined) : []).toEqual([true]);
+  expect(await again.stop()).toBe(0);
+}, 180_000);
+
+it("lets a paired device back in through its recovery pass once the room is registered again, never a copy of it or a revoked device", async () => {
+  const w = await setup();
+  const pairing = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
+  const online = () => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length;
+  const first = w.run(pairing);
+  onTestFinished(async () => { await first.stop(); });
+  await expect.poll(online, { timeout: 30_000 }).toBe(1);
+  const invited = await callHostAdmin(w.root, { op: "relay.invite" });
+  if (!invited.ok || !("invitation" in invited)) throw new Error("no invitation");
+  const { roomId } = invited.invitation as { roomId: string };
+  const sealing = fixtureSealing();
+  const controller = internalController(join(w.dir, "peer"), "peer", sealing, w.target);
+  onTestFinished(() => controller.shutdown());
+  let code = "";
+  const paired = controller.pairRelay({ invitation: invited.invitation, label: "Host", source: "copied-text", controllerName: "Peer",
+    confirmCode: async view => { code = view.code; return true; } });
+  const offer = async () => {
+    const reviewed = await callHostAdmin(w.root, { op: "relay.review" });
+    return reviewed.ok && "offer" in reviewed && reviewed.offer?.state === "connected" && reviewed.offer.confirmed ? reviewed.offer : null;
+  };
+  await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
+  expect(await callHostAdmin(w.root, { op: "relay.approve", pairingId: (await offer())!.pairingId, code,
+    repositories: { web: ["read"] } })).toMatchObject({ ok: true });
+  const result = await paired;
+  if (!result.ok) throw new Error(result.reason);
+  const { hostId, controllerId } = result.host;
+  const profile = accountControllerProfile(join(w.dir, "peer"), "peer");
+  const held = () => readdirSync(profile.root).filter(name => /^recovery-zeros-.+\.sealed$/.test(name));
+  const readable = async () => {
+    const session = await controller.connect(hostId, { announce: ["relay-recovery"] });
+    return session.ok ? (await session.session.read("workspace.list")).ok : false;
+  };
+  // A session that negotiates it keeps a recovery pass, sealed beside the pair; the next session keeps the same one.
+  expect(held()).toEqual([]);
+  expect(await readable()).toBe(true);
+  await expect.poll(() => held().length, { timeout: 15_000 }).toBe(1);
+  const sealed = readFileSync(join(profile.root, held()[0]!));
+  // What a copy of this profile's sealed files would hold now.
+  const stolen = { dir: mkdtempSync(join(w.dir, "stolen-")), pair: readFileSync(profile.hosts, "utf8") };
+  for (const name of readdirSync(profile.root).filter(name => name === "hosts.json" || name.endsWith(".sealed"))) {
+    copyFileSync(join(profile.root, name), join(stolen.dir, name));
+    chmodSync(join(stolen.dir, name), 0o600);
+  }
+  expect(await first.stop()).toBe(0);
+
+  // Relay forgets the room, and the host registers the same room again with a new epoch.
+  const registerAgain = async () => {
+    const room = await mf.getDurableObjectNamespace("ROOMS");
+    await (room.get(room.idFromName(roomId)) as unknown as { expireRun(): Promise<void> }).expireRun();
+    const probe = Buffer.from(JSON.stringify({ roomId })).toString("base64url");
+    await expect.poll(async () => (await fetch(w.origin + "/certificate", { headers: { Authorization: "Bearer " + probe } })).status,
+      { timeout: 15_000 }).toBe(410);
+    expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
+    const before = online();
+    const run = w.run([...w.base, "--preview", LEASE]);
+    onTestFinished(async () => { await run.stop(); });
+    await expect.poll(online, { timeout: 30_000 }).toBe(before + 1);
+    return run;
+  };
+  const again = await registerAgain();
+
+  // The device itself is let back in through its recovery pass once the host restored it, and keeps that pass.
+  await expect.poll(readable, { timeout: 30_000, interval: 1000 }).toBe(true);
+  expect(held()).toHaveLength(1);
+  expect(readFileSync(join(profile.root, held()[0]!))).toEqual(sealed);
+  expect(readFileSync(profile.hosts, "utf8")).not.toBe(stolen.pair);
+
+  // A copy of every sealed pass it held before, presented with another device key, reaches the host through
+  // the restored recovery pass and gets no welcome.
+  const thief = new PairedHostStore(join(stolen.dir, "hosts.json"));
+  const recoveryPass = thief.recoveryPass.bind(thief);
+  let tried = 0;
+  thief.recoveryPass = async (...args) => { tried++; return recoveryPass(...args); };
+  const relay = new DevControllerRelay({ ...w.target, enabled: true, keys: sealedPairingKeys(profile, sealing), store: thief, sealing });
+  const attempt = await relay.admit({ host: thief.get(hostId)!, signer: generateDeviceKey().signer, signal: new AbortController().signal,
+    mayAct: () => true });
+  expect(attempt.ok).toBe(false);
+  expect(tried).toBe(1);
+  expect(readFileSync(join(stolen.dir, "hosts.json"), "utf8")).toBe(stolen.pair);
+
+  // A revoked device's recovery pass is not restored into the next registration: the room refuses it, so the
+  // device never reaches the host to be told its access ended.
+  expect(await callHostAdmin(w.root, { op: "grants.revoke", controllerId })).toMatchObject({ ok: true });
+  expect(await again.stop()).toBe(0);
+  const last = await registerAgain();
+  expect(await controller.connect(hostId, { announce: ["relay-recovery"] }))
+    .toEqual({ ok: false, reading: { state: "unreachable", cause: "relay-pass-revoked" } });
+  expect(await last.stop()).toBe(0);
+}, 240_000);
 
 it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
   const w = await setup();

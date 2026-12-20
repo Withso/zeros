@@ -10,7 +10,12 @@ import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 
-type Target = { executable: string; home: string } & (
+/**
+ * `path`: the PATH a session gets, for a CLI that is a script; otherwise the
+ * system folders. `homes`: where a session's providers keep their logins
+ * (`hostProviderHomes`); HOME is always `home`.
+ */
+type Target = { executable: string; home: string; path?: string; homes?: Readonly<Record<string, string>> } & (
   | { provider: "claude" | "codex" }
   | { provider: "opencode" | "antigravity"; version: string }
 );
@@ -62,7 +67,7 @@ export async function discoverHostCliLogin(
     ? nodeDir + ":/usr/bin:/bin" : "/usr/bin:/bin";
   const cwd = await mkdtemp(join(await realpath(tmpdir()), "zeros-login-probe-"));
   try {
-    const launch = process.platform === "win32" ? windowsLoginEnvironment(target, cwd, process.env.SystemRoot) : { PATH: path };
+    const launch = process.platform === "win32" ? windowsLoginEnvironment(target, cwd, process.env.SystemRoot) : { PATH: target.path || path };
     if (!launch) return { provider, status: "unavailable" };
     const status = await new Promise<Status>(resolve => {
       const child = execFile(executable, args, {
@@ -70,7 +75,7 @@ export async function discoverHostCliLogin(
         timeout: provider === "antigravity" ? USAGE_TIMEOUT_MS : 8_000,
         maxBuffer: provider === "antigravity" ? USAGE_MAX_STDOUT_BYTES : 64 * 1024,
         env: {
-          ...launch, HOME: home, TMPDIR: cwd, LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          ...launch, ...target.homes, HOME: home, TMPDIR: cwd, LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           ...(provider === "opencode" && {
             OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
           }),

@@ -1,0 +1,292 @@
+// What a controller announces after admission (`session.capabilities`), and
+// how it carries on whatever the host answers: the app announces nothing and
+// sends exactly what it sent before; a development driver may announce agent
+// sessions, and an earlier host, a refusal or silence leaves nothing accepted.
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { REMOTE_SESSION_CAPABILITIES_WAIT_MS } from "@zeros/protocol/remote-agents";
+import {
+  FULL, HOST, repoDestination, startHarness, tempDir, workspaceDestination, type Harness,
+} from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { CONTROLLER_SESSION_CAPABILITIES, type ConnectOptions, type RemoteHostEventView, type RemoteHostSession } from "../controller";
+import { RemoteHostController } from "../controller";
+import { DevControllerRelay } from "../controller-relay";
+import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
+import { relayFixture } from "./relay-fixture";
+
+type Frame = Record<string, unknown>;
+const AGENT = [...FULL, "read", "edit", "terminal"] as typeof FULL;
+
+const harnesses: Harness[] = [];
+const sessions: RemoteHostSession[] = [];
+afterEach(async () => {
+  for (const session of sessions.splice(0)) session.close();
+  for (const h of harnesses.splice(0)) {
+    await h.transport.stop();
+    h.pairings?.close();
+    h.db.close();
+  }
+});
+
+/** A paired controller over SSH to a device host; `sent` is every frame it wrote. */
+async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbound?: CarrierScript["inbound"]; timeoutMs?: number } = {}) {
+  const h = await startHarness(tempDir(), { device: {}, ...options.host });
+  harnesses.push(h);
+  const sent: Frame[] = [];
+  let recording = false;
+  const open = socketCarrier(() => h.socketPath, undefined, {
+    outbound: frame => { if (recording) sent.push(frame); },
+    ...(options.inbound ? { inbound: options.inbound } : {}),
+  });
+  const c = await testController(open, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
+  await pairWithHarness(h, c, { web: AGENT });
+  const connect = async (connectOptions: ConnectOptions = {}) => {
+    recording = true;
+    const outcome = await c.controller.connect(HOST, connectOptions);
+    if (!outcome.ok) throw new Error(`connect failed: ${JSON.stringify(outcome.reading)}`);
+    sessions.push(outcome.session);
+    return outcome.session;
+  };
+  return { h, c, sent, connect };
+}
+
+const capabilityReads = (sent: Frame[]) =>
+  sent.filter(frame => frame.type === "read" && (frame.request as { operation?: string }).operation === "session.capabilities");
+
+/** A turn whose provider reported a tool call and then failed, as the session's consumer received it. */
+async function failedTurn(h: Harness, session: RemoteHostSession) {
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = crypto.randomUUID();
+  await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+  const { turnId } = (await session.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).result as { turnId: string };
+  h.port.emit({ kind: "update", turnId, update: { sessionUpdate: "tool_call", toolCallId: "x", title: "Read", kind: "read" } });
+  h.port.emit({ kind: "done", turnId, stopReason: "failed" });
+  return { workspaceId, turnId };
+}
+
+describe("a controller's session capabilities", () => {
+  it("announces nothing from the app, so its frames after admission are exactly the ones it always sent", async () => {
+    expect(CONTROLLER_SESSION_CAPABILITIES).toEqual([]);
+    expect(Object.isFrozen(CONTROLLER_SESSION_CAPABILITIES)).toBe(true);
+    const { sent, connect } = await setup();
+    const session = await connect();
+    expect(session.agentSessions).toBe(false);
+    expect(sent.map(frame => frame.type)).toEqual(["introduce", "hello", "snapshot"]);
+    expect(Object.keys(sent[0]!).sort()).toEqual(["mode", "nonce", "protocol", "type", "versions"]);
+    expect(Object.keys(sent[1]!).sort()).toEqual(["controllerId", "controllerKey", "signature", "type"]);
+    // The first request of the session still has the first request id.
+    expect(sent[2]).toEqual({ type: "snapshot", id: "c1" });
+    expect(await session.operate("AGENT_SIGN_IN", workspaceDestination(crypto.randomUUID()), { provider: "codex", cols: 80, rows: 24 }))
+      .toMatchObject({ ok: false });
+  });
+
+  it("negotiates agent sessions when asked to, once, before catching up, and then sees everything", async () => {
+    const { h, sent, connect } = await setup();
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
+    expect(session.agentSessions).toBe(true);
+    expect(sent.map(frame => frame.type)).toEqual(["introduce", "hello", "read", "snapshot"]);
+    expect(capabilityReads(sent)).toEqual([{
+      type: "read", id: "c1", request: { principal: session.principal, operation: "session.capabilities", params: { announce: ["agent-sessions"] } },
+    }]);
+    const { workspaceId, turnId } = await failedTurn(h, session);
+    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
+    expect(events.at(-1)).toMatchObject({ kind: "done", stopReason: "failed" });
+    // A sign-in goes to the host, which runs none here.
+    const signIn = await session.operate("AGENT_SIGN_IN", workspaceDestination(workspaceId), { provider: "codex", cols: 80, rows: 24 });
+    expect(signIn).not.toMatchObject({ reason: "not-available" });
+  });
+
+  it("carries on with nothing accepted when the host never answers, without asking again", async () => {
+    // Every answer to the announcement is lost; the host itself accepted it.
+    const { h, sent, connect } = await setup({
+      timeoutMs: 400,
+      inbound: frame => frame.type === "result" && frame.id === "c1" ? [] : "pass",
+    });
+    expect(REMOTE_SESSION_CAPABILITIES_WAIT_MS).toBeGreaterThan(400);
+    const events: RemoteHostEventView[] = [];
+    const started = Date.now();
+    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
+    expect(Date.now() - started).toBeLessThan(REMOTE_SESSION_CAPABILITIES_WAIT_MS);
+    expect(session.agentSessions).toBe(false);
+    expect(capabilityReads(sent)).toHaveLength(1);
+    expect(sent.at(-1)).toMatchObject({ type: "snapshot" });
+    // What the host sends an agent session is still understood, and nothing only agent sessions may send leaves.
+    const { workspaceId, turnId } = await failedTurn(h, session);
+    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
+    expect(session.closed).toBe(false);
+    expect(await session.operate("AGENT_SIGN_IN", workspaceDestination(workspaceId), { provider: "codex", cols: 80, rows: 24 }))
+      .toEqual({ ok: false, reason: "not-available" });
+    const signInId = crypto.randomUUID();
+    expect(await session.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" }))
+      .toEqual({ ok: false, reason: "not-available" });
+    expect(await session.operate("AGENT_SIGN_IN_CANCEL", workspaceDestination(workspaceId), { signInId }))
+      .toEqual({ ok: false, reason: "not-available" });
+    expect(await session.read("agents.signIn", workspaceDestination(workspaceId), { signInId })).toEqual({ ok: false, reason: "not-available" });
+    const chatId = crypto.randomUUID();
+    expect(await session.operate("AGENT_SET_MODE", workspaceDestination(workspaceId), { chatId, modeId: "plan" }))
+      .toEqual({ ok: false, reason: "not-available" });
+    expect(await session.operate("AGENT_SET_MODEL", workspaceDestination(workspaceId), { chatId, modelId: null }))
+      .toEqual({ ok: false, reason: "not-available" });
+  });
+
+  it("saves a chat's mode and model once agent sessions are accepted, checking both before anything is sent", async () => {
+    const { h, connect } = await setup();
+    const calls: unknown[][] = [];
+    Object.assign(h.port, {
+      setChatMode: async (...args: unknown[]) => { calls.push(["mode", ...args.slice(1)]); return "saved"; },
+      setChatModel: async (...args: unknown[]) => { calls.push(["model", ...args.slice(1)]); return "saved"; },
+    });
+    const session = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId);
+    const chatId = crypto.randomUUID();
+    await session.operate("chats.upsert", destination, { chat: { chatId, title: "Plan" } });
+    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "plan" }))
+      .toMatchObject({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
+    expect(await session.operate("AGENT_SET_MODEL", destination, { chatId, modelId: "claude-opus" }))
+      .toMatchObject({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+    expect(calls).toEqual([["mode", chatId, "plan"], ["model", chatId, "claude-opus"]]);
+    // A mode that acts without asking, refused before it is sent.
+    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("starts, reads and cancels a link sign-in once agent sessions are accepted", async () => {
+    const { h, connect } = await setup();
+    const signInId = crypto.randomUUID();
+    const link = { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" };
+    const calls: string[] = [];
+    Object.assign(h.port, {
+      signInLink: async () => { calls.push("link"); return { signInId, expiresAt: 5 }; },
+      signInLinkState: () => { calls.push("state"); return { state: "waiting", expiresAt: 5, link }; },
+      cancelSignInLink: () => { calls.push("cancel"); return true; },
+    });
+    const session = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId);
+    expect(await session.operate("AGENT_SIGN_IN_LINK", destination, { provider: "codex" })).toMatchObject({ ok: true, result: { signInId, expiresAt: 5 } });
+    expect(await session.read("agents.signIn", destination, { signInId })).toEqual({ ok: true, result: { state: "waiting", expiresAt: 5, link } });
+    expect(await session.operate("AGENT_SIGN_IN_CANCEL", destination, { signInId })).toMatchObject({ ok: true, result: { cancelled: true } });
+    expect(calls).toEqual(["link", "state", "cancel"]);
+    // Only a provider whose login gives a link, checked before anything is sent.
+    expect(await session.operate("AGENT_SIGN_IN_LINK", destination, { provider: "claude" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("takes any refusal, and an answer naming what it didn't announce, as nothing accepted", async () => {
+    for (const answer of [
+      { ok: false, reason: "invalid-request" }, { ok: false, reason: "not-available" }, { ok: true, result: { accepted: ["later-thing"] } },
+    ]) {
+      const { sent, connect } = await setup({
+        inbound: frame => frame.type === "result" && frame.id === "c1" ? [{ ...frame, result: answer }] : "pass",
+      });
+      const session = await connect({ announce: ["agent-sessions"] });
+      expect(session.agentSessions, JSON.stringify(answer)).toBe(false);
+      expect(session.closed).toBe(false);
+      expect(capabilityReads(sent)).toHaveLength(1);
+      expect((await session.read("workspace.list")).ok).toBe(true);
+    }
+  });
+
+  it("works with a host from before negotiation, which answers that it doesn't know the read", async () => {
+    let answered: unknown;
+    const { h, connect } = await setup({
+      host: { sessionCapabilities: null },
+      inbound: frame => {
+        if (frame.type === "result" && frame.id === "c1") answered = frame.result;
+        return "pass";
+      },
+    });
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
+    expect(answered).toEqual({ ok: false, reason: "unknown-operation" });
+    expect(session.agentSessions).toBe(false);
+    const { turnId } = await failedTurn(h, session);
+    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
+    expect(events.at(-1)).toMatchObject({ stopReason: "cancelled" });
+  });
+
+  it("starts each connection over: nothing accepted is kept past it", async () => {
+    const { c, connect } = await setup();
+    const first = await connect({ announce: ["agent-sessions"] });
+    expect(first.agentSessions).toBe(true);
+    first.close();
+    await first.ended;
+    const second = await connect();
+    expect(second.agentSessions).toBe(false);
+    expect(JSON.stringify(c.store.get(HOST))).not.toContain("agent-sessions");
+  });
+});
+
+describe("session capabilities over Relay", () => {
+  /** A controller paired over SSH that then connects over Relay only. */
+  async function overRelay(harness: Parameters<typeof relayFixture>[1] = {}) {
+    const { h, port } = await relayFixture(false, harness);
+    const open = socketCarrier(() => h.socketPath);
+    const c = await testController(open);
+    const { profile, keys, store, notices, sealing } = c;
+    const relay = new DevControllerRelay({ enabled: true, port, store, sealing, keys });
+    const controller = c.controller = new RemoteHostController({ profile, store, keys, notices, open, timeoutMs: 3000, relay });
+    const host = await pairWithHarness(h, c, { web: AGENT });
+    const direct = await controller.connect(HOST);
+    if (!direct.ok) throw new Error("connect failed");
+    expect(await direct.session.enableRelay()).toBe(true);
+    expect(controller.selectCarrier(host.hostId, host.pairingAlias, "relay")).toBe(true);
+    const connect = async (options: ConnectOptions = {}) => {
+      const outcome = await controller.connect(HOST, options);
+      if (!outcome.ok) throw new Error(`connect failed: ${JSON.stringify(outcome.reading)}`);
+      sessions.push(outcome.session);
+      return outcome.session;
+    };
+    return { h, controller, open, connect };
+  }
+
+  it("negotiates agent sessions on a Relay session as on SSH", async () => {
+    const { h, open, connect, controller } = await overRelay();
+    const opened = open.opened;
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
+    // Over Relay, not SSH.
+    expect(open.opened).toBe(opened);
+    expect(session.agentSessions).toBe(true);
+    const { turnId } = await failedTurn(h, session);
+    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
+    session.close();
+    await session.ended;
+    // The app's connection, on the same Relay route, announces nothing.
+    const plain = await connect();
+    expect(plain.agentSessions).toBe(false);
+    controller.shutdown();
+  });
+
+  it("works over Relay with a host from before negotiation", async () => {
+    const { h, connect, controller } = await overRelay({ sessionCapabilities: null });
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
+    expect(session.agentSessions).toBe(false);
+    const { turnId } = await failedTurn(h, session);
+    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
+    controller.shutdown();
+  });
+});
+
+describe("agent sessions are negotiated, never read from a version", () => {
+  it("has no version comparison that stands for them, and only the driver announces them", () => {
+    const root = path.join(__dirname, "../../../../..");
+    const sources = (...dirs: string[]) => dirs.flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" })
+      .filter(file => file.endsWith(".ts") && !file.includes("__tests__"))
+      .map(file => path.join(dir, file)));
+    const remote = sources("packages/protocol/src", "apps/desktop/src/engine/transport", "apps/desktop/src/engine/host", "apps/desktop/electron/remote-hosts");
+    expect(remote.length).toBeGreaterThan(50);
+    for (const file of remote)
+      expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/speaksAgentSessions|AGENT_SESSIONS_VERSION|version\s*>=\s*4\b/);
+    // The app's main process connects with the default (`CONTROLLER_SESSION_CAPABILITIES`): only the controller and the driver name what to announce.
+    const app = sources("apps/desktop/electron").filter(file =>
+      !file.endsWith(path.join("remote-hosts", "controller.ts")) && !file.includes(path.join("remote-hosts", "driver")));
+    expect(app.length).toBeGreaterThan(50);
+    for (const file of app) expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/\bannounce\s*:/);
+  });
+});

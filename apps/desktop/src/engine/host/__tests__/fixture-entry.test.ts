@@ -4,7 +4,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { isHostFixtureProfile } from "../device-key-store";
 import { restrictedKeyLine, runHostFixture } from "../fixture-entry";
 import { ensureHostIdentity } from "../host-db";
@@ -12,6 +12,7 @@ import { hostProfileLayout } from "../profile";
 import { openHostProfile } from "../start";
 import { testHostKey } from "../../../../electron/remote-hosts/__tests__/ssh-keys";
 import { cleanUpHostProcesses, tempDir } from "./host-process-fixtures";
+import { describeDirectHost } from "./profile-fixtures";
 
 afterEach(cleanUpHostProcesses);
 
@@ -30,7 +31,7 @@ function io() {
   return { out, err, io: { out: (value: Record<string, unknown>) => out.push(value), err: (line: string) => err.push(line) } };
 }
 
-describe("the host fixture helper", () => {
+describeDirectHost("the host fixture helper", () => {
   it("makes a new marked fixture profile only, with ZEROS_REMOTE_DRIVER=1", () => {
     const root = path.join(tempDir("zhf-"), "host profile");
     const off = io();

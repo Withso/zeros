@@ -1,6 +1,8 @@
 const dailyMessages = 1_000_000,
   dailyBytes = 2 ** 32;
 const day = (now: number) => Math.floor(now / 86400000);
+/** Milliseconds until the ledger's own next day, by the room's clock: a peer's clock may be skewed. */
+export const untilReset = (now: number) => (day(now) + 1) * 86400000 - now;
 export type Ledger = {
   day: number;
   seq: number;

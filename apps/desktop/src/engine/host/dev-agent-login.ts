@@ -3,14 +3,16 @@ import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { HostAgentEvent } from "./adapter";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
-import { HOST_TEXT_PROVIDERS, HostTextTurns, type GenerateText, type HostTextProvider } from "./text-turns";
+import { HOST_TEXT_PROVIDERS, HostTextTurns, type GenerateText } from "./text-turns";
 
 const scopeSchema = RemotePrincipalSchema.extend({ repositoryId: z.string().min(1).max(256) });
 type Scope = z.infer<typeof scopeSchema>;
-const hostProvider = z.enum(HOST_TEXT_PROVIDERS);
-const cloudProvider = hostProvider.extract(["claude", "codex", "cursor"]);
+const textProvider = z.enum(HOST_TEXT_PROVIDERS);
+/** Claude Code, Codex and OpenCode run on a host only as real sessions, with the host account's own login. */
+const hostProvider = textProvider.extract(["cursor", "antigravity"]);
+const cloudProvider = textProvider.extract(["claude", "codex", "cursor"]);
 type Login =
-  | { source: "host"; scope: Scope; provider: HostTextProvider; generate: GenerateText; agentCommands?: boolean }
+  | { source: "host"; scope: Scope; provider: z.infer<typeof hostProvider>; generate: GenerateText; agentCommands?: boolean }
   | {
       source: "cloud"; scope: Scope; provider: z.infer<typeof cloudProvider>; model: string; signer: RemoteDeviceSigner;
       grantId: string; expiresAt: number;

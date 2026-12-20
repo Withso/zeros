@@ -5,6 +5,8 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
+import { groupWriteIsTrusted } from "./private-group";
+import { setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
@@ -12,14 +14,22 @@ import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime
 
 const providers = z.enum(["claude", "codex", "cursor", "opencode", "antigravity"]);
 type Provider = z.infer<typeof providers>;
-const commands = {
+/**
+ * Each provider's own sign-in command. OpenCode runs `--standalone`: without
+ * it, an OpenCode command starts its detached background service, which
+ * inherits this environment (including the scratch TMPDIR removed below) and
+ * keeps running, holding the account's provider credentials, after sign-in
+ * ends. The standalone form writes to the same store sessions read.
+ */
+export const HOST_LOGIN_COMMANDS = {
   claude: ["claude", "auth", "login"],
   codex: ["codex", "login"],
   cursor: ["cursor-agent", "login"],
-  opencode: ["opencode", "auth", "login"],
+  opencode: ["opencode", "auth", "login", "--standalone"],
   antigravity: ["agy", "acp", "--login"],
 } as const;
-const usage = "Usage: zeros agents list [--json] | status <provider> | login <provider>";
+const commands = HOST_LOGIN_COMMANDS;
+const usage = "Usage: zeros agents list [--json] | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
@@ -39,10 +49,12 @@ export function windowsGitDirs(home: string, env: Readonly<Record<string, string
 /**
  * A regular executable reached through no folder anyone else could change:
  * every part of its real path is owned by this account or root and is not
- * writable by group or others (sticky folders such as /tmp excepted). On
- * Windows, a local file with the expected name.
+ * writable by others, nor by its group unless this account owns it and the
+ * group is this account's own private group, as `umask 002` leaves it
+ * (sticky folders such as /tmp excepted). On Windows, a local file with the
+ * expected name.
  */
-export async function trustedExecutable(filename: string, name: string) {
+export async function trustedExecutable(filename: string, name: string, privateGroup: (file: { gid: number }) => boolean = groupWriteIsTrusted) {
   try {
     if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) return false;
     if (await realpath(filename) !== filename) return false;
@@ -50,10 +62,14 @@ export async function trustedExecutable(filename: string, name: string) {
     if (!info.isFile()) return false;
     if (!windows) {
       if (!(info.mode & 0o111)) return false;
+      const self = process.getuid?.();
       for (let path = filename; ; path = dirname(path)) {
         const file = await stat(path);
-        if ((file.uid !== 0 && file.uid !== process.getuid?.()) || ((file.mode & 0o022) && !(file.isDirectory() && (file.mode & 0o1000))))
-          return false;
+        if (file.uid !== 0 && file.uid !== self) return false;
+        if (!(file.isDirectory() && (file.mode & 0o1000))) {
+          if (file.mode & 0o002) return false;
+          if ((file.mode & 0o020) && !(file.uid === self && privateGroup(file))) return false;
+        }
         if (path === dirname(path)) break;
       }
     }
@@ -61,23 +77,35 @@ export async function trustedExecutable(filename: string, name: string) {
   } catch { return false; }
 }
 
-// Ignore PATH entries from the checkout. Only follow a launcher into a
-// private user installation or a system installation.
-export async function locate(home: string, name: string) {
-  const node = dirname(process.execPath);
-  const dirs = [join(home, ".local", "bin"), join(home, ".opencode", "bin"),
+/** The standard folders a provider CLI is looked for in, in order. */
+export function standardExecutableDirs(home: string, name: string) {
+  return [join(home, ".local", "bin"), join(home, ".opencode", "bin"),
     ...(windows && name === "git" ? windowsGitDirs(home, process.env) : []),
     ...(windows ? [join(home,"AppData","Local","Programs",name), join(home,"AppData","Local","Microsoft","WinGet","Links")]
       : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]),
-    ...(basename(process.execPath) === "node" ? [node] : [])];
+    ...(basename(process.execPath) === "node" ? [dirname(process.execPath)] : [])];
+}
+
+/**
+ * The first trusted `name` in `dirs`, followed through links, and whether an
+ * untrusted one was passed over on the way.
+ */
+export async function searchExecutable(name: string, dirs: readonly string[]): Promise<{ filename: string | null; untrusted: boolean }> {
+  let untrusted = false;
   for (const dir of dirs) {
-    try {
-      const filename = await realpath(join(dir, windows ? name + ".exe" : name));
-      // An untrusted binary is skipped, as is one that is unavailable.
-      if (await trustedExecutable(filename, name)) return filename;
-    } catch { /* Not installed here. */ }
+    let filename: string;
+    try { filename = await realpath(join(dir, windows ? name + ".exe" : name)); } catch { continue; /* Not installed here. */ }
+    if (!(await stat(filename).catch(() => null))?.isFile()) continue;
+    if (await trustedExecutable(filename, name)) return { filename, untrusted };
+    untrusted = true;
   }
-  return null;
+  return { filename: null, untrusted };
+}
+
+// Ignore PATH entries from the checkout. Only follow a launcher into a
+// private user installation or a system installation.
+export async function locate(home: string, name: string) {
+  return (await searchExecutable(name, standardExecutableDirs(home, name))).filename;
 }
 
 async function inventory(home: string) {
@@ -143,6 +171,28 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
   } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }
 }
 
+/**
+ * The host owner's escape hatch for an installation the host does not find:
+ * the CLI a remote session of this provider runs, pinned like any other. It
+ * must be a trusted file; the folder it is in is not searched.
+ */
+async function chooseExecutable(provider: Provider, value: string, io: IO) {
+  if (provider === "cursor") { io.out("Cursor sessions use the Cursor SDK in the host, not a CLI."); return 2; }
+  if (value === "--clear") {
+    await setHostAgentExecutable(io.home, provider, null);
+    io.out(provider + " uses the CLI the host finds");
+    return 0;
+  }
+  const filename = isAbsolute(value) ? await realpath(value).catch(() => null) : null;
+  if (!filename || !await trustedExecutable(filename, basename(filename).replace(/\.exe$/i, ""))) {
+    io.out("Choose an absolute path to an executable that only this account or root can change.");
+    return 2;
+  }
+  await setHostAgentExecutable(io.home, provider, filename);
+  io.out(provider + " uses the chosen CLI. A running host reads it at its next check.");
+  return 0;
+}
+
 export async function agentCli(args: readonly string[], io = stdio()) {
   const [command, name] = args;
   if (args.length === 1 && command === "--help") { io.out(usage); return 0; }
@@ -152,6 +202,7 @@ export async function agentCli(args: readonly string[], io = stdio()) {
     return 0;
   }
   const parsed = providers.safeParse(name);
+  if (command === "use" && parsed.success && args.length === 3) return chooseExecutable(parsed.data, args[2]!, io);
   if (!parsed.success || args.length !== 2 || (command !== "login" && command !== "status")) {
     io.out(usage);
     return 2;

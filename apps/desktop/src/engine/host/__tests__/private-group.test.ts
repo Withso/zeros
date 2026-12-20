@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
+import { DARWIN_ADMIN_GID, groupWriteIsPrivate, groupWriteIsTrusted, type PrivateGroupSource } from "../private-group";
 
 const os = vi.hoisted(() => ({ unnamed: false }));
 vi.mock("node:os", async load => {
@@ -52,4 +52,12 @@ it("answers for this machine without throwing", () => {
   const gid = process.getgid?.() ?? 0;
   expect(typeof groupWriteIsPrivate({ gid })).toBe("boolean");
   if (process.platform !== "linux") expect(groupWriteIsPrivate({ gid })).toBe(false);
+});
+
+it("trusts group write by macOS admin, whose members can sudo, and by no other shared group", () => {
+  expect(DARWIN_ADMIN_GID).toBe(80);
+  expect(groupWriteIsTrusted({ gid: 80 }, "darwin")).toBe(true);
+  // The same group number elsewhere, or macOS staff, is an ordinary shared group.
+  expect(groupWriteIsTrusted({ gid: 80 }, "linux")).toBe(false);
+  expect(groupWriteIsTrusted({ gid: 20 }, "darwin")).toBe(false);
 });

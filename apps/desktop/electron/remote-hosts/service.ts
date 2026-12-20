@@ -45,6 +45,8 @@ export interface RemoteHostView {
   connected: boolean;
   /** The connection state as last read from evidence; null while connected or never tried. */
   state: RemoteHostConnectionState | null;
+  /** With `relay-allowance-used`: when a Connect dials again. */
+  retryAt?: number;
   /** The grant the host last confirmed: repositories and their capabilities, and its expiry. */
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
   /** This pairing of the host, opaque: replies about a pairing that was forgotten are told apart by it. */
@@ -560,6 +562,7 @@ export class RemoteHostsService {
         repositoryLabels: controller.repositoryLabels(host.hostId),
         connected,
         state: connected ? null : status.reading?.state ?? null,
+        ...(!connected && status.reading?.retryAt !== undefined ? { retryAt: status.reading.retryAt } : {}),
         grant: {
           repositories: Object.fromEntries(Object.entries(host.grant.repositories).map(([id, caps]) => [id, [...caps]])),
           ...(host.grant.expiresAt === undefined ? {} : { expiresAt: host.grant.expiresAt }),

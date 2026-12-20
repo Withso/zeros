@@ -49,7 +49,8 @@ it("matches command bounds, strict input, whitespace and extended timeout admiss
     [{ command: "x".repeat(16384),timeoutMs: 120000 },true], [{ command: "x",timeoutMs: 1800000,extendedTimeoutReason: "Long build" },true],
     [{ command: "x",timeoutMs: 120001 },false], [{ command: "x",timeoutMs: 1800001,extendedTimeoutReason: "Long build" },false],
     ...["", " ", "x\u0000", "x".repeat(16385)].map(command => [{ command },false] as [unknown,boolean]),
-    ...["cwd","mac","description","reason","extendedTimeoutReason"].map(field => [{ command: "x",[field]: " " },false] as [unknown,boolean]),
+    ...["cwd","mac","device","description","reason","extendedTimeoutReason"].map(field => [{ command: "x",[field]: " " },false] as [unknown,boolean]),
+    [{ command: "x",device: "Build box" },true], [{ command: "x",mac: "My Mac",device: "Build box" },false], [{ command: "x",device: "d".repeat(129) },false],
     [{ command: "x",userId: "caller-selected" },false],
   ];
   for (const [input,valid] of examples) parity(LocalCommandInputSchema,protocol.LocalCommandInputSchema,input,valid);
@@ -101,4 +102,9 @@ it("matches UTF-8 result limits, failed receipts and names-only recovery hints",
     parity(LocalMacResultSchema,protocol.LocalCommandMacResultSchema,{ outcome,...(outcome === "failed" ? { error: "spawn_failed" } : {}) },allowed);
   }
   parity(LocalMacResultSchema,protocol.LocalCommandMacResultSchema,{ outcome: "completed",mac: "caller-selected" },false);
+  for (const [value,valid] of [[{ outcome: "interrupted",mayHaveRun: true },true],[{ outcome: "interrupted",mayHaveRun: false },true],
+    [{ outcome: "completed",code: 0,mayHaveRun: true },false],[{ outcome: "cancelled",mayHaveRun: false },false],[{ outcome: "interrupted",mayHaveRun: "yes" },false]] as const) {
+    parity(LocalMacResultSchema,protocol.LocalCommandMacResultSchema,value,valid);
+    parity(LocalCommandResultSchema,protocol.LocalCommandResultSchema,value,valid);
+  }
 });

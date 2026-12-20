@@ -84,10 +84,11 @@ export class CloudContextArchiver {
         ? Number.POSITIVE_INFINITY : now() + NOT_ARCHIVED_MS);
       return false;
     }
-    await this.deps.manager.archive(workspaceId, (sourceRoot, identity, stillCurrent) => archiveContext({
-      sourceRoot, channelRoot: this.deps.channel, repository: workspace.repository.split("/")[1]!,
+    // A workspace of several repositories archives each repository's subfolder under that repository's folder name.
+    await this.deps.manager.archive(workspaceId, (sourceRoot, identity, stillCurrent, repository) => archiveContext({
+      sourceRoot, channelRoot: this.deps.channel, repository: repository ?? workspace.repository.split("/")[1]!,
       workspace: workspace.number ? `w-${workspace.number}` : workspace.name,
-      identity: JSON.stringify(["cloud", identity.accountId, workspace.organizationId, workspaceId]),
+      identity: JSON.stringify(["cloud", identity.accountId, workspace.organizationId, workspaceId, ...(identity.repositoryId ? [identity.repositoryId] : [])]),
       archivedAt: Date.parse(workspace.archivedAt!), isCurrent: () => current() && stillCurrent(),
     }), workspace.title?.trim() || workspace.name);
     if (!current()) throw new Error("Context archive owner changed.");

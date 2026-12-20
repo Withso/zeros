@@ -17,6 +17,7 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, markFixtureProfile, remoteRequest, REPO_ROOT, spawnHostProcess } from "./host-process-fixtures";
+import { itDirectHost, profileRoot } from "./profile-fixtures";
 
 const trashRemoval = vi.hoisted(() => ({ fails: false }));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -68,7 +69,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** A host profile with one approved repository and one bound workspace, created by the engine's own path. */
 async function hostWithWorkspace() {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "host-removal-")));
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "host-removal-")));
   dirs.push(t);
   const repo = path.join(t, "repo");
   fs.mkdirSync(repo);
@@ -76,7 +77,7 @@ async function hostWithWorkspace() {
   fs.writeFileSync(path.join(repo, "README.md"), "one\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "one");
-  const root = path.join(t, "profile");
+  const root = profileRoot(path.join(t, "profile"));
   const profile = openHostProfile({ root });
   try {
     const { hostId, profileId } = ensureHostIdentity(profile.hostDb);
@@ -279,7 +280,7 @@ describe("removing a retired workspace's checkout", () => {
     expect(fs.existsSync(second.checkout)).toBe(true);
   });
 
-  it("retires and removes through the running host, never while a turn still runs in the checkout", async () => {
+  itDirectHost("retires and removes through the running host, never while a turn still runs in the checkout", async () => {
     const w = await hostWithWorkspace();
     let host = await serve(w.root);
     const { run, out, err, listed } = cli(w.root);
@@ -319,7 +320,7 @@ describe("removing a retired workspace's checkout", () => {
     expect(err.at(-1)).toContain("already removed");
   });
 
-  it("names a running host that has no admin channel, such as a Relay host, and changes nothing", async () => {
+  itDirectHost("names a running host that has no admin channel, such as a Relay host, and changes nothing", async () => {
     const w = await hostWithWorkspace();
     markFixtureProfile(w.root);
     const host = await spawnHostProcess(

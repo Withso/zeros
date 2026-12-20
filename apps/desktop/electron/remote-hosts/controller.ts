@@ -34,7 +34,19 @@ import {
   type RemoteIntroduction,
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
-import { RemoteAgentsListResultSchema } from "@zeros/protocol/remote-agents";
+import {
+  REMOTE_RELAY_RECOVERY_PASS_READ,
+  REMOTE_SESSION_CAPABILITIES_READ,
+  REMOTE_SESSION_CAPABILITIES_WAIT_MS,
+  RemoteAgentSignInCancelResultSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
+  RemoteAgentSignInLinkResultSchema,
+  RemoteAgentSignInStateSchema,
+  RemoteAgentsListResultSchema,
+  RemoteAgentUpdateSchema,
+  RemoteSessionCapabilitiesResultSchema,
+  RemoteStopReasonSchema,
+  type RemoteSessionCapability,
+} from "@zeros/protocol/remote-agents";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -106,6 +118,10 @@ export interface ControllerRelay {
   admit(input: {
     host: PairedHost; signer: RemoteDeviceSigner; signal: AbortSignal; mayAct(): boolean;
   }): Promise<(Admitted & { ok: true; channel: AdmittedChannel }) | { ok: false; reading: RemoteHostStateReading }>;
+  /** Keeps the pairing's Relay recovery pass, through `read` (naming the pass held) on a session whose host accepted `relay-recovery`. */
+  recover?(input: {
+    host: PairedHost; grant: RemoteGrantSummary; read(held?: string): Promise<RemoteCallResult | null>; current(): boolean;
+  }): Promise<boolean>;
 }
 
 export interface RemoteControllerDeps {
@@ -118,6 +134,8 @@ export interface RemoteControllerDeps {
   notices: UncertainSendStore;
   open: OpenCarrier;
   now?: () => number;
+  /** Spreads Connects after the Relay's daily reset. */
+  random?: () => number;
   /** How long a handshake step or a request waits for the host. */
   timeoutMs?: number;
 }
@@ -180,6 +198,12 @@ export type ConnectOutcome =
 export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
 
 export interface ConnectOptions {
+  /**
+   * What this connection announces it speaks, once, right after admission;
+   * `CONTROLLER_SESSION_CAPABILITIES` (nothing) when absent. The session's
+   * `agentSessions` says whether the host accepted agent sessions.
+   */
+  announce?: readonly RemoteSessionCapability[];
   onEvent?: (event: RemoteHostEventView, cursor: RemoteEventCursor) => void;
   /**
    * Called once the session caught up, before any event that came after the
@@ -306,7 +330,15 @@ const TranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
   z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
-const transcriptWindow = { chatId: uuid, entries: z.array(TranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional() };
+/** A session that negotiated agent sessions is also shown a provider's activity. */
+const AgentSessionEntrySchema = z.discriminatedUnion("kind", [
+  ...TranscriptEntrySchema.options,
+  z.object({ ...entry, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+]);
+const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =>
+  ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
+const transcriptWindow = windowOf(TranscriptEntrySchema);
+const agentSessionWindow = windowOf(AgentSessionEntrySchema);
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
@@ -315,34 +347,54 @@ const PromptSchema = z.discriminatedUnion("kind", [
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
 export type RemoteHostPrompt = RemotePrompt;
+const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict();
+const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
+  textEvent,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
-  z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
+  refusedEvent,
 ]);
-export type RemoteHostEventView = z.infer<typeof RemoteHostEventSchema>;
-const EventFrameSchema = z.object({
+/** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
+export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
+  textEvent,
+  ...PromptSchema.options,
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
+  refusedEvent,
+  z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+]);
+/**
+ * An event as a consumer receives it. Only a connection that announced agent
+ * sessions (`ConnectOptions.announce`) can be given an `update` or a stop
+ * reason other than `end_turn` and `cancelled`; the app announces nothing.
+ */
+export type RemoteHostEventView = z.infer<typeof RemoteAgentSessionEventSchema>;
+const eventFrame = (event: z.ZodType<RemoteHostEventView>) => z.object({
   type: z.literal("event"),
   cursor: RemoteEventCursorSchema,
-  event: RemoteHostEventSchema,
+  event,
 }).strict();
+const EventFrameSchema = eventFrame(RemoteHostEventSchema);
+const AgentSessionEventFrameSchema = eventFrame(RemoteAgentSessionEventSchema);
 const ResumeResultSchema = z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   replayed: count,
 }).strict();
-const SnapshotResultSchema = z.object({
+const snapshotOf = (window: typeof agentSessionWindow) => z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   workspaces: z.array(SnapshotWorkspaceSchema),
   requests: z.array(PromptSchema),
-  transcripts: z.array(z.object({ workspaceId: uuid, ...transcriptWindow }).strict()),
+  transcripts: z.array(z.object({ workspaceId: uuid, ...window }).strict()),
   transcriptsTruncated: z.boolean(),
   workspacesTruncated: z.literal(true).optional(),
 }).strict();
-export type RemoteHostSnapshot = z.infer<typeof SnapshotResultSchema>;
+const SnapshotResultSchema = snapshotOf(transcriptWindow);
+const AgentSessionSnapshotSchema = snapshotOf(agentSessionWindow);
+/** Its transcripts hold `update` entries only on a connection that announced agent sessions. */
+export type RemoteHostSnapshot = z.infer<typeof AgentSessionSnapshotSchema>;
 
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
@@ -352,6 +404,11 @@ const OPERATION_RESULTS = {
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
   AGENT_CANCEL: z.object({ cancelled: z.boolean() }).strict(),
+  AGENT_SIGN_IN: terminalResults.PTY_CREATE,
+  AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkResultSchema,
+  AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelResultSchema,
+  AGENT_SET_MODE: RemoteAgentSetModeResultSchema,
+  AGENT_SET_MODEL: RemoteAgentSetModelResultSchema,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -371,8 +428,27 @@ const READ_RESULTS = {
   }).strict(),
   "messages.window": z.object(transcriptWindow).strict(),
   "agents.list": RemoteAgentsListResultSchema,
+  "agents.signIn": RemoteAgentSignInStateSchema,
 } as const;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
+/** The same reads on a connection that announced agent sessions. */
+const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.ZodType>> = {
+  ...READ_RESULTS,
+  "messages.window": z.object(agentSessionWindow).strict(),
+};
+/** The sign-ins, which run a provider's login outside the workspace sandbox on the host. */
+const SIGN_IN_REQUESTS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
+/** A chat's mode and model, which its real agent turns run with. */
+const AGENT_CHOICES: ReadonlySet<string> = new Set(["AGENT_SET_MODE", "AGENT_SET_MODEL"]);
+/** Operations and reads only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
+const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS, ...AGENT_CHOICES]);
+
+/**
+ * What this app's controller announces after admission
+ * (`session.capabilities`): nothing, until its renderer shows agent sessions.
+ * Only a development driver announces more, through `ConnectOptions.announce`.
+ */
+export const CONTROLLER_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([]);
 
 const PendingResultSchema = z.object({ requests: z.array(PromptSchema) }).strict();
 const AnsweredSchema = z.object({ answered: z.boolean() }).strict();
@@ -554,6 +630,8 @@ export class RemoteHostController {
   private readonly dialing = new Map<string, AbortController>();
   private readonly attempts = new Map<string, FrameLink>();
   private readonly readings = new Map<string, RemoteHostStateReading>();
+  /** Relay hosts whose room used its daily allowance: no Connect dials them before the reading's `retryAt`. */
+  private readonly dailyHolds = new Map<string, RemoteHostStateReading & { retryAt: number }>();
   /**
    * Each host's connection generation. Forget moves it on, and every step of
    * an older attempt (signing, storing, publishing, callbacks) checks it
@@ -1017,6 +1095,7 @@ export class RemoteHostController {
     }
     this.disconnect(hostId);
     this.readings.delete(hostId);
+    this.dailyHolds.delete(hostId);
     return true;
   }
 
@@ -1040,6 +1119,7 @@ export class RemoteHostController {
   forget(hostId: string): void {
     this.deps.relay?.invitations.stop({ hostId });
     this.disconnect(hostId);
+    this.dailyHolds.delete(hostId);
     this.retryLeftovers();
     const record = this.deps.store.get(hostId);
     let removed: PairedHost | undefined;
@@ -1113,8 +1193,28 @@ export class RemoteHostController {
 
   private settle(hostId: string, reading: RemoteHostStateReading, generation: number): ConnectOutcome {
     if (generation !== this.generationOf(hostId)) return { ok: false, reading: FORGOTTEN };
-    this.readings.set(hostId, reading);
-    return { ok: false, reading };
+    const settled = this.held(hostId, reading);
+    this.readings.set(hostId, settled);
+    return { ok: false, reading: settled };
+  }
+
+  /**
+   * The Relay's daily allowance returns at 00:00 UTC by the room's clock.
+   * Connects wait until a random point in the ten minutes after it, so hosts
+   * and devices refused together do not all dial at once. The room's own
+   * `resetIn` is used when it gives one, since a skewed local clock would
+   * otherwise dial before the reset and be held a further day. The owner's
+   * Connect is still the only way a connection starts.
+   */
+  private held(hostId: string, reading: RemoteHostStateReading): RemoteHostStateReading {
+    if (reading.state !== "relay-allowance-used" || reading.retryAt !== undefined) return reading;
+    const { resetIn, ...rest } = reading;
+    const day = 86_400_000, now = this.now();
+    const reset = resetIn !== undefined && resetIn > 0 && resetIn <= day ? now + resetIn : (Math.floor(now / day) + 1) * day;
+    const retryAt = reset + Math.floor((this.deps.random ?? Math.random)() * 10 * 60_000);
+    const hold = { ...rest, retryAt };
+    this.dailyHolds.set(hostId, hold);
+    return hold;
   }
 
   /** The admission handshake over a carrier run, signing only while `current` holds. */
@@ -1174,6 +1274,9 @@ export class RemoteHostController {
     const relay = this.deps.relay;
     if ((host.carrier === "relay" && !relay) || !isDeepStrictEqual(host, this.deps.store.get(hostId)))
       return this.settle(hostId, { state: "unreachable", cause: "not-available" }, generation);
+    const hold = this.dailyHolds.get(hostId);
+    if (hold && host.carrier === "relay" && this.now() < hold.retryAt) return this.settle(hostId, hold, generation);
+    this.dailyHolds.delete(hostId);
     let link: FrameLink;
     let ready: Admitted | undefined;
     if (host.carrier === "relay" && relay) {
@@ -1217,6 +1320,7 @@ export class RemoteHostController {
         timeoutMs: this.timeoutMs,
         alive: current,
         relay,
+        announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
@@ -1246,7 +1350,7 @@ export class RemoteHostController {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
-        if (current()) this.readings.set(hostId, reading);
+        if (current()) this.readings.set(hostId, this.held(hostId, reading));
       });
       try {
         session.goLive();
@@ -1263,6 +1367,8 @@ export class RemoteHostController {
       // Cleared only once the session is live: a sync refused for a revalidation keeps the host's last reading.
       this.readings.delete(hostId);
       published = true;
+      // In the background: a recovery pass never delays or fails the session.
+      void session.keepRelayRecovery();
       return { ok: true, session };
     } finally {
       if (!published) link.close();
@@ -1425,6 +1531,8 @@ export class RemoteHostController {
 export interface RemoteHostSessionOptions {
   relay?: ControllerRelay;
   timeoutMs: number;
+  /** See `ConnectOptions.announce`. */
+  announce?: readonly RemoteSessionCapability[];
   /** False once the host was forgotten: nothing from this session reaches anyone after that. */
   alive: () => boolean;
   onEvent?: ConnectOptions["onEvent"];
@@ -1468,6 +1576,11 @@ export function remoteLocalRefusal(input: {
   if (!allowed.includes(capability)) return "capability-not-granted";
   if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
+  // A provider sign-in runs outside the workspace sandbox on the host: every grant a real agent turn takes.
+  // So do a chat's mode and model, as its turns do.
+  if ((SIGN_IN_REQUESTS.has(input.operation) || AGENT_CHOICES.has(input.operation)) &&
+      !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
+    return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
@@ -1594,7 +1707,7 @@ export class RemoteHostSession {
   mode: "replayed" | "resynced" | null = null;
   replayed = 0;
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
-  snapshot: z.infer<typeof SnapshotResultSchema> | null = null;
+  snapshot: RemoteHostSnapshot | null = null;
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
@@ -1626,6 +1739,10 @@ export class RemoteHostSession {
    */
   private readonly refreshes = new Set<Set<string>>();
   private ids = 0;
+  /** Set once, before catching up, from the host's answer to `session.capabilities`. */
+  private agentSessionsAccepted = false;
+  /** Likewise: the host answers `relay.recoveryPass` on this connection. */
+  private relayRecoveryAccepted = false;
 
   constructor(
     private readonly controller: RemoteHostController,
@@ -1649,8 +1766,40 @@ export class RemoteHostSession {
     return this.link.closed;
   }
 
+  /**
+   * The host accepted agent sessions on this connection: it may send
+   * `AGENT_SIGN_IN` and is shown `lastSignIn`. A connection that announced
+   * them parses a provider's activity either way, so a host that accepted
+   * after this controller stopped waiting is still understood.
+   */
+  get agentSessions(): boolean {
+    return this.agentSessionsAccepted;
+  }
+
+  private get announcedAgentSessions(): boolean {
+    return !!this.options.announce?.includes("agent-sessions");
+  }
+
   close(): void {
     this.link.close();
+  }
+
+  /**
+   * Asks the host for this pairing's Relay recovery pass, naming the one it
+   * holds, when the pairing has a Relay route and the host accepted
+   * `relay-recovery` here. False when no new pass was kept.
+   */
+  async keepRelayRecovery(): Promise<boolean> {
+    const { relay } = this.options;
+    const current = () => !this.refusal() && (this.grant.expiresAt === undefined || this.controller.clock() < this.grant.expiresAt);
+    if (!relay?.recover || !this.relayRecoveryAccepted || !this.host.carriers.relay || !current()) return false;
+    const principal = { ...this.principal };
+    return relay.recover({
+      host: this.host, grant: this.grant, current,
+      read: held => current()
+        ? this.call("read", { request: { principal, operation: REMOTE_RELAY_RECOVERY_PASS_READ, params: held ? { held } : {} } })
+        : Promise.resolve(null),
+    }).catch(() => false);
   }
 
   /** Add a route, never switch implicitly. No pass bytes leave this controller. */
@@ -1673,7 +1822,7 @@ export class RemoteHostSession {
 
   private claim(frame: Frame): boolean {
     if (frame.type === "event") {
-      const parsed = EventFrameSchema.safeParse(frame);
+      const parsed = (this.announcedAgentSessions ? AgentSessionEventFrameSchema : EventFrameSchema).safeParse(frame);
       if (!parsed.success || !this.owned(parsed.data.cursor)) {
         this.link.close();
         return true;
@@ -1770,6 +1919,10 @@ export class RemoteHostSession {
     };
     // Each catch-up request is a send like any other: the owner's hold applies to it too.
     const holding = () => !!this.options.mayDispatch && !this.options.mayDispatch();
+    if (this.options.announce?.length) {
+      if (holding()) return invalid("revalidating");
+      await this.negotiate(this.options.announce);
+    }
     if (previous && this.owned(previous)) {
       if (holding()) return invalid("revalidating");
       const resumed = await this.call("resume", { bootId: previous.bootId, cursor: previous });
@@ -1800,7 +1953,7 @@ export class RemoteHostSession {
     const snapshot = await this.call("snapshot", {});
     if (!snapshot) return { ok: false, reason: "no-answer" };
     if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
-    const parsed = SnapshotResultSchema.safeParse(snapshot.result);
+    const parsed = (this.announcedAgentSessions ? AgentSessionSnapshotSchema : SnapshotResultSchema).safeParse(snapshot.result);
     if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return invalid("invalid-snapshot");
     this.mode = "resynced";
     this.snapshot = deepFreeze(parsed.data);
@@ -1837,6 +1990,28 @@ export class RemoteHostSession {
     }
     if (this.catchUp && (!this.last || this.catchUp.sequence > this.last.sequence)) this.last = this.catchUp;
     if (this.last && this.options.alive() && !this.closed) this.options.onCursor(this.last);
+  }
+
+  /**
+   * Announces what this connection speaks, once and without retrying. Any
+   * answer but an accepted list of names it announced (a refusal such as an
+   * earlier host's `unknown-operation`, no answer within
+   * `REMOTE_SESSION_CAPABILITIES_WAIT_MS`, a dropped connection) leaves
+   * nothing accepted, and catching up goes on.
+   */
+  private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<void> {
+    const id = `c${++this.ids}`;
+    const request = { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } };
+    if (!this.link.send({ type: "read", id, request })) return;
+    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id,
+      Math.min(REMOTE_SESSION_CAPABILITIES_WAIT_MS, this.options.timeoutMs));
+    const outer = frame ? ResultFrameSchema.safeParse(frame) : null;
+    const result = outer?.success ? ResultSchema.safeParse(outer.data.result) : null;
+    if (!result?.success || !result.data.ok) return;
+    const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
+    if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
+    this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
+    this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
@@ -1903,7 +2078,7 @@ export class RemoteHostSession {
   async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
-    if (!isOperationName(operation)) return refuse("not-available");
+    if (!isOperationName(operation) || (AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions)) return refuse("not-available");
     const frozen = frozenJson(params);
     if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
@@ -2060,17 +2235,17 @@ export class RemoteHostSession {
         : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
           ? refuse("capability-not-granted") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : "read");
+      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : operation === "agents.signIn" ? "run-agent" : "read");
     }
     if (refused) return refused;
-    if (!isReadName(operation)) return refuse("not-available");
+    if (!isReadName(operation) || (AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions)) return refuse("not-available");
     if (asked === null || !paramsAdmitted(operation, asked)) return refuse("invalid-params");
     const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
     const askedAt = this.controller.learnedMark();
     const result = await this.call("read", { request });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
-    const parsed = READ_RESULTS[operation].safeParse(result.result);
+    const parsed = (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation].safeParse(result.result);
     if (!parsed.success || !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
     if (this.options.alive()) {
       if (operation === "workspace.list") {

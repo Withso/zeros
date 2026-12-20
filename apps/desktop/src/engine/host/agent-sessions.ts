@@ -1,38 +1,116 @@
+import { createHash } from "node:crypto";
+import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import type {
-  ContentBlock, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
-  SessionNotification, StopReason,
+  ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+  RequestPermissionResponse, SessionModeState, SessionNotification, StopReason,
 } from "@zeros/protocol/agent-events";
-import { remoteDecisionOption } from "@zeros/protocol/remote-agents";
+import type { ProviderBinding } from "@zeros/protocol/identities";
+import {
+  remoteDecisionOption, RemoteAgentModelSchema, RemoteAgentUpdateSchema, type RemoteAgentModel, type RemoteAgentUpdate,
+} from "@zeros/protocol/remote-agents";
 import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
+import { remoteToolUpdate } from "./agent-updates";
+import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
 import { verifiedExecutable } from "./pinned-executable";
 import { permissionText } from "./permission-text";
-import { HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 export const isHostSessionProvider = (value: unknown): value is HostSessionProvider =>
   (HOST_SESSION_PROVIDERS as readonly unknown[]).includes(value);
 
 /**
- * Each provider's ask-before-acting mode, named as its Local adapter reads
- * it. A session never starts in a mode the host account's provider settings
+ * Each provider's ask-before-acting mode: the first of its `HOST_SESSION_MODES`.
+ * A session never starts in a mode the host account's provider settings
  * picked, because a person on another device answers for this one. OpenCode
  * asks before edits and commands through the permission defaults its Local
  * adapter installs.
  */
-const ASK_MODE: Record<HostSessionProvider, string | null> = { claude: "default", codex: "ask", opencode: null };
+const askMode = (provider: HostSessionProvider): string | null =>
+  (HOST_SESSION_MODES[provider] as readonly { id: string }[])[0]?.id ?? null;
+/** Whether a person may choose this mode for the provider's sessions on a host. */
+const modeChoosable = (provider: HostSessionProvider, modeId: string): boolean =>
+  (HOST_SESSION_MODES[provider] as readonly { id: string }[]).some(mode => mode.id === modeId);
+
+/**
+ * OpenCode 2.4.4 on a host loads no project files from the checkout: a
+ * checkout's opencode.json and .opencode/ could run a plugin in OpenCode's
+ * own process or allow every tool without asking. It reads the first set of
+ * OPENCODE_CONFIG_PROJECT_DISABLE and OPENCODE_DISABLE_PROJECT_CONFIG, so both
+ * are set, over any value in the account's environment. The checkout's
+ * AGENTS.md, which then doesn't load, is read by the host and given to
+ * OpenCode as instructions. Updates stay off: the host runs its pinned copy.
+ */
+const OPENCODE_HOST_ENV = {
+  OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
+  [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1",
+} as const;
+
+/**
+ * What else differs by provider. `modelEnv`: the variable its Local adapter
+ * reads a session's model from when the session opens; none, no model is
+ * chosen on a host. `planExit`: its prompt to leave planning.
+ */
+const PROVIDER_SESSIONS: Record<HostSessionProvider, {
+  modelEnv: string | null; planExit?: (request: RequestPermissionRequest) => boolean; env?: Readonly<Record<string, string>>;
+}> = {
+  claude: { modelEnv: "ANTHROPIC_MODEL", planExit: request => request.toolCall?.title === "ExitPlanMode" },
+  codex: { modelEnv: "OPENAI_MODEL" },
+  // Its models are a per-session ACP option rather than a variable: not chosen on a host yet.
+  opencode: { modelEnv: null, env: OPENCODE_HOST_ENV },
+};
+
+/** How a host opens a provider session, new or resumed: always under the host's own policy and ask mode. */
+export type HostSessionOpen = {
+  cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>;
+  /** Names the session before the provider can report anything about it. */
+  onExecutionCreated?: (executionId: string) => void;
+};
 
 /** The parts of the Local agent gateway a host's sessions use. */
 export interface HostSessionGateway {
-  newSession(agentId: string, opts: { cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string> }):
-    Promise<{ sessionId: string }>;
+  newSession(agentId: string, opts: HostSessionOpen): Promise<{ sessionId: string; providerBinding?: ProviderBinding; modes?: SessionModeState }>;
+  /** Resumes the provider's own session a binding names, as a new execution. */
+  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen):
+    Promise<{ executionId?: string; providerBinding?: ProviderBinding; modes?: SessionModeState }>;
+  setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
+  setModel(agentId: string, sessionId: string, model: string): Promise<void>;
+  /** The provider's account-level metadata, its model list included, read without starting it. */
+  currentAgentInitialize(agentId: string): Promise<InitializeResponse | null>;
   prompt(agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string): Promise<{ stopReason: StopReason }>;
   cancel(agentId: string, sessionId: string): Promise<void>;
   endSession(agentId: string, sessionId: string): Promise<void>;
   answerPermission(permissionId: string, response: RequestPermissionResponse): boolean;
   answerQuestion(questionId: string, response: QuestionResponse, nativeRequestId?: string): boolean;
   dispose(): Promise<void>;
+}
+
+/**
+ * Where each chat's provider binding is kept between sessions, so a chat
+ * resumes its provider's own session after its session ended or the host
+ * restarted: the host profile's chats, as Local keeps them.
+ */
+export interface HostSessionBindings {
+  /**
+   * The chat's binding, when it is its provider's and was made in this
+   * checkout. A binding of anything else is foreign: it is cleared, and null.
+   */
+  get(chatId: string, provider: HostSessionProvider, cwd: string): ProviderBinding | null;
+  set(chatId: string, provider: HostSessionProvider, binding: ProviderBinding): void;
+  /** Clears the chat's binding only while it is still `binding`. */
+  clear(chatId: string, provider: HostSessionProvider, binding: ProviderBinding): void;
+}
+
+/**
+ * Each chat's chosen permission mode and model, kept with the chat. Null is
+ * no choice: the provider's ask mode and its own default model.
+ */
+export interface HostChatChoices {
+  get(chatId: string): { modeId: string | null; modelId: string | null };
+  set(chatId: string, choice: { modeId?: string | null; modelId?: string | null }): void;
 }
 
 /** What the gateway reports, for the host to route here when it creates the gateway. */
@@ -48,14 +126,78 @@ export const HOST_SESSION_LIMITS = Object.freeze({ host: 4, controller: 2 });
 export const HOST_TURN_BUDGET_MS = 60 * 60_000;
 /** Provider sessions kept open between turns; opening one more ends the least recently used idle one. */
 export const HOST_IDLE_SESSIONS = 8;
+/** The most models a host lists for one provider, as `agents.list` carries them. */
+const HOST_MODELS_MAX = 128;
+/** A provider session with no turn for this long is ended; the chat's next turn resumes it from its binding. */
+export const HOST_IDLE_SESSION_MS = 15 * 60_000;
+/**
+ * What a turn says first when its chat had a provider session the host could
+ * not resume, so it runs in a new one without the chat's earlier context.
+ * The host writes it; nothing of the provider's is in it.
+ */
+export const HOST_RESUME_FAILED_TEXT = "The agent couldn't resume this chat's earlier session on the host, so it started a new one.";
+/** What a turn says first when the chat's chosen mode or model can't be used for it. Fixed host text. */
+export const HOST_MODE_RESET_TEXT = "This chat's permission mode isn't available on the host, so the agent asks before acting.";
+export const HOST_MODEL_RESET_TEXT = "This chat's model isn't available on the host now, so the agent uses its default model.";
 /** How long a cancelled provider has to stop before its session is ended; the chat then opens a new one. */
 export const HOST_CANCEL_GRACE_MS = 10_000;
-/** Reply text goes out in pieces of at most this many UTF-16 units (each well under a transcript entry), at most this often. */
-const TEXT_PIECE = 16_384;
-const TEXT_FLUSH_MS = 150;
+/**
+ * Reply text goes out in pieces of at most this many UTF-16 units. A piece
+ * fits one update and one transcript entry even when every unit is escaped in JSON.
+ */
+const TEXT_PIECE = 8_192;
+/** Activity is gathered this long before it goes out: a tool's changes within it go out as one update. */
+export const HOST_UPDATE_FLUSH_MS = 100;
+/**
+ * What every turn on the host sends together, at most: per second and in one
+ * burst, as Relay records and as JSON bytes. The turns share it in turn, one
+ * update each. Updates are events, which go on the Relay's bulk lane; one
+ * larger than a bulk record's body is several records. The Relay lets one
+ * host socket send 50 bulk records and 2 MiB a second, and each end of a
+ * stream keeps under 45% of that (22.5 records, 0.9 MiB): this stays at
+ * two thirds of the records and half the bytes, leaving the rest to
+ * terminals, files and replies. Prompts and the turn's end aren't held back
+ * by it; what waits before them goes out first, and its cost is paid back
+ * before other turns send again.
+ */
+export const HOST_UPDATE_RATE = Object.freeze({ perSecond: 15, burst: 10, bytesPerSecond: 448 * 1024, byteBurst: 1024 * 1024 });
+/**
+ * What a turn may have waiting, as bytes (each update counted with
+ * `OUTGOING_OVERHEAD`) and as the updates it would be sent as; a provider
+ * that outruns either fails its turn. What the host's four turns could flush
+ * at once (16 MiB, 1536 updates) stays under what a connection may queue
+ * (32 MiB, 2048 frames).
+ */
+export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 384 });
+/** What a waiting update costs beyond its text or JSON: its objects and their fields. */
+const OUTGOING_OVERHEAD = 256;
+/** Tools whose last status a turn remembers. */
+const TOOL_STATUSES_MAX = 1024;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
+export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
+
+/** What the sessions need of the credential tripwire (safeguard 3). */
+export interface HostSessionTripwire {
+  /** Reads the provider logins again: `force` at a turn start, otherwise only when one may have changed. */
+  refresh(force?: boolean): void;
+  /** Settles once logins being read off the event loop have been. */
+  settled?(): Promise<void>;
+  stream(): TripwireStream;
+  scan(text: string): string | null;
+  matched(name: string, turnId: string): void;
+  zero(): void;
+  /** The host profile's private runtime folder: scratch for reading login files, and where the admin token is. */
+  useRuntime?(folder: string): void;
+}
+
+type TextKind = "agent_message_chunk" | "agent_thought_chunk";
+/** Reply or thinking text not yet published, kept with the message it belongs to. */
+type TextPiece = { kind: TextKind; messageId?: string; parentToolId?: string; text: string };
+type ActivityUpdate = Exclude<RemoteAgentUpdate, { sessionUpdate: TextKind }>;
+/** What a turn has yet to publish, in order: text, and each tool's or the mode's latest state. */
+type Outgoing = { size: number; updates: number } & ({ kind: "text"; piece: TextPiece } | { kind: "activity"; key: string; update: ActivityUpdate });
 
 interface Turn {
   chatId: string;
@@ -70,15 +212,41 @@ interface Turn {
   /** Set once the turn ends, so ending it is never taken for a cancel. */
   finished: boolean;
   grace?: ReturnType<typeof setTimeout>;
-  /** Text not yet published and its timer, the bytes the turn replied, and each provider message's text so far. */
-  buffer: string;
-  flushTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * What is not yet published, its size, and when the first of it may go
+   * out; the bytes the turn replied, and each provider message's text so far.
+   */
+  outbox: Outgoing[];
+  waiting: { bytes: number; updates: number };
+  readyAt?: number;
+  /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
+  shown: Map<string, string>;
+  statuses: Map<string, string>;
   bytes: number;
   messages: Map<string, string>;
+  /** The tripwire's scan of reply and of thinking text, and the message each last held text belongs to. */
+  scans: Record<TextKind, { stream: TripwireStream; key: Omit<TextPiece, "text"> } | undefined>;
+  /** Set when the output matched a credential: nothing more of the turn is published, and its session ends. */
+  tripped: boolean;
+  /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
+  overflowed: boolean;
 }
 
+type OpenSession = {
+  provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
+  /** Ends the session once it has had no turn for `HOST_IDLE_SESSION_MS`. */
+  idle?: ReturnType<typeof setTimeout>;
+  /** The mode it runs in, as last known; the modes its provider offered when it opened; the model it was given. */
+  modeId?: string;
+  modes?: string[];
+  modelId: string | null;
+};
+
+/** A chat's mode and model for one turn, checked, and what the turn says about a choice it couldn't use. */
+type Choice = { modeId: string | null; modelId: string | null; notices: string[] };
+
 type Pending =
-  | { turnId: string; kind: "permission"; options: PermissionOption[] }
+  | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean }
   | { turnId: string; kind: "question"; request: QuestionRequest };
 
 export type HostSessionStart = {
@@ -92,17 +260,27 @@ export type HostSessionStart = {
  * account's own provider logins. A turn starts only on the runtime the
  * inventory pinned, checked again before a session opens, and only while
  * `authorize` holds. Losing it, the run budget or the host stopping cancels
- * the turn, also while it waits on a prompt. Reply text, permission prompts
- * and questions reach the adapter as host agent events; the provider's other
- * activity is not published yet.
+ * the turn, also while it waits on a prompt. Reply and thinking text, tool
+ * calls with their plans and to-do lists, mode changes, permission prompts and
+ * questions reach the adapter as host agent events. Every field is checked by
+ * the credential tripwire before it is published: a match ends the turn as
+ * failed, with a fixed text, and ends its session.
  */
 export class HostAgentSessions {
   private readonly turns = new Map<string, Turn>();
   private readonly bySession = new Map<string, Turn>();
-  private readonly sessions = new Map<string, { provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string }>();
+  private readonly sessions = new Map<string, OpenSession>();
+  /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
+  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider }>();
   private readonly pending = new Map<string, Pending>();
+  /** Chats told this host run that their model isn't listed yet. */
+  private readonly unlisted = new Set<string>();
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
+  /** The host-wide update budget left, when it was last worked out, its timer, and the chat served last. */
+  private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
+  private paceTimer?: ReturnType<typeof setTimeout>;
+  private servedLast?: string;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
   readonly events: HostSessionEvents = {
@@ -118,6 +296,10 @@ export class HostAgentSessions {
     private readonly emit: (event: HostAgentEvent) => void,
     private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
     private readonly home: string = homedir(),
+    private readonly tripwire?: HostSessionTripwire,
+    private readonly bindings?: HostSessionBindings,
+    private readonly log: (line: string) => void = line => console.error(line),
+    private readonly choices?: HostChatChoices,
   ) {}
 
   /**
@@ -134,7 +316,7 @@ export class HostAgentSessions {
     if (!runtime || !input.authorize()) return false;
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}), abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      buffer: "", bytes: 0, messages: new Map(),
+      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     turn.ended = this.run(turn, input, runtime).finally(() => {
@@ -153,6 +335,64 @@ export class HostAgentSessions {
     return true;
   }
 
+  /**
+   * The models a provider lists now, by the ids its own list names them, as
+   * its adapter last learned them. Null until a session of it has listed
+   * them since the host started, and for a provider whose model a host
+   * doesn't choose. Nothing is started to read them.
+   */
+  async models(provider: HostSessionProvider): Promise<RemoteAgentModel[] | null> {
+    if (!PROVIDER_SESSIONS[provider].modelEnv || !this.gateway) return null;
+    let advertised: unknown;
+    try {
+      advertised = (await this.gateway.currentAgentInitialize(provider))?._meta?.models;
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(advertised)) return null;
+    const models: RemoteAgentModel[] = [];
+    for (const entry of advertised as Array<{ value?: unknown; label?: unknown; selectable?: unknown; effortLevels?: unknown }>) {
+      if (models.length >= HOST_MODELS_MAX) break;
+      if (entry?.selectable === false || typeof entry?.value !== "string" || models.some(model => model.id === entry.value)) continue;
+      const name = typeof entry.label === "string" && entry.label.trim() ? entry.label.trim().slice(0, 256) : entry.value;
+      const efforts = Array.isArray(entry.effortLevels) ? entry.effortLevels.slice(0, 16) : undefined;
+      const parsed = RemoteAgentModelSchema.safeParse({ id: entry.value, name, ...(efforts?.length ? { efforts } : {}) });
+      const plain = parsed.success ? parsed : RemoteAgentModelSchema.safeParse({ id: entry.value, name });
+      if (plain.success) models.push(plain.data);
+    }
+    return models.length ? models : null;
+  }
+
+  /**
+   * Saves the chat's mode for its next turn; a turn running now keeps the
+   * mode it started with. `invalid`: not one of the provider's host modes, or
+   * one its open session doesn't offer.
+   */
+  chooseMode(chatId: string, provider: HostSessionProvider, modeId: string): "saved" | "invalid" | "not-available" {
+    if (!this.choices || !askMode(provider)) return "not-available";
+    if (!modeChoosable(provider, modeId)) return "invalid";
+    const open = this.sessions.get(chatId);
+    if (open?.provider === provider && open.modes && !open.modes.includes(modeId)) return "invalid";
+    this.choices.set(chatId, { modeId });
+    return "saved";
+  }
+
+  /**
+   * Saves the chat's model for its next turn: one the provider lists now, or
+   * null for its default. `not-available` until it has listed any since the
+   * host started, and for a provider whose model a host doesn't choose.
+   */
+  async chooseModel(chatId: string, provider: HostSessionProvider, modelId: string | null): Promise<"saved" | "invalid" | "not-available"> {
+    if (!this.choices || !PROVIDER_SESSIONS[provider].modelEnv) return "not-available";
+    if (modelId !== null) {
+      const listed = await this.models(provider);
+      if (!listed) return "not-available";
+      if (!listed.some(model => model.id === modelId)) return "invalid";
+    }
+    this.choices.set(chatId, { modelId });
+    return "saved";
+  }
+
   /** Whether a prompt from these sessions waits on this provider request id. */
   owns(providerRequestId: string): boolean {
     return this.pending.has(providerRequestId);
@@ -165,10 +405,15 @@ export class HostAgentSessions {
     if (pending.kind === "permission") {
       if (!("decision" in response)) return false;
       this.pending.delete(providerRequestId);
-      // Only a once-only choice is ever selected. A provider that offered none for this answer is told no.
+      // Only a once-only choice is ever selected: never one that allows more
+      // later, for the session or in a rule a provider would write into the
+      // checkout. A provider that offered none for this answer is told no.
       const optionId = remoteDecisionOption(pending.options, response.decision);
-      return this.gateway.answerPermission(providerRequestId,
+      const answered = this.gateway.answerPermission(providerRequestId,
         optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
+      // An approved plan is carried out in the ask mode, whatever the provider offered for after it, and the chat's next turn doesn't plan again.
+      if (answered && optionId && response.decision === "allow" && pending.planExit) this.leavePlan(pending.chatId);
+      return answered;
     }
     if (!("text" in response)) return false;
     this.pending.delete(providerRequestId);
@@ -181,11 +426,19 @@ export class HostAgentSessions {
     const turns = [...this.turns.values()];
     for (const turn of turns) turn.abort.abort();
     await Promise.allSettled(turns.map(turn => turn.ended));
+    if (this.paceTimer) clearTimeout(this.paceTimer);
+    this.paceTimer = undefined;
     const gateway = this.gateway;
-    if (!gateway) return;
-    await Promise.allSettled([...this.sessions.values()].map(session => gateway.endSession(session.provider, session.sessionId)));
+    if (!gateway) {
+      this.tripwire?.zero();
+      return;
+    }
+    const open = [...this.sessions.values()];
     this.sessions.clear();
+    await Promise.allSettled(open.map(session => this.endSession(gateway, session)));
+    this.routes.clear();
     await gateway.dispose();
+    this.tripwire?.zero();
   }
 
   private async run(turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime): Promise<void> {
@@ -205,11 +458,16 @@ export class HostAgentSessions {
     let complete = false;
     let failed = false;
     try {
+      // The logins as they are now: a sign-in since the last turn counts from this one.
+      this.tripwire?.refresh(true);
+      await this.tripwire?.settled?.();
       const gateway = (this.gateway ??= this.createGateway(this.events));
-      const sessionId = await this.openSession(gateway, turn, input, runtime);
+      const { sessionId, resumeFailed, notices } = await this.openSession(gateway, turn, input, runtime);
       if (!allowed()) return;
       turn.sessionId = sessionId;
       this.bySession.set(sessionId, turn);
+      if (resumeFailed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_RESUME_FAILED_TEXT });
+      for (const text of notices) this.publish(turn, { kind: "text", turnId: turn.turnId, text });
       const prompt = gateway.prompt(turn.provider, sessionId, [{ type: "text", text: input.prompt }], turn.turnId);
       // A provider that outlives its grace period settles after the turn has ended.
       prompt.catch(() => undefined);
@@ -223,46 +481,511 @@ export class HostAgentSessions {
       clearTimeout(budget);
       if (turn.grace) clearTimeout(turn.grace);
       turn.abort.abort();
-      this.flush(turn);
-      if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
-      this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason: complete ? "end_turn" : "cancelled" });
+      if (turn.tripped) {
+        // The provider's context holds what matched: the chat's next turn opens a new session.
+        this.endSessionOf(turn);
+        this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_TRIPWIRE_TEXT });
+      } else {
+        this.releaseHeld(turn);
+        this.flushAll(turn);
+        if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
+        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
+      }
+      const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
+      this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
+      if (turn.sessionId && !turn.tripped) this.keepIdle(turn.chatId, turn.sessionId);
     }
   }
 
-  /** The chat's session, opened on the pinned runtime once the file is proven to still be the one pinned. */
-  private async openSession(gateway: HostSessionGateway, turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime): Promise<string> {
+  /**
+   * Ends the chat's session once the turn that tripped the wire has ended,
+   * and forgets its binding, as the trip already did: the provider's context
+   * holds what matched, so it is never resumed, after a restart either.
+   */
+  private endSessionOf(turn: Turn): void {
+    this.forgetBinding(turn);
+    const session = this.sessions.get(turn.chatId);
+    if (!session || session.sessionId !== turn.sessionId) return;
+    this.sessions.delete(turn.chatId);
+    if (this.gateway) void this.endSession(this.gateway, session);
+  }
+
+  /** Forgets the chat's binding, so neither this host nor a restarted one resumes its session. */
+  private forgetBinding(turn: Turn): void {
+    try {
+      const binding = this.bindings?.get(turn.chatId, turn.provider, turn.cwd);
+      if (binding) this.bindings!.clear(turn.chatId, turn.provider, binding);
+    } catch {
+      // A store that fails doesn't keep the turn from ending.
+    }
+  }
+
+  /** Ends a provider session, after which nothing it reports is routed. */
+  private endSession(gateway: HostSessionGateway, session: Pick<OpenSession, "provider" | "sessionId" | "idle">): Promise<void> {
+    if (session.idle) clearTimeout(session.idle);
+    this.routes.delete(session.sessionId);
+    return gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+  }
+
+  /** Keeps the session open for the chat's next turn, until it has been idle too long. */
+  private keepIdle(chatId: string, sessionId: string): void {
+    const session = this.sessions.get(chatId);
+    if (!session || session.sessionId !== sessionId || this.stopped) return;
+    if (session.idle) clearTimeout(session.idle);
+    session.idle = setTimeout(() => {
+      // A turn that started meanwhile, and any prompt it has open, keeps its session.
+      if (this.turns.has(chatId) || this.sessions.get(chatId) !== session || !this.gateway) return;
+      this.sessions.delete(chatId);
+      void this.endSession(this.gateway, session);
+    }, HOST_IDLE_SESSION_MS);
+    session.idle.unref?.();
+  }
+
+  /**
+   * The output matched a credential the host holds. Nothing held or given is
+   * published, prompts waiting on the turn are withdrawn, and the turn ends.
+   * The log names only the source.
+   */
+  private trip(turn: Turn, source: string): void {
+    if (turn.tripped) return;
+    turn.tripped = true;
+    turn.outbox = [];
+    turn.waiting = { bytes: 0, updates: 0 };
+    turn.readyAt = undefined;
+    this.tripwire?.matched(source, turn.turnId);
+    // At once, not only as the turn ends: that can wait out the cancel grace,
+    // and a host that stops meanwhile would resume the session next time.
+    this.forgetBinding(turn);
+    for (const [id, pending] of this.pending) {
+      if (pending.turnId !== turn.turnId) continue;
+      this.pending.delete(id);
+      if (pending.kind === "permission") this.gateway?.answerPermission(id, { outcome: { outcome: "cancelled" } });
+      else this.gateway?.answerQuestion(id, { outcome: { outcome: "dismissed" } }, pending.request.nativeRequestId);
+    }
+    turn.abort.abort();
+  }
+
+  /** The source a field the turn would publish matches, checking each string on its own. */
+  private matches(values: unknown[]): string | null {
+    const tripwire = this.tripwire;
+    if (!tripwire) return null;
+    tripwire.refresh();
+    const strings: string[] = [];
+    const walk = (value: unknown, depth: number) => {
+      if (typeof value === "string") strings.push(value);
+      else if (depth < 8 && value && typeof value === "object") for (const child of Object.values(value)) walk(child, depth + 1);
+    };
+    for (const value of values) walk(value, 0);
+    for (const text of strings) {
+      const match = tripwire.scan(text);
+      if (match) return match;
+    }
+    return null;
+  }
+
+  /** Publishes the text the tripwire still holds: shorter than any match, so it can go out before a prompt or at the end. */
+  private releaseHeld(turn: Turn): void {
+    for (const kind of ["agent_message_chunk", "agent_thought_chunk"] as const) {
+      const scan = turn.scans[kind];
+      if (scan) this.buffer(turn, { ...scan.key, text: scan.stream.release() });
+    }
+  }
+
+  private buffer(turn: Turn, piece: TextPiece): void {
+    if (!piece.text) return;
+    const last = turn.outbox.at(-1);
+    if (last?.kind === "text" && last.piece.kind === piece.kind && last.piece.messageId === piece.messageId
+      && last.piece.parentToolId === piece.parentToolId) {
+      last.piece.text += piece.text;
+      // Counted by what was added: a piece can grow to megabytes in thousands of small chunks.
+      this.measure(turn, last, last.size + Buffer.byteLength(piece.text));
+    } else this.enqueue(turn, { kind: "text", piece: { ...piece }, size: 0, updates: 0 }, OUTGOING_OVERHEAD + Buffer.byteLength(piece.text));
+  }
+
+  /**
+   * A tool's or the mode's new state. While an earlier one waits, the two
+   * become one update with the later fields, so a burst of changes goes out
+   * as the state they end in.
+   */
+  private queueActivity(turn: Turn, update: ActivityUpdate): void {
+    const key = update.sessionUpdate === "current_mode_update" ? "\0mode" : update.toolCallId;
+    for (let index = turn.outbox.length - 1; index >= 0; index--) {
+      const entry = turn.outbox[index]!;
+      if (entry.kind !== "activity" || entry.key !== key) continue;
+      const merged = mergedActivity(entry.update, update);
+      if (merged) {
+        entry.update = merged;
+        this.measure(turn, entry);
+        return;
+      }
+      break;
+    }
+    this.enqueue(turn, { kind: "activity", key, update, size: 0, updates: 0 });
+  }
+
+  /** `size` is a text entry's, which its caller works out from what changed. */
+  private enqueue(turn: Turn, entry: Outgoing, size?: number): void {
+    turn.outbox.push(entry);
+    turn.readyAt ??= Date.now() + HOST_UPDATE_FLUSH_MS;
+    this.measure(turn, entry, size);
+    this.schedule();
+  }
+
+  /**
+   * Records what a waiting entry now comes to: a text entry's size as its
+   * caller gives it, an activity's measured again (it is bounded). Past the
+   * turn's bound the turn fails, and what waits still goes out first.
+   */
+  private measure(turn: Turn, entry: Outgoing, given?: number): void {
+    const size = entry.kind === "text" ? given ?? entry.size : activitySize(entry.update);
+    const updates = entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
+    turn.waiting.bytes += size - entry.size;
+    turn.waiting.updates += updates - entry.updates;
+    entry.size = size;
+    entry.updates = updates;
+    if ((turn.waiting.bytes <= HOST_OUTBOX_MAX.bytes && turn.waiting.updates <= HOST_OUTBOX_MAX.updates) || turn.overflowed) return;
+    console.error(`Host agent turn stopped: ${turn.waiting.bytes} bytes in ${turn.waiting.updates} updates were waiting to be delivered`);
+    turn.overflowed = true;
+    turn.abort.abort();
+  }
+
+  /** Works out the host-wide budget left now. */
+  private refill(): void {
+    const now = Date.now();
+    const seconds = Math.max(0, now - this.pace.at) / 1000;
+    this.pace.at = now;
+    this.pace.messages = Math.min(HOST_UPDATE_RATE.burst, this.pace.messages + seconds * HOST_UPDATE_RATE.perSecond);
+    this.pace.bytes = Math.min(HOST_UPDATE_RATE.byteBurst, this.pace.bytes + seconds * HOST_UPDATE_RATE.bytesPerSecond);
+  }
+
+  /** Pays for one update, as the bulk records it takes. What a turn sends ahead of a prompt or its end can leave up to one burst owed. */
+  private spend(bytes: number): void {
+    this.pace.messages = Math.max(-HOST_UPDATE_RATE.burst, this.pace.messages - Math.max(1, Math.ceil(bytes / BODY.bulk)));
+    this.pace.bytes = Math.max(-HOST_UPDATE_RATE.byteBurst, this.pace.bytes - bytes);
+  }
+
+  /** Sends what waits once a turn's gathering window has passed and the host may send again. */
+  private schedule(): void {
+    if (this.paceTimer) return;
+    let ready = Infinity;
+    for (const turn of this.turns.values()) if (turn.outbox.length && !turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
+    if (ready === Infinity) return;
+    this.refill();
+    const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / HOST_UPDATE_RATE.perSecond;
+    const bytes = this.pace.bytes > 0 ? 0 : (1 - this.pace.bytes) * 1000 / HOST_UPDATE_RATE.bytesPerSecond;
+    const wait = Math.max(ready - Date.now(), messages, bytes, 0);
+    this.paceTimer = setTimeout(() => this.drain(), Math.ceil(wait));
+  }
+
+  /**
+   * Publishes as much as the host's budget allows, one update per waiting
+   * turn at a time, starting after the turn served last. Each turn's own
+   * updates stay in order; the rest waits for the next window.
+   */
+  private drain(): void {
+    this.paceTimer = undefined;
+    this.refill();
+    const now = Date.now();
+    const ready = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now);
+    const after = ready.findIndex(turn => turn.chatId === this.servedLast);
+    const order = [...ready.slice(after + 1), ...ready.slice(0, after + 1)];
+    while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
+      const turn = order.shift()!;
+      const bytes = this.sendNext(turn);
+      if (bytes) this.spend(bytes);
+      this.servedLast = turn.chatId;
+      if (turn.outbox.length) order.push(turn);
+    }
+    this.schedule();
+  }
+
+  /** Publishes everything the turn has waiting, before a prompt or the turn's end, which must follow it. */
+  private flushAll(turn: Turn): void {
+    this.refill();
+    while (turn.outbox.length) {
+      const bytes = this.sendNext(turn);
+      if (bytes) this.spend(bytes);
+    }
+  }
+
+  /**
+   * Publishes the first waiting update: one piece of text, never cut short or
+   * dropped, or a tool's state without output it already showed. Returns its
+   * JSON size, or 0 when that left nothing to send.
+   */
+  private sendNext(turn: Turn): number {
+    const entry = turn.outbox[0]!;
+    if (entry.kind === "text") {
+      const { kind, messageId, parentToolId, text } = entry.piece;
+      let piece = text.slice(0, TEXT_PIECE);
+      // A piece never ends in half a surrogate pair.
+      if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
+      entry.piece.text = text.slice(piece.length);
+      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece));
+      else this.shift(turn);
+      const update = {
+        sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
+      } as RemoteAgentUpdate;
+      this.publish(turn, { kind: "update", turnId: turn.turnId, update });
+      return activitySize(update);
+    }
+    this.shift(turn);
+    let update: ActivityUpdate = entry.update;
+    if (update.sessionUpdate !== "current_mode_update" && update.content) {
+      const content = createHash("sha256").update(JSON.stringify(update.content)).digest("base64url");
+      if (turn.shown.get(update.toolCallId) === content) {
+        const { content: _same, ...rest } = update;
+        update = rest;
+        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return 0;
+      } else turn.shown.set(update.toolCallId, content);
+    }
+    this.publish(turn, { kind: "update", turnId: turn.turnId, update });
+    return activitySize(update);
+  }
+
+  /** Tests only: a turn's running totals, and the same worked out again over what waits. */
+  outboxAccountingForTests(chatId: string): { running: { bytes: number; updates: number }; recounted: { bytes: number; updates: number } } | null {
+    const turn = this.turns.get(chatId);
+    if (!turn) return null;
+    const recounted = { bytes: 0, updates: 0 };
+    for (const entry of turn.outbox) {
+      recounted.bytes += entry.kind === "text" ? OUTGOING_OVERHEAD + Buffer.byteLength(entry.piece.text) : activitySize(entry.update);
+      recounted.updates += entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
+    }
+    return { running: { ...turn.waiting }, recounted };
+  }
+
+  /** Removes the first waiting update. */
+  private shift(turn: Turn): void {
+    const entry = turn.outbox.shift()!;
+    turn.waiting.bytes -= entry.size;
+    turn.waiting.updates -= entry.updates;
+    if (!turn.outbox.length) turn.readyAt = undefined;
+  }
+
+  /**
+   * The chat's session: the one still open, or its provider's own session
+   * resumed from the chat's binding, or a new one, on the pinned runtime once
+   * the file is proven to still be the one pinned. A resumed session opens as
+   * a new one does, under the host's policy and the chat's checked mode and
+   * model now, never what it ran under before. What the provider replays
+   * while it loads, a prompt left open at a crash included, belongs to no
+   * turn: it is never shown, and a prompt is declined. A binding that fails
+   * to load leaves the turn to a new session, which says so (`resumeFailed`).
+   */
+  private async openSession(gateway: HostSessionGateway, turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime):
+    Promise<{ sessionId: string; resumeFailed: boolean; notices: string[] }> {
+    const choice = await this.chosen(turn);
     const existing = this.sessions.get(turn.chatId);
     if (existing) {
       this.sessions.delete(turn.chatId);
       if (existing.provider === turn.provider && existing.nativeWorkspaceId === input.nativeWorkspaceId) {
+        if (existing.idle) clearTimeout(existing.idle);
+        existing.idle = undefined;
         // Most recently used last.
         this.sessions.set(turn.chatId, existing);
-        return existing.sessionId;
+        if (await this.applyChoice(gateway, turn, existing, choice))
+          return { sessionId: existing.sessionId, resumeFailed: false, notices: choice.notices };
+        // One that can't take the chat's choice live is ended: the chat resumes it from its binding under the choice.
+        if (this.sessions.get(turn.chatId) === existing) this.sessions.delete(turn.chatId);
       }
-      void gateway.endSession(existing.provider, existing.sessionId).catch(() => undefined);
+      void this.endSession(gateway, existing);
     }
     this.endIdleBeyond(gateway, HOST_IDLE_SESSIONS - 1);
     this.verify(runtime);
-    const mode = ASK_MODE[turn.provider];
-    const { sessionId } = await gateway.newSession(turn.provider, {
+    // A script runs under the interpreter it was pinned with: that file must be unchanged too.
+    if (runtime.interpreter) this.verify(runtime.interpreter);
+    const modelEnv = PROVIDER_SESSIONS[turn.provider].modelEnv;
+    const created: string[] = [];
+    const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
-      env: mode ? { ZEROS_PERMISSION_MODE: mode } : {},
-    });
+      env: {
+        ...PROVIDER_SESSIONS[turn.provider].env,
+        ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
+        ...(modelEnv && choice.modelId ? { [modelEnv]: choice.modelId } : {}),
+      },
+      onExecutionCreated: executionId => {
+        created.push(executionId);
+        this.routes.set(executionId, { chatId: turn.chatId, provider: turn.provider });
+      },
+    };
+    const binding = this.bindings?.get(turn.chatId, turn.provider, input.cwd) ?? null;
+    let sessionId: string | undefined;
+    let bound: ProviderBinding | undefined;
+    let modes: SessionModeState | undefined;
+    let resumeFailed = false;
+    try {
+      if (binding) {
+        try {
+          const loaded = await gateway.loadSession(turn.provider, binding, open);
+          if (!loaded.executionId) throw new Error("The provider resumed no session.");
+          sessionId = loaded.executionId;
+          bound = loaded.providerBinding ?? binding;
+          modes = loaded.modes;
+        } catch (error) {
+          if (this.stopped || turn.abort.signal.aborted) throw error;
+          resumeFailed = true;
+          this.log(`Host session not resumed: ${turn.provider}, ${error instanceof Error ? error.name : "unknown"}`);
+        }
+      }
+      if (!sessionId) {
+        const started = await gateway.newSession(turn.provider, open);
+        sessionId = started.sessionId;
+        bound = started.providerBinding;
+        modes = started.modes;
+      }
+    } catch (error) {
+      for (const id of created) this.routes.delete(id);
+      throw error;
+    }
+    for (const id of created) if (id !== sessionId) this.routes.delete(id);
+    // Named before the provider could report activity, which is now this chat's.
+    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
+    const offered = modes?.availableModes.map(mode => mode.id);
+    const session: OpenSession = {
+      provider: turn.provider, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, modelId: choice.modelId,
+      // What the provider reports it runs in; else what it was opened with.
+      ...(offered ? { modes: offered } : {}), ...((modes?.currentModeId ?? choice.modeId) ? { modeId: modes?.currentModeId ?? choice.modeId! } : {}),
+    };
     if (this.stopped) {
-      await gateway.endSession(turn.provider, sessionId).catch(() => undefined);
+      await this.endSession(gateway, session);
       throw new Error("The host is stopping.");
     }
-    this.sessions.set(turn.chatId, { provider: turn.provider, sessionId, nativeWorkspaceId: input.nativeWorkspaceId });
-    return sessionId;
+    // A binding that failed to load is the chat's no longer, whether or not the new session reports one.
+    if (resumeFailed && binding) this.bindings?.clear(turn.chatId, turn.provider, binding);
+    if (bound) this.rebind(sessionId, bound);
+    this.sessions.set(turn.chatId, session);
+    // The provider's own list decides too: a mode it doesn't offer this session ends in its ask mode.
+    if (choice.modeId && offered && !offered.includes(choice.modeId)) {
+      this.resetChoice(turn.chatId, choice, "mode");
+      choice.modeId = askMode(turn.provider);
+    }
+    if (!await this.applyChoice(gateway, turn, session, choice)) {
+      if (this.sessions.get(turn.chatId) === session) this.sessions.delete(turn.chatId);
+      await this.endSession(gateway, session);
+      throw new Error("The session could not take the chat's mode.");
+    }
+    return { sessionId, resumeFailed, notices: choice.notices };
   }
 
-  /** Ends the least recently used sessions with no running turn until at most `keep` remain. */
+  /**
+   * The chat's mode and model for this turn, as saved, checked again now:
+   * a mode only from the provider's host table, a model only from the list
+   * the provider gives now. A choice it can't use is replaced by the ask
+   * mode or the provider's default model, and the turn says so once.
+   */
+  private async chosen(turn: Turn): Promise<Choice> {
+    const choice: Choice = { modeId: askMode(turn.provider), modelId: null, notices: [] };
+    let saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
+    try {
+      saved = this.choices?.get(turn.chatId) ?? saved;
+    } catch {
+      // Unreadable: the ask mode and the provider's default model.
+    }
+    if (saved.modeId !== null) {
+      if (modeChoosable(turn.provider, saved.modeId)) choice.modeId = saved.modeId;
+      else this.resetChoice(turn.chatId, choice, "mode");
+    }
+    if (saved.modelId !== null) {
+      const listed = await this.models(turn.provider);
+      if (listed?.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
+      else if (listed) this.resetChoice(turn.chatId, choice, "model");
+      // Not listed yet since the host started: kept for when it is, and said once until then.
+      else if (!this.unlisted.has(turn.chatId)) {
+        this.unlisted.add(turn.chatId);
+        choice.notices.push(HOST_MODEL_RESET_TEXT);
+      }
+    }
+    return choice;
+  }
+
+  /** Forgets a choice the chat can't use, so its turns say so once. */
+  private resetChoice(chatId: string, choice: Choice, kind: "mode" | "model"): void {
+    choice.notices.push(kind === "mode" ? HOST_MODE_RESET_TEXT : HOST_MODEL_RESET_TEXT);
+    try {
+      this.choices?.set(chatId, kind === "mode" ? { modeId: null } : { modelId: null });
+    } catch {
+      // Checked again, and replaced again, next turn.
+    }
+  }
+
+  /**
+   * Puts an open session in the chat's mode and model before its prompt.
+   * False when it can't take them live, such as a model given back to the
+   * provider's default: the session is then ended and opened again.
+   */
+  private async applyChoice(gateway: HostSessionGateway, turn: Turn, session: OpenSession, choice: Choice): Promise<boolean> {
+    try {
+      if (choice.modeId && session.modeId !== choice.modeId) {
+        await gateway.setMode(turn.provider, session.sessionId, choice.modeId);
+        session.modeId = choice.modeId;
+      }
+      if (session.modelId !== choice.modelId) {
+        if (choice.modelId === null) return false;
+        await gateway.setModel(turn.provider, session.sessionId, choice.modelId);
+        session.modelId = choice.modelId;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Keeps the mode a session reports it runs in when a person may choose it
+   * for that provider. Any other, such as one the provider moved to on its
+   * own after a plan, is put back to the ask mode and not shown; a session
+   * that can't be put back is ended, with its turn.
+   */
+  private keepMode(sessionId: string, modeId: string): boolean {
+    const session = [...this.sessions.values()].find(open => open.sessionId === sessionId);
+    const route = this.routes.get(sessionId);
+    const provider = session?.provider ?? route?.provider;
+    // A provider with no host modes keeps its own: its Local permission defaults ask.
+    if (!provider || !askMode(provider)) return true;
+    if (modeChoosable(provider, modeId)) {
+      if (session) session.modeId = modeId;
+      return true;
+    }
+    if (session) session.modeId = undefined;
+    const ask = askMode(provider)!;
+    const gateway = this.gateway;
+    const giveUp = () => {
+      this.bySession.get(sessionId)?.abort.abort();
+      const open = [...this.sessions.entries()].find(([, entry]) => entry.sessionId === sessionId);
+      if (open) this.sessions.delete(open[0]);
+      if (gateway) void this.endSession(gateway, open?.[1] ?? { provider, sessionId });
+    };
+    if (!gateway) giveUp();
+    else gateway.setMode(provider, sessionId, ask).then(() => {
+      if (session && session.modeId === undefined) session.modeId = ask;
+    }, giveUp);
+    return false;
+  }
+
+  /** The chat's approved plan ends its choice of Plan: its next turn runs in the ask mode. */
+  private leavePlan(chatId: string): void {
+    try {
+      this.choices?.set(chatId, { modeId: null });
+    } catch {
+      // Its next turn finds Plan saved, and plans again.
+    }
+  }
+
+  /** Keeps the binding a session reported for its chat, unless the session's turn tripped the wire. */
+  private rebind(sessionId: string, binding: ProviderBinding): void {
+    const route = this.routes.get(sessionId);
+    if (!route || binding.providerId !== route.provider || this.bySession.get(sessionId)?.tripped) return;
+    this.bindings?.set(route.chatId, route.provider, binding);
+  }
+
+  /** Ends the least recently used sessions with no running turn, and so no open prompt, until at most `keep` remain. */
   private endIdleBeyond(gateway: HostSessionGateway, keep: number): void {
     for (const [chatId, session] of this.sessions) {
       if (this.sessions.size <= keep) return;
       if (this.turns.has(chatId)) continue;
       this.sessions.delete(chatId);
-      void gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+      void this.endSession(gateway, session);
     }
   }
 
@@ -276,8 +999,9 @@ export class HostAgentSessions {
         if (turn.finished) return;
         void gateway.cancel(turn.provider, sessionId).catch(() => undefined);
         turn.grace = setTimeout(() => {
-          if (this.sessions.get(turn.chatId)?.sessionId === sessionId) this.sessions.delete(turn.chatId);
-          void gateway.endSession(turn.provider, sessionId).catch(() => undefined);
+          const session = this.sessions.get(turn.chatId);
+          if (session?.sessionId === sessionId) this.sessions.delete(turn.chatId);
+          void this.endSession(gateway, session?.sessionId === sessionId ? session : { provider: turn.provider, sessionId });
           resolve(undefined);
         }, HOST_CANCEL_GRACE_MS);
       };
@@ -295,18 +1019,6 @@ export class HostAgentSessions {
     }
   }
 
-  private flush(turn: Turn): void {
-    if (turn.flushTimer) clearTimeout(turn.flushTimer);
-    turn.flushTimer = undefined;
-    while (turn.buffer) {
-      let piece = turn.buffer.slice(0, TEXT_PIECE);
-      // A piece never ends in half a surrogate pair.
-      if (piece.length < turn.buffer.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
-      turn.buffer = turn.buffer.slice(piece.length);
-      this.publish(turn, { kind: "text", turnId: turn.turnId, text: piece });
-    }
-  }
-
   /** The running turn this session's activity belongs to. Late activity of an earlier or cancelled turn belongs to none. */
   private activeTurn(sessionId: string, turnId?: string): Turn | undefined {
     const turn = this.bySession.get(sessionId);
@@ -314,20 +1026,56 @@ export class HostAgentSessions {
   }
 
   private onUpdate({ sessionId, turnId, update }: SessionNotification): void {
-    // A subagent's text belongs to its task, which the host doesn't publish yet.
-    if (update.sessionUpdate !== "agent_message_chunk" || update.content.type !== "text" || update.parentToolId) return;
+    // The chat's binding, whichever turn is running: never shown to a controller.
+    if (update.sessionUpdate === "provider_binding_update") {
+      this.rebind(sessionId, update.providerBinding);
+      return;
+    }
+    if (update.sessionUpdate === "provider_binding_detached") {
+      const route = this.routes.get(sessionId);
+      if (route) this.bindings?.clear(route.chatId, route.provider, update.providerBinding);
+      return;
+    }
+    // The mode a session runs in, whichever turn is running: one a person may not choose is undone.
+    if (update.sessionUpdate === "current_mode_update" && !this.keepMode(sessionId, update.currentModeId)) return;
     const turn = this.activeTurn(sessionId, turnId);
     if (!turn) return;
-    let text = update.content.text;
-    const id = update.messageId;
-    if (id) {
-      const before = turn.messages.get(id) ?? "";
-      if (update.textMode === "replace") {
+    if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
+      if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
+      this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
+        update.parentToolId ?? undefined);
+      return;
+    }
+    // A tool still running shows less of its output: its completion shows it all.
+    let running = false;
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      const status = typeof update.status === "string" ? update.status : turn.statuses.get(update.toolCallId);
+      if (status && (turn.statuses.has(update.toolCallId) || turn.statuses.size < TOOL_STATUSES_MAX)) turn.statuses.set(update.toolCallId, status);
+      running = status === "pending" || status === "in_progress";
+    }
+    const projected = remoteToolUpdate(update, { checkout: turn.cwd, home: this.home }, { running });
+    if (!projected) return;
+    const match = this.matches([projected]);
+    if (match) {
+      this.trip(turn, match);
+      return;
+    }
+    // Text the provider sent before this update goes out first.
+    this.releaseHeld(turn);
+    this.queueActivity(turn, projected as ActivityUpdate);
+  }
+
+  private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {
+    let text = chunk;
+    if (messageId) {
+      const key = `${kind}\0${messageId}`;
+      const before = turn.messages.get(key) ?? "";
+      if (mode === "replace") {
         // Published text can't be taken back: only a replacement that extends it adds anything.
         if (!text.startsWith(before)) return;
-        turn.messages.set(id, text);
+        turn.messages.set(key, text);
         text = text.slice(before.length);
-      } else turn.messages.set(id, before + text);
+      } else turn.messages.set(key, before + text);
     }
     if (!text) return;
     turn.bytes += Buffer.byteLength(text, "utf8");
@@ -335,9 +1083,23 @@ export class HostAgentSessions {
       turn.abort.abort();
       return;
     }
-    turn.buffer += text;
-    if (turn.buffer.length >= TEXT_PIECE) this.flush(turn);
-    else turn.flushTimer ??= setTimeout(() => this.flush(turn), TEXT_FLUSH_MS);
+    const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
+    if (!this.tripwire) this.buffer(turn, { ...key, text });
+    else {
+      this.tripwire.refresh();
+      const scan = turn.scans[kind] ??= { stream: this.tripwire.stream(), key };
+      // Held text belongs to the message before: it goes out under that message, and the scan carries on across it.
+      if (scan.key.messageId !== key.messageId || scan.key.parentToolId !== key.parentToolId) {
+        this.buffer(turn, { ...scan.key, text: scan.stream.release() });
+        scan.key = key;
+      }
+      const result = scan.stream.push(text);
+      if ("match" in result) {
+        this.trip(turn, result.match);
+        return;
+      }
+      this.buffer(turn, { ...key, text: result.release });
+    }
   }
 
   private onPermission(permissionId: string, request: RequestPermissionRequest): void {
@@ -348,10 +1110,21 @@ export class HostAgentSessions {
       this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
       return;
     }
-    this.flush(turn);
-    this.pending.set(permissionId, { turnId: turn.turnId, kind: "permission", options: request.options });
     // What the person approves is the action itself, not the model's account of it.
     const title = permissionText(request, { checkout: turn.cwd, home: this.home }, REMOTE_PROMPT_LIMITS.title);
+    // Checked as the provider gave it, before escaping, and as shown.
+    const match = this.matches([request.toolCall.title, request.toolCall.rawInput, request.contextItems, request.title, title]);
+    if (match) {
+      this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
+      this.trip(turn, match);
+      return;
+    }
+    this.releaseHeld(turn);
+    this.flushAll(turn);
+    this.pending.set(permissionId, {
+      turnId: turn.turnId, chatId: turn.chatId, kind: "permission", options: request.options,
+      planExit: PROVIDER_SESSIONS[turn.provider].planExit?.(request) === true,
+    });
     this.publish(turn, {
       kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title,
     });
@@ -367,10 +1140,17 @@ export class HostAgentSessions {
       this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
       return;
     }
-    this.flush(turn);
-    this.pending.set(questionId, { turnId: turn.turnId, kind: "question", request });
     const choices = question.options.map(option => option.label.trim()).filter(Boolean);
     const prompt = [question.prompt.trim(), ...(choices.length ? [`Choices: ${choices.join(", ")}`] : [])].join("\n");
+    const match = this.matches([prompt]);
+    if (match) {
+      this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
+      this.trip(turn, match);
+      return;
+    }
+    this.releaseHeld(turn);
+    this.flushAll(turn);
+    this.pending.set(questionId, { turnId: turn.turnId, kind: "question", request });
     this.publish(turn, {
       kind: "question", turnId: turn.turnId, providerRequestId: questionId, prompt: boundRemoteText(prompt, REMOTE_PROMPT_LIMITS.prompt),
       ...(request.expiresAt !== undefined ? { deadline: request.expiresAt } : {}),
@@ -388,4 +1168,18 @@ export function questionAnswer(request: QuestionRequest, text: string): Question
   if ((question.allowOther || !question.options.length) && wanted)
     return { outcome: { outcome: "answered", answers: [{ questionId: question.id, selectedOptionIds: [], freeText: text.trim() }] } };
   return { outcome: { outcome: "dismissed" } };
+}
+
+/** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */
+function activitySize(update: RemoteAgentUpdate): number {
+  return OUTGOING_OVERHEAD + Buffer.byteLength(JSON.stringify(update));
+}
+
+/** Two states of one tool, or of the mode, as one update with the later fields; null when that wouldn't fit one update. */
+
+function mergedActivity(earlier: ActivityUpdate, later: ActivityUpdate): ActivityUpdate | null {
+  if (later.sessionUpdate === "current_mode_update" || earlier.sessionUpdate === "current_mode_update") return later;
+  const announced = earlier.sessionUpdate === "tool_call" || later.sessionUpdate === "tool_call";
+  const merged = RemoteAgentUpdateSchema.safeParse({ ...earlier, ...later, sessionUpdate: announced ? "tool_call" : "tool_call_update" });
+  return merged.success ? merged.data as ActivityUpdate : null;
 }

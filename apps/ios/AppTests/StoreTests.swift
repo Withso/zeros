@@ -143,6 +143,33 @@ struct StoreTests {
         #expect(await transport.queries.map(\.cursor) == [nil, pageOne.nextCursor, nil])
     }
 
+    /// The list's end asks for the next page each time a read of the list lands, so a page that names its own cursor
+    /// again would be read over and over: that page ends the list instead.
+    @Test func aNextPageThatNamesItsOwnCursorAgainEndsTheList() async throws {
+        let fixture = FixtureTransport()
+        let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let transport = ListTransport { owner, query in
+            let reply = try await fixture.workspaces(owner, query: query)
+            guard let cursor = query.cursor else { return reply }
+            guard var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reply)) as? [String: Any] else {
+                throw ShellError.missingFixture
+            }
+            object["nextCursor"] = cursor
+            return try JSONDecoder().decode(CloudWorkspaceListResponse.self,
+                                            from: JSONSerialization.data(withJSONObject: object))
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        await store.load()
+        let first = try #require(store.page?.value)
+        let cursor = try #require(first.nextCursor)
+        await store.load(next: true)
+        #expect(store.page?.value?.nextCursor == nil)
+        #expect((store.page?.value?.ids.count ?? 0) > first.ids.count)
+        await store.load(next: true)
+        #expect(await transport.queries.map(\.cursor) == [nil, cursor])
+    }
+
     @Test func archiveAndMineKeepIndependentContinuations() async throws {
         let fixture = FixtureTransport()
         let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
@@ -1363,6 +1390,23 @@ struct StoreTests {
             return
         }
         #expect(String(list.characters) == "• item")
+        // The view draws the marker in its own column, so a wrapped item hangs under its words.
+        let item = try #require(TranscriptMarkdown.listItem(list))
+        #expect(item.marker == "•" && String(item.words.characters) == "item")
+        let ordered = try #require(MarkdownBlock.parse("12. twelve").first)
+        guard case .prose(let numbered) = ordered else { Issue.record("Expected an ordered item"); return }
+        #expect(TranscriptMarkdown.listItem(numbered)?.marker == "12.")
+        #expect(TranscriptMarkdown.listItem(AttributedString("Version 2. ships")) == nil)
+        // A run of items is drawn as one list, its items closer together than the paragraphs around it.
+        let mixed: [MarkdownBlock] = [.prose(AttributedString("Plan:")), .prose(AttributedString("1. Read")),
+                                      .prose(AttributedString("2. Draw")), .prose(AttributedString("Then ship.")),
+                                      .prose(AttributedString("• one"))]
+        let runs = MarkdownRun.runs(mixed)
+        #expect(runs == [.block(0), .list([1, 2]), .block(3), .list([4])])
+        #expect(runs.map(\.id) == [0, 1, 3, 4])
+        // Its markers share one column, as wide as the longest, so "9." and "10." end together.
+        #expect(MarkdownRun.widestMarker(["8.", "9.", "10.", "11."]) == "10.")
+        #expect(MarkdownRun.widestMarker(["•", "•"]) == "•")
         #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
         #expect(blocks[2] == .code("*x*\n", language: nil))
     }

@@ -10,6 +10,7 @@ import { RealHostEnginePort } from "../engine-port";
 import { publishBinding } from "../publish-branch";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
+import { profileRoot } from "./profile-fixtures";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -34,9 +35,9 @@ vi.mock("node:fs", async load => {
 });
 
 async function checkout() {
-  const folder = mkdtempSync(join(realpathSync(tmpdir()), "hm-"));
+  const folder = mkdtempSync(join(realpathSync.native(tmpdir()), "hm-"));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-  const root = join(folder, "host");
+  const root = profileRoot(join(folder, "host"));
   const repo = join(folder, "web");
   mkdirSync(repo);
   // The fixture's own commits carry an identity whatever the host repository's config says.

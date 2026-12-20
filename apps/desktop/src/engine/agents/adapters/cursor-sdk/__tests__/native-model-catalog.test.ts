@@ -5,7 +5,7 @@
 // for the selected model, and only while that catalog is fresh; the host and
 // SDK half is pinned in host/__tests__/local-model-catalog.test.ts.
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -75,7 +75,8 @@ function session(executionId: string, model: string, sessionId?: string) {
 }
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "zeros-cursor-native-catalog-"));
+  // The Cursor state root must be canonical, and macOS keeps TMPDIR behind the /var symlink.
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), "zeros-cursor-native-catalog-")));
   previousDataDir = process.env.ZEROS_DATA_DIR;
   vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "engine"));
   vi.stubEnv("CURSOR_API_KEY", "");

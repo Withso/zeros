@@ -8,6 +8,7 @@ import { runGit, runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
 import { createCommitIndexSnapshot } from "../git/ops";
 import { getInProgressState } from "../git/repo";
+import { pathspecBatches } from "./checkout-pathspecs";
 
 type Params<K extends CheckoutWrite["operation"]> = Extract<CheckoutWrite, { operation: K }>["params"];
 type Env = { GIT_INDEX_FILE: string };
@@ -45,14 +46,11 @@ export async function operationInProgress(root: string) {
   return kind ? { kind, target: await resolve(root, PSEUDO_REFS[kind]) } : null;
 }
 
-// Bounds each command line: Windows refuses one longer than about 32K characters.
-const PATHSPECS_PER_CALL = 500;
-
-async function listFiles(root: string, options: string[], names: string[], icase: boolean) {
+/** `ls-files` of exactly `names`, in as many calls as their length needs. */
+export async function listFiles(root: string, options: string[], names: string[], icase: boolean) {
   const magic = icase ? ":(icase,literal)" : ":(literal)";
   const listed: string[] = [];
-  for (let start = 0; start < names.length; start += PATHSPECS_PER_CALL) {
-    const specs = names.slice(start, start + PATHSPECS_PER_CALL).map(name => magic + name);
+  for (const specs of pathspecBatches(names.map(name => magic + name))) {
     listed.push(...(await read(root, ["ls-files", "-z", ...options, "--", ...specs])).split("\0").filter(Boolean));
   }
   return listed;

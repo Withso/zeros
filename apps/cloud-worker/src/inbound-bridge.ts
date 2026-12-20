@@ -9,11 +9,14 @@ import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CLOUD_V2_WORKER_PORT,
   CloudV2ControlFrameSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
-import { DIRECT_GRANT_LIFE, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
+import { DIRECT_GRANT_LIFE, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SYNC_REPOSITORY_CLOSE_CODE, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
 import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_TYPES, TERMINAL_LIMITS, TERMINAL_SERVER_FRAME_TYPES,
   TerminalRenewFrameSchema } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, READ_OPERATIONS, ReadRenewFrameSchema } from "@zeros/protocol/cloud-v2-reads";
-import { readWorkerPublicKeys, WorkerTokenVerifier } from "./worker-auth";
+import { readWorkerPublicKeys, WorkerTokenVerifier, type SyncRepositoryClaim } from "./worker-auth";
+import { FileLinkOpenFrameSchema } from "@zeros/protocol/cloud-v2-file-links";
+import { createMessage } from "@zeros/protocol/messages";
+import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 
 interface Options {
   workspaceId: string; bootId: string; port?: number; publicKeys?: readonly string[]; publicKeysFile?: string;
@@ -32,6 +35,8 @@ interface Options {
   /** How long a Design socket waits for this VM's workspace configuration before it closes for a retry. */
   designConfigureWaitMs?: number;
   syncContexts?: SyncContexts;
+  /** sync-repositories-v1: the worker's repositories as its latest configuration names them; unknown until configured. */
+  syncLayout?(): SyncLayout | undefined;
 }
 
 export interface DesignEngineHost {
@@ -43,6 +48,11 @@ export interface DesignEngineHost {
   /** A Design socket closed: its catalog cursors and preview work end. */
   retire(connectionId: string): void;
 }
+
+/** sync-repositories-v1: which repository a sync grant may name. With several, exactly one of these; with one, none. */
+export interface SyncLayout { several: boolean; repositories: readonly SyncRepositoryClaim[] }
+const sameRepository = (a?: SyncRepositoryClaim, b?: SyncRepositoryClaim) =>
+  a === b || !!a && !!b && a.position === b.position && a.repositoryId === b.repositoryId && a.folder === b.folder;
 type ActivityReply = Extract<CloudV2ControlFrame, { t: "activity-reply" }>;
 interface Connection {
   socket: WebSocket; clients: Map<string, string>; stops: Map<string, string>; alive: boolean;
@@ -64,20 +74,23 @@ export interface SyncContexts {
 /** Order 3: one Mac's direct sync socket, carrying plain bridge messages for one passive client; or (direct-terminals-v1)
  * its direct terminal socket, carrying only `PTY_*` messages for one client; or (direct-reads-v1) its direct read
  * socket, carrying only read-list requests and their replies. */
-interface SyncConnection { kind: DirectKind; socket: WebSocket; clientId: string; sub: string; dev: string; ctx?: string; alive: boolean; deadline: number; renew?: ReturnType<typeof setTimeout>; queue: Promise<void>;
+interface SyncConnection { kind: DirectKind; socket: WebSocket; clientId: string; sub: string; dev: string; ctx?: string;
+  /** sync-repositories-v1: the repository its grant names, the same on every renewal. */
+  repository?: SyncRepositoryClaim; alive: boolean; deadline: number; renew?: ReturnType<typeof setTimeout>; queue: Promise<void>;
   /** A read socket's requests not yet answered: a deadline close with none is the ordinary end of an idle socket. */
   inFlight?: number }
 type DirectKind = "sync" | "terminal" | "read" | "design";
 const WRITE = { buffered: 4 * 1024 * 1024, sendMs: 10_000 };
 /** A few full-size Design replies (thumbnail batches) may queue at a slow link's pace before the socket counts as stalled. */
 const DESIGN_WRITE = { buffered: 4 * DESIGN_ENGINE_LIMITS.replyBytes, sendMs: 60_000 };
-type DirectIdentity = { sub: string; dev: string; iat: number; ctx?: string; life?: number };
+type DirectIdentity = { sub: string; dev: string; iat: number; ctx?: string; life?: number; repository?: SyncRepositoryClaim };
 /** Sync backpressure: replies wait while more than this is buffered, for at most SYNC_STALL_MS. */
 const SYNC_LOW_WATER_BYTES = 1024 * 1024, SYNC_STALL_MS = 120_000;
 /** A sync socket lives until the newest accepted grant's SIGNED iat + 10 minutes, less the 30 s skew allowance. */
 const syncDeadline = (iat: number) => (iat + SYNC_LIMITS.renewMs / 1000 - 30) * 1000;
 /** A terminal socket is a write capability: it lives only TERMINAL_LIMITS.renewMs past its newest grant, less the same skew. */
 const terminalDeadline = (iat: number) => (iat + TERMINAL_LIMITS.renewMs / 1000 - 30) * 1000;
+/** Per repository: each repository of a workspace of several has its own sockets. */
 const MAX_SYNC_SOCKETS = 4;
 /** Under the Mac's 10 s Design dial budget, which also covers the grant and the upgrade. */
 const DESIGN_CONFIGURE_WAIT_MS = 6_000, DESIGN_CONFIGURE_POLL_MS = 100;
@@ -104,6 +117,10 @@ export class InboundBridge {
   private readCensus = emptyReadCensus();
   private readReport?: ReturnType<typeof setInterval>;
   private readonly routes = new Map<string, { connection: Connection; clientId: string }>();
+  /** file-link-v1: each open link client's local id, the access epoch its grant named and when it ends; the newest epoch
+   * seen this boot. */
+  private readonly links = new Map<string, { epoch: bigint; deadline: number; timer: ReturnType<typeof setTimeout> }>();
+  private linkEpoch = -1n;
   private readonly syncs = new Map<string, SyncConnection>();
   private readonly server = createServer((request, response) => {
     if (request.method !== "GET" || request.url !== "/v2/worker/health") { response.writeHead(404).end(); return; }
@@ -201,6 +218,7 @@ export class InboundBridge {
         }
         return this.write(read.socket, out);
       }
+      if (this.linkExpired(frame.clientId)) return false;
       const route = this.routes.get(frame.clientId);
       return route ? this.write(route.connection.socket, { ...frame, clientId: route.clientId }) : false;
     }
@@ -264,6 +282,7 @@ export class InboundBridge {
 
   async dispose(): Promise<void> {
     clearInterval(this.ping); clearInterval(this.readReport);
+    for (const id of [...this.links.keys()]) this.forgetLink(id);
     for (const connection of this.connections) connection.socket.terminate();
     for (const sync of [...this.syncs.values(), ...this.terminals.values(), ...this.reads.values(), ...this.designs.values()]) { clearTimeout(sync.renew); sync.socket.terminate(); }
     await new Promise<void>(resolve => this.websockets.close(() => resolve()));
@@ -282,9 +301,33 @@ export class InboundBridge {
     }
     const protocols = String(request.headers["sec-websocket-protocol"] ?? "").split(",").map(value => value.trim());
     if (!protocols.includes(kind === "sync" ? SYNC_BRIDGE_PROTOCOL : kind === "terminal" ? TERMINAL_BRIDGE_PROTOCOL : kind === "design" ? DESIGN_BRIDGE_PROTOCOL : READ_BRIDGE_PROTOCOL)) return this.reject(socket, 400);
-    if (kind === "sync" ? this.syncs.size >= MAX_SYNC_SOCKETS : kind === "terminal" ? this.terminals.size >= TERMINAL_LIMITS.sockets
+    if (kind === "sync" ? [...this.syncs.values()].filter(other => other.repository?.position === identity.repository?.position).length >= MAX_SYNC_SOCKETS
+      : kind === "terminal" ? this.terminals.size >= TERMINAL_LIMITS.sockets
       : kind === "design" ? this.designs.size >= READ_LIMITS.sockets : this.reads.size >= READ_LIMITS.sockets) return this.reject(socket, 503);
-    this.websockets.handleUpgrade(request, socket, head, ws => this.attachSync(ws, identity, kind));
+    // A repository that is not the worker's opens nothing; its close code tells the client to stop that subfolder.
+    const refused = kind === "sync" && this.repositoryRefused(identity.repository);
+    this.websockets.handleUpgrade(request, socket, head, ws => {
+      if (refused) { ws.on("error", () => {}); this.options.log?.("sync socket refused repository"); ws.close(SYNC_REPOSITORY_CLOSE_CODE, "sync_repository_changed"); return; }
+      this.attachSync(ws, identity, kind);
+    });
+  }
+
+  /** sync-repositories-v1: whether a sync grant's repository is not the worker's now. Before the first configuration
+   * the worker checks it again when it serves a request, and this bridge when the layout arrives. */
+  private repositoryRefused(repository?: SyncRepositoryClaim): boolean {
+    const layout = this.options.syncLayout?.();
+    if (!layout) return false;
+    if (!layout.several) return repository !== undefined;
+    // Never the first repository for a grant that names none.
+    return !repository || !layout.repositories.some(entry => sameRepository(entry, repository));
+  }
+
+  /** The worker's repositories changed: a socket whose repository is no longer one of them closes, and only it. */
+  syncLayoutChanged(): void {
+    for (const sync of this.syncs.values()) if (this.repositoryRefused(sync.repository)) {
+      this.options.log?.(`sync socket repository changed client=${sync.clientId.slice(0, 8)}`);
+      sync.socket.close(SYNC_REPOSITORY_CLOSE_CODE, "sync_repository_changed");
+    }
   }
 
   private accept(kind: DirectKind, token: unknown): DirectIdentity | null | undefined {
@@ -316,6 +359,7 @@ export class InboundBridge {
     // A read grant never carries a handle (acceptRead), so only sync and terminal sockets are kept by context.
     const byContext = kind === "sync" ? this.syncByContext : this.terminalByContext;
     const sync: SyncConnection = { kind, socket, clientId: randomUUID(), sub: identity.sub, dev: identity.dev, ...(identity.ctx ? { ctx: identity.ctx } : {}),
+      ...(kind === "sync" && identity.repository ? { repository: identity.repository } : {}),
       alive: true, deadline: this.deadline(kind, identity.iat, identity.life), queue: Promise.resolve() };
     const contexts = identity.ctx ? this.options.syncContexts : undefined;
     // One live socket per handle: a new one replaces its predecessor (which then releases nothing).
@@ -371,7 +415,7 @@ export class InboundBridge {
       }
       opened = true;
       // A terminal client is the grant's person and context (control-plane signed), so its shells are theirs.
-      void this.receive!(kind === "sync" ? { t: "open", clientId: sync.clientId, passive: true, device: sync.dev }
+      void this.receive!(kind === "sync" ? { t: "open", clientId: sync.clientId, passive: true, device: sync.dev, ...(sync.repository ? { repository: sync.repository } : {}) }
         : kind === "read" ? { t: "open", clientId: sync.clientId, reader: true }
         : { t: "open", clientId: sync.clientId, terminal: true, ...(sync.ctx ? { userId: sync.sub, contextId: sync.ctx } : {}) }).catch(() => socket.close(1011));
       return true;
@@ -387,6 +431,10 @@ export class InboundBridge {
         const renew = (kind === "sync" ? SyncRenewFrameSchema : kind === "terminal" ? TerminalRenewFrameSchema : ReadRenewFrameSchema).safeParse(value);
         const next = renew.success ? this.accept(kind, renew.data.grant) : null;
         if (!next || next.sub !== sync.sub || next.dev !== sync.dev || next.ctx !== sync.ctx) { socket.close(4001); return; }
+        // sync-repositories-v1: a renewal names the same repository, and it is still the worker's.
+        if (kind === "sync" && (!sameRepository(next.repository, sync.repository) || this.repositoryRefused(next.repository))) {
+          socket.close(SYNC_REPOSITORY_CLOSE_CODE, "sync_repository_changed"); return;
+        }
         // A held grant (older iat) cannot extend the deadline; only a newer signature moves it.
         sync.deadline = Math.max(sync.deadline, this.deadline(kind, next.iat, next.life));
         arm(); return;
@@ -437,8 +485,10 @@ export class InboundBridge {
     socket.on("pong", () => { connection.alive = true; });
     socket.on("message", (data, binary) => {
       if (binary) { socket.close(4003); return; }
-      let frame: CloudV2ControlFrame;
-      try { frame = CloudV2ControlFrameSchema.parse(JSON.parse(data.toString())); }
+      let frame: CloudV2ControlFrame, raw: unknown;
+      try { raw = JSON.parse(data.toString()); } catch { socket.close(4003); return; }
+      if (raw && typeof raw === "object" && (raw as { t?: unknown }).t === "link-open") { this.openLink(connection, raw); return; }
+      try { frame = CloudV2ControlFrameSchema.parse(raw); }
       catch { socket.close(4003); return; }
       if (frame.t === "push") {
         const changed = !connection.push || connection.push.prompts !== frame.prompts;
@@ -450,7 +500,8 @@ export class InboundBridge {
         if (connection.activity?.id === frame.id) connection.activity.finish(frame);
         return;
       } else if (frame.t === "open") {
-        if (connection.clients.has(frame.clientId) || connection.clients.size >= 256) { socket.close(4003); return; }
+        // A link client opens only through `link-open` and its grant.
+        if (frame.link || connection.clients.has(frame.clientId) || connection.clients.size >= 256) { socket.close(4003); return; }
         const id = randomUUID();
         connection.clients.set(frame.clientId, id); this.routes.set(id, { connection, clientId: frame.clientId });
         // Routing uses the local id; terminal and client leases name the control plane's own (any sent value is replaced).
@@ -458,7 +509,8 @@ export class InboundBridge {
       } else if (frame.t === "frame" || frame.t === "close") {
         const id = connection.clients.get(frame.clientId);
         if (!id) { socket.close(4003); return; }
-        if (frame.t === "close") { connection.clients.delete(frame.clientId); this.routes.delete(id); }
+        if (frame.t === "frame" && this.linkExpired(id)) return;
+        if (frame.t === "close") { connection.clients.delete(frame.clientId); this.routes.delete(id); this.forgetLink(id); }
         frame = { ...frame, clientId: id };
       } else if (frame.t === "stop") {
         if (connection.stops.size >= 8) { socket.close(4003); return; }
@@ -472,11 +524,54 @@ export class InboundBridge {
       connection.activity?.finish(null);
       if (connection.push) this.pushChanged();
       for (const clientId of connection.clients.values()) {
-        this.routes.delete(clientId);
+        this.routes.delete(clientId); this.forgetLink(clientId);
         void this.receive!({ t: "close", clientId }).catch(() => {});
       }
       connection.clients.clear(); connection.stops.clear();
     });
+  }
+
+  /** file-link-v1: a link client on a control connection, opened only by a single-use grant the control plane signed for
+   * exactly these paths. The worker holds no access epoch of its own: a grant naming a newer one than any seen this boot
+   * ends every link client opened under an older one, and a grant naming an older one is refused. A refusal answers
+   * CONNECTION_REJECTED on that client and leaves the connection open. */
+  private openLink(connection: Connection, raw: unknown): void {
+    const parsed = FileLinkOpenFrameSchema.safeParse(raw);
+    if (!parsed.success || connection.clients.has(parsed.data.clientId) || connection.clients.size >= 256) { connection.socket.close(4003); return; }
+    const { clientId, grant, paths } = parsed.data, accepted = this.verifier!.acceptLink(grant, paths);
+    if (!accepted || accepted.epoch < this.linkEpoch) { void this.write(connection.socket, { t: "frame", clientId, frame: linkRejected() }); return; }
+    if (accepted.epoch > this.linkEpoch) {
+      this.linkEpoch = accepted.epoch;
+      for (const [id, link] of [...this.links]) if (link.epoch < accepted.epoch) this.endLink(id);
+    }
+    const id = randomUUID(), timer = setTimeout(() => this.endLink(id), LINK_CLIENT_LIFE_MS);
+    timer.unref?.();
+    connection.clients.set(clientId, id); this.routes.set(id, { connection, clientId });
+    this.links.set(id, { epoch: accepted.epoch, deadline: this.now() + LINK_CLIENT_LIFE_MS, timer });
+    void this.receive!({ t: "open", clientId: id, authorityClientId: clientId, link: { id: accepted.linkId, role: accepted.role, userId: accepted.userId,
+      epoch: accepted.epoch.toString(), paths, ...(accepted.repository ? { repository: accepted.repository } : {}) } }).catch(() => connection.socket.close(1011));
+  }
+
+  /** A link client past its life is ended now, whatever the control plane does: it answers nothing more. */
+  private linkExpired(id: string): boolean {
+    const link = this.links.get(id);
+    if (!link || this.now() < link.deadline) return false;
+    this.endLink(id);
+    return true;
+  }
+
+  private forgetLink(id: string): void {
+    clearTimeout(this.links.get(id)?.timer);
+    this.links.delete(id);
+  }
+
+  private endLink(id: string): void {
+    const route = this.routes.get(id);
+    this.forgetLink(id); this.routes.delete(id);
+    if (!route) return;
+    route.connection.clients.delete(route.clientId);
+    void this.write(route.connection.socket, { t: "frame", clientId: route.clientId, frame: linkRejected() });
+    void this.receive!({ t: "close", clientId: id }).catch(() => {});
   }
 
   /** A sync socket carries large replies (bundle chunks, batches) over a Mac's own link: they queue in
@@ -517,3 +612,8 @@ export class InboundBridge {
     });
   }
 }
+
+/** A link client's life: a control-plane pass ends within its 300 s lease, so no client of a stuck pass outlives it. */
+export const LINK_CLIENT_LIFE_MS = 300_000;
+const linkRejected = () => createMessage({ type: "CONNECTION_REJECTED", source: "engine", reason: "auth-invalid",
+  message: "This file link grant is not valid here.", engineProtocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL });

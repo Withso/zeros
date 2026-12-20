@@ -363,6 +363,9 @@ private struct WorkspaceSessions: View {
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
         .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? String(localized: "Workspace"))
+        // Inline wherever it opens from: a link opens it straight over Home, whose bar is inline, and a large title
+        // left from that push sat over the first row.
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if scope.workspaces.canStartSession(in: key) {
                 Button {

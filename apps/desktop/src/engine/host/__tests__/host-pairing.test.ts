@@ -1,3 +1,4 @@
+import type Database from "better-sqlite3";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +11,10 @@ import { HostPairings, type PairingFinal } from "../pairing";
 const HOST = "00000000-0000-4000-8000-000000000001";
 const PROFILE = "00000000-0000-4000-8000-000000000002";
 const dirs: string[] = [];
+const handles: Database.Database[] = [];
 afterEach(() => {
+  // Windows refuses to delete a database file that is still open.
+  for (const db of handles.splice(0)) if (db.open) db.close();
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -19,6 +23,7 @@ function setup(ttlMs = 5 * 60_000) {
   dirs.push(dir);
   const clock = { now: 1_800_000_000_000, mono: 0 };
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId: "00000000-0000-4000-8000-000000000009", now: () => clock.now });
+  handles.push(db);
   const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now: () => clock.now });
   const pairings = new HostPairings({ controllers, hostKey: generateDeviceKey().signer.publicKey, now: () => clock.now, monotonic: () => clock.mono, ttlMs });
   const finals: PairingFinal[] = [];

@@ -558,6 +558,9 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
     assertLive(env, opened.marker, selectedSsh(host).host, deps.signal);
     deps.beforeConnect?.();
     const outcome = await controller.connect(hostId, {
+      // Unlike the app, the driver shows a provider's activity as it comes, so it announces agent sessions. It also keeps a
+      // Relay recovery pass for a pairing that has a Relay route.
+      announce: ["agent-sessions", "relay-recovery"],
       onEvent: (event, cursor) => {
         if (event.kind === "permission" || event.kind === "question") prompts.set(event.requestId, event);
         io.out({ type: "event", cursor, event });
@@ -579,7 +582,7 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
       return false;
     }
     session = current;
-    io.out({ type: "connected", hostId, mode: current.mode, grant: current.grant });
+    io.out({ type: "connected", hostId, mode: current.mode, grant: current.grant, agentSessions: current.agentSessions });
     void current.ended.then(reading => {
       if (session === current) session = null;
       io.out({ type: "ended", reading });

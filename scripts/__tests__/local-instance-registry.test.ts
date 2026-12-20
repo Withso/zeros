@@ -10,7 +10,7 @@ import {
   updateRegistry,
   upsertInstance,
 } from "../local-instance-registry.mjs";
-import { acquireExclusiveLock, launcherOwnerClassifier } from "../exclusive-file-lock.mjs";
+import { acquireExclusiveLock, launcherOwnerClassifier, lockOwnerIdentity } from "../exclusive-file-lock.mjs";
 
 const homes: string[] = [];
 function home() {
@@ -249,11 +249,28 @@ describe("launcher lock", () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
     try {
-      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "suspended", at: 0 }));
+      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "suspended", at: Date.now(), ...lockOwnerIdentity(holder.pid) }));
       const old = new Date(Date.now() - 10 * 60_000);
       fs.utimesSync(`${file}.lock`, old, old);
       expect(() => updateRegistry(file, () => {}, { timeoutMs: 150 })).toThrow(/busy/);
       expect(JSON.parse(fs.readFileSync(`${file}.lock`, "utf8")).token).toBe("suspended");
+    } finally {
+      holder.kill("SIGKILL");
+    }
+  });
+
+  // After a power loss the PID a lock names is likely alive again as another process.
+  it("retires a registry lock whose live PID now names another run", () => {
+    const h = home(), file = registryPath({ ...at, home: h });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+    try {
+      const identity = lockOwnerIdentity();
+      // Written an hour before this process started, by a run of the same boot.
+      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "earlier", at: Date.now() - 3_600_000,
+        machineBoot: identity.machineBoot, started: identity.started === null ? null : "1" }));
+      updateRegistry(file, () => {}, { timeoutMs: 150 });
+      expect(exists(`${file}.lock`)).toBe(false);
     } finally {
       holder.kill("SIGKILL");
     }

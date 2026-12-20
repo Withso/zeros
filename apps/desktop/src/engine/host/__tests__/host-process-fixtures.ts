@@ -16,6 +16,7 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { markHostFixtureProfile } from "../device-key-store";
 import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
+import { onWindows, profileRoot } from "./profile-fixtures";
 
 export const REPO_ROOT = path.resolve(__dirname, "../../../../../..");
 
@@ -43,7 +44,8 @@ export async function cleanUpHostProcesses(): Promise<void> {
 }
 
 export function tempDir(prefix: string): string {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  // Windows TEMP can be an 8.3 alias, which the host and Git expand.
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   dirs.push(t);
   return t;
 }
@@ -102,7 +104,7 @@ export function provisioned(options: { origin?: string; automation?: boolean; pr
   git(t, "clone", "-q", remote, repo);
   if (options.automation) fs.writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
   if (options.origin) git(repo, "remote", "set-url", "origin", options.origin);
-  const profile = path.join(t, options.profileName ?? "p");
+  const profile = profileRoot(path.join(t, options.profileName ?? "p"));
   const opened = openHostProfile({ root: profile });
   try {
     const identity = ensureHostIdentity(opened.hostDb);
@@ -183,6 +185,7 @@ export function createRequest(principal: RemotePrincipal, operationId: string, p
 /** Marks a (possibly not yet created) profile as a disposable fixture profile, as only a test harness may. */
 export function markFixtureProfile(root: string): string {
   const { stateRoot } = hostProfileLayout(root);
+  if (onWindows && !fs.existsSync(root)) profileRoot(root);
   fs.mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
   markHostFixtureProfile(stateRoot);
   return root;

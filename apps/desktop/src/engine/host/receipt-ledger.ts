@@ -12,6 +12,9 @@ import { withImmediate } from "./host-db";
 /** Stored outcomes stay small: they are replayed, not streamed. */
 export const MAX_RECEIPT_OUTCOME_BYTES = 64 * 1024;
 
+/** The digest a redacted receipt keeps (host.db schema 16): no request has it, so a retry is refused as changed. */
+export const REDACTED_RECEIPT_DIGEST = "0".repeat(64);
+
 export class ReceiptSettleConflictError extends Error {
   readonly code = "RECEIPT_SETTLE_CONFLICT";
 }
@@ -104,6 +107,32 @@ export class HostReceiptLedger implements RemoteOperationLedger {
       WHERE operation_id = ? AND state = 'accepted' AND boot_id = ?
     `).run(state, stored, recordedAt, operationId, this.bootId).changes);
     if (changes !== 1) throw new ReceiptSettleConflictError(`Receipt ${operationId} is not an open claim of this host run.`);
+  }
+
+  /**
+   * Replaces the digests of these settled receipts with
+   * `REDACTED_RECEIPT_DIGEST`. SQLite overwrites the old bytes (secure_delete,
+   * ON here and FAST from open, so the settle before it left none in free
+   * space either) and a truncating checkpoint empties the write-ahead log, so
+   * the digests don't remain in host.db or host.db-wal. A receipt still open
+   * is left as it is. False when another connection kept the log from being
+   * emptied.
+   */
+  redactDigests(operationIds: readonly string[]): boolean {
+    if (operationIds.length) {
+      const prior = this.db.pragma("secure_delete", { simple: true }) as number;
+      this.db.pragma("secure_delete = ON");
+      try {
+        withImmediate(this.db, () => {
+          const redact = this.db.prepare("UPDATE remote_receipts SET payload_digest = ? WHERE operation_id = ? AND state <> 'accepted'");
+          for (const operationId of operationIds) redact.run(REDACTED_RECEIPT_DIGEST, operationId);
+        });
+      } finally {
+        this.db.pragma(`secure_delete = ${prior === 2 ? "FAST" : prior ? "ON" : "OFF"}`);
+      }
+    }
+    const [checkpoint] = this.db.pragma("wal_checkpoint(TRUNCATE)") as Array<{ busy: number }>;
+    return checkpoint?.busy === 0;
   }
 
   get(operationId: string): RemoteOperationReceipt | undefined {

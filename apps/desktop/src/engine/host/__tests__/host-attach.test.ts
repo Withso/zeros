@@ -4,11 +4,12 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { HOST_ATTACH_EXIT, HOST_ATTACH_NOT_RUNNING_LINE } from "../attach-contract";
 import { parseHostAttachArgs, runHostAttach } from "../attach";
 import { HOST_CLI_EXIT } from "../cli";
 import { hostProfileLayout } from "../profile";
+import { describeDirectHost } from "./profile-fixtures";
 
 const REPO_ROOT = path.resolve(__dirname, "../../../../../..");
 const ENTRY = path.join(REPO_ROOT, "apps/desktop/src/engine/host/attach-entry.ts");
@@ -65,7 +66,7 @@ function io() {
   return { stdin, stdout, out, err, stderr: { write: (line: string) => err.push(line) } };
 }
 
-describe("dev attach helper", () => {
+describeDirectHost("dev attach helper", () => {
   it("takes exactly its own --profile and nothing a controller could add, with zeros host's exit codes", () => {
     expect(HOST_ATTACH_EXIT).toEqual(HOST_CLI_EXIT);
     expect(parseHostAttachArgs(["--profile", "/p"])).toEqual({ profile: "/p" });
