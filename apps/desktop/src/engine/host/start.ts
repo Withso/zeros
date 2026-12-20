@@ -135,6 +135,9 @@ function assertEffectiveRoots(layout: HostProfileLayout): void {
  */
 export function openHostProfile({ root }: { root: string }, deps: OpenHostProfileDeps = {}): OpenHostProfile {
   if (process.platform === "win32" && !localWindowsPath(root)) throw new HostProfileError("A Windows host needs a local folder.");
+  // Windows never creates a root: only `zeros host init` gives it a private access list.
+  if (process.platform === "win32" && !existsSync(root))
+    throw new HostProfileError(`The host profile path ${root} does not exist. Make it with zeros host init --profile <new-absolute-folder> first.`);
   const layout = hostProfileLayout(canonicalHostPath(hostProfileLayout(root).root));
   if (process.platform === "win32" && (realpathSync(root) !== root || !localWindowsPath(layout.root))) throw new HostProfileError("Use the physical Windows profile path.");
   const env = deps.env ?? process.env;
