@@ -80,8 +80,11 @@ export class LocalCommandJournal {
       const file = await open(temporary, "wx", 0o600);
       try { await file.writeFile(JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) })); await file.sync(); } finally { await file.close(); }
       await rename(temporary, this.path);
-      const directory = await open(join(this.path, ".."), "r");
-      try { await directory.sync(); } finally { await directory.close(); }
+      // Windows cannot open a folder to flush it; NTFS records the rename in its own journal.
+      if (process.platform !== "win32") {
+        const directory = await open(join(this.path, ".."), "r");
+        try { await directory.sync(); } finally { await directory.close(); }
+      }
     } finally { await rm(temporary, { force: true }); }
   }
 }
