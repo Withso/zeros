@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fstatSync, read } from "node:fs";
+import { closeSync, fstatSync, lstatSync, read, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { z } from "zod";
@@ -29,6 +29,12 @@ function bind(servingMachineId: string, resolve: Resolve) {
   const scope = parsed.data;
   if (new Set(scope.repositories.map(repo => repo.id)).size !== scope.repositories.length ||
       new Set(scope.repositories.map(repo => repo.root)).size !== scope.repositories.length) throw unavailable();
+  const physical = scope.repositories.map(repo => {
+    const dir = lstatSync(realpathSync.native(repo.root), { bigint: true });
+    if (!dir.isDirectory() || !dir.ino) throw unavailable();
+    return `${dir.dev}:${dir.ino}`;
+  });
+  if (new Set(physical).size !== physical.length) throw unavailable();
   let lost = false;
   const current = () => {
     try { if (!lost && isDeepStrictEqual(scope, resolve())) return true; }
@@ -36,7 +42,7 @@ function bind(servingMachineId: string, resolve: Resolve) {
     lost = true;
     return false;
   };
-  return { scope, current };
+  return { scope, current, physical };
 }
 
 type Binding = ReturnType<typeof bind>;
@@ -46,10 +52,11 @@ async function inspect(binding: Binding) {
   const manifests = new Map<string, CopyManifest>();
   let totalBytes = 0;
   let count = 0;
-  for (const { id, root } of scope.repositories) {
+  for (const { id, root, gitHead } of scope.repositories) {
     const manifest = await readCopyManifest(root, current, {
       totalBytes: COPY_MANIFEST_LIMITS.totalBytes - totalBytes, totalFiles: COPY_MANIFEST_LIMITS.totalFiles - count,
     });
+    if (manifest.gitHead !== gitHead) throw unavailable();
     manifests.set(id, manifest);
     totalBytes += manifest.totalBytes;
     count += manifest.files.length + manifest.excluded.length;
@@ -124,18 +131,28 @@ interface ArchiveRequest {
   expectedWorkspaceRevision: string;
   expectedAccessRevision: string;
   expectedSources: { id: string; sourceRevision: string }[];
+  destinationWorkspaceId: string;
+  expectedDestinationRevision: string;
+  expectedDestinations: { id: string; sourceRevision: string }[];
+}
+
+/** Both lifecycle locks must be held in deterministic order through the
+ * revision check and archive. Devices without this capability offer Copy only. */
+export interface MoveAuthority {
+  withExclusiveAccess(operationId: string, body: () => Promise<void>): Promise<void>;
+  archiveIfCurrent(request: ArchiveRequest): Promise<void>;
 }
 
 /** Inspect both independently registered checkouts. A Move requires a fresh
  * confirmation and a source lifecycle operation that atomically verifies
  * the supplied revisions and deduplicates operationId before archiving. */
-export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: string, destination: Resolve) {
+export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: string, destination: Resolve, move?: MoveAuthority) {
   const state = sources.get(source);
   if (!state || !state.binding.current()) throw unavailable();
   const { binding, snapshot } = state;
   const target = bind(servingMachineId, destination);
   const a = binding.scope, b = target.scope;
-  if (a.operationId !== b.operationId || a.accountId !== b.accountId || a.workspaceId === b.workspaceId ||
+  if (binding.physical.some(key => target.physical.includes(key)) || a.operationId !== b.operationId || a.accountId !== b.accountId || a.workspaceId === b.workspaceId ||
       ((a.owner !== b.owner || a.ownerId !== b.ownerId) && !(a.allowCrossOwner && b.allowCrossOwner)) || a.historyDigest !== b.historyDigest ||
       a.repositories.length !== b.repositories.length) throw unavailable();
   for (const repo of b.repositories) {
@@ -148,21 +165,28 @@ export async function verifyWorkspaceCopy(source: CopySource, servingMachineId: 
     if (!isDeepStrictEqual(manifest.files, copied.get(id)?.files)) throw unavailable();
   }
   if (!unchanged(snapshot, await inspect(binding)) || !target.current()) throw unavailable();
-  const archiveAvailable = a.canArchive && a.historyDigest !== null && !state.attempted &&
-    [...snapshot.values(), ...copied.values()].every(manifest => !manifest.excluded.length);
+  const archiveAvailable = !!move && a.canArchive && a.historyDigest !== null && !state.attempted &&
+    [...snapshot.values(), ...copied.values()].every(manifest => !manifest.staged && !manifest.excluded.length);
   const confirmation = randomUUID();
   return {
     archiveAvailable, confirmation,
-    async confirmArchive(token: string, archiveIfCurrent: (request: ArchiveRequest) => Promise<void>) {
-      if (!archiveAvailable || confirmation !== token || state.attempted || !binding.current() || !target.current())
+    async confirmArchive(token: string) {
+      if (!move || !archiveAvailable || confirmation !== token || state.attempted || !binding.current() || !target.current())
         throw unavailable();
-      if (!unchanged(copied, await inspect(target)) || !unchanged(snapshot, await inspect(binding)) ||
-          !target.current() || !binding.current() || state.attempted) throw unavailable();
-      // Lost acknowledgement stays unresolved. Only the owning lifecycle ledger can reconcile it.
       state.attempted = true;
-      await archiveIfCurrent({ operationId: a.operationId, workspaceId: a.workspaceId,
-        expectedWorkspaceRevision: a.workspaceRevision, expectedAccessRevision: a.accessRevision,
-        expectedSources: [...snapshot].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })) });
+      let dispatched = false;
+      await move.withExclusiveAccess(a.operationId, async () => {
+        if (dispatched || !unchanged(copied, await inspect(target)) || !unchanged(snapshot, await inspect(binding)) ||
+            !target.current() || !binding.current() || dispatched) throw unavailable();
+        // A lost acknowledgement requires reconciliation in the lifecycle ledger.
+        dispatched = true;
+        await move.archiveIfCurrent({ operationId: a.operationId, workspaceId: a.workspaceId,
+          expectedWorkspaceRevision: a.workspaceRevision, expectedAccessRevision: a.accessRevision,
+          expectedSources: [...snapshot].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })),
+          destinationWorkspaceId: b.workspaceId, expectedDestinationRevision: b.workspaceRevision,
+          expectedDestinations: [...copied].map(([id, manifest]) => ({ id, sourceRevision: manifest.sourceRevision })) });
+      });
+      if (!dispatched) throw unavailable();
     },
   };
 }

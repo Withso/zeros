@@ -25,6 +25,8 @@ const readChunk = promisify(read);
 
 type Exclusion = "ignored" | "private" | "credential" | "deleted" | "symlink" | "hardlink" | "special" | "nested_checkout";
 export interface CopyManifest {
+  gitHead: string | null;
+  staged: boolean;
   sourceRevision: string;
   totalBytes: number;
   files: { path: string; bytes: number; sha256: string; executable: boolean }[];
@@ -121,6 +123,11 @@ async function inventory(root: string, guard: () => void, limits: CopyManifestLi
   const names = new Map<string, string>();
   const head = await git(root, ["rev-parse", "--revs-only", "HEAD"], guard);
   revision.update(head);
+  // The working tree alone cannot prove that staged changes were preserved.
+  // Use the index against HEAD (or the empty tree for an unborn branch).
+  const staged = await git(root, ["diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv",
+    "--no-renames", "--ignore-submodules=none", "-z", "--"], guard);
+  revision.update(staged);
   let total = 0, nameBytes = 0;
   // Finish both Git probes before checking identities so an edit during either probe is visible.
   const args = ["ls-files", "--others", "--exclude-standard", "-z"];
@@ -155,7 +162,7 @@ async function inventory(root: string, guard: () => void, limits: CopyManifestLi
     }
   }
   for (const entry of entries) revision.update(JSON.stringify(entry));
-  return { entries, revision: revision.digest("hex") };
+  return { entries, revision: revision.digest("hex"), gitHead: head.trim() || null, staged: !!staged };
 }
 
 /** A working-tree inventory for one already authorized Git checkout. Re-read and compare sourceRevision before use. */
@@ -220,7 +227,7 @@ export async function readCopyManifest(checkout: string, authorize: () => boolea
     for (const omitted of excluded) revision.update(JSON.stringify(omitted));
     const sourceRevision = revision.digest("hex");
     current();
-    return { sourceRevision, files, excluded, totalBytes };
+    return { sourceRevision, files, excluded, totalBytes, gitHead: before.gitHead, staged: before.staged };
   } catch (error) {
     if (error instanceof CopyManifestError) throw error;
     if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new CopyManifestError("too_large");
