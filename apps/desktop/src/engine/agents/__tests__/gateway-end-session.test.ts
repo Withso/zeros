@@ -399,6 +399,77 @@ describe("AgentGateway.endSession", () => {
     }
   });
 
+  describe.each(["newSession", "loadSession"] as const)("%s admission", (operation) => {
+    function fixture() {
+      const controller = new AbortController();
+      const onPrepare = vi.fn();
+      const onStop = vi.fn();
+      const gateway = makeGateway(testExecutionBoundary({ onPrepare, onStop }));
+      const gw = gateway as unknown as {
+        adapters: Map<string, AgentAdapter>;
+        completeSessionSpawnEnv(): Promise<Record<string, string>>;
+        raceBoundaryAttestation(id: string, work: Promise<unknown>): Promise<unknown>;
+      };
+      const start = vi.fn(async ({ executionId }: { executionId: string }) => {
+        const session = { executionId, sessionId: executionId };
+        return operation === "newSession" ? { session, initialize: {} } : session;
+      });
+      const disposeSession = vi.fn(async () => {});
+      gw.adapters.set("strict", { agentId: "strict", newSession: start, loadSession: start, disposeSession } as unknown as AgentAdapter);
+      const options = { cwd: fixtureRoot, admissionSignal: controller.signal, onExecutionCreated: vi.fn() };
+      const run = () => operation === "newSession"
+        ? gateway.newSession("strict", options)
+        : gateway.loadSession("strict", { version: 1, providerId: "strict", kind: "native", resumeId: "saved-thread" }, options);
+      return { gateway, gw, run, controller, start, disposeSession, options, onPrepare, onStop };
+    }
+
+    it("stops before resolving a replacement desktop's provider environment", async () => {
+      const { gw, run, controller, start, onPrepare } = fixture();
+      const environment = vi.spyOn(gw, "completeSessionSpawnEnv");
+      const pending = run();
+      controller.abort();
+      await expect(pending).rejects.toThrow();
+      expect(environment).not.toHaveBeenCalled();
+      expect(onPrepare).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("stops before boundary preparation when the provider environment resolves after abort", async () => {
+      const { gw, run, controller, start, onPrepare } = fixture();
+      vi.spyOn(gw, "completeSessionSpawnEnv").mockImplementationOnce(async () => {
+        controller.abort();
+        return {};
+      });
+      await expect(run()).rejects.toThrow();
+      expect(onPrepare).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("retires a boundary returned after abort without publishing a provisional route", async () => {
+      const { run, controller, start, options, onPrepare, onStop } = fixture();
+      onPrepare.mockImplementation(() => controller.abort());
+      await expect(run()).rejects.toThrow();
+      expect(options.onExecutionCreated).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      expect(onStop).toHaveBeenCalledOnce();
+    });
+
+    it("retires a successful startup if admission ends before the result is installed", async () => {
+      const { gateway, gw, run, controller, start, disposeSession, onStop } = fixture();
+      const race = gw.raceBoundaryAttestation.bind(gw);
+      vi.spyOn(gw, "raceBoundaryAttestation").mockImplementationOnce(async (...args) => {
+        const response = await race(...args);
+        controller.abort();
+        return response;
+      });
+      await expect(run()).rejects.toMatchObject({ failure: { kind: "lifecycle-superseded" } });
+      expect(start).toHaveBeenCalledOnce();
+      expect(disposeSession).toHaveBeenCalledWith(start.mock.calls[0]![0].executionId);
+      expect(onStop).toHaveBeenCalledOnce();
+      expect(gateway.workspaceSessionIds("unmanaged", fixtureRoot)).toEqual([]);
+    });
+  });
+
   it.each(["newSession", "loadSession"] as const)("retires an aborted %s startup before its provider returns", async (operation) => {
     const gateway = makeGateway();
     const gw = gateway as unknown as { adapters: Map<string, AgentAdapter> };

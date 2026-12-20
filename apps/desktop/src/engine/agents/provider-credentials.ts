@@ -5,9 +5,38 @@ import {
 } from "@zeros/protocol/provider-auth";
 
 let credentials: ProviderCredentials | null = null;
+const detachedSelections = new Set<string>();
 
+export function desktopProviderDetached(provider: string): boolean {
+  return detachedSelections.has(provider);
+}
+
+/** A detached desktop can no longer supply secrets. Keep the selection so a
+ * later spawn cannot silently use a different key or the device login. */
 export function clearDesktopCredentials(): void {
-  credentials = null;
+  if (!credentials) return;
+  const { authMethods, accountProfiles, acp, acpUnavailable } = credentials;
+  for (const provider of ["claude", "codex", "cursor"] as const) {
+    const method = authMethods?.[provider];
+    const savedKey = credentials[provider] ?? (provider === "cursor" && credentials.cursorSubscription);
+    if (method === "account" || method === "apiKey" || accountProfiles?.[provider] || (!method && savedKey)) {
+      detachedSelections.add(provider);
+    }
+  }
+  for (const provider of Object.keys(acp ?? {})) detachedSelections.add(provider);
+  const disconnected = <T extends { state: string }>(profile: T | null) =>
+    profile && { ...profile, state: "disconnected" as const };
+  credentials = {
+    claude: null, codex: null, cursor: null, cursorSubscription: null,
+    authMethods,
+    accountProfiles: accountProfiles && {
+      claude: disconnected(accountProfiles.claude),
+      codex: disconnected(accountProfiles.codex),
+      cursor: disconnected(accountProfiles.cursor),
+    },
+    acpUnavailable: acpUnavailable === true ? true :
+      [...new Set([...(acpUnavailable ?? []), ...Object.keys(acp ?? {})])],
+  };
 }
 
 /** Replaced atomically from the private parent pipe; never persisted, logged,
@@ -39,6 +68,7 @@ export function seedProviderCredentials(value: unknown): boolean {
   }
   const parsed = providerCredentialsSchema.safeParse(packet);
   if (!parsed.success) return false;
+  detachedSelections.clear();
   credentials = parsed.data;
   return true;
 }

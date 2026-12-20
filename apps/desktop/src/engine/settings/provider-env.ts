@@ -7,6 +7,7 @@ import { applyBedrockEnv, claudeUserBedrockSettings } from "./bedrock-env";
 import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
 import { CODEX_AUTH_ENV } from "../agents/adapters/shared/provider-connection";
 import {
+  desktopProviderDetached,
   providerCredential,
   providerAccountProfile,
   providerAuthenticationMethod,
@@ -136,8 +137,8 @@ export function applyUserProviderConfig(
     env.CURSOR_API_KEY = credential?.apiKey ?? "";
     const teamId = profile?.teamId;
     env[CURSOR_TEAM_ENV_VAR] = credential && teamId ? String(teamId) : "";
-  } else if (keyVar && selection.native && selection.auth === "api-key") {
-    // A renderer or shell key cannot replace the selected native key, even after that key is removed.
+  } else if (keyVar && (desktopProviderDetached(agentId) || (selection.native && selection.auth === "api-key"))) {
+    // A renderer or shell key cannot replace a removed or detached desktop key.
     env[keyVar] = credential?.apiKey ?? "";
     if (agentId === "claude") {
       env.ANTHROPIC_AUTH_TOKEN = "";

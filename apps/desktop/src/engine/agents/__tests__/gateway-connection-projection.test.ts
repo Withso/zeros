@@ -2,9 +2,12 @@
 // spawn uses, from the private host seed: API key → saved account → CLI login →
 // replacement API key, each reaching the live execution without a reconnect.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CODEX_AUTH_ENV } from "../adapters/shared/provider-connection";
-import { seedProviderCredentials } from "../provider-credentials";
+import { clearDesktopCredentials, seedProviderCredentials } from "../provider-credentials";
 import { AgentGateway } from "../gateway";
 import type { AgentAdapter, ProviderCredentialUpdate } from "../types";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
@@ -51,6 +54,56 @@ afterEach(() => {
 });
 
 describe("Local provider connection projection", () => {
+  it("leaves a running turn alone but pauses new work on a detached provider until reseeded", async () => {
+    seed({ method: "apiKey", apiKey: "fixture" });
+    const root = mkdtempSync(path.join(tmpdir(), "zeros-detached-provider-"));
+    const gateway = new AgentGateway({
+      projectRoot: root,
+      executionBoundary: testExecutionBoundary(),
+      events: {
+        onSessionUpdate() {}, onPermissionRequest() {}, onQuestionRequest() {},
+        onAgentStderr() {}, onAgentExit() {},
+      },
+    });
+    const internals = gateway as unknown as {
+      adapters: Map<string, AgentAdapter>;
+      executionToAgent: Map<string, string>;
+    };
+    const cancel = vi.fn();
+    const prompt = vi.fn(async () => {
+      clearDesktopCredentials();
+      return { response: { stopReason: "end_turn" } };
+    });
+    const listSessions = vi.fn(async () => ({ sessions: [] }));
+    const forkProviderBinding = vi.fn();
+    internals.adapters.set("claude", {
+      agentId: "claude", prompt, cancel, listSessions, forkProviderBinding, dispose: async () => {},
+    } as unknown as AgentAdapter);
+    internals.executionToAgent.set("live", "claude");
+    const send = () => gateway.prompt("claude", "live", [{ type: "text", text: "next" }]);
+    try {
+      await expect(send()).resolves.toMatchObject({ stopReason: "end_turn" });
+      expect(cancel).not.toHaveBeenCalled();
+      await expect(send()).rejects.toMatchObject({ failure: { kind: "auth-required" } });
+      expect(prompt).toHaveBeenCalledOnce();
+      seed({ method: "account", configDir: "/selected" });
+      expect(gateway.selectedAccountConnected("claude")).toBe(true);
+      clearDesktopCredentials();
+      expect(gateway.selectedAccountConnected("claude")).toBe(false);
+      await expect.soft(gateway.listSessions("claude", { cwd: root })).rejects.toMatchObject({ failure: { kind: "auth-required" } });
+      await expect.soft(gateway.forkProviderBinding("claude", {
+        version: 1, providerId: "claude", kind: "native", resumeId: "saved-thread",
+      }, { cwd: root })).rejects.toMatchObject({ failure: { kind: "auth-required" } });
+      expect(listSessions).not.toHaveBeenCalled();
+      expect(forkProviderBinding).not.toHaveBeenCalled();
+      seed({ method: "cli" });
+      expect(gateway.selectedAccountConnected("claude")).toBe(true);
+    } finally {
+      await gateway.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("hands the live execution exactly what a new spawn would receive", async () => {
     // The ambient shell must not leak into the projection under test.
     for (const name of CONNECTION_ENV) vi.stubEnv(name, undefined);
