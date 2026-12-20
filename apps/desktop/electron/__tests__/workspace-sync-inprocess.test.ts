@@ -34,12 +34,13 @@ async function mirrorFixture() {
 
 it("rejects a held Mac fixture file after it moves out of the checkout", async () => {
   const fixture = await repositoryFixture();
-  const path = join(fixture.root, "readme.txt");
-  const file = await open(path, "r");
+  const replacement = await mkdtemp(join(fixture.directory, "replacement-"));
+  await writeFile(join(replacement, "readme.txt"), "initial\n", { flag: "wx" });
+  const file = await open(join(fixture.root, "readme.txt"), "r");
   try {
     await checkFixtureFile(fixture.root, file);
-    await rename(path, join(fixture.directory, "moved.txt"));
-    await writeFile(path, "initial\n");
+    await rename(fixture.root, join(fixture.directory, "offline"));
+    await rename(replacement, fixture.root);
     await expect(checkFixtureFile(fixture.root, file)).rejects.toThrow("no longer in this checkout");
   } finally { await file.close(); }
 });
