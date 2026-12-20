@@ -72,6 +72,9 @@ async function interact(command, answer, expected) {
 }
 
 try {
+  // Every agent session's provider process starts under it; a host without it refuses to start.
+  assert.ok(existsSync(join(pkg, process.argv[3] === "--managed" ? "build-2" : ".", "host-process-supervisor.mjs")),
+    "The package has no agent process supervisor");
   assert.equal(JSON.parse(run("host", "doctor", "--json")).git, true);
   await interact("init", phrase, 0);
   assert(!readFileSync(join(args[1], "data", "host.db")).includes(phrase));
@@ -95,6 +98,13 @@ try {
   const tampered = spawnSync(process.execPath, [join(broken, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
   assert.equal(tampered.status, 1);
   assert.match(tampered.stderr, managed ? /Internal host unavailable/ : /damaged host/);
+  // The launcher's signed list covers the supervisor: a package missing it doesn't load.
+  const stripped = join(temp, "stripped");
+  cpSync(pkg, stripped, { recursive: true });
+  rmSync(join(stripped, managed ? "build-2" : ".", "host-process-supervisor.mjs"));
+  const missing = spawnSync(process.execPath, [join(stripped, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, managed ? /Internal host unavailable/ : /Missing host file host-process-supervisor\.mjs/);
   console.log("Portable CLI checks passed on", process.platform, process.platform === "win32" ? "(provisioning and integrity only)" : "(including restart)");
 } finally {
   rmSync(temp, { recursive: true, force: true });

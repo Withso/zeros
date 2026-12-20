@@ -7,7 +7,7 @@ import { hiddenLine } from "../../cli-vault";
 import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
-import { hostSessions } from "./agent-gateway";
+import { hostSessions, HostSupervisorMissingError } from "./agent-gateway";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
@@ -219,6 +219,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       err("Direct SSH hosting requires macOS or Linux.");
       return stored ? SERVICE_EXIT.usage : 1;
     }
+    // Before the unlock: a host that can't run agents says so, and asks for nothing.
+    const sessions = hostSessions();
     const identity = lstatSync(root, { bigint: true });
     assertHostProfilePathsSafe(layout);
     if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
@@ -240,7 +242,6 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       if (phrase.length < 12 || phrase.length > 1024) throw new Error();
       unlockFor = profileId => hostUnlockKey(phrase, profileId);
     }
-    const sessions = hostSessions();
     return await runHostCli(args.slice(0, 3), {
       ...deps,
       // Another start can take the profile between reading the key and serving.
@@ -268,7 +269,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       },
     });
   } catch (error) {
-    err(error instanceof HostProfileRealPathError || (stored && error instanceof HostProfileBusyError) ? error.message
+    err(error instanceof HostProfileRealPathError || error instanceof HostSupervisorMissingError ||
+      (stored && error instanceof HostProfileBusyError) ? error.message
       : "Host unavailable. Check the private profile, platform and unlock phrase.");
     // Unattended, only a failure that can clear on its own is worth restarting.
     return stored ? storedStartExit(root, error) : 1;

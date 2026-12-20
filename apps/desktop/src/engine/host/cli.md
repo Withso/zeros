@@ -135,7 +135,7 @@ node scripts/build-internal-host.mjs <new-private-directory>
 node scripts/check-internal-host.mjs <private-directory>
 ```
 
-Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
+Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. The payloads include the agent process supervisor that every agent session's provider process starts under. A launcher refuses a package missing any payload, and a host that can't find its supervisor refuses to start and says so. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
 
 The target needs Node 24 and Git. Use `node --no-global-search-paths /absolute/path/zeros.cjs` for `zeros` below. A direct host on macOS or Linux starts with an owner-only profile and an interactive unlock. Keep the phrase private. Losing it requires a new profile and new pairings.
 

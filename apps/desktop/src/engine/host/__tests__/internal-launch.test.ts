@@ -120,3 +120,22 @@ it("names the real path when a profile is given by another name", async () => {
   expect(errors).toEqual([`The host profile path ${given} must be given by its real path: use ${real}.`]);
   expect(existsSync(real)).toBe(false);
 });
+
+it.skipIf(process.platform === "win32")("doesn't start a host package without its agent process supervisor, and asks for nothing", async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zp-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "host"), phrase = randomUUID();
+  const lines: string[] = [];
+  const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
+  expect(await runInternalHost(["init", "--profile", path], { io, secret: async () => phrase })).toBe(0);
+  // As a package would run: the supervisor is looked for beside the engine, where this checkout has none.
+  vi.stubGlobal("__ZEROS_HOST_PACKAGE__", true);
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  lines.length = 0;
+  const ready = vi.fn();
+  expect(await runInternalHost(["start", "--profile", path], {
+    io, onReady: ready, untilStopped: async () => {}, secret: async () => { throw new Error("asked for the phrase"); },
+  })).toBe(1);
+  expect(lines).toEqual(["This host package has no agent process supervisor, so it can't run agents. Install the host package again."]);
+  expect(ready).not.toHaveBeenCalled();
+});

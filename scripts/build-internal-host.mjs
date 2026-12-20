@@ -81,7 +81,7 @@ const built = await build({
   // jsonc-parser's main entry is a UMD build whose internal requires the bundler can't follow, so use its ESM entry.
   alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",
@@ -109,6 +109,8 @@ const runtimeFiles = ["claude", "codex"].map(name => internalHostRuntimeFile(nam
 const app = built.outputFiles[0].contents;
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 assets["host.cjs"] = app;
+// Every agent session's provider process starts under this supervisor; it imports only Node built-ins.
+assets["host-process-supervisor.mjs"] = readFileSync("apps/desktop/src/engine/agents/containment/host-process-supervisor.mjs");
 const message = JSON.stringify(["zeros.internal.host.v1", process.platform, process.arch, ...Object.values(assets).map(sha)]);
 const signature = sign(null, Buffer.from(message), privateKey).toString("base64");
 const launcher = `#!/usr/bin/env node
@@ -117,7 +119,8 @@ const {createHash, verify, createPublicKey} = require("node:crypto");
 const {lstatSync, readFileSync} = require("node:fs");
 function digest(name) {
   const file = join(__dirname, name);
-  const stat = lstatSync(file);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) throw Error("Missing host file " + name);
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > (${JSON.stringify(runtimeFiles)}.includes(name) ? 512 : 128) * 1024 * 1024) throw Error("Invalid host file");
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
