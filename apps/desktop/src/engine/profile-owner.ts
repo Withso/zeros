@@ -1,0 +1,97 @@
+import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import { acquireExclusiveLock, LockBusyError, ownerAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
+
+const ownerFile = "engine-owner.lock";
+const record = z.strictObject({
+  kind: z.literal("zeros.engine.owner.v1"),
+  mode: z.enum(["sidecar", "service", "host"]),
+  directory: z.string().min(1),
+  device: z.string().regex(/^\d+$/),
+  inode: z.string().regex(/^\d+$/),
+  pid: z.int().positive(), at: z.int().positive(), token: z.uuid(), bootId: z.uuid(),
+  started: z.string().nullable(), machineBoot: z.string().nullable(),
+});
+type OwnerRecord = z.infer<typeof record>;
+
+export class ProfileOwnerError extends Error {
+  constructor(readonly reason: "busy" | "unknown" | "changed" | "ambiguous") {
+    super(`The engine cannot use this profile (${reason}).`);
+  }
+}
+
+function identity(directory: string) {
+  const st = lstatSync(directory, { bigint: true });
+  if (!st.isDirectory()) throw new ProfileOwnerError("ambiguous");
+  return { directory, device: String(st.dev), inode: String(st.ino) };
+}
+
+function checkedRecord(directory: string, raw: unknown): OwnerRecord {
+  const parsed = record.safeParse(raw);
+  if (!parsed.success) throw new ProfileOwnerError("unknown");
+  const expected = identity(directory);
+  if (parsed.data.directory !== directory || parsed.data.device !== expected.device || parsed.data.inode !== expected.inode)
+    throw new ProfileOwnerError("changed");
+  return parsed.data;
+}
+
+export function inspectProfileOwner(data: string) {
+  try {
+    const directory = realpathSync(data);
+    const raw = readRegularFile(path.join(directory, ownerFile));
+    if (raw === null) return null;
+    const owner = checkedRecord(directory, JSON.parse(raw));
+    if (!ownerAlive(owner)) return null;
+    return { pid: owner.pid, mode: owner.mode, bootId: owner.bootId };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error instanceof ProfileOwnerError ? error : new ProfileOwnerError("unknown");
+  }
+}
+
+export interface ProfileOwnership {
+  bootId: string;
+  verify(): void;
+  release(): void;
+}
+
+/** The legacy host lock protects its administration ledger. This second
+ * fence follows zeros.db, so another launch path cannot open that writer. */
+export function claimProfile(data: string, mode: OwnerRecord["mode"]): ProfileOwnership {
+  mkdirSync(data, { recursive: true, mode: 0o700 });
+  const directory = realpathSync(data);
+  const initial = identity(directory);
+  const bootId = randomUUID();
+  let release: () => void;
+  try {
+    release = acquireExclusiveLock({
+      file: path.join(directory, ownerFile),
+      record: { kind: "zeros.engine.owner.v1", mode, bootId, ...initial },
+      classify: ({ owner }) => ownerAlive(checkedRecord(directory, owner)) ? "live" : "stale",
+    });
+  } catch (error) {
+    if (error instanceof ProfileOwnerError) throw error;
+    throw new ProfileOwnerError(error instanceof LockBusyError ? "busy" : "unknown");
+  }
+  const verify = () => {
+    const owner = inspectProfileOwner(data);
+    if (owner?.bootId !== bootId || owner.pid !== process.pid || owner.mode !== mode)
+      throw new ProfileOwnerError("changed");
+  };
+  try {
+    verify();
+    for (const name of ["zeros.db", "zeros.db-wal", "zeros.db-shm", "zeros.db-journal"]) {
+      const file = lstatSync(path.join(directory, name), { throwIfNoEntry: false });
+      if (file && (!file.isFile() || file.nlink !== 1)) throw new ProfileOwnerError("ambiguous");
+    }
+    if (mode !== "host" && (lstatSync(path.join(directory, "host.db"), { throwIfNoEntry: false }) ||
+        (path.basename(directory) === "data" && lstatSync(path.join(directory, "../runtime/ledger.json"), { throwIfNoEntry: false }))))
+      throw new ProfileOwnerError("ambiguous");
+    return { bootId, verify, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}

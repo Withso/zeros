@@ -54,7 +54,10 @@ async function runServe(
   console.log("  \x1b[36mZeros\x1b[0m  Starting engine...");
   console.log("");
 
-  // Dynamic import to avoid loading heavy deps for other commands
+  // Constructors and startup recovery can touch SQLite before the transport binds.
+  const { claimProfile } = await import("./engine/profile-owner");
+  const { zerosDataDir } = await import("./engine/db/paths");
+  const owner = claimProfile(zerosDataDir(), "sidecar");
   const { ZerosEngine } = await import("./engine/zeros-engine");
   const engine = new ZerosEngine({ root, port, portStart, portSpan });
 
@@ -64,7 +67,11 @@ async function runServe(
     // durable state before exiting. A wedged provider round-trip remains
     // bounded; Electron's parent SIGKILL ceiling stays above this cap.
     await Promise.race([
-      engine.stop().catch(() => {}),
+      engine.stop().then(async () => {
+        const { sealZerosDbForRuntimeHandoff } = await import("./engine/db/database");
+        sealZerosDbForRuntimeHandoff();
+        owner.release();
+      }).catch(() => {}),
       new Promise<void>((resolve) => setTimeout(resolve, 12_000)),
     ]);
     process.exit(0);
@@ -214,7 +221,10 @@ if (command === "serve") {
     ? parseInt(getFlag("--port-span")!, 10)
     : ENGINE_PORT_SPAN;
   const root = getFlag("--root");
-  runServe(process.cwd(), port, portStart, portSpan, root);
+  void runServe(process.cwd(), port, portStart, portSpan, root).catch(() => {
+    console.error("Could not start the engine. Check whether the profile already has an owner.");
+    process.exit(1);
+  });
 } else if (command === "design") {
   void import("./engine/design/verification-cli").then(({ runDesignVerificationCli }) =>
     runDesignVerificationCli(args.slice(1)),

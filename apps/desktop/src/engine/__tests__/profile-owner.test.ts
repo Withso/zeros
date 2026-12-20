@@ -1,0 +1,70 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { claimProfile, inspectProfileOwner, ProfileOwnerError } from "../profile-owner";
+
+const roots: string[] = [];
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "zeros-owner-"));
+  roots.push(root);
+  return root;
+}
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+describe("one writer per physical data directory", () => {
+  it.each(["sidecar", "service", "host"] as const)("fences every competing launcher behind %s", mode => {
+    const root = fixture();
+    const data = join(root, "data");
+    const owner = claimProfile(data, mode);
+    try {
+      expect(inspectProfileOwner(data)).toMatchObject({ mode, pid: process.pid, bootId: owner.bootId });
+      for (const other of ["sidecar", "service", "host"] as const)
+        expect(() => claimProfile(data, other)).toThrow(ProfileOwnerError);
+      if (process.platform !== "win32") {
+        symlinkSync(data, join(root, "alias"));
+        expect(() => claimProfile(join(root, "alias"), mode)).toThrow(ProfileOwnerError);
+      }
+    } finally { owner.release(); }
+    expect(inspectProfileOwner(data)).toBeNull();
+    claimProfile(data, mode).release();
+  });
+
+  it("does not reclaim an unreadable, foreign or incomplete owner", () => {
+    const data = fixture();
+    const file = join(data, "engine-owner.lock");
+    for (const record of ["{", "{}", '{"pid":9999999,"kind":"other"}']) {
+      writeFileSync(file, record, { mode: 0o600 });
+      expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
+      expect(readFileSync(file, "utf8")).toBe(record);
+    }
+  });
+
+  it("does not release the replacement's lock after a storage change", () => {
+    const root = fixture();
+    const data = join(root, "data");
+    const owner = claimProfile(data, "service");
+    renameSync(data, join(root, "old"));
+    mkdirSync(data, { mode: 0o700 });
+    const replacement = claimProfile(data, "service");
+    try {
+      expect(() => owner.verify()).toThrow(ProfileOwnerError);
+      owner.release();
+      replacement.verify();
+    } finally { replacement.release(); }
+  });
+
+  it("rejects ambiguous database aliases and isolated host data on Local", () => {
+    const root = fixture();
+    const data = join(root, "data");
+    mkdirSync(data);
+    const file = join(data, "zeros.db");
+    writeFileSync(file, "unopened");
+    linkSync(file, join(root, "alias"));
+    expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
+    rmSync(join(root, "alias"));
+    writeFileSync(join(data, "host.db"), "isolated");
+    expect(() => claimProfile(data, "sidecar")).toThrow(ProfileOwnerError);
+    expect(readFileSync(file, "utf8")).toBe("unopened");
+  });
+});
