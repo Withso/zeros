@@ -3,7 +3,7 @@ import type { AcpProviderDescriptor } from "../acp/descriptor";
 import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
 import { openCodeEmptyPromptNotice, projectOpenCodeCommands } from "./commands";
 import { openCodeEnvironment, openCodeLaunchEnvironment } from "./environment";
-import { openCodeOutsideInstructionLink } from "./instruction-links";
+import { openCodeOutsideInstructionLink, shownPath } from "./instruction-links";
 import { prepareOpenCodePermissions } from "./permission-defaults";
 import { openCodeRuntime } from "./runtime";
 import { openCodePermissionChild, projectOpenCodeTool, receiveOpenCodeChild } from "./updates";
@@ -24,7 +24,7 @@ export const openCodeDescriptor: AcpProviderDescriptor = {
   clientMetadata: { "opencode/child-session-updates": true },
   async checkCheckout(cwd) {
     const link = await openCodeOutsideInstructionLink(cwd);
-    if (link) throw new Error(`OpenCode can't run in this checkout: ${link} links outside it, and OpenCode would read that file as instructions. Replace the link with a plain file.`);
+    if (link) throw new Error(`OpenCode can't run in this checkout: ${shownPath(link)} links outside it, and OpenCode would read that file as instructions. Replace the link with a plain file.`);
   },
   launch: async context => ({
     args: ["acp"],

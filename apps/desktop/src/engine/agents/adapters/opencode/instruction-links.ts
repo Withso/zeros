@@ -11,8 +11,9 @@ const INSTRUCTION_NAME = /^(agents|claude)\.md$/i;
  * loads `AGENTS.md` and `CLAUDE.md` from the project and from each folder a
  * tool reads, through links and regardless of its permission rules, so such a
  * link would hand the model a file the person never shared. Checked: the
- * checkout's root and every committed link. A link made later in the session
- * needs a command, which asks first.
+ * checkout's root and every committed link, in initialized submodules too
+ * (Git 2.35 and later). A link made later in the session needs a command,
+ * which asks first.
  */
 export async function openCodeOutsideInstructionLink(cwd: string): Promise<string | undefined> {
   const root = await realpath(cwd);
@@ -27,17 +28,35 @@ export async function openCodeOutsideInstructionLink(cwd: string): Promise<strin
 async function committedLinks(cwd: string): Promise<string[]> {
   let listing: string;
   try {
-    listing = (await runGit(cwd, ["ls-files", "--stage", "-z", "--", ":(glob,icase)**/agents.md", ":(glob,icase)**/claude.md"],
-      { readOnly: true, maxBufferBytes: 16 * 1024 * 1024 })).stdout;
+    listing = await list(cwd, true).catch(error => {
+      // Git before 2.35 lists links in initialized submodules only without --stage.
+      if (/unsupported mode/i.test(stderr(error))) return list(cwd, false);
+      throw error;
+    });
   } catch (error) {
     // A folder that isn't a repository has no committed links.
-    if (/not a git repository/i.test((error as { context?: { stderr?: string } }).context?.stderr ?? "")) return [];
+    if (/not a git repository/i.test(stderr(error))) return [];
     throw error;
   }
   return listing.split("\0").flatMap(entry => {
     const match = /^120000 [0-9a-f]+ \d\t(.+)$/s.exec(entry);
     return match && INSTRUCTION_NAME.test(path.basename(match[1]!)) ? [match[1]!] : [];
   });
+}
+
+async function list(cwd: string, submodules: boolean): Promise<string> {
+  const args = ["ls-files", "--stage", "-z", ...(submodules ? ["--recurse-submodules"] : []), "--", ":(glob,icase)**/agents.md", ":(glob,icase)**/claude.md"];
+  return (await runGit(cwd, args, { readOnly: true, maxBufferBytes: 16 * 1024 * 1024 })).stdout;
+}
+
+function stderr(error: unknown): string {
+  return (error as { context?: { stderr?: string } }).context?.stderr ?? "";
+}
+
+/** A checkout path as a message can show it: quoted, with every control, format and separator character escaped. */
+export function shownPath(name: string): string {
+  return JSON.stringify(name).replace(/[\u007F-\u009F\u2028\u2029]|\p{Cf}/gu,
+    character => `\\u${character.codePointAt(0)!.toString(16).padStart(4, "0")}`);
 }
 
 async function resolvesOutside(file: string, root: string): Promise<boolean> {

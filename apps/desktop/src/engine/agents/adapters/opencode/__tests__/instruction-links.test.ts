@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openCodeDescriptor } from "../descriptor";
-import { openCodeOutsideInstructionLink } from "../instruction-links";
+import { openCodeOutsideInstructionLink, shownPath } from "../instruction-links";
 
 let root: string;
 let checkout: string;
@@ -36,7 +36,30 @@ describe.skipIf(process.platform === "win32")("instruction files OpenCode would 
     commit("docs/deep/Agents.MD", "../../../marker.md");
     await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe("docs/deep/Agents.MD");
     await expect(openCodeDescriptor.checkCheckout!(checkout)).rejects.toThrow(
-      "OpenCode can't run in this checkout: docs/deep/Agents.MD links outside it, and OpenCode would read that file as instructions. Replace the link with a plain file.");
+      "OpenCode can't run in this checkout: \"docs/deep/Agents.MD\" links outside it, and OpenCode would read that file as instructions. Replace the link with a plain file.");
+  });
+
+  it("names a committed path with line breaks, escapes and bidi controls only in escaped form", async () => {
+    const name = "a\nb\u001b[31m\u202ec\u0085/AGENTS.md";
+    commit(name, "../../marker.md");
+    await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe(name);
+    const refusal = await openCodeDescriptor.checkCheckout!(checkout).then(() => "", (error: Error) => error.message);
+    expect(refusal).toContain(String.raw`"a\nb\u001b[31m\u202ec\u0085/AGENTS.md"`);
+    expect([...refusal].filter(character => character.codePointAt(0)! < 0x20 || /[\u007f-\u009f\u202e]/.test(character))).toEqual([]);
+    expect(shownPath("x\u2028y\u200bz")).toBe(String.raw`"x\u2028y\u200bz"`);
+  });
+
+  it("finds a link committed in an initialized submodule", async () => {
+    const sub = join(root, "sub");
+    mkdirSync(join(sub, "x"), { recursive: true });
+    const subGit = (...args: string[]) => execFileSync("git", ["-C", sub, "-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { stdio: "pipe" });
+    subGit("init", "-q");
+    symlinkSync("../../../marker.md", join(sub, "x", "AGENTS.md"));
+    subGit("add", "-A");
+    subGit("commit", "-q", "-m", "link");
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor");
+    git("commit", "-q", "-m", "submodule");
+    await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe("vendor/x/AGENTS.md");
   });
 
   it("finds an uncommitted root link, outside a repository too", async () => {
