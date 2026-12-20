@@ -243,12 +243,61 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     try {
       const { bodies } = await turn([]);
       expect(bodies.some(body => body.includes("OUTSIDE-SECRET"))).toBe(false);
-      expect(bodies.some(body => body.includes("it points outside the checkout"))).toBe(true);
+      expect(bodies.some(body => body.includes("The host didn't load the checkout's CLAUDE.md: it isn't a plain file in the checkout."))).toBe(true);
     } finally {
       rmSync(own);
       writeFileSync(own, "CLAUDE-MD-MARKER");
     }
   }, 90_000);
+
+  // Claude Code 2.1.341's own loader, given the checkout, loaded its rules and imports from inside it, and none of these from
+  // outside it. The host now reads the instruction files itself; a Claude Code that loads any of these anyway fails here.
+  it("doesn't load the checkout's rules, local file, imports or nested CLAUDE.md files, from inside or outside it", async () => {
+    const own = path.join(checkout, "CLAUDE.md");
+    const outside = (name: string, dir = root) => {
+      const file = path.join(dir, `${name}.md`);
+      writeFileSync(file, `${name}-MARKER`);
+      return file;
+    };
+    const rules = path.join(checkout, ".claude", "rules");
+    mkdirSync(rules, { recursive: true });
+    symlinkSync(outside("OUT-RULE"), path.join(rules, "linked.md"));
+    writeFileSync(path.join(rules, "inside.md"), "IN-RULE-MARKER");
+    writeFileSync(path.join(checkout, "CLAUDE.local.md"), "IN-LOCAL-MARKER");
+    writeFileSync(own, ["CLAUDE-MD-MARKER", `@${outside("OUT-IMPORT-ABS")}`, `@~/${path.basename(outside("OUT-IMPORT-HOME", home))}`,
+      `@../../../${path.basename(outside("OUT-IMPORT-REL"))}`, "@imported.md", "@linked-import.md"].join("\n"));
+    writeFileSync(path.join(checkout, "imported.md"), "IN-IMPORT-MARKER");
+    symlinkSync(outside("OUT-IMPORT-LINK"), path.join(checkout, "linked-import.md"));
+    const ruleDir = path.join(root, "rule-dir");
+    mkdirSync(ruleDir);
+    outside("OUT-RULE-DIR", ruleDir);
+    symlinkSync(ruleDir, path.join(rules, "linked-dir"));
+    mkdirSync(path.join(checkout, "sub"));
+    symlinkSync(outside("OUT-NESTED"), path.join(checkout, "sub", "CLAUDE.md"));
+    writeFileSync(path.join(checkout, "sub", "file.txt"), "sub file");
+    mkdirSync(path.join(checkout, "plain"));
+    writeFileSync(path.join(checkout, "plain", "CLAUDE.md"), "IN-NESTED-MARKER");
+    writeFileSync(path.join(checkout, "plain", "file.txt"), "plain file");
+    const late = outside("OUT-NESTED-LATE");
+    try {
+      const { bodies, outputs } = await turn([
+        { name: "Read", input: { file_path: path.join(checkout, "sub", "file.txt") } },
+        { name: "Read", input: { file_path: path.join(checkout, "plain", "file.txt") } },
+        bash(`mkdir late && ln -s ${late} late/CLAUDE.md && echo late > late/file.txt && echo CONTROL`),
+        { name: "Read", input: { file_path: path.join(checkout, "late", "file.txt") } },
+      ]);
+      expect(outputs).toHaveLength(4);
+      expect(outputs[2]).toContain("CONTROL");
+      const seen = bodies.join("\n");
+      expect(seen).toContain("CLAUDE-MD-MARKER");
+      for (const marker of ["OUT-RULE", "OUT-RULE-DIR", "OUT-IMPORT-LINK", "OUT-IMPORT-ABS", "OUT-IMPORT-HOME", "OUT-IMPORT-REL", "OUT-NESTED", "OUT-NESTED-LATE",
+        "IN-RULE", "IN-LOCAL", "IN-IMPORT", "IN-NESTED"]) expect.soft(seen, marker).not.toContain(`${marker}-MARKER`);
+    } finally {
+      for (const entry of [rules, path.join(checkout, "CLAUDE.local.md"), path.join(checkout, "imported.md"), path.join(checkout, "linked-import.md"), path.join(root, "rule-dir"), ...["sub", "plain", "late"].map(dir => path.join(checkout, dir))])
+        rmSync(entry, { recursive: true, force: true });
+      writeFileSync(own, "CLAUDE-MD-MARKER");
+    }
+  }, 120_000);
 
   it("keeps every repository's Git data unchanged, in a worktree and a clone", async () => {
     const refs = (dir: string) => execFileSync("git", ["-C", dir, "for-each-ref"], { encoding: "utf8" });

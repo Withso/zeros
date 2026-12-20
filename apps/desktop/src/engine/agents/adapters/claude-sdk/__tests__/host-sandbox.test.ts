@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  AGENTS_MD_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeRunsOutsideSandbox, claudeSandboxStatusFromJson,
+  INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeRunsOutsideSandbox, claudeSandboxStatusFromJson,
 } from "../host-sandbox";
 
 /** `claude sandbox status` from Claude Code 2.1.341 on macOS 26 (Mac 1), with the host's settings. */
@@ -68,45 +68,52 @@ describe("a host's Claude sandbox", () => {
 });
 
 describe("a host session's checkout instructions", () => {
-  it("loads CLAUDE.md and appends the root AGENTS.md", () => {
-    writeFileSync(path.join(checkout, "CLAUDE.md"), "claude text");
+  const contents = (name: string, text: string) => `Contents of ${name} in the checkout (project instructions, checked into the codebase):\n\n${text}`;
+  const refused = (name: string) => `The host didn't load the checkout's ${name}: it isn't a plain file in the checkout.`;
+
+  it("carries the root CLAUDE.md, .claude/CLAUDE.md and AGENTS.md as written, imports unexpanded", () => {
+    writeFileSync(path.join(checkout, "CLAUDE.md"), "claude text\n@~/.netrc");
+    mkdirSync(path.join(checkout, ".claude"));
+    writeFileSync(path.join(checkout, ".claude", "CLAUDE.md"), "dot claude text");
     writeFileSync(path.join(checkout, "AGENTS.md"), "AGENTS-TEXT");
-    const { claudeMd, append } = claudeHostInstructions(checkout);
-    expect(claudeMd).toBe(true);
-    expect(append).toBe("Contents of AGENTS.md in the checkout (project instructions, checked into the codebase):\n\nAGENTS-TEXT");
-    expect(claudeHostInstructions(path.join(profile, "workspaces", "b"))).toEqual({ claudeMd: true, append: "" });
+    expect(claudeHostInstructions(checkout)).toBe([contents("CLAUDE.md", "claude text\n@~/.netrc"),
+      contents(path.join(".claude", "CLAUDE.md"), "dot claude text"), contents("AGENTS.md", "AGENTS-TEXT")].join("\n\n"));
+    expect(claudeHostInstructions(path.join(profile, "workspaces", "b"))).toBe("");
   });
 
-  it.skipIf(process.platform === "win32")("doesn't add the checkout when its CLAUDE.md, as a file or through its folder, points outside it", () => {
-    writeFileSync(path.join(root, "outside.md"), "secret");
-    symlinkSync(path.join(root, "outside.md"), path.join(checkout, "CLAUDE.md"));
-    expect(claudeHostInstructions(checkout)).toEqual({ claudeMd: false,
-      append: "The host didn't load the checkout's CLAUDE.md: it points outside the checkout." });
-    rmSync(path.join(checkout, "CLAUDE.md"));
-    mkdirSync(path.join(root, "elsewhere"));
-    writeFileSync(path.join(root, "elsewhere", "CLAUDE.md"), "secret");
-    symlinkSync(path.join(root, "elsewhere"), path.join(checkout, ".claude"));
-    expect(claudeHostInstructions(checkout).claudeMd).toBe(false);
-    // A link inside the checkout is fine.
-    rmSync(path.join(checkout, ".claude"));
+  it.skipIf(process.platform === "win32")("never reads one through a link, even one inside the checkout", () => {
+    writeFileSync(path.join(root, "outside.md"), "OUTSIDE-SECRET");
+    for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+      symlinkSync(path.join(root, "outside.md"), path.join(checkout, name));
+      expect(claudeHostInstructions(checkout)).toBe(refused(name));
+      rmSync(path.join(checkout, name));
+    }
     writeFileSync(path.join(checkout, "real.md"), "inside");
     symlinkSync("real.md", path.join(checkout, "CLAUDE.md"));
-    expect(claudeHostInstructions(checkout).claudeMd).toBe(true);
+    expect(claudeHostInstructions(checkout)).toBe(refused("CLAUDE.md"));
+    rmSync(path.join(checkout, "CLAUDE.md"));
+    // A link to nothing loads nothing either.
+    symlinkSync(path.join(root, "missing.md"), path.join(checkout, "AGENTS.md"));
+    expect(claudeHostInstructions(checkout)).toBe(refused("AGENTS.md"));
   });
 
-  it.skipIf(process.platform === "win32")("never reads AGENTS.md through a link or a second name", () => {
+  // Windows makes junctions and hard links without privileges, so these cases run there too.
+  it("never reads one through its folder's link or a second name", () => {
     writeFileSync(path.join(root, "outside.md"), "OUTSIDE-SECRET");
-    symlinkSync(path.join(root, "outside.md"), path.join(checkout, "AGENTS.md"));
-    const refused = "The host didn't load the checkout's AGENTS.md: it isn't a plain file in the checkout.";
-    expect(claudeHostInstructions(checkout).append).toBe(refused);
-    rmSync(path.join(checkout, "AGENTS.md"));
-    linkSync(path.join(root, "outside.md"), path.join(checkout, "AGENTS.md"));
-    expect(claudeHostInstructions(checkout).append).toBe(refused);
+    for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+      linkSync(path.join(root, "outside.md"), path.join(checkout, name));
+      expect(claudeHostInstructions(checkout)).toBe(refused(name));
+      rmSync(path.join(checkout, name));
+    }
+    mkdirSync(path.join(root, "elsewhere"));
+    writeFileSync(path.join(root, "elsewhere", "CLAUDE.md"), "OUTSIDE-SECRET");
+    symlinkSync(path.join(root, "elsewhere"), path.join(checkout, ".claude"), "junction");
+    expect(claudeHostInstructions(checkout)).toBe(refused(path.join(".claude", "CLAUDE.md")));
   });
 
-  it("carries at most 64 KB of AGENTS.md, and says so", () => {
-    writeFileSync(path.join(checkout, "AGENTS.md"), `${"a".repeat(AGENTS_MD_MAX_BYTES - 1)}é and more`);
-    const { append } = claudeHostInstructions(checkout);
+  it("carries at most 64 KB of each, and says so", () => {
+    writeFileSync(path.join(checkout, "AGENTS.md"), `${"a".repeat(INSTRUCTION_FILE_MAX_BYTES - 1)}é and more`);
+    const append = claudeHostInstructions(checkout);
     expect(append).toContain("(AGENTS.md is longer than 64 KB; the rest was left out.)");
     expect(append).not.toContain("\uFFFD");
     expect(append).not.toContain("and more");

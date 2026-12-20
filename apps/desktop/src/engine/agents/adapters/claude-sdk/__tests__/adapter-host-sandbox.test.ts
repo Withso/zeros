@@ -74,8 +74,9 @@ describe("Claude on a remote host", () => {
     const { options } = await session(true);
     const built = options();
     expect(built.settingSources).toEqual(["user"]);
-    expect(built.additionalDirectories).toEqual([checkout]);
-    expect(built.env?.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD).toBe("1");
+    // Claude's own loader would read more of the checkout, outside the sandbox.
+    expect(built).not.toHaveProperty("additionalDirectories");
+    expect(built.env).not.toHaveProperty("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD");
     expect(built.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: true, autoAllowBashIfSandboxed: false,
       filesystem: { denyRead: [profile], allowRead: [checkout] } });
     expect(built.settings).not.toHaveProperty("pluginConfigs");

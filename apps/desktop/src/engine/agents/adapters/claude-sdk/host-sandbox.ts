@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
@@ -117,71 +117,47 @@ function isInside(child: string, parent: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-/** The most of a checkout's AGENTS.md a host session's instructions carry. */
-export const AGENTS_MD_MAX_BYTES = 64 * 1024;
+/** The most of each checkout instruction file a host session carries. */
+export const INSTRUCTION_FILE_MAX_BYTES = 64 * 1024;
 
-export interface ClaudeHostInstructions {
-  /** Whether Claude may load the checkout's CLAUDE.md files, as an added directory. */
-  readonly claudeMd: boolean;
-  /** Text for the session's system prompt: the checkout's AGENTS.md, and why a file was left out. */
-  readonly append: string;
-}
+/** The checkout files a host session's system prompt carries, in order. */
+const INSTRUCTION_FILES = ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "AGENTS.md"];
 
 /**
  * The checkout's own instructions for a host session, which loads no project
- * settings. Claude Code 2.1.341 loads `CLAUDE.md` and `.claude/CLAUDE.md`
- * from an added directory through links, even to a file outside it, so the
- * directory isn't added while either resolves outside the checkout. It
- * doesn't load AGENTS.md there, so the root one is read here, never through a
- * link.
+ * settings: its root `CLAUDE.md`, `.claude/CLAUDE.md` and `AGENTS.md`, as
+ * text for the system prompt, with a note for each file left out. Claude
+ * Code's own loader would read more of the checkout in Claude's process,
+ * outside its sandbox and the file-tool rules (rules folders and `@` imports
+ * among them), so the host reads these files itself, never through a link,
+ * and expands nothing in them.
  */
-export function claudeHostInstructions(cwd: string): ClaudeHostInstructions {
-  const notes: string[] = [];
-  const outside = ["CLAUDE.md", path.join(".claude", "CLAUDE.md")].filter(name => resolvesOutside(cwd, name));
-  if (outside.length) notes.push(`The host didn't load the checkout's ${outside.join(" and ")}: it points outside the checkout.`);
-  const agents = readCheckoutFile(cwd, "AGENTS.md", AGENTS_MD_MAX_BYTES);
-  if (agents === "refused") notes.push("The host didn't load the checkout's AGENTS.md: it isn't a plain file in the checkout.");
-  const parts = [
-    ...(agents && agents !== "refused" ? [`Contents of AGENTS.md in the checkout (project instructions, checked into the codebase):\n\n${agents.text}${
-      agents.cut ? `\n\n(AGENTS.md is longer than ${AGENTS_MD_MAX_BYTES / 1024} KB; the rest was left out.)` : ""}`] : []),
-    ...notes,
-  ];
-  return { claudeMd: outside.length === 0, append: parts.join("\n\n") };
-}
-
-function resolvesOutside(cwd: string, name: string): boolean {
-  const file = path.join(cwd, name);
-  try {
-    statSync(file);
-  } catch {
-    // A link to nothing loads nothing; a missing file is fine.
-    return false;
-  }
-  try {
-    const real = realpathSync.native(file);
-    return !isInside(real, realpathSync.native(cwd)) || !statSync(real).isFile() || statSync(real).nlink !== 1;
-  } catch {
-    return true;
-  }
+export function claudeHostInstructions(cwd: string): string {
+  return INSTRUCTION_FILES.flatMap(name => {
+    const file = readCheckoutFile(cwd, name, INSTRUCTION_FILE_MAX_BYTES);
+    if (file === null) return [];
+    if (file === "refused") return [`The host didn't load the checkout's ${name}: it isn't a plain file in the checkout.`];
+    return [`Contents of ${name} in the checkout (project instructions, checked into the codebase):\n\n${file.text}${
+      file.cut ? `\n\n(${name} is longer than ${INSTRUCTION_FILE_MAX_BYTES / 1024} KB; the rest was left out.)` : ""}`];
+  }).join("\n\n");
 }
 
 /** A plain file directly in the checkout, opened without following a link; "refused" when it is anything else. */
 function readCheckoutFile(cwd: string, name: string, maxBytes: number): { text: string; cut: boolean } | "refused" | null {
   const file = path.join(cwd, name);
-  try {
-    if (lstatSync(file).isSymbolicLink()) return "refused";
-  } catch {
-    return null;
-  }
   let fd: number;
   try {
+    // Refuses a link on macOS and Linux (ELOOP); Windows has no O_NOFOLLOW, so the checks below refuse one there.
     fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch {
-    return "refused";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "refused";
   }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(file) !== path.join(realpathSync.native(cwd), name)) return "refused";
+    const expected = path.join(realpathSync.native(cwd), name);
+    const named = statSync(expected);
+    if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(file) !== expected ||
+        named.ino !== stat.ino || named.dev !== stat.dev) return "refused";
     const bytes = Buffer.alloc(maxBytes + 1);
     let length = 0;
     for (let read = -1; read !== 0 && length < bytes.length;) {

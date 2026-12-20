@@ -4636,10 +4636,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const settingSources = claudeSettingSources(state.executionBoundary, Boolean(this.ctx.hostSandboxDenied));
     const host = this.ctx.hostSandboxDenied ? {
       // Restricted actors load no instruction files anywhere.
-      instructions: settingSources.length ? claudeHostInstructions(state.cwd) : { claudeMd: false, append: "" },
+      instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
       sandbox: state.hostSandbox?.available ? claudeHostSandbox(this.ctx.hostSandboxDenied(), state.cwd) : undefined,
     } : undefined;
-    const hostEnv: Record<string, string> = host?.instructions.claudeMd ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" } : {};
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
     // (low/medium/high/xhigh/ultracode⇒xhigh) is carried inside `settings`.
@@ -4658,7 +4657,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.territory
         ? buildCodeAgentDesignTerritoryNotice(state.territory.designDirectory)
         : "");
-    const systemAppend = [appendSys, nativeInstruction, host?.instructions.append]
+    const systemAppend = [appendSys, nativeInstruction, host?.instructions]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
     // Zeros no longer configures an overload backup or a spend ceiling.
@@ -4739,11 +4738,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // The SDK REPLACES the subprocess env entirely when `env` is set, so
       // we MUST spread process.env (PATH/HOME/keychain access depend on it).
       env: state.executionBoundary
-        ? stripEngineAuthorityEnv({ ...(env ?? {}), ...hostEnv, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" })
+        ? stripEngineAuthorityEnv({ ...(env ?? {}), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" })
         : preserveAmbientConfigRoots({
             ...(process.env as Record<string, string>),
             ...env,
-            ...hostEnv,
             CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
             CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",
           }),
@@ -4890,8 +4888,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // restricted actors and the host opt-out; it would also disable claude.ai
       // connector discovery, so ordinary chats never use it.
       settingSources,
-      // The checkout as an added directory is how Claude Code loads its CLAUDE.md without project settings.
-      ...(host?.instructions.claudeMd ? { additionalDirectories: [state.cwd] } : {}),
       ...(host?.sandbox ? { sandbox: host.sandbox } : {}),
       ...(nativeMcpPassthroughEnabled(undefined, state.executionBoundary)
         ? {}
