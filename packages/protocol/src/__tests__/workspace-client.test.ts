@@ -78,6 +78,18 @@ describe("workspace client compatibility", () => {
     expect(acceptWorkspaceSession(offer, { ...accepted, connectionId: uuid(11) })).toEqual(error("stale-connection"));
     expect(checkWorkspaceRequest(accepted, { ...frame, method: "prompt", operationId, text: "hi" }, 1)).toEqual(error("unsupported"));
   });
+
+  it("cannot use a snapshot to widen a narrow view", () => {
+    for (const missing of ["view", "history", "pending"]) {
+      const limited = capabilities.filter(name => name !== missing);
+      const offered = { ...hello, capabilities: limited };
+      const allowed = limited.filter(name => name !== "snapshot");
+      for (const result of [negotiateWorkspaceSession(hello, remote, limited), negotiateWorkspaceSession(offered, remote, capabilities)]) {
+        expect(result.ok && new Set(result.value.capabilities)).toEqual(new Set(allowed));
+      }
+      expect(acceptWorkspaceSession(offered, { ...session, capabilities: limited })).toEqual(error("unsupported"));
+    }
+  });
 });
 
 describe("bounded client operations", () => {

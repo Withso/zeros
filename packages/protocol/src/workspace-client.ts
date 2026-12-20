@@ -42,6 +42,12 @@ const capability = z.enum([
 ]);
 export type WorkspaceCapability = z.infer<typeof capability>;
 
+function supports(names: readonly string[], name: WorkspaceCapability): boolean {
+  if (!names.includes(name)) return false;
+  // A snapshot carries the view, a page of messages and the pending asks.
+  return name !== "snapshot" || (names.includes("view") && names.includes("history") && names.includes("pending"));
+}
+
 const channel = { scope: WorkspaceScopeSchema, connectionId: uuid };
 const handshake = { ...channel, protocol: z.literal(WORKSPACE_CLIENT_PROTOCOL) };
 export const WorkspaceHelloSchema = z.strictObject({
@@ -81,7 +87,7 @@ export function negotiateWorkspaceSession(
   return success({
     protocol: WORKSPACE_CLIENT_PROTOCOL, version: version.value,
     scope: hello.scope, connectionId: hello.connectionId,
-    capabilities: capability.options.filter(name => available.includes(name) && hello.capabilities.includes(name)),
+    capabilities: capability.options.filter(name => supports(available, name) && supports(hello.capabilities, name)),
   });
 }
 
@@ -93,7 +99,8 @@ export function acceptWorkspaceSession(offer: WorkspaceHello | null, input: unkn
   const mismatch = channelMismatch(offer, session);
   if (mismatch) return mismatch;
   if (!offer.versions.includes(session.version)) return fail("version-mismatch");
-  if (session.capabilities.some(name => !offer.capabilities.includes(name))) return fail("unsupported");
+  if (session.capabilities.some(name => !offer.capabilities.includes(name) || !supports(session.capabilities, name)))
+    return fail("unsupported");
   return success(session);
 }
 
@@ -191,7 +198,7 @@ export interface WorkspaceHistoryCache {
 function requestMismatch(session: WorkspaceSession, request: WorkspaceRequest): Failure | undefined {
   const mismatch = channelMismatch(session, request);
   if (mismatch) return mismatch;
-  if (!session.capabilities.includes(request.method)) return fail("unsupported");
+  if (!supports(session.capabilities, request.method)) return fail("unsupported");
   if (request.method === "replay" && workspaceScopeKey(request.cursor.scope) !== workspaceScopeKey(session.scope))
     return fail("scope-changed");
 }
