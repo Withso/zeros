@@ -103,14 +103,12 @@ beforeAll(async () => {
 afterAll(() => {
   if (!enabled) return;
   for (const server of [model, site]) { server.close(); server.closeAllConnections(); }
-  rmSync(root, { recursive: true, force: true });
+  // Windows refuses to remove a folder while an exiting Codex still holds it.
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
 });
 
-/** One host turn in `mode`: each command the model runs, and what the person was asked. */
-async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: string; home?: string } = {}) {
-  script = [...steps];
-  bodies = [];
-  outputs = new Map();
+/** A host's Codex adapter, kept for several turns, sessions and resumes; `answer` decides each prompt. */
+function codexHost(answer: Answer | ((request: RequestPermissionRequest) => Answer), opts: { mode?: string; home?: string } = {}) {
   const asked: RequestPermissionRequest[] = [];
   const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
     ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp") };
@@ -123,19 +121,33 @@ async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: 
       onSessionUpdate: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
       onPermissionRequest: (_agent: string, permissionId: string, request: RequestPermissionRequest) => {
         asked.push(request);
-        const option = request.options.find(choice => choice.kind === (answer === "accept" ? "allow_once" : "reject_once"))
-          ?? request.options.find(choice => choice.kind.startsWith("reject"));
+        const kind = (typeof answer === "function" ? answer(request) : answer) === "accept" ? "allow_once" : "reject_once";
+        const option = request.options.find(choice => choice.kind === kind) ?? request.options.find(choice => choice.kind.startsWith("reject"));
         adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: option!.optionId } } });
       },
     } as never,
   });
+  /** One turn of `steps` in the session: each command's output, in order. */
+  const run = async (sessionId: string, steps: Step[]) => {
+    script = [...steps];
+    bodies = [];
+    outputs = new Map();
+    await adapter.prompt({ sessionId, prompt: [{ type: "text", text: "Run the commands." }] });
+    return [...outputs.values()];
+  };
+  return { adapter, asked, env, run };
+}
+
+/** One host turn in `mode`: each command the model runs, and what the person was asked. */
+async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: string; home?: string } = {}) {
+  const host = codexHost(answer, opts);
   try {
-    const { session } = await adapter.newSession({ cwd: opts.cwd ?? checkout, env, cliBinary: codex });
-    await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Run the commands." }] });
+    const { session } = await host.adapter.newSession({ cwd: opts.cwd ?? checkout, env: host.env, cliBinary: codex });
+    await host.run(session.sessionId, steps);
   } finally {
-    await adapter.dispose();
+    await host.adapter.dispose();
   }
-  return { asked, outputs: [...outputs.values()], bodies: [...bodies] };
+  return { asked: host.asked, outputs: [...outputs.values()], bodies: [...bodies] };
 }
 
 const SECRETS = ["UNLOCK-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
@@ -213,6 +225,71 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(asked).toHaveLength(1);
     expect(existsSync(path.join(checkout, "declined.txt"))).toBe(false);
   }, 60_000);
+
+  // Every resume boots its own app-server: in the same adapter after the session ended, and in a new one as after a host restart.
+  it("resumes a chat's Codex session under the same host profile, in the same adapter and in a new one", async () => {
+    const fetch = `curl -sS -m 5 ${site_url}; echo exit=$?`;
+    const steps = (name: string) => [{ cmd: `${reads()}; echo ok > ${name} && echo WROTE` }, { cmd: fetch }];
+    const declineFetch = (request: RequestPermissionRequest): Answer =>
+      String((request.toolCall.rawInput as { command?: unknown }).command).includes("curl") ? "decline" : "accept";
+    const check = (outputs: string[], name: string) => {
+      for (const secret of SECRETS) expect(outputs.join("\n")).not.toContain(secret);
+      expect(outputs[0]).toContain("WROTE");
+      expect(readFileSync(path.join(checkout, name), "utf8")).toBe("ok\n");
+      expect(outputs.join("\n")).not.toContain("LOOPBACK-REACHED");
+    };
+    const first = codexHost(declineFetch);
+    let binding;
+    try {
+      const { session } = await first.adapter.newSession({ cwd: checkout, env: first.env, cliBinary: codex });
+      check(await first.run(session.sessionId, steps("new.txt")), "new.txt");
+      await first.adapter.disposeSession(session.sessionId);
+      const same = await first.adapter.loadSession({ providerBinding: session.providerBinding, cwd: checkout, env: first.env, cliBinary: codex });
+      expect(same.resumedFresh).toBe(false);
+      check(await first.run(same.executionId!, steps("same.txt")), "same.txt");
+      binding = same.providerBinding;
+    } finally {
+      await first.adapter.dispose();
+    }
+    const second = codexHost(declineFetch);
+    try {
+      const restarted = await second.adapter.loadSession({ providerBinding: binding, cwd: checkout, env: second.env, cliBinary: codex });
+      expect(restarted.resumedFresh).toBe(false);
+      check(await second.run(restarted.executionId!, steps("restarted.txt")), "restarted.txt");
+      // An approved fetch still reaches the network in Ask.
+      const approved = codexHost("accept");
+      await second.adapter.dispose();
+      const again = await approved.adapter.loadSession({ providerBinding: restarted.providerBinding, cwd: checkout, env: approved.env, cliBinary: codex });
+      try {
+        expect((await approved.run(again.executionId!, [{ cmd: fetch }]))[0]).toContain("LOOPBACK-REACHED");
+      } finally {
+        await approved.adapter.dispose();
+      }
+    } finally {
+      await second.adapter.dispose();
+    }
+    expect([...first.asked, ...second.asked].map(request => String((request.toolCall.rawInput as { command?: unknown }).command)))
+      .toEqual([0, 1, 2].flatMap(() => [expect.stringContaining("echo ok >"), expect.stringContaining("curl")]));
+  }, 180_000);
+
+  it("keeps the hidden paths and network off after a live switch to read-only and back to Ask", async () => {
+    const host = codexHost("accept");
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      expect((await host.run(session.sessionId, [{ cmd: "echo ok > before.txt && echo WROTE" }]))[0]).toContain("WROTE");
+      await host.adapter.setMode({ sessionId: session.sessionId, modeId: "read-only" });
+      const readOnly = await host.run(session.sessionId, [{ cmd: `${reads()}; echo no > read-only.txt; curl -sS -m 5 ${site_url}; echo exit=$?` }]);
+      for (const secret of SECRETS) expect(readOnly.join("\n")).not.toContain(secret);
+      expect(existsSync(path.join(checkout, "read-only.txt"))).toBe(false);
+      expect(readOnly.join("\n")).not.toContain("LOOPBACK-REACHED");
+      await host.adapter.setMode({ sessionId: session.sessionId, modeId: "ask" });
+      const back = await host.run(session.sessionId, [{ cmd: `${reads()}; echo ok > after.txt && echo WROTE` }]);
+      for (const secret of SECRETS) expect(back.join("\n")).not.toContain(secret);
+      expect(readFileSync(path.join(checkout, "after.txt"), "utf8")).toBe("ok\n");
+    } finally {
+      await host.adapter.dispose();
+    }
+  }, 120_000);
 
   it("keeps network off where a command runs without asking", async () => {
     const { asked, outputs } = await turn([{ cmd: `echo ok > unasked.txt && echo WROTE; curl -sS -m 5 ${site_url}; echo exit=$?` }],

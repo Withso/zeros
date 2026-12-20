@@ -235,12 +235,19 @@ describe("host agent sessions", () => {
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {} });
   });
 
-  it("can't move a session out of Ask: Codex commands on a host have network only because a person approves each one", () => {
-    // A new gateway method, such as one that changes a session's mode, fails this until its sandbox and network are decided.
-    type Decided = "newSession" | "prompt" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose";
+  it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
+    // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
+    type Decided = "newSession" | "prompt" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
+      // Opens the thread under the chat's mode's host profile, as newSession does (host-codex-sandbox: resumed sessions).
+      | "loadSession"
+      // Only Ask and Read-Only; each turn then names that mode's host profile (host-codex-sandbox: live switch).
+      | "setMode"
+      // A model and the provider's model list: neither reaches the sandbox, the profile or network.
+      | "setModel" | "currentAgentInitialize";
     const decided: [Exclude<keyof HostSessionGateway, Decided>] extends [never] ? true : false = true;
     expect(decided).toBe(true);
     expect(codexHostProfile("ask")).toBe(CODEX_HOST_PROFILES.ask);
+    expect(codexHostProfile("read-only")).toBe(CODEX_HOST_PROFILES.readOnly);
   });
 
   it("refuses a turn it can't run, without opening anything", async () => {
