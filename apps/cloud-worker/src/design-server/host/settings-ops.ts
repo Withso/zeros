@@ -39,8 +39,9 @@ function writable(layer: Layer, patch: Doc): void {
 }
 
 function apply(current: Doc, patch: Doc): Doc {
-  const next: Doc = { ...current };
+  const next: Doc = Object.assign(Object.create(null), current);
   for (const [key, value] of Object.entries(patch)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
     if (value === null) delete next[key];
     // A null removes its key at any depth, also inside a table this patch creates.
     else if (isRecord(value)) next[key] = apply(isRecord(next[key]) ? next[key] as Doc : {}, value);
@@ -50,12 +51,13 @@ function apply(current: Doc, patch: Doc): Doc {
 }
 
 function resolveLayers(docs: readonly [string, Doc | undefined][]): ReturnType<typeof Engine.opSettingsResolve> {
-  const effective: Doc = {};
-  const sources: Record<string, string> = {};
+  const effective: Doc = Object.create(null);
+  const sources: Record<string, string> = Object.create(null);
   const visit = (doc: Doc, layer: string, prefix: string, into: Doc) => {
     for (const [key, value] of Object.entries(doc)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
       if (isRecord(value)) {
-        const child = isRecord(into[key]) ? into[key] as Doc : (into[key] = {});
+        const child = isRecord(into[key]) ? into[key] as Doc : (into[key] = Object.create(null));
         visit(value, layer, `${prefix}${key}.`, child as Doc);
       } else {
         into[key] = value;

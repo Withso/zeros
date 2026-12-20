@@ -11,7 +11,6 @@ function rasterPixels(mime: string, bytes: Buffer): number | null {
   if (mime === "png" && bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
     width = bytes.readUInt32BE(16); height = bytes.readUInt32BE(20);
   } else if (mime === "gif" && bytes.length >= 10 && /^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6))) {
-    width = bytes.readUInt16LE(6); height = bytes.readUInt16LE(8);
     // Animated raster assets need the existing still capture path.
     return null;
   } else if (mime === "webp" && bytes.length >= 30 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") {

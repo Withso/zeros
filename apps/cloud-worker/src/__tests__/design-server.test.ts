@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import { resolveGitdir } from "../design-server/git-dir";
+import { opSettingsResolve, opSettingsWrite } from "../design-server/host/settings-ops";
 
 const KEY = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const admission = { connectionId: "connection", authority: "desktop", authorized: () => true };
@@ -29,6 +31,25 @@ describe("the desktop Design engine on a VM checkout", () => {
     configureDesignHost(undefined);
     await rm(root, { recursive: true, force: true });
     await rm(data, { recursive: true, force: true });
+  });
+
+  it("resolves ordinary and linked checkouts but refuses a linked .git file", async () => {
+    expect(await resolveGitdir(root)).toBe(join(root, ".git"));
+    const pointer = join(data, ".git");
+    await writeFile(pointer, "gitdir: metadata\n");
+    expect(await resolveGitdir(data)).toBe(join(data, "metadata"));
+    await rm(pointer);
+    await symlink(join(root, ".git"), pointer);
+    await expect(resolveGitdir(data)).rejects.toMatchObject({ code: "WORKTREE_NOT_FOUND" });
+  });
+
+  it("keeps layered Design settings in dictionaries without inherited keys", () => {
+    opSettingsWrite("repo-local", { design: { directory: "First" } }, root);
+    opSettingsWrite("workspace-local", { design: { directory: "Second" } }, root);
+    const { effective, sources } = opSettingsResolve(root);
+    expect(effective.design).toEqual({ directory: "Second" });
+    expect(sources["design.directory"]).toBe("workspace-local");
+    for (const value of [effective, effective.design, sources]) expect(Object.getPrototypeOf(value)).toBeNull();
   });
 
   it("initializes, edits and reads the document with the desktop's routes, naming the workspace by its key", async () => {
