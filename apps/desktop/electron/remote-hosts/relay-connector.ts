@@ -10,7 +10,7 @@ import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import {
   engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
-  RELAY_FEATURES, roomNotice, sendLocal, sendPacket, type StreamInfo,
+  HOST_RELAY_FEATURES, roomNotice, sendLocal, sendPacket, type StreamInfo,
 } from "../../src/engine/transport/relay-link";
 
 export interface DevConnectorOptions extends TestRelayTarget {
@@ -100,7 +100,7 @@ export class RelayConnector {
     const signature = roomKey.sign(Buffer.from(["zeros.relay.v1/host", address.environment, roomId, slot, nonce, at].join("\0")));
     const proof = Buffer.from(JSON.stringify({ roomId, slot, nonce, at, signature })).toString("base64url");
     const ws = new WebSocket(address.origin.replace(/^http/, "ws") + "/host", {
-      headers: relayHeaders(options, "/host", { Authorization: "Bearer " + proof, ...RELAY_FEATURES }), perMessageDeflate: false, followRedirects: false,
+      headers: relayHeaders(options, "/host", { Authorization: "Bearer " + proof, ...HOST_RELAY_FEATURES }), perMessageDeflate: false, followRedirects: false,
       maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
     });
     this.ws = ws;
@@ -184,9 +184,11 @@ export class RelayConnector {
     if (!this.publisher) {
       if (notice.kind !== "ready") throw unavailable();
       const { roomKey, roomId, token } = this.options;
+      const ready = notice;
       this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
       const control = this.open("relay-control.sock", s =>
-        sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch, ...(notice.rates ? { rates: notice.rates } : {}) }));
+        sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch, ...(notice.rates ? { rates: notice.rates } : {}),
+          ...(notice.features ? { features: notice.features } : {}) }));
       this.control = control;
       control.once("close", this.stop);
       localFrames(control, frame => {
@@ -213,6 +215,12 @@ export class RelayConnector {
           this.request("published:" + pass.passId, { id, pass }, publication);
         } else if (body.kind === "revoke") {
           this.request("revoked:" + body.passId, { id }, body);
+        } else if (body.kind === "restore") {
+          // Only into a room that keeps recovery passes; another room would close this socket.
+          if (!ready.features?.includes("recovery") || body.epoch === ready.epoch || body.exp <= Date.now())
+            return sendLocal(control, { kind: "refused", id });
+          const pass = this.publisher!.resign(body);
+          this.request("restored:" + pass.passId, { id }, { kind: "restore", pass });
         } else if (body.kind === "certificate") {
           this.request("stored:" + body.certificate.generation, { id }, body);
         } else if (this.links.has(keyOf(body))) {
@@ -246,6 +254,14 @@ export class RelayConnector {
         this.replies.delete(pending);
         for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id });
       }
+      return;
+    }
+    if (notice.kind === "restore-refused") {
+      const key = "restored:" + notice.passId;
+      const reply = this.replies.get(key);
+      if (!reply) throw unavailable();
+      this.replies.delete(key);
+      for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id, reason: notice.reason });
       return;
     }
     const suffix = "passId" in notice ? notice.passId : notice.kind === "stored" ? notice.generation : keyOf(notice);

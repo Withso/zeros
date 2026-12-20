@@ -3,13 +3,70 @@ import { createHmac } from "node:crypto";
 import { REMOTE_PAIRING_TTL_MS } from "@zeros/protocol/remote-pairing";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
+import { RelayRestoreRefused, type RestoreRefusal } from "../transport/relay-link";
 import { withImmediate } from "./host-db";
 
 const minute = 60_000;
 
+/** At most ten restores a second: half the room's control rate (20 a second, bursts of 40), the rest for the host's own commands. */
+export const RECOVERY_RESTORE_INTERVAL_MS = 100;
+/** A recovery pass this close to its expiry is not restored: its device could hardly use it. */
+export const RECOVERY_RESTORE_MARGIN_MS = 60 * minute;
+
 export interface RelayBroker {
   issue(scope: Pass["scope"], until?: number): Promise<Pass>;
   revoke(id: string): Promise<void>;
+  /** Brings a recovery pass of an earlier registration into the connected room; throws RelayRestoreRefused when the room names why not. */
+  restore?(pass: { passId: string; epoch: number; exp: number }): Promise<void>;
+}
+
+/** What one restore round did, by count; never which passes. */
+export interface RestoreRound {
+  restored: number;
+  refused: Partial<Record<RestoreRefusal, number>>;
+  /** The room is full: the round stopped, and the rest waits for the next one. */
+  limited: boolean;
+  /** The connector went away; the next connection restores the rest. */
+  interrupted: boolean;
+}
+
+/** After the room refuses a restore as full: 30 s doubling to 10 min, the last fifth random. */
+export const RECOVERY_LIMIT_FIRST_MS = 30_000;
+export const RECOVERY_LIMIT_MAX_MS = 10 * 60_000;
+
+/**
+ * Runs restore rounds for one connection: the first at once, and after a
+ * round that stopped at a full room another after a growing wait, while
+ * `live` holds. Each round is reported by count only. Returns a cancel.
+ */
+export function restoreRounds(round: () => Promise<RestoreRound>, options: {
+  live(): boolean; log(line: string): void; random?: () => number;
+  later?: (run: () => void, ms: number) => { cancel(): void };
+}): () => void {
+  const random = options.random ?? Math.random;
+  const later = options.later ?? ((run, ms) => {
+    const timer = setTimeout(run, ms);
+    timer.unref?.();
+    return { cancel: () => clearTimeout(timer) };
+  });
+  let delay = RECOVERY_LIMIT_FIRST_MS, pending: { cancel(): void } | undefined, cancelled = false;
+  const run = () => {
+    pending = undefined;
+    if (cancelled || !options.live()) return;
+    void round().then(result => {
+      const refused = Object.entries(result.refused).map(([reason, n]) => `${n} ${reason}`).join(", ");
+      if (result.restored || refused) options.log(`Restored ${result.restored} recovery passes into the Relay room${refused ? `; refused: ${refused}` : ""}.`);
+      if (!result.limited || cancelled || !options.live()) return;
+      pending = later(run, delay * (0.8 + 0.2 * random()));
+      delay = Math.min(delay * 2, RECOVERY_LIMIT_MAX_MS);
+    }, () => undefined);
+  };
+  // After the current turn: a round never delays the connection it starts on.
+  pending = later(run, 0);
+  return () => {
+    cancelled = true;
+    pending?.cancel();
+  };
 }
 
 type Route = {
@@ -164,6 +221,53 @@ export class RelayRoutes {
         if (!keep.has(issue_set)) retire.run(this.roomId, controllerId, issue_set);
       }
     });
+  }
+
+  /**
+   * Brings this room's recovery passes of earlier registrations into the
+   * registration `epoch`, one at a time and paced, skipping any close to
+   * expiry and any already restored into it. Only passes of this room ID
+   * are sent: the room was registered again with the same ID and key. A
+   * refused pass that is expired, invalid or revoked is retired here too,
+   * so it is never sent again; one the room holds under another epoch or
+   * expiry (`conflict`) is logged once and left alone for this
+   * registration. `limit` stops the round; a later round resumes with what
+   * is left. `live` ends the round early when the connector changed.
+   */
+  async restore(epoch: number, options: {
+    live(): boolean; pause?: (ms: number) => Promise<void>; log?: (line: string) => void;
+  }): Promise<RestoreRound> {
+    const round: RestoreRound = { restored: 0, refused: {}, limited: false, interrupted: false };
+    const restore = this.broker.restore?.bind(this.broker);
+    if (!restore) return { ...round, interrupted: true };
+    const pause = options.pause ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+    const rows = this.db.prepare(`SELECT pass_id, epoch, expires_at FROM host_relay_routes
+      WHERE room_id = ? AND scope = 'recovery' AND revoked = 0 AND epoch <> ? AND (restored_epoch IS NULL OR restored_epoch <> ?)
+        AND expires_at > ? ORDER BY expires_at DESC, pass_id`)
+      .all(this.roomId, epoch, epoch, this.now() + RECOVERY_RESTORE_MARGIN_MS) as { pass_id: string; epoch: number; expires_at: number }[];
+    const restored = this.db.prepare(`UPDATE host_relay_routes SET restored_epoch = ?
+      WHERE room_id = ? AND pass_id = ? AND scope = 'recovery' AND revoked = 0`);
+    const retired = this.db.prepare(`UPDATE host_relay_routes SET revoked = 1
+      WHERE room_id = ? AND pass_id = ? AND scope = 'recovery' AND revoked = 0`);
+    for (const [i, row] of rows.entries()) {
+      if (!options.live()) return { ...round, interrupted: true };
+      if (i) await pause(RECOVERY_RESTORE_INTERVAL_MS);
+      if (!options.live()) return { ...round, interrupted: true };
+      try {
+        await restore({ passId: row.pass_id, epoch: row.epoch, exp: row.expires_at });
+        restored.run(epoch, this.roomId, row.pass_id);
+        round.restored++;
+      } catch (error) {
+        if (!(error instanceof RelayRestoreRefused)) return { ...round, interrupted: true };
+        round.refused[error.reason] = (round.refused[error.reason] ?? 0) + 1;
+        if (error.reason === "limit") return { ...round, limited: true };
+        if (error.reason === "conflict") {
+          options.log?.(`Relay holds recovery pass ${row.pass_id.slice(0, 6)}… under another registration; it is not restored.`);
+          restored.run(epoch, this.roomId, row.pass_id);
+        } else retired.run(this.roomId, row.pass_id);
+      }
+    }
+    return round;
   }
 
   cancel(id: string) {

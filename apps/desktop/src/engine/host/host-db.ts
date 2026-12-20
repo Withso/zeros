@@ -686,6 +686,69 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A settled remote receipt cannot change'); END;
     `,
   },
+  {
+    version: 17,
+    name: "relay recovery passes",
+    sql: `
+      -- 'recovery': a pass that outlives the room's registration. Its host
+      -- restores it into a room registered again; it keeps the epoch the
+      -- pass was signed under and the registration it was last restored
+      -- into, never the pass or its signature. As in schema 8, SQLite cannot
+      -- widen a CHECK in place, so the table is rebuilt in this migration's
+      -- transaction with every row copied as it was and its triggers
+      -- recreated, now also keeping a recovery pass's epoch fixed.
+      CREATE TABLE host_relay_routes_v17 (
+        room_id        TEXT NOT NULL,
+        pass_id        TEXT NOT NULL,
+        scope          TEXT NOT NULL CHECK (scope IN ('pairing', 'session', 'reentry', 'recovery')),
+        expires_at     INTEGER NOT NULL CHECK (expires_at > 0),
+        revoked        INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+        controller_id  TEXT REFERENCES host_controllers(controller_id),
+        invitation_id  TEXT,
+        mode           TEXT CHECK (mode IN ('pair', 'reentry')),
+        claimed_key    TEXT,
+        deadline       INTEGER,
+        issue_set      INTEGER NOT NULL DEFAULT 0 CHECK (issue_set >= 0 AND (scope <> 'pairing' OR issue_set = 0)),
+        epoch          INTEGER CHECK (epoch > 0),
+        restored_epoch INTEGER CHECK (restored_epoch > 0),
+        PRIMARY KEY (room_id, pass_id),
+        UNIQUE (room_id, invitation_id),
+        CHECK ((scope = 'pairing' AND invitation_id IS NOT NULL AND mode IS NOT NULL
+                 AND deadline IS NOT NULL AND deadline <= expires_at
+                 AND (controller_id IS NULL OR claimed_key IS NOT NULL))
+            OR (scope <> 'pairing' AND controller_id IS NOT NULL AND invitation_id IS NULL
+                 AND mode IS NULL AND deadline IS NULL AND claimed_key IS NULL)),
+        CHECK ((scope = 'recovery') = (epoch IS NOT NULL)),
+        CHECK (scope = 'recovery' OR restored_epoch IS NULL)
+      ) WITHOUT ROWID;
+      INSERT INTO host_relay_routes_v17 (room_id, pass_id, scope, expires_at, revoked, controller_id, invitation_id, mode,
+          claimed_key, deadline, issue_set)
+        SELECT room_id, pass_id, scope, expires_at, revoked, controller_id, invitation_id, mode, claimed_key, deadline, issue_set
+        FROM host_relay_routes;
+      -- The revocation trigger lives on host_controllers but names this table; it is recreated unchanged.
+      DROP TRIGGER host_relay_controller_revoked;
+      DROP TABLE host_relay_routes;
+      ALTER TABLE host_relay_routes_v17 RENAME TO host_relay_routes;
+      CREATE TRIGGER host_relay_routes_fixed
+        BEFORE UPDATE ON host_relay_routes WHEN
+          OLD.revoked = 1 OR NEW.pass_id IS NOT OLD.pass_id OR NEW.room_id IS NOT OLD.room_id
+          OR NEW.scope IS NOT OLD.scope OR NEW.invitation_id IS NOT OLD.invitation_id
+          OR NEW.mode IS NOT OLD.mode OR NEW.expires_at IS NOT OLD.expires_at OR NEW.epoch IS NOT OLD.epoch
+          OR (OLD.claimed_key IS NOT NULL AND NEW.claimed_key IS NOT OLD.claimed_key)
+          OR (OLD.controller_id IS NOT NULL AND NEW.controller_id IS NOT OLD.controller_id)
+          OR (NEW.claimed_key IS OLD.claimed_key AND NEW.controller_id IS OLD.controller_id AND NEW.deadline IS NOT OLD.deadline)
+        BEGIN SELECT RAISE(ABORT, 'A relay route cannot be assigned again'); END;
+      CREATE TRIGGER host_relay_issue_set_fixed BEFORE UPDATE OF issue_set ON host_relay_routes
+        WHEN NEW.issue_set IS NOT OLD.issue_set
+        BEGIN SELECT RAISE(ABORT, 'A relay pass cannot change generations'); END;
+      CREATE TRIGGER host_relay_controller_revoked
+        AFTER UPDATE OF revoked_at ON host_controllers WHEN NEW.revoked_at IS NOT NULL
+        BEGIN
+          UPDATE host_relay_routes SET revoked = 1
+          WHERE controller_id = NEW.controller_id AND revoked = 0;
+        END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

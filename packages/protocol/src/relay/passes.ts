@@ -47,6 +47,18 @@ export class PassPublisher {
     const pass = issue(this, this.signer, passId, scope, now, Math.min(latest, until ?? Infinity));
     return { kind: "publish" as const, sequence, salt, pass };
   }
+
+  /**
+   * A recovery pass of an earlier registration as its device holds it, for
+   * `{kind: "restore", pass}`. Ed25519 signatures are deterministic, so
+   * signing the same body with the room key again gives the same pass; the
+   * host keeps only its ID, epoch and expiry.
+   */
+  resign(pass: { passId: string; epoch: number; exp: number }): Pass {
+    const body = { roomId: this.roomId, scope: "recovery" as const, passId: pass.passId, exp: pass.exp, epoch: pass.epoch };
+    if (body.epoch === this.epoch) throw new Error("current-epoch");
+    return Object.freeze(passSchema.parse({ ...body, signature: this.signer.sign(signedBytes("room-pass", body)) }));
+  }
 }
 
 function issue(

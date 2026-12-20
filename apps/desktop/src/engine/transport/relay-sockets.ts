@@ -6,7 +6,7 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import type { RelayChildLink } from "./relay-child";
 import { preparePrivateSocket, assertPrivateSocket } from "./remote-host";
 import {
-  connectorReply, controlHello, dataHello, keyOf, localFrames, packetRoute, records,
+  connectorReply, controlHello, dataHello, keyOf, localFrames, packetRoute, records, RelayRestoreRefused,
   sendLocal, sendPacket, streamInfo, type StreamInfo,
 } from "./relay-link";
 
@@ -35,6 +35,8 @@ export interface HostLinkOptions {
   accept(peer: EngineStream): RelayReceiver;
   /** Each connector run: whether the room charges this host socket only for its own records. */
   rates?(split: boolean): void;
+  /** Each connector run: the registration's epoch, and whether its room keeps recovery passes. */
+  connected?(room: { epoch: number; recovery: boolean }): void;
 }
 type Question = {
   resolve(pass?: Pass): void;
@@ -51,7 +53,7 @@ export class HostRelaySockets {
   private readonly sockets = new Set<Duplex>();
   private readonly streams = new Map<string, { socket: Duplex; info: StreamInfo }>();
   private readonly questions = new Map<string, Question>();
-  private control?: { socket: Duplex; dataToken: string; epoch: number };
+  private control?: { socket: Duplex; dataToken: string; epoch: number; recovery: boolean };
   private running = false;
   private constructor(private readonly options: HostLinkOptions) {}
 
@@ -113,9 +115,11 @@ export class HostRelaySockets {
         clearTimeout(deadline);
         // New on every connector run. Data sockets from a previous run cannot attach.
         const dataToken = randomToken(32);
-        this.control = { socket, dataToken, epoch: hello.epoch };
+        const recovery = hello.features?.includes("recovery") ?? false;
+        this.control = { socket, dataToken, epoch: hello.epoch, recovery };
         this.options.rates?.(hello.rates === "split");
         sendLocal(socket, { kind: "connected", token: dataToken });
+        this.options.connected?.({ epoch: hello.epoch, recovery });
         return;
       }
       const reply = connectorReply.parse(value);
@@ -123,7 +127,7 @@ export class HostRelaySockets {
       if (!question) throw offline();
       this.questions.delete(reply.id);
       clearTimeout(question.timer);
-      if (reply.kind === "refused") question.reject(offline());
+      if (reply.kind === "refused") question.reject(reply.reason ? new RelayRestoreRefused(reply.reason) : offline());
       else question.resolve(reply.pass);
     });
   }
@@ -213,6 +217,18 @@ export class HostRelaySockets {
 
   async revoke(passId: string) {
     await this.ask({ kind: "revoke", passId });
+  }
+
+  /**
+   * Brings a recovery pass of an earlier registration into this one. Throws
+   * RelayRestoreRefused when the room names why it won't, and the offline
+   * error when no room that keeps recovery passes is connected.
+   */
+  async restore(pass: { passId: string; epoch: number; exp: number }) {
+    const control = this.control;
+    if (!control?.recovery || pass.epoch === control.epoch) throw offline();
+    await this.ask({ kind: "restore", passId: pass.passId, epoch: pass.epoch, exp: pass.exp });
+    if (this.control !== control) throw offline();
   }
 
   async publish(certificate: RelayCertificate) {
