@@ -26,7 +26,7 @@ import { SERVICE_EXIT } from "./service-exit";
 import { installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps } from "./service-install";
 import { clearServiceMarker, readServiceMarker } from "./service-marker";
 import { runningSupervisor, runSupervisor, stopRunningSupervisor, type SupervisorRunDeps } from "./service-runner";
-import { serviceNode, serviceNodeExists, type ServiceNodeDeps } from "./service-node";
+import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
 export const MIRROR_SERVICE_USAGE = "Expected mirror service enable --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder>, " +
@@ -59,6 +59,8 @@ const Config = z.strictObject({
   folder: z.string().min(1).max(4096),
   lease: z.string().regex(lease),
   node: z.string().min(1).max(4096),
+  /** The Node major the service was enabled with; absent in settings from before it was recorded. */
+  nodeMajor: z.number().int().positive().optional(),
   launcher: z.string().min(1).max(4096),
 });
 type Config = z.infer<typeof Config>;
@@ -78,6 +80,8 @@ export interface MirrorServiceDeps {
   node?: string;
   /** How the recorded Node is chosen; see serviceNode. */
   nodeLinks?: ServiceNodeDeps;
+  /** The Node version a recorded program now starts; see serviceNodeVersion. */
+  nodeVersion?: (file: string) => Promise<string | null>;
   launcher?: string;
   tempRoots?: readonly string[];
   wait?: (ms: number) => Promise<void>;
@@ -427,7 +431,8 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
         if (!hasKey()) return null;
         privateFolder(dir);
         const previous = readConfig(dir);
-        const next = Config.parse({ version: 1, id: previous?.id ?? randomUUID(), workspaceId, folder, lease: preview, node, launcher });
+        const next = Config.parse({ version: 1, id: previous?.id ?? randomUUID(), workspaceId, folder, lease: preview, node,
+          nodeMajor: deps.nodeLinks?.major ?? runningNodeMajor(), launcher });
         assertServiceSpec(mirrorServiceSpec(dir, label, next));
         vault.check();
         writePrivateFile(dir, CONFIG_FILE, JSON.stringify(next), { exclusive: false });
@@ -497,6 +502,8 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       for (const [file, present] of [[config.node, serviceNodeExists], [config.launcher, exists]] as const) {
         if (!present(file)) out(`The service runs ${file}, which no longer exists. Run zeros mirror service enable again.`);
       }
+      const mismatch = await serviceNodeMismatch(config.node, config.nodeMajor, "zeros mirror service enable", deps.nodeVersion);
+      if (mismatch) out(mismatch);
       return now.connected ? 0 : MIRROR_NOT_CONNECTED;
     }
     // disable: remove the definition, stop in order, then the settings and, if nothing else uses it, the login's key.

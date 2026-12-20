@@ -59,7 +59,7 @@ function fakeChild() {
 it.skipIf(process.platform === "win32")("enables, reports and disables a host service, removing the stored key", async () => {
   const p = await profile();
   const s = systemd();
-  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, launcher: __filename, tempRoots: [],
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, nodeVersion: async () => process.versions.node, launcher: __filename, tempRoots: [],
     stopHost: async () => false };
   const run = (...args: string[]) => manageHostService(args, deps);
 
@@ -111,12 +111,15 @@ it.skipIf(process.platform === "win32")("runs Node through a link to the same bi
   mkdirSync(bin);
   writeFileSync(versioned, "");
   symlinkSync(versioned, join(bin, "node"));
-  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: versioned, nodeLinks: { searchPath: bin, runtime: "" },
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: versioned, nodeLinks: { searchPath: bin, runtime: "", major: 24 }, nodeVersion: async () => "24.0.0",
     launcher: __filename, tempRoots: [], stopHost: async () => false };
   expect(await manageHostService(["enable", "--profile", p.root], deps)).toBe(0);
   expect(JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"))).toMatchObject({ node: join(bin, "node") });
   expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
   expect(p.lines.pop()).toBe("Host service: enabled, not running.");
+  expect(await manageHostService(["status", "--profile", p.root], { ...deps, nodeVersion: async () => "26.0.0" })).toBe(0);
+  expect(p.lines.pop()).toBe(`The service runs ${join(bin, "node")}, which now starts Node 26.0.0; it needs Node 24. ` +
+    "Install Node 24, then run zeros host service enable again.");
   rmSync(versioned);
   expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
   expect(p.lines.pop()).toBe(`The service runs ${join(bin, "node")}, which no longer exists. Run zeros host service enable again.`);
@@ -131,7 +134,7 @@ it.skipIf(process.platform === "win32")("supervises one host per profile, stops 
     children.at(-1)?.emit("exit", 0, null);
     return true;
   };
-  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, launcher: __filename, tempRoots: [],
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, nodeVersion: async () => process.versions.node, launcher: __filename, tempRoots: [],
     stopHost, wait: ms => new Promise(resolve => setTimeout(resolve, ms / 50)) };
   expect(await manageHostService(["enable", "--profile", p.root], deps)).toBe(0);
   const waits: number[] = [];
