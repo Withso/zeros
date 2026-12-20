@@ -770,6 +770,105 @@ it("uses an explicit Cloud consent and sends signed text only through the curren
   expect(calls).toEqual(["approve", "turn", "revoke"]);
 });
 
+it("renews only a remembered login and recovers a lost response without repeating approval or a turn", async () => {
+  const { grantCloudText } = await import("../cloud-text");
+  const { generateDeviceKey } = await import("../device-keys");
+  const { deps, run, account } = setup();
+  expect(await run("login")).toBe(0);
+  const { signer } = generateDeviceKey();
+  const scope = { hostId: randomUUID(), profileId: randomUUID(), controllerId: randomUUID(), grantEpoch: 3, repositoryId: "repo" };
+  const choice = { consent: "remote-provider-text", organizationId: randomUUID(), credentialId: randomUUID(),
+    credentialRevision: 1, connectionRevision: 1, hostKey: signer.publicKey, scope, provider: "claude", model: "claude-haiku-4-5" };
+  const first = { id: randomUUID(), consentId: randomUUID(), expiresAt: 50000 };
+  const renewed = { id: randomUUID(), consentId: first.consentId, expiresAt: 100000 };
+  const calls: string[] = [];
+  let now = 100;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const action = url.split("/").at(-1)!;
+    calls.push(action);
+    const input = JSON.parse(String(init.body));
+    if (action === "approve") return Response.json(first);
+    if (action === "renew") {
+      expect(input).toEqual({ grantId: first.id });
+      throw new Error("lost response");
+    }
+    if (action === "current") {
+      expect(input).toEqual({ consentId: first.consentId });
+      return Response.json(renewed);
+    }
+    return Response.json(action === "turn" ? { ok: true, text: "done" } : { ok: true });
+  });
+  const code = await runCliAccount(["whoami", "--preview", preview], deps, async identity => {
+    const once = await grantCloudText(identity, choice, () => now);
+    await expect(once.renew()).rejects.toThrow();
+    const consent = await grantCloudText(identity, { ...choice, remember: true }, () => now);
+    const request = { ...scope, grantId: first.id, provider: choice.provider, model: choice.model,
+      turnId: randomUUID(), prompt: "test", signature: signer.sign(Buffer.from("synthetic")) };
+    const signal = AbortSignal.timeout(10000);
+    await consent.turn(request, signal);
+    now = first.expiresAt;
+    const pending = consent.renew();
+    await expect(consent.renew()).rejects.toThrow();
+    const next = await pending;
+    expect(next).toMatchObject({ grantId: renewed.id, scope, expiresAt: renewed.expiresAt });
+    expect(JSON.stringify(next)).not.toContain(first.consentId);
+    await expect(consent.turn({ ...request, turnId: randomUUID() }, signal)).rejects.toThrow();
+    await expect(consent.turn({ ...request, grantId: next.grantId }, signal)).rejects.toThrow();
+    await consent.turn({ ...request, grantId: next.grantId, turnId: randomUUID() }, signal);
+    await consent.revoke();
+    await expect(consent.renew()).rejects.toThrow();
+    return 0;
+  });
+  expect(code).toBe(0);
+  expect(calls).toEqual(["approve", "approve", "turn", "renew", "current", "turn", "revoke"]);
+});
+
+it("drops late provider replies and renewals after an owner session change or withdrawal", async () => {
+  const { grantCloudText } = await import("../cloud-text");
+  const { generateDeviceKey } = await import("../device-keys");
+  const { deps, run } = setup();
+  expect(await run("login")).toBe(0);
+  const { signer } = generateDeviceKey();
+  const scope = { hostId: randomUUID(), profileId: randomUUID(), controllerId: randomUUID(), grantEpoch: 3, repositoryId: "repo" };
+  const choice = { consent: "remote-provider-text", remember: true, organizationId: randomUUID(), credentialId: randomUUID(),
+    credentialRevision: 1, connectionRevision: 1, hostKey: signer.publicKey, scope, provider: "codex", model: "test-model" };
+  const initial = { id: randomUUID(), consentId: randomUUID(), expiresAt: 50000 };
+  let now = 100;
+  const code = await runCliAccount(["whoami", "--preview", preview], deps, async identity => {
+    let finish!: (reply: unknown) => void;
+    let allowRenewal = false;
+    const account = { ...identity, agentRequest: vi.fn(async (action: string) => {
+      if (action === "approve") return initial;
+      if (action === "revoke") return { ok: true };
+      if (action === "renew" && !allowRenewal) return { ...initial, id: randomUUID(), expiresAt: 100000 };
+      return new Promise(resolve => { finish = resolve; });
+    }) };
+    const selected = await grantCloudText(account, choice, () => now);
+    const turn = selected.turn({ ...scope, grantId: initial.id, turnId: randomUUID(), provider: choice.provider,
+      model: choice.model, signature: signer.sign(Buffer.from("synthetic")), prompt: "test" }, AbortSignal.timeout(5000));
+    account.sessionId = "different-session";
+    finish({ ok: true, text: "late" });
+    await expect(turn).rejects.toThrow();
+    now = initial.expiresAt;
+    await expect(selected.renew()).rejects.toThrow();
+    account.sessionId = identity.sessionId;
+    await expect(selected.renew()).rejects.toThrow();
+    now = 100;
+    const next = await grantCloudText(account, choice, () => now);
+    now = initial.expiresAt;
+    allowRenewal = true;
+    const pending = next.renew();
+    await next.revoke();
+    finish({ ...initial, id: randomUUID(), expiresAt: 100000 });
+    await expect(pending).rejects.toThrow();
+    await expect(next.renew()).rejects.toThrow();
+    expect(account.agentRequest.mock.calls.map(([action]) => action)).toEqual(["approve", "turn", "approve", "renew", "revoke"]);
+    return 0;
+  });
+  expect(code).toBe(0);
+});
+
 it("keeps a continuous mirror's registration sealed and proves it to replace a crashed run", async () => {
   const { args, deps, runCloudCli, dial, home, device, lines } = await mirrorFixture();
   const continuous = args.slice(0, -1), bodies: Array<Record<string, unknown>> = [];

@@ -104,7 +104,7 @@ export function loginEndingNotice(endsAt: number | undefined, now = Date.now()):
 export type VerifiedCliAccount = {
   accountId: string;
   base: string;
-  agentRequest?(action: "approve" | "turn" | "revoke", input: unknown, signal?: AbortSignal): Promise<unknown>;
+  agentRequest?(action: "approve" | "turn" | "revoke" | "renew" | "current", input: unknown, signal?: AbortSignal): Promise<unknown>;
   /** `rollover`: a connect ticket bound to one editor socket's instance, so the relay can renew that socket in place.
    * `notExpiringBefore` (the issuer's clock) asks for a login token newer than the one the socket holds. */
   editor(workspaceId: string, connect: boolean, signal?: AbortSignal,
@@ -521,7 +521,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     serverNow: () => now() + skew,
     base,
     async agentRequest(action, input, signal) {
-      if (!["approve", "turn", "revoke"].includes(action)) throw new Error("Unavailable");
+      if (!["approve", "turn", "revoke", "renew", "current"].includes(action)) throw new Error("Unavailable");
       const reply = await authorized(token => {
         const timeout = AbortSignal.timeout(action === "turn" ? 85_000 : 15_000);
         return request(base + "/v1/remote-agent/" + action, {

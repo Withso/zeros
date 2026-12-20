@@ -9,7 +9,7 @@ const scope = RemotePrincipalSchema.extend({ repositoryId: z.string().min(1).max
 const model = z.string().min(1).max(256);
 const provider = z.enum(["claude", "codex"]);
 const selection = z.strictObject({ scope, provider, model, hostKey: deviceKey });
-const choice = selection.extend({ consent: z.literal("remote-provider-text"), organizationId: uuid, credentialId: uuid,
+const choice = selection.extend({ remember: z.boolean().optional(), consent: z.literal("remote-provider-text"), organizationId: uuid, credentialId: uuid,
   credentialRevision: z.int().positive(), connectionRevision: z.int().positive() });
 const receipt = z.strictObject({ id: uuid, consentId: uuid, expiresAt: z.int().positive() });
 const turn = scope.extend({ grantId: uuid, turnId: uuid, provider, model, signature: encoded(64),
@@ -24,27 +24,72 @@ export async function grantCloudText(account: VerifiedCliAccount, input: unknown
   const { scope, hostKey, provider, model, ...consent } = choice.parse(input);
   const invoke = account.agentRequest;
   if (!invoke) throw unavailable();
-  const { id, consentId, expiresAt } = receipt.parse(await invoke("approve", { ...scope, hostKey, provider, model, ...consent }));
-  if (expiresAt <= now() || expiresAt > account.expiresAt || expiresAt > now() + 300_000) throw unavailable();
-  const grant = cloudGrant.parse({ hostKey, provider, model, scope, grantId: id, expiresAt });
+  const { accountId, sessionId } = account;
   const revoked = new AbortController();
+  const current = () => {
+    if (account.accountId !== accountId || account.sessionId !== sessionId) revoked.abort();
+    return !revoked.signal.aborted;
+  };
+  function checked(value: unknown) {
+    const parsed = receipt.safeParse(value);
+    const at = now();
+    if (!parsed.success || !current() || parsed.data.expiresAt <= at ||
+        parsed.data.expiresAt > account.expiresAt || parsed.data.expiresAt > at + 300_000) throw unavailable();
+    return parsed.data;
+  }
+  const initial = checked(await invoke("approve", { ...scope, hostKey, provider, model, ...consent }));
+  const { consentId } = initial;
+  let lease = initial;
   const sent = new Set<string>();
+  let used = 0;
+  let active = 0;
+  let renewing = false;
+  const grant = () => cloudGrant.parse({ hostKey, provider, model, scope, grantId: lease.id, expiresAt: lease.expiresAt });
   return {
-    grant,
+    get grant() { return grant(); },
+    // Only the signed-in owner may request renewal. A lost reply is
+    // reconciled with a read of the same consent, never a second approval.
+    async renew() {
+      if (!consent.remember || !current() || active || renewing || sent.size >= 64 ||
+          (used < 4 && now() < lease.expiresAt)) throw unavailable();
+      renewing = true;
+      try {
+        let reply: unknown;
+        try { reply = await invoke("renew", { grantId: lease.id }, revoked.signal); }
+        catch {
+          if (!current()) throw unavailable();
+          reply = await invoke("current", { consentId }, revoked.signal);
+        }
+        const next = checked(reply);
+        if (next.consentId !== consentId || next.id === lease.id) throw unavailable();
+        lease = next;
+        used = 0;
+        return grant();
+      } finally {
+        renewing = false;
+      }
+    },
     async revoke() {
       revoked.abort();
+      if (account.accountId !== accountId || account.sessionId !== sessionId) throw unavailable();
       z.strictObject({ ok: z.literal(true) }).parse(await invoke("revoke", { consentId }));
     },
     async turn(input: unknown, signal: AbortSignal) {
       const body = turn.parse(input);
       const stop = AbortSignal.any([signal, revoked.signal]);
-      if (body.grantId !== id || body.provider !== provider || body.model !== model ||
+      if (!current() || renewing || body.grantId !== lease.id || body.provider !== provider || body.model !== model ||
           Object.keys(scope).some(name => body[name as keyof typeof scope] !== scope[name as keyof typeof scope]) ||
-          sent.has(body.turnId) || sent.size >= 4 || stop.aborted || now() >= expiresAt) throw unavailable();
+          sent.has(body.turnId) || sent.size >= 64 || used >= 4 || stop.aborted || now() >= lease.expiresAt) throw unavailable();
       sent.add(body.turnId);
-      const reply = await invoke("turn", body, stop);
-      if (stop.aborted || now() >= expiresAt) throw unavailable();
-      return result.parse(reply);
+      used++;
+      active++;
+      try {
+        const reply = await invoke("turn", body, stop);
+        if (stop.aborted || !current() || now() >= lease.expiresAt) throw unavailable();
+        return result.parse(reply);
+      } finally {
+        active--;
+      }
     },
   };
 }
@@ -54,7 +99,7 @@ const message = z.strictObject({ channel: z.literal(channel), id: uuid, request:
 const cancel = z.strictObject({ channel: z.literal(channel), id: uuid, cancel: z.literal(true) });
 
 /** Parent side. Only messages from this specific child can use the approved login. */
-export function forwardCloudText(child: ChildProcess, consent: Awaited<ReturnType<typeof grantCloudText>>) {
+export function forwardCloudText(child: ChildProcess, consent: Pick<Awaited<ReturnType<typeof grantCloudText>>, "turn">) {
   const active = new Map<string, AbortController>();
   function send(id: string, reply: unknown) {
     if (!child.connected) return;
