@@ -13,7 +13,9 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, STOP_ON_STDIN_CLOSE } from "../../cli-cloud";
+import {
+  MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, mirrorRunLock, STOP_ON_STDIN_CLOSE,
+} from "../../cli-cloud";
 import { removeVaultKey, storedVaultKey, vaultRoot } from "../../cli-vault";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -227,6 +229,24 @@ function mirrorRecorded(vaultDir: string, vaultName: string, workspaceId: string
       return lstatSync(path.join(vaultDir, `${vaultName}.mirror-${key}.sealed`), { throwIfNoEntry: false })?.isFile() === true;
     });
   } catch { return false; }
+}
+
+/**
+ * The message for a `connect` of this mirror that runs outside the service and
+ * holds its record, or null. The service's child would only wait for it, so
+ * enable and start name it instead. Best effort: a folder or lock that cannot
+ * be read names nothing, and the child still refuses a second run itself.
+ */
+function foregroundMirror(home: string, lease: string, workspaceId: string, folder: string): string | null {
+  let held: { pid: number | null } | null;
+  try {
+    const root = JSON.parse(readMarker(path.join(folder, ".zeros-sync", "root.json"))) as { accountId?: unknown };
+    if (typeof root.accountId !== "string") return null;
+    held = mirrorRunLock(home, lease, root.accountId, workspaceId, folder);
+  } catch { return null; }
+  if (!held) return null;
+  return held.pid ? `A zeros connect for this folder is running in process ${held.pid}. Stop it first.`
+    : "A zeros connect for this folder is running. Stop it first.";
 }
 
 /** A path the platform's usual shell, sh or PowerShell, reads back unchanged. */
@@ -443,6 +463,11 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
         err("This mirror service is running. Stop it first, then rerun this command.");
         return 1;
       }
+      const foreground = foregroundMirror(home, preview, workspaceId, folder);
+      if (foreground) {
+        err(foreground);
+        return 1;
+      }
       const config = await withServicesLock(servicesRoot, wait, () => {
         // A disable that just removed the key it found unused must not leave this service without one.
         if (!hasKey()) return null;
@@ -484,11 +509,18 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
     }
     const stop = () => stopRunningSupervisor(dir, LOCK_KIND, { wait: deps.wait, what: "mirror service" });
     if (command.verb === "start") {
-      clearServiceMarker(dir);
       if (runningSupervisor(dir, LOCK_KIND)) {
+        clearServiceMarker(dir);
         out("Mirror service is already running.");
         return 0;
       }
+      // Its own child holds the record only while its supervisor runs, so a holder now is another run.
+      const foreground = foregroundMirror(home, config.lease, config.workspaceId, config.folder);
+      if (foreground) {
+        err(foreground);
+        return 1;
+      }
+      clearServiceMarker(dir);
       startService(label, deps.install);
       out("Mirror service started.");
       return 0;

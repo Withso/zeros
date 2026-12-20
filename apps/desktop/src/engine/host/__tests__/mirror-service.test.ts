@@ -163,6 +163,34 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a mirror 
   expect(m.s.calls.some(call => call.includes("disconnect"))).toBe(false);
 });
 
+it.skipIf(process.platform === "win32")("names a connect of this folder that runs outside the service instead of starting one that would wait", async () => {
+  const m = setup();
+  // The lock a foreground `connect` holds on the mirror's record while it runs, owned here by a live process.
+  const accountId = JSON.parse(readFileSync(join(m.folder, ".zeros-sync", "root.json"), "utf8")).accountId as string;
+  const key = createHash("sha256").update(JSON.stringify([accountId, m.workspaceId, m.folder])).digest("hex");
+  const lock = join(m.home, ".zeros-cli-dev", `${LEASE.replace("/", "-")}.mirror-${key}.lock`);
+  const owner = process.ppid;
+  writeFileSync(lock, JSON.stringify({ pid: owner }), { mode: 0o600 });
+  const busy = `A zeros connect for this folder is running in process ${owner}. Stop it first.`;
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  expect(m.lines.pop()).toBe(busy);
+  expect(existsSync(join(m.dir, "service.json"))).toBe(false);
+  rmSync(lock);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  m.s.calls.length = 0;
+  writeFileSync(lock, JSON.stringify({ pid: owner }), { mode: 0o600 });
+  expect(await m.run("start")).toBe(1);
+  expect(m.lines.pop()).toBe(busy);
+  expect(m.s.calls.some(call => call.includes("start"))).toBe(false);
+  // A holder that cannot be named is still a run; one that has exited is none.
+  writeFileSync(lock, "{}", { mode: 0o600 });
+  expect(await m.run("start")).toBe(1);
+  expect(m.lines.pop()).toBe("A zeros connect for this folder is running. Stop it first.");
+  writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 1 }), { mode: 0o600 });
+  expect(await m.run("start")).toBe(0);
+  expect(m.lines.pop()).toBe("Mirror service started.");
+});
+
 it.skipIf(process.platform === "win32")("names one service for every spelling of the folder, also while the folder is missing", async () => {
   const m = setup();
   const link = join(m.base, "link");
