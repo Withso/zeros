@@ -1829,7 +1829,9 @@ const sameRepository = (a: SyncRepositoryClaim, b: SyncRepositoryClaim) =>
   a.position === b.position && a.repositoryId === b.repositoryId && a.folder === b.folder;
 const repositoryChanged = () => new WorkspaceError("SYNC_REPOSITORY_CHANGED", "This repository is no longer in that folder of the workspace.");
 
-/** The repositories a sync grant may name: with several, each one whose id and folder are known; with one, none. */
+/** The repositories a sync grant may name: with several, each one whose id and folder are known; with one, none. The
+ * folder is the checkout's last segment, which the control plane builds from the folder it signs into the grant
+ * (pinned by its repositories.integration and project-routes tests). */
 function syncLayoutOf(scope: WorkspaceScope): SyncLayout {
   if (!scope.several) return { several: false, repositories: [] };
   return { several: true, repositories: scope.repositories.flatMap((entry, position) => {

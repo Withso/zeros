@@ -16,10 +16,12 @@ async function repositories(totals: { files: number; bytes: number }, count = 3)
     let listed: string[] = [];
     const tracker: SyncTracker = new SyncTracker({ root, list: async () => listed,
       allowance: () => budget.allowance(position), onMeasured: () => budget.measured(position) });
-    budget.add(position, { usage: () => tracker.usage(), changed: () => { scans.push(tracker.refresh()); } });
+    const repo = { rescans: 0 };
+    budget.add(position, { usage: () => tracker.usage(), stoppedAllowance: () => tracker.stoppedAllowance(),
+      changed: () => { repo.rescans++; scans.push(tracker.refresh()); } });
     const put = async (path: string, text: string) => { await writeFile(join(root, path), text); if (!listed.includes(path)) listed.push(path); };
     const remove = async (path: string) => { await unlink(join(root, path)); listed = listed.filter(item => item !== path); };
-    return { tracker, put, remove };
+    return Object.assign(repo, { tracker, put, remove });
   }));
   /** Every rescan the budget started, until none is left. */
   const settle = async () => { while (scans.length) await Promise.all(scans.splice(0)); };
@@ -88,6 +90,30 @@ it("records a batch when only another repository's change stops or admits one, s
   expect(again.stopped).toBeUndefined();
   expect(again.seq).toBeGreaterThan(stopped.seq);
   expect(again).toMatchObject({ changes: [], deletes: [] });
+});
+
+it("rescans a later repository only when an earlier one's change can stop or admit it", async () => {
+  const { repos: [api, web], settle } = await repositories({ files: 100, bytes: 100 }, 2);
+  await api!.put("a", "12345");
+  await web!.put("a", "1234");
+  for (const repo of [api!, web!]) await repo.tracker.snapshot({});
+  await settle();
+  web!.rescans = 0;
+  // Edits in api that leave web within its allowance rescan only api.
+  for (const text of ["123456", "1234567890", "12"]) { await api!.put("a", text); await api!.tracker.refresh(); await settle(); }
+  await api!.put("b", "x"); await api!.tracker.refresh(); await settle();
+  expect(web!.rescans).toBe(0);
+  expect((await web!.tracker.snapshot({})).stopped).toBeUndefined();
+  // One that leaves web less than it holds rescans and stops it; a later edit that still leaves too little does not.
+  await api!.put("a", "x".repeat(97)); await api!.tracker.refresh(); await settle();
+  expect(web!.rescans).toBe(1);
+  expect(await web!.tracker.snapshot({})).toMatchObject({ stopped: "too_many_bytes" });
+  await api!.put("a", "x".repeat(98)); await api!.tracker.refresh(); await settle();
+  expect(web!.rescans).toBe(1);
+  // Room growing past the allowance it stopped at rescans it, and it is admitted again.
+  await api!.put("a", "1"); await api!.tracker.refresh(); await settle();
+  expect(web!.rescans).toBe(2);
+  expect((await web!.tracker.snapshot({})).stopped).toBeUndefined();
 });
 
 it("leaves a single repository's tracker with its own limits", async () => {

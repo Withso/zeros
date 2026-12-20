@@ -55,6 +55,7 @@ export class SyncService {
   get active(): boolean { return !!this.tracker && !this.disposed; }
   /** Its share of the whole mirror's totals (SyncBudget). */
   usage(): SyncUsage { return this.disposed || !this.tracker ? { files: 0, bytes: 0 } : this.tracker.usage(); }
+  stoppedAllowance(): SyncUsage | undefined { return this.disposed ? undefined : this.tracker?.stoppedAllowance(); }
   dispose(): void {
     this.disposed = true;
     this.options.budget?.budget.remove(this.options.budget.position, this);

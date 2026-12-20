@@ -36,6 +36,7 @@ export class SyncTracker {
   private entries = new Map<string, SyncEntry>();
   private skipped: Skip[] = [];
   private stopped: Stop | undefined;
+  private stoppedAt: SyncUsage | undefined;
   private readonly hashes = new Map<string, { key: string; sha256: string }>();
   private deltas: Delta[] = [];
   private readonly pages = new Map<string, Page>();
@@ -87,6 +88,8 @@ export class SyncTracker {
 
   /** What this repository holds of the whole mirror's totals: nothing before its first scan or while it is stopped. */
   usage(): SyncUsage { return !this.scanned || this.stopped ? { files: 0, bytes: 0 } : { files: this.entries.size, bytes: this.totalBytes() }; }
+  /** While stopped by a total: the totals its stopping scan allowed (SyncBudget readmits it once they grow). */
+  stoppedAllowance(): SyncUsage | undefined { return this.stopped ? this.stoppedAt : undefined; }
 
   /** Bytes of the mirrored files (the bundle shares the 5 GB cap). */
   totalBytes(): number { let total = 0; for (const entry of this.entries.values()) total += entry.size; return total; }
@@ -147,6 +150,7 @@ export class SyncTracker {
     // at the last file): it is recorded as a batch, so the client is hinted and asks again.
     const stopChanged = !first && this.stopped !== stopped;
     this.scanned = true; this.skipped = skipped; this.stopped = stopped;
+    this.stoppedAt = stopped ? { files: totalFiles, bytes: totalBytes } : undefined;
     const changed = new Set<string>();
     for (const [path, entry] of next) { const before = this.entries.get(path); if (!before || !sameEntry(before, entry)) changed.add(path); }
     for (const path of this.entries.keys()) if (!next.has(path)) changed.add(path);
