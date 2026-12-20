@@ -112,7 +112,7 @@ describe("codexHostSandboxArgs", () => {
       writeFileSync(path.join(checkout, ".git"), `gitdir: ${admin}\n`);
       writeFileSync(path.join(admin, "commondir"), "../..\n");
       expect(codexProjectRoots(checkout)).toEqual([checkout, path.join(root, "repo")]);
-      const args = codexHostSandboxArgs([path.join(root, "profile"), '/odd "name"'], checkout);
+      const args = codexHostSandboxArgs([path.join(root, "profile"), '/odd "name"'], checkout, "linux");
       const values = args.filter((_, index) => index % 2 === 1);
       const repoGit = JSON.stringify(path.join(root, "repo", ".git"));
       const hidden = `${JSON.stringify(path.join(root, "profile"))}="none","/odd \\"name\\""="none"`;
@@ -127,6 +127,17 @@ describe("codexHostSandboxArgs", () => {
       expect(args.filter((_, index) => index % 2 === 0).every(flag => flag === "-c")).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names Windows' root as Codex's `:root` and leaves out `/tmp`, which aren't absolute paths there", () => {
+    const values = codexHostSandboxArgs(["C:\\Users\\h\\profile"], "C:\\Users\\h\\profile\\workspaces\\a", "win32")
+      .filter(value => value.includes(".filesystem="));
+    expect(values).toHaveLength(3);
+    for (const value of values) {
+      expect(value).toContain('={":root"="read","C:\\\\Users\\\\h\\\\profile"="none"');
+      expect(value).not.toContain('"/"');
+      expect(value).not.toContain('"/tmp"');
     }
   });
 });

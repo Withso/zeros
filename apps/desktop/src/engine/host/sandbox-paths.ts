@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
@@ -84,8 +84,9 @@ function firstMissing(entry: string): string | null | undefined {
   let found: string | null = null;
   for (let at = entry; ; at = path.dirname(at)) {
     try {
-      lstatSync(at);
-      return found;
+      const stat = lstatSync(at);
+      // Windows reports ENOENT, not ENOTDIR, under a file, so the first existing folder on the way is checked too.
+      return found !== null && !(stat.isDirectory() || (stat.isSymbolicLink() && isFolder(at))) ? undefined : found;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOTDIR") return undefined;
@@ -94,6 +95,14 @@ function firstMissing(entry: string): string | null | undefined {
       found = at;
     }
     if (path.dirname(at) === at) return found;
+  }
+}
+
+function isFolder(entry: string): boolean {
+  try {
+    return statSync(entry).isDirectory();
+  } catch {
+    return false;
   }
 }
 

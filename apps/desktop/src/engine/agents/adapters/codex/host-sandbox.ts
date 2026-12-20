@@ -43,13 +43,16 @@ export function codexHostProfile(modeId: CodexPermissionModeId): string {
  * stays read-only even when it lies in a writable temp folder, as Codex keeps
  * a writable root's own `.git`.
  */
-export function codexHostSandboxArgs(denied: readonly string[], cwd: string): string[] {
+export function codexHostSandboxArgs(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
+  const windows = platform === "win32";
   const projects = codexProjectRoots(cwd);
   const hidden = denied.map(entry => [entry, "none"] as const);
-  const writable = [[":workspace_roots", "write"], [":tmpdir", "write"], ["/tmp", "write"],
+  const writable = [[":workspace_roots", "write"], [":tmpdir", "write"], ...(windows ? [] : [["/tmp", "write"] as const]),
     ...projects.map(root => [path.join(root, ".git"), "read"] as const)] as const;
+  // Codex 0.175.0 takes only absolute paths, so Windows names the root `:root`, its special path for it.
+  const root = windows ? ":root" : "/";
   const profile = (id: string, entries: ReadonlyArray<readonly [string, string]>, network: boolean) => [
-    "-c", `permissions.${id}.filesystem=${table([["/", "read"], ...entries])}`,
+    "-c", `permissions.${id}.filesystem=${table([[root, "read"], ...entries])}`,
     ...(network ? ["-c", `permissions.${id}.network.enabled=true`] : []),
   ];
   return [
