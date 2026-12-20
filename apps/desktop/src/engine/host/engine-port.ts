@@ -16,7 +16,9 @@ import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
-import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
+import {
+  clearChatProviderIdentity, getChat, listChatsForFolder, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
+} from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
@@ -33,8 +35,9 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixtu
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
-import { HostAgentSessions, isHostSessionProvider } from "./agent-sessions";
+import { HostAgentSessions, isHostSessionProvider, type HostSessionBindings } from "./agent-sessions";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
 import { hostProfileLayout } from "./profile";
 
@@ -56,6 +59,24 @@ const chatView = (row: ChatRow): HostChatView => ({
   agentId: row.agentId,
   updatedAt: row.updatedAt,
 });
+
+/**
+ * The host's chats keep their provider bindings where Local keeps them, in
+ * the host profile's engine database. A binding is the chat's own only when
+ * it is its provider's and the chat is still in the checkout it ran in.
+ */
+export const hostChatBindings: HostSessionBindings = {
+  get(chatId, provider, cwd) {
+    const chat = getChat(chatId);
+    const binding = coerceProviderBinding(chat?.providerBinding);
+    if (!chat || !binding) return null;
+    if (chat.agentId === provider && binding.providerId === provider && chat.folder === cwd) return binding;
+    if (chat.agentId) clearChatProviderIdentity(chatId, chat.agentId, binding);
+    return null;
+  },
+  set: (chatId, provider, binding) => { updateChatProviderIdentity(chatId, provider, binding); },
+  clear: (chatId, provider, binding) => { clearChatProviderIdentity(chatId, provider, binding); },
+};
 
 /**
  * The real engine behind the host adapter for the gate 1 proof: worktrees are
@@ -103,7 +124,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
-        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire)
+        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings)
       : null;
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
     // and its admin channel token is covered too.
@@ -449,9 +470,10 @@ export class RealHostEnginePort implements HostEnginePort {
         title: chat.title ?? existing?.title ?? "",
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
-        sessionId: null,
-        providerBinding: null,
-        providerMetadata: null,
+        // The binding the host's own sessions wrote stays: a rename doesn't end the chat's provider session.
+        sessionId: existing?.sessionId ?? null,
+        providerBinding: existing?.providerBinding ?? null,
+        providerMetadata: existing?.providerMetadata ?? null,
         pinned: existing?.pinned ?? false,
         archived: false,
         sourceChatId: null,

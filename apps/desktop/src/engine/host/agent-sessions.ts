@@ -5,6 +5,7 @@ import type {
   ContentBlock, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
   SessionNotification, StopReason,
 } from "@zeros/protocol/agent-events";
+import type { ProviderBinding } from "@zeros/protocol/identities";
 import { remoteDecisionOption, RemoteAgentUpdateSchema, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
 import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
@@ -27,16 +28,41 @@ export const isHostSessionProvider = (value: unknown): value is HostSessionProvi
  */
 const ASK_MODE: Record<HostSessionProvider, string | null> = { claude: "default", codex: "ask", opencode: null };
 
+/** How a host opens a provider session, new or resumed: always under the host's own policy and ask mode. */
+export type HostSessionOpen = {
+  cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>;
+  /** Names the session before the provider can report anything about it. */
+  onExecutionCreated?: (executionId: string) => void;
+};
+
 /** The parts of the Local agent gateway a host's sessions use. */
 export interface HostSessionGateway {
-  newSession(agentId: string, opts: { cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string> }):
-    Promise<{ sessionId: string }>;
+  newSession(agentId: string, opts: HostSessionOpen): Promise<{ sessionId: string; providerBinding?: ProviderBinding }>;
+  /** Resumes the provider's own session a binding names, as a new execution. */
+  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen):
+    Promise<{ executionId?: string; providerBinding?: ProviderBinding }>;
   prompt(agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string): Promise<{ stopReason: StopReason }>;
   cancel(agentId: string, sessionId: string): Promise<void>;
   endSession(agentId: string, sessionId: string): Promise<void>;
   answerPermission(permissionId: string, response: RequestPermissionResponse): boolean;
   answerQuestion(questionId: string, response: QuestionResponse, nativeRequestId?: string): boolean;
   dispose(): Promise<void>;
+}
+
+/**
+ * Where each chat's provider binding is kept between sessions, so a chat
+ * resumes its provider's own session after its session ended or the host
+ * restarted: the host profile's chats, as Local keeps them.
+ */
+export interface HostSessionBindings {
+  /**
+   * The chat's binding, when it is its provider's and was made in this
+   * checkout. A binding of anything else is foreign: it is cleared, and null.
+   */
+  get(chatId: string, provider: HostSessionProvider, cwd: string): ProviderBinding | null;
+  set(chatId: string, provider: HostSessionProvider, binding: ProviderBinding): void;
+  /** Clears the chat's binding only while it is still `binding`. */
+  clear(chatId: string, provider: HostSessionProvider, binding: ProviderBinding): void;
 }
 
 /** What the gateway reports, for the host to route here when it creates the gateway. */
@@ -52,6 +78,14 @@ export const HOST_SESSION_LIMITS = Object.freeze({ host: 4, controller: 2 });
 export const HOST_TURN_BUDGET_MS = 60 * 60_000;
 /** Provider sessions kept open between turns; opening one more ends the least recently used idle one. */
 export const HOST_IDLE_SESSIONS = 8;
+/** A provider session with no turn for this long is ended; the chat's next turn resumes it from its binding. */
+export const HOST_IDLE_SESSION_MS = 15 * 60_000;
+/**
+ * What a turn says first when its chat had a provider session the host could
+ * not resume, so it runs in a new one without the chat's earlier context.
+ * The host writes it; nothing of the provider's is in it.
+ */
+export const HOST_RESUME_FAILED_TEXT = "The agent couldn't resume this chat's earlier session on the host, so it started a new one.";
 /** How long a cancelled provider has to stop before its session is ended; the chat then opens a new one. */
 export const HOST_CANCEL_GRACE_MS = 10_000;
 /**
@@ -145,6 +179,12 @@ interface Turn {
   overflowed: boolean;
 }
 
+type OpenSession = {
+  provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
+  /** Ends the session once it has had no turn for `HOST_IDLE_SESSION_MS`. */
+  idle?: ReturnType<typeof setTimeout>;
+};
+
 type Pending =
   | { turnId: string; kind: "permission"; options: PermissionOption[] }
   | { turnId: string; kind: "question"; request: QuestionRequest };
@@ -169,7 +209,9 @@ export type HostSessionStart = {
 export class HostAgentSessions {
   private readonly turns = new Map<string, Turn>();
   private readonly bySession = new Map<string, Turn>();
-  private readonly sessions = new Map<string, { provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string }>();
+  private readonly sessions = new Map<string, OpenSession>();
+  /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
+  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider }>();
   private readonly pending = new Map<string, Pending>();
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
@@ -193,6 +235,8 @@ export class HostAgentSessions {
     private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
     private readonly home: string = homedir(),
     private readonly tripwire?: HostSessionTripwire,
+    private readonly bindings?: HostSessionBindings,
+    private readonly log: (line: string) => void = line => console.error(line),
   ) {}
 
   /**
@@ -263,8 +307,10 @@ export class HostAgentSessions {
       this.tripwire?.zero();
       return;
     }
-    await Promise.allSettled([...this.sessions.values()].map(session => gateway.endSession(session.provider, session.sessionId)));
+    const open = [...this.sessions.values()];
     this.sessions.clear();
+    await Promise.allSettled(open.map(session => this.endSession(gateway, session)));
+    this.routes.clear();
     await gateway.dispose();
     this.tripwire?.zero();
   }
@@ -290,10 +336,11 @@ export class HostAgentSessions {
       this.tripwire?.refresh(true);
       await this.tripwire?.settled?.();
       const gateway = (this.gateway ??= this.createGateway(this.events));
-      const sessionId = await this.openSession(gateway, turn, input, runtime);
+      const { sessionId, resumeFailed } = await this.openSession(gateway, turn, input, runtime);
       if (!allowed()) return;
       turn.sessionId = sessionId;
       this.bySession.set(sessionId, turn);
+      if (resumeFailed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_RESUME_FAILED_TEXT });
       const prompt = gateway.prompt(turn.provider, sessionId, [{ type: "text", text: input.prompt }], turn.turnId);
       // A provider that outlives its grace period settles after the turn has ended.
       prompt.catch(() => undefined);
@@ -319,15 +366,52 @@ export class HostAgentSessions {
       }
       const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
+      if (turn.sessionId && !turn.tripped) this.keepIdle(turn.chatId, turn.sessionId);
     }
   }
 
-  /** Ends the chat's session once the turn that tripped the wire has ended. */
+  /**
+   * Ends the chat's session once the turn that tripped the wire has ended,
+   * and forgets its binding, as the trip already did: the provider's context
+   * holds what matched, so it is never resumed, after a restart either.
+   */
   private endSessionOf(turn: Turn): void {
+    this.forgetBinding(turn);
     const session = this.sessions.get(turn.chatId);
     if (!session || session.sessionId !== turn.sessionId) return;
     this.sessions.delete(turn.chatId);
-    void this.gateway?.endSession(session.provider, session.sessionId).catch(() => undefined);
+    if (this.gateway) void this.endSession(this.gateway, session);
+  }
+
+  /** Forgets the chat's binding, so neither this host nor a restarted one resumes its session. */
+  private forgetBinding(turn: Turn): void {
+    try {
+      const binding = this.bindings?.get(turn.chatId, turn.provider, turn.cwd);
+      if (binding) this.bindings!.clear(turn.chatId, turn.provider, binding);
+    } catch {
+      // A store that fails doesn't keep the turn from ending.
+    }
+  }
+
+  /** Ends a provider session, after which nothing it reports is routed. */
+  private endSession(gateway: HostSessionGateway, session: Pick<OpenSession, "provider" | "sessionId" | "idle">): Promise<void> {
+    if (session.idle) clearTimeout(session.idle);
+    this.routes.delete(session.sessionId);
+    return gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+  }
+
+  /** Keeps the session open for the chat's next turn, until it has been idle too long. */
+  private keepIdle(chatId: string, sessionId: string): void {
+    const session = this.sessions.get(chatId);
+    if (!session || session.sessionId !== sessionId || this.stopped) return;
+    if (session.idle) clearTimeout(session.idle);
+    session.idle = setTimeout(() => {
+      // A turn that started meanwhile, and any prompt it has open, keeps its session.
+      if (this.turns.has(chatId) || this.sessions.get(chatId) !== session || !this.gateway) return;
+      this.sessions.delete(chatId);
+      void this.endSession(this.gateway, session);
+    }, HOST_IDLE_SESSION_MS);
+    session.idle.unref?.();
   }
 
   /**
@@ -342,6 +426,9 @@ export class HostAgentSessions {
     turn.waiting = { bytes: 0, updates: 0 };
     turn.readyAt = undefined;
     this.tripwire?.matched(source, turn.turnId);
+    // At once, not only as the turn ends: that can wait out the cancel grace,
+    // and a host that stops meanwhile would resume the session next time.
+    this.forgetBinding(turn);
     for (const [id, pending] of this.pending) {
       if (pending.turnId !== turn.turnId) continue;
       this.pending.delete(id);
@@ -550,41 +637,98 @@ export class HostAgentSessions {
   }
 
   /** The chat's session, opened on the pinned runtime once the file is proven to still be the one pinned. */
-  private async openSession(gateway: HostSessionGateway, turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime): Promise<string> {
+  /**
+   * The chat's session: the one still open, or its provider's own session
+   * resumed from the chat's binding, or a new one. A resumed session opens
+   * as a new one does, under the host's policy and ask mode now, never what
+   * it ran under before. What the provider replays while it loads, a prompt
+   * left open at a crash included, belongs to no turn: it is never shown, and
+   * a prompt is declined. A binding that fails to load leaves the turn to a
+   * new session, which says so (`resumeFailed`).
+   */
+  private async openSession(gateway: HostSessionGateway, turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime):
+    Promise<{ sessionId: string; resumeFailed: boolean }> {
     const existing = this.sessions.get(turn.chatId);
     if (existing) {
       this.sessions.delete(turn.chatId);
       if (existing.provider === turn.provider && existing.nativeWorkspaceId === input.nativeWorkspaceId) {
+        if (existing.idle) clearTimeout(existing.idle);
+        existing.idle = undefined;
         // Most recently used last.
         this.sessions.set(turn.chatId, existing);
-        return existing.sessionId;
+        return { sessionId: existing.sessionId, resumeFailed: false };
       }
-      void gateway.endSession(existing.provider, existing.sessionId).catch(() => undefined);
+      void this.endSession(gateway, existing);
     }
     this.endIdleBeyond(gateway, HOST_IDLE_SESSIONS - 1);
     this.verify(runtime);
     // A script runs under the interpreter it was pinned with: that file must be unchanged too.
     if (runtime.interpreter) this.verify(runtime.interpreter);
     const mode = ASK_MODE[turn.provider];
-    const { sessionId } = await gateway.newSession(turn.provider, {
+    const created: string[] = [];
+    const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: mode ? { ZEROS_PERMISSION_MODE: mode } : {},
-    });
+      onExecutionCreated: executionId => {
+        created.push(executionId);
+        this.routes.set(executionId, { chatId: turn.chatId, provider: turn.provider });
+      },
+    };
+    const binding = this.bindings?.get(turn.chatId, turn.provider, input.cwd) ?? null;
+    let sessionId: string | undefined;
+    let bound: ProviderBinding | undefined;
+    let resumeFailed = false;
+    try {
+      if (binding) {
+        try {
+          const loaded = await gateway.loadSession(turn.provider, binding, open);
+          if (!loaded.executionId) throw new Error("The provider resumed no session.");
+          sessionId = loaded.executionId;
+          bound = loaded.providerBinding ?? binding;
+        } catch (error) {
+          if (this.stopped || turn.abort.signal.aborted) throw error;
+          resumeFailed = true;
+          this.log(`Host session not resumed: ${turn.provider}, ${error instanceof Error ? error.name : "unknown"}`);
+        }
+      }
+      if (!sessionId) {
+        const started = await gateway.newSession(turn.provider, open);
+        sessionId = started.sessionId;
+        bound = started.providerBinding;
+      }
+    } catch (error) {
+      for (const id of created) this.routes.delete(id);
+      throw error;
+    }
+    for (const id of created) if (id !== sessionId) this.routes.delete(id);
+    // Named before the provider could report activity, which is now this chat's.
+    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
+    const session: OpenSession = { provider: turn.provider, sessionId, nativeWorkspaceId: input.nativeWorkspaceId };
     if (this.stopped) {
-      await gateway.endSession(turn.provider, sessionId).catch(() => undefined);
+      await this.endSession(gateway, session);
       throw new Error("The host is stopping.");
     }
-    this.sessions.set(turn.chatId, { provider: turn.provider, sessionId, nativeWorkspaceId: input.nativeWorkspaceId });
-    return sessionId;
+    // A binding that failed to load is the chat's no longer, whether or not the new session reports one.
+    if (resumeFailed && binding) this.bindings?.clear(turn.chatId, turn.provider, binding);
+    if (bound) this.rebind(sessionId, bound);
+    this.sessions.set(turn.chatId, session);
+    return { sessionId, resumeFailed };
   }
 
-  /** Ends the least recently used sessions with no running turn until at most `keep` remain. */
+  /** Keeps the binding a session reported for its chat, unless the session's turn tripped the wire. */
+  private rebind(sessionId: string, binding: ProviderBinding): void {
+    const route = this.routes.get(sessionId);
+    if (!route || binding.providerId !== route.provider || this.bySession.get(sessionId)?.tripped) return;
+    this.bindings?.set(route.chatId, route.provider, binding);
+  }
+
+  /** Ends the least recently used sessions with no running turn, and so no open prompt, until at most `keep` remain. */
   private endIdleBeyond(gateway: HostSessionGateway, keep: number): void {
     for (const [chatId, session] of this.sessions) {
       if (this.sessions.size <= keep) return;
       if (this.turns.has(chatId)) continue;
       this.sessions.delete(chatId);
-      void gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+      void this.endSession(gateway, session);
     }
   }
 
@@ -598,8 +742,9 @@ export class HostAgentSessions {
         if (turn.finished) return;
         void gateway.cancel(turn.provider, sessionId).catch(() => undefined);
         turn.grace = setTimeout(() => {
-          if (this.sessions.get(turn.chatId)?.sessionId === sessionId) this.sessions.delete(turn.chatId);
-          void gateway.endSession(turn.provider, sessionId).catch(() => undefined);
+          const session = this.sessions.get(turn.chatId);
+          if (session?.sessionId === sessionId) this.sessions.delete(turn.chatId);
+          void this.endSession(gateway, session?.sessionId === sessionId ? session : { provider: turn.provider, sessionId });
           resolve(undefined);
         }, HOST_CANCEL_GRACE_MS);
       };
@@ -624,6 +769,16 @@ export class HostAgentSessions {
   }
 
   private onUpdate({ sessionId, turnId, update }: SessionNotification): void {
+    // The chat's binding, whichever turn is running: never shown to a controller.
+    if (update.sessionUpdate === "provider_binding_update") {
+      this.rebind(sessionId, update.providerBinding);
+      return;
+    }
+    if (update.sessionUpdate === "provider_binding_detached") {
+      const route = this.routes.get(sessionId);
+      if (route) this.bindings?.clear(route.chatId, route.provider, update.providerBinding);
+      return;
+    }
     const turn = this.activeTurn(sessionId, turnId);
     if (!turn) return;
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
