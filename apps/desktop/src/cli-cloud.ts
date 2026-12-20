@@ -41,6 +41,8 @@ export const STOP_ON_STDIN_CLOSE = "--stop-on-stdin-close";
 export const MIRROR_INTERRUPTED = "Cloud mirror interrupted. Retrying.";
 export const MIRROR_WAITING = "Cloud workspace is not running. Waiting for it to start.";
 export const MIRROR_RESUMED = "Cloud mirror resumed.";
+/** Printed once by a service mirror as its first pull starts: a long catch-up is work, not a hang. */
+export const MIRROR_SYNCING = "Cloud mirror syncing.";
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -507,6 +509,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (notice && now() - warnedAt >= 24 * 60 * 60_000) { out(notice); warnedAt = now(); }
     };
     warnLogin();
+    if (service) out(MIRROR_SYNCING);
     for (;;) {
       try { await pull(); }
       catch (error) {

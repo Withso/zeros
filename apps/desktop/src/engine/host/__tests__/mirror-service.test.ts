@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, onTestFinished } from "vitest";
-import { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_WAITING, STOP_ON_STDIN_CLOSE } from "../../../cli-cloud";
+import { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, STOP_ON_STDIN_CLOSE } from "../../../cli-cloud";
 import {
   manageMirrorService, MIRROR_NOT_CONNECTED, MIRROR_READY_FILE, MIRROR_SERVICE_USAGE, MIRROR_SERVING, MIRROR_SERVING_LIMIT_MS, MIRROR_SERVING_MS,
   mirrorServiceFolder,
@@ -361,8 +361,17 @@ it.skipIf(process.platform === "win32")("serves again for an update once connect
   const recorded = () => { try { return JSON.parse(readFileSync(join(m.dir, MIRROR_READY_FILE), "utf8")).state as string; } catch { return null; } };
   // A child that says nothing never serves, however long it runs: it may be stuck before it could say why.
   let begin = clock = Date.now();
-  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror has not connected, and has not said it is waiting or retrying." });
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror has not connected, and has not said it is syncing, waiting or retrying." });
   expect(clock - begin).toBeGreaterThanOrEqual(MIRROR_SERVING_LIMIT_MS);
+  // Syncing a long catch-up: it serves as running once the window has passed, never failed at the limit, and is not connected.
+  children[0]!.stdout.write(MIRROR_SYNCING + "\n");
+  await expect.poll(recorded).toBe("syncing");
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
+  begin = clock = Date.now();
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
+  expect(clock - begin).toBeGreaterThan(MIRROR_SERVING_MS - 5000);
+  expect(clock - begin).toBeLessThan(MIRROR_SERVING_LIMIT_MS);
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
   // Waiting for its stopped workspace: it serves once the same child has run for the whole window.
   children[0]!.stdout.write(MIRROR_WAITING + "\n");
   await expect.poll(recorded).toBe("retrying");
