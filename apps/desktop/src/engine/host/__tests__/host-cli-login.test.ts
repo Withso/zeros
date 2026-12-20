@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -127,6 +127,15 @@ it.skipIf(process.platform === "win32")("reads the Cursor SDK's own saved login 
   writeFileSync(elsewhere, JSON.stringify(saved));
   symlinkSync(elsewhere, file);
   expect(await cursorSdkLoginStatus(home, 1_000)).toBe("not-configured");
+  // Nor is one reached through a linked folder.
+  rmSync(file);
+  const moved = join(home, "moved-sdk");
+  renameSync(dir, moved);
+  writeFileSync(join(moved, "auth.json"), JSON.stringify(saved), { mode: 0o600 });
+  symlinkSync(moved, dir);
+  expect(await cursorSdkLoginStatus(home, 1_000)).toBe("not-configured");
+  rmSync(dir);
+  renameSync(moved, dir);
   // A file there that can't be read now is unknown, not signed out.
   rmSync(file);
   save(saved);

@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { closeSync } from "node:fs";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { z } from "zod";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
 import { parseAntigravityUsage, USAGE_MAX_STDOUT_BYTES, USAGE_TIMEOUT_MS } from "../agents/adapters/antigravity/usage";
+import { openBoundedFileSync, readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
@@ -138,16 +140,17 @@ const cursorBackend = (url: string) => {
  */
 export async function cursorSdkLoginStatus(home: string, now: number = Date.now(), backend: string = CURSOR_SDK_BACKEND):
   Promise<"configured" | "not-configured" | "unverified"> {
-  const file = join(home, ".cursor", "sdk", "auth.json");
   let text: string;
   try {
-    const info = await lstat(file);
-    if (!info.isFile()) return "not-configured";
-    if (info.size > CURSOR_LOGIN_MAX_BYTES) return "unverified";
-    text = await readFile(file, "utf8");
+    // One descriptor, opened without following a link anywhere below `home`, is both checked and read.
+    const fd = openBoundedFileSync(join(home, ".cursor", "sdk", "auth.json"), home);
+    try {
+      text = readBoundedUtf8DescriptorSync(fd, CURSOR_LOGIN_MAX_BYTES);
+    } finally { closeSync(fd); }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR" ? "not-configured" : "unverified";
+    return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "EISDIR" || code === "EINVAL"
+      ? "not-configured" : "unverified";
   }
   let saved: z.infer<typeof cursorLogin>;
   try {
