@@ -168,7 +168,7 @@ function showHelp() {
     agents        List, inspect or sign in to a host provider CLI
     whoami        Check the signed-in CLI account
     logout        Revoke the current CLI session
-    connect       Pair this computer with a Cloud chat's zc- code, or mirror a Dev Cloud workspace with --cloud
+    connect       Pair this computer with a Cloud chat's zc- code, serve its commands, or mirror a Dev Cloud workspace with --cloud
     machine       Show or forget this computer's pairing (status, forget)
     devices       List controllers paired with a host profile
     disconnect    Revoke a paired controller or stop a Dev Cloud mirror
@@ -238,7 +238,7 @@ if (command === "serve") {
   void import("./cli-account").then(({ runCliAccount }) => runCliAccount(args))
     .then(code => { process.exitCode = code; })
     .catch(() => { console.error("Account command failed."); process.exitCode = 1; });
-} else if (command === "machine" || (command === "connect" && /^zc-/i.test(args[1] ?? ""))) {
+} else if (command === "machine" || (command === "connect" && (/^zc-/i.test(args[1] ?? "") || args[1] === "--preview"))) {
   void import("./cli-device").then(({ runMachineCli }) => runMachineCli(args))
     .then(code => { process.exitCode = code; })
     .catch(() => { console.error("Machine command failed."); process.exitCode = 1; });

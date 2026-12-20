@@ -55,7 +55,23 @@ zeros machine forget --preview <slot>/<lease> [--local-only]
 
 A code works once, for 10 minutes, and only for the account that asked for it. The CLI shows the workspace, exchanges a random value with the Zeros app (the app commits to its value before it sees this computer's), then shows a six-character comparison code. The Zeros app shows its own code for the same pairing. Type `yes` only when they match; anything else cancels the pairing. Each side then confirms by signing the other's key. The computer verifies the app's signature itself before it trusts that app's key to approve its commands, so the server cannot complete a pairing alone.
 
-The first pairing makes this computer's machine key, sealed like the CLI login key (Keychain, DPAPI, systemd-creds, or a file only this user can read), beside a record of what it is paired with. `zeros logout` keeps both. After the next `zeros login` the computer moves its pairing to the new login with a proof from its key. `status` shows the pairing and the app keys it trusts. `forget` removes the pairing in Zeros first, then both files; `--local-only` removes only the files. If either file is missing or damaged, run `forget`, then pair again with a new code. Pairing does not run commands yet.
+The first pairing makes this computer's machine key, sealed like the CLI login key (Keychain, DPAPI, systemd-creds, or a file only this user can read), beside a record of what it is paired with. `zeros logout` keeps both. After the next `zeros login` the computer moves its pairing to the new login with a proof from its key. `status` shows the pairing and the app keys it trusts. `forget` removes the pairing in Zeros first, then both files; `--local-only` removes only the files. If either file is missing or damaged, run `forget`, then pair again with a new code.
+
+### Serve commands on a paired computer
+
+With device commands also turned on in the preview, a paired Mac or Linux computer can run commands that an agent in a linked Cloud workspace asks for. Run this in an interactive terminal on the computer, and leave it running:
+
+```sh
+zeros connect --preview <slot>/<lease> [--name <name>]
+```
+
+Each request shows the command, folder, time limit, workspace and chat exactly as Zeros sent them. Control characters, escape sequences and bidirectional marks are shown as `\uXXXX`, so a command can't repaint the terminal. One request is asked at a time. Only `y` or `yes` then Enter runs it, and any other answer declines it. Keys typed before a request appears are discarded. A request you don't answer within its two minutes expires and is not run. Ctrl-C stops serving and stops a running command, which is reported as cancelled with the output it had printed.
+
+Registration and every decision are signed by this computer's machine key over a fresh challenge from Zeros. A copy of the CLI login on another computer can't receive or claim this computer's commands. Each request runs at most once. Before a command starts, the CLI records it in a private journal beside the login (`<lease>.commands`, folder 0700, files 0600, request ids and states only). After a crash or restart, a request that had been approved is reported interrupted and "did not start". One that had started is reported interrupted and "may have run". Neither runs again.
+
+A command runs in your login shell (`-l -c`) as this OS account, with that account's files and network. The CLI passes only HOME, USER, LOGNAME, SHELL, PATH, LANG, LC_*, TZ, TMPDIR and the XDG folders, with TERM=dumb and no input. Zeros' own environment never reaches the command: ZEROS_* variables, tokens, NODE_OPTIONS, loader variables and the SSH agent socket. This is not containment. Your shell profile still runs and may set any of these again, SSH_AUTH_SOCK included, and the command can read whatever this account can, including the CLI's stored login key. Use a dedicated OS account for a computer that serves commands. Each stream keeps its first 1 MiB, and limits and timeouts are the same as for a Mac.
+
+Without a terminal there is nobody to approve, so serving is refused. Windows can pair but can't serve commands yet. Approval from the Zeros app and an unattended `--service` mode come later; until then a request to an unattended computer expires.
 
 ## Review an existing pairing
 
