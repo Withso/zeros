@@ -13,7 +13,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { MIRROR_CONNECTED, STOP_ON_STDIN_CLOSE } from "../../cli-cloud";
+import { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, STOP_ON_STDIN_CLOSE } from "../../cli-cloud";
 import { removeVaultKey, storedVaultKey, vaultRoot } from "../../cli-vault";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -33,19 +33,26 @@ export const MIRROR_SERVICE_USAGE = "Expected mirror service enable --cloud <wor
   "or mirror service disable|start|stop|status --cloud <workspace-id> --folder <absolute-folder>.";
 export const MIRROR_SERVICE_PREFIX = "build.zeros.mirror.";
 const CONFIG_FILE = "service.json";
-/** Names the child that reported itself connected; `status` exits 0 only while that child runs. */
+/** Names the child that last reported itself syncing, connected or retrying; `status` exits 0 only while it runs connected. */
 export const MIRROR_READY_FILE = "ready";
 const LOCK_KIND = "zeros-mirror-service";
 /** Names the supervisor's current child, its start and how many it has started, for `status --serving`. */
 const MIRROR_CHILD_FILE = "child";
 /** `status` while the mirror is not connected: enabled but stopped, waiting, or still connecting. */
 export const MIRROR_NOT_CONNECTED = 3;
-/** How long one child must run without exiting for `status --serving` to count a mirror not yet connected as serving. */
+/**
+ * How long one child must run without exiting for `status --serving` to count
+ * a mirror that says it is at work but not connected as serving: syncing its
+ * first pull, which can be a long catch-up, or retrying (interrupted, or
+ * waiting for a stopped workspace).
+ */
 export const MIRROR_SERVING_MS = 30_000;
+/** How long `status --serving` waits for a child that has said none of these, within `zeros update`'s own limit. */
+export const MIRROR_SERVING_LIMIT_MS = 120_000;
 /** What `status --serving` prints when it exits 0, which `zeros update` repeats. */
 export const MIRROR_SERVING = {
   connected: "connected",
-  running: "running, not yet connected: the workspace may be stopped or offline",
+  running: "running, not yet connected: still syncing, or the workspace may be stopped or offline",
 } as const;
 const SERVICES_LOCK = "services.lock";
 
@@ -64,8 +71,11 @@ const Config = z.strictObject({
   launcher: z.string().min(1).max(4096),
 });
 type Config = z.infer<typeof Config>;
-const Ready = z.strictObject({ token: z.string().min(1).max(128), pid: z.int().positive(), spawn: z.uuid() });
-const Child = Ready.extend({ started: z.int().nonnegative(), starts: z.int().positive() });
+const Spawned = z.strictObject({ token: z.string().min(1).max(128), pid: z.int().positive(), spawn: z.uuid() });
+/** The child's last status line: connected or resumed, or interrupted or waiting for its workspace. A supervisor
+ * from before the state was recorded wrote it only once connected. */
+const Ready = Spawned.extend({ state: z.enum(["syncing", "connected", "retrying"]).default("connected") });
+const Child = Spawned.extend({ started: z.int().nonnegative(), starts: z.int().positive() });
 type Child = z.infer<typeof Child>;
 
 export interface MirrorServiceDeps {
@@ -260,10 +270,10 @@ function mirrorFolderReady(folder: string) {
   try { return lstatSync(folder).isDirectory() && lstatSync(path.join(folder, ".zeros-sync")).isDirectory(); } catch { return false; }
 }
 
-/** Whether the running supervisor's current child reported itself connected, and that child. */
+/** Whether the running supervisor's current child last reported itself connected, or at work (syncing or retrying), and that child. */
 function connected(dir: string) {
   const supervisor = runningSupervisor(dir, LOCK_KIND);
-  if (!supervisor) return { supervisor, connected: false, child: null };
+  if (!supervisor) return { supervisor, connected: false, working: false, child: null };
   let child: Child | null = null;
   try {
     const found = Child.parse(JSON.parse(readPrivateFile(dir, MIRROR_CHILD_FILE, 512) ?? "null"));
@@ -271,28 +281,34 @@ function connected(dir: string) {
   } catch { /* no child runs */ }
   try {
     const ready = Ready.parse(JSON.parse(readPrivateFile(dir, MIRROR_READY_FILE, 512) ?? "null"));
-    return { supervisor, child, connected: ready.token === supervisor.token && alive(ready.pid) && ready.spawn === child?.spawn };
-  } catch { return { supervisor, child, connected: false }; }
+    const current = ready.token === supervisor.token && alive(ready.pid) && ready.spawn === child?.spawn;
+    return { supervisor, child, connected: current && ready.state === "connected", working: current && ready.state !== "connected" };
+  } catch { return { supervisor, child, connected: false, working: false }; }
 }
 
 /**
  * `zeros update`'s health check: whether the mirror serves again. It does
- * once its current child reports itself connected, or once that same child
- * has run for MIRROR_SERVING_MS without exiting, as it does while its
- * workspace is stopped or offline. A child that exits in the window, with
- * any code, fails it, so a crash loop never passes.
+ * once its current child reports itself connected or resumed, or once that
+ * same child has run for MIRROR_SERVING_MS without exiting and last said it
+ * is syncing or retrying, as it does during a long catch-up or while its
+ * workspace is stopped or offline. A child that exits in the window, with any
+ * code, fails it, so a crash loop never passes, and so does one that says
+ * none of these within MIRROR_SERVING_LIMIT_MS.
  */
 async function serving(dir: string, now: () => number, wait: (ms: number) => Promise<void>): Promise<keyof typeof MIRROR_SERVING | string> {
   const first = connected(dir);
   if (!first.supervisor) return "The mirror service is not running.";
   if (!first.child) return "The mirror service is starting its mirror.";
+  const begin = now();
   for (;;) {
     const state = connected(dir);
     const same = state.child?.spawn === first.child.spawn && state.child.starts === first.child.starts;
     if (!same) return "The mirror restarted while it was checked.";
     if (state.connected) return "connected";
-    if (now() - first.child.started >= MIRROR_SERVING_MS) return "running";
-    await wait(Math.min(1000, Math.max(1, first.child.started + MIRROR_SERVING_MS - now())));
+    const window = first.child.started + MIRROR_SERVING_MS - now();
+    if (state.working && window <= 0) return "running";
+    if (now() - begin >= MIRROR_SERVING_LIMIT_MS) return "The mirror has not connected, and has not said it is syncing, waiting or retrying.";
+    await wait(window > 0 ? Math.min(1000, window) : 1000);
   }
 }
 
@@ -333,10 +349,11 @@ export function runMirrorService(dir: string, deps: SupervisorRunDeps = {}): Pro
     // pipe too, so its child never outlives it. launchd and systemd stops also reach the child as SIGTERM.
     drain: child => { child.stdin?.end(); },
     line: text => {
-      // Connected at least once since this spawn. TODO: clear it on MIRROR_INTERRUPTED and set it again on
-      // MIRROR_RESUMED once cli-cloud.ts exports them.
-      if (text !== MIRROR_CONNECTED || !token || !current) return;
-      try { writePrivateFile(dir, MIRROR_READY_FILE, JSON.stringify({ token, ...current }), { exclusive: false }); } catch { /* not connected */ }
+      // The child's last status: each line is printed once per change, as a whole line.
+      const state = text === MIRROR_SYNCING ? "syncing" : text === MIRROR_CONNECTED || text === MIRROR_RESUMED ? "connected"
+        : text === MIRROR_INTERRUPTED || text === MIRROR_WAITING ? "retrying" : null;
+      if (!state || !token || !current) return;
+      try { writePrivateFile(dir, MIRROR_READY_FILE, JSON.stringify({ token, ...current, state }), { exclusive: false }); } catch { clearReady(); }
     },
     ended: () => {
       current = undefined;

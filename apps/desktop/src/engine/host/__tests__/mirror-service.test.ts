@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, onTestFinished } from "vitest";
-import { MIRROR_CONNECTED, STOP_ON_STDIN_CLOSE } from "../../../cli-cloud";
+import { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, STOP_ON_STDIN_CLOSE } from "../../../cli-cloud";
 import {
-  manageMirrorService, MIRROR_NOT_CONNECTED, MIRROR_READY_FILE, MIRROR_SERVICE_USAGE, MIRROR_SERVING, MIRROR_SERVING_MS, mirrorServiceFolder,
+  manageMirrorService, MIRROR_NOT_CONNECTED, MIRROR_READY_FILE, MIRROR_SERVICE_USAGE, MIRROR_SERVING, MIRROR_SERVING_LIMIT_MS, MIRROR_SERVING_MS,
+  mirrorServiceFolder,
   mirrorServiceLabel, mirrorServiceSpec, runMirrorService, type MirrorServiceDeps,
 } from "../mirror-service";
 import { systemdUnit, windowsTaskXml } from "../service-definition";
@@ -320,7 +321,7 @@ it.skipIf(process.platform === "win32")("supervises one mirror, reports it conne
   expect(await retrying).toBe(SERVICE_EXIT.stopped);
 });
 
-it.skipIf(process.platform === "win32")("serves again for an update once connected, or once one child has run 30 s, never in a crash loop", async () => {
+it.skipIf(process.platform === "win32")("serves again for an update once connected, or once one child that says it is retrying has run 30 s, never in a crash loop", async () => {
   const m = setup();
   expect(await m.run("enable", "--preview", LEASE)).toBe(0);
   const children: ReturnType<typeof fakeChild>[] = [];
@@ -356,8 +357,25 @@ it.skipIf(process.platform === "win32")("serves again for an update once connect
 
   const run = supervise();
   await expect.poll(() => children.length).toBe(1);
-  // Running, not connected: it serves once the same child has run for the whole window.
+  /** What the supervisor recorded of the child's last status line. */
+  const recorded = () => { try { return JSON.parse(readFileSync(join(m.dir, MIRROR_READY_FILE), "utf8")).state as string; } catch { return null; } };
+  // A child that says nothing never serves, however long it runs: it may be stuck before it could say why.
   let begin = clock = Date.now();
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror has not connected, and has not said it is syncing, waiting or retrying." });
+  expect(clock - begin).toBeGreaterThanOrEqual(MIRROR_SERVING_LIMIT_MS);
+  // Syncing a long catch-up: it serves as running once the window has passed, never failed at the limit, and is not connected.
+  children[0]!.stdout.write(MIRROR_SYNCING + "\n");
+  await expect.poll(recorded).toBe("syncing");
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
+  begin = clock = Date.now();
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
+  expect(clock - begin).toBeGreaterThan(MIRROR_SERVING_MS - 5000);
+  expect(clock - begin).toBeLessThan(MIRROR_SERVING_LIMIT_MS);
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  // Waiting for its stopped workspace: it serves once the same child has run for the whole window.
+  children[0]!.stdout.write(MIRROR_WAITING + "\n");
+  await expect.poll(recorded).toBe("retrying");
+  begin = clock = Date.now();
   expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
   // It waited out the window, less the moment the child had already run.
   expect(clock - begin).toBeGreaterThan(MIRROR_SERVING_MS - 5000);
@@ -378,10 +396,21 @@ it.skipIf(process.platform === "win32")("serves again for an update once connect
   // Connected: it serves at once, without waiting out the window.
   clock = Date.now();
   children[2]!.stdout.write(MIRROR_CONNECTED + "\n");
-  await expect.poll(() => existsSync(join(m.dir, MIRROR_READY_FILE))).toBe(true);
+  await expect.poll(recorded).toBe("connected");
   const at = clock;
   expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.connected });
   expect(clock).toBe(at);
+  expect(await m.run("status")).toBe(0);
+  // Interrupted after it connected: no longer connected, and it serves as retrying; resumed: connected again.
+  children[2]!.stdout.write(MIRROR_INTERRUPTED + "\n");
+  await expect.poll(recorded).toBe("retrying");
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toMatch(/, not connected\.$/);
+  clock = Date.now();
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
+  children[2]!.stdout.write(MIRROR_RESUMED + "\n");
+  await expect.poll(recorded).toBe("connected");
+  expect(await m.run("status")).toBe(0);
   // Connecting during the window ends it early as well.
   children[2]!.emit("exit", SERVICE_EXIT.retryLater, null);
   await restart();

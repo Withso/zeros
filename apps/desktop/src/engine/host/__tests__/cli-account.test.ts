@@ -1568,7 +1568,7 @@ it.each([["the folder", ""], ["its metadata", ".zeros-sync"], ["an entry", "sub"
 
 it("prints the exported status lines a supervisor matches, each once per change of state", async () => {
   const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
-  const { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED } = await import("../../../cli-cloud");
+  const { MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED, MIRROR_SYNCING } = await import("../../../cli-cloud");
   const send = deps.send.getMockImplementation()!;
   const asleep = () => Response.json({ error: { code: "cloud_workspace_not_running" } }, { status: 409 });
   // Per grant after the first: the workspace stops twice, comes back, then the network fails twice and recovers.
@@ -1582,11 +1582,14 @@ it("prints the exported status lines a supervisor matches, each once per change 
   const stop = new AbortController();
   expect(await runCloudCli([...args.slice(0, -1), "--service"], { ...deps, dial, signal: stop.signal,
     wait: async () => { if (grants >= replies.length) stop.abort(); } })).toBe(0);
-  const status = new Set([MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED]);
-  expect(lines.filter(line => status.has(line))).toEqual([MIRROR_CONNECTED, MIRROR_WAITING, MIRROR_RESUMED, MIRROR_INTERRUPTED, MIRROR_RESUMED]);
+  const status = new Set([MIRROR_SYNCING, MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED]);
+  // Syncing once, as the first pull starts.
+  expect(lines.filter(line => status.has(line)))
+    .toEqual([MIRROR_SYNCING, MIRROR_CONNECTED, MIRROR_WAITING, MIRROR_RESUMED, MIRROR_INTERRUPTED, MIRROR_RESUMED]);
   // The exported values are the documented lines.
-  expect([MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED]).toEqual(["Cloud mirror connected.",
-    "Cloud mirror interrupted. Retrying.", "Cloud workspace is not running. Waiting for it to start.", "Cloud mirror resumed."]);
+  expect([MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_WAITING, MIRROR_RESUMED, MIRROR_SYNCING]).toEqual(["Cloud mirror connected.",
+    "Cloud mirror interrupted. Retrying.", "Cloud workspace is not running. Waiting for it to start.", "Cloud mirror resumed.",
+    "Cloud mirror syncing."]);
 });
 
 it("resumes a service mirror stopped between its first seal and the engine's first state write", async () => {
