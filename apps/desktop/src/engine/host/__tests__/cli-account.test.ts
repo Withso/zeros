@@ -1271,7 +1271,7 @@ it("stops a supervised service mirror when its stdin closes, keeping the registr
   expect(pulls).toBe(3);
   expect(disconnects()).toBe(0);
   expect(prompts).toEqual([]);
-});
+}, onWindows ? 240_000 : undefined);
 
 it("starts a service mirror from the stored CLI login key, and stops for good without one", async () => {
   const { args, deps, runCloudCli, dial, lines, device } = await mirrorFixture();
@@ -1309,7 +1309,7 @@ it("starts a service mirror from the stored CLI login key, and stops for good wi
   expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login. Run zeros login unlock-key store first.");
   expect(await runCloudCli(service.filter(flag => flag !== "--service"), unattended)).toBe(1);
   expect(prompts).toEqual([]);
-});
+}, onWindows ? 240_000 : undefined);
 
 const unavailable = (seconds: number) => new Response(JSON.stringify({ error: { code: "authentication_temporarily_unavailable" } }),
   { status: 503, headers: { "content-type": "application/json", "retry-after": String(seconds) } });
@@ -1463,7 +1463,7 @@ it("names the login's end at each mirror start, and once a day while a service m
     } })).toBe(0);
     expect(lines.filter(line => line === notice)).toHaveLength(expected);
   }
-});
+}, onWindows ? 240_000 : undefined);
 
 it("says when Zeros sign-in is briefly unavailable to a one-time command", async () => {
   const { run, deps, lines } = setup();
