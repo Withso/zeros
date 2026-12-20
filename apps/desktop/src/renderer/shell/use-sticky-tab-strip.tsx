@@ -2,14 +2,10 @@
 // Sticky tab strip — shared scroll/pin/fade machinery
 // ──────────────────────────────────────────────────────────
 //
-// The DOM half of the sticky-active-tab pattern the conversation pane chat
-// strip carries a private copy of (conversation/chat-tabs.tsx; the pure math
-// already lives in workspace-tabs.ts; the former top-bar workspace strip was
-// the other original). Extracted so workbench's two tab rows don't become
-// more copies. New strips should use this hook; the chat strip is a candidate
-// to migrate here later.
+// The DOM half of the sticky-active-tab pattern (the pure math lives in
+// workspace-tabs.ts). The chat strip and workbench's two tab rows all use it.
 //
-// Behavior contract (identical to the originals):
+// Behavior contract:
 //
 //   - The strip scrolls horizontally with a hidden scrollbar; the
 //     ACTIVE tab is CSS-sticky and pins to whichever edge it reaches.
@@ -29,6 +25,10 @@
 //     at the leading edge before paint.
 //   - An externally activated tab is revealed by its NATURAL flow slot
 //     (scrollIntoView would inspect the sticky visual box and no-op).
+//   - A small arrow sits on each edge whose fade shows, ahead of that fade;
+//     clicking it reveals the next hidden tab on that side. An up/down mouse
+//     wheel over the strip scrolls it sideways, so a mouse alone reaches
+//     every tab.
 //
 // Geometry contract the caller must uphold:
 //
@@ -44,6 +44,9 @@
 //   - `<StickyTabStripFades …/>` rendered as the wrapper's last child.
 
 import React, { useCallback, useLayoutEffect, useRef } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+
+import { IconButton } from "../shared/ui/primitives/icon-button";
 
 import {
   horizontalOverflow,
@@ -79,6 +82,52 @@ const EDGE_INSET_PX = 4;
 const TAB_GAP_PX = 4;
 /** The w-6 fade gradients rendered by StickyTabStripFades. */
 const FADE_WIDTH_PX = 24;
+/** The w-5 arrow slot rendered ahead of each edge's fade. */
+const ARROW_SLOT_PX = 20;
+/** WheelEvent.deltaMode line and page units, in pixels. */
+const WHEEL_LINE_PX = 16;
+
+/** The sideways distance an up/down wheel scrolls the strip, or 0 when the
+ *  event should keep its native behavior: horizontal trackpad gestures
+ *  already scroll, and pinch-zoom (ctrlKey) is not a scroll. */
+export function stickyStripWheelDelta(
+  event: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "ctrlKey">,
+  clientWidth: number,
+): number {
+  if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return 0;
+  const unit =
+    event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? clientWidth : 1;
+  return event.deltaY * unit;
+}
+
+/** Where an arrow click scrolls: far enough to fully reveal the nearest tab
+ *  hidden on that side (behind the arrow, its fade or a pinned active tab).
+ *  `tabs` are the regular tabs' natural lane offsets in strip order;
+ *  `leftCovered`/`rightCovered` are the pixels of the viewport each edge's
+ *  arrow, fade and pinned tab cover. */
+export function stickyStripStepTarget(args: {
+  direction: -1 | 1;
+  scrollLeft: number;
+  scrollWidth: number;
+  clientWidth: number;
+  tabs: ReadonlyArray<{ left: number; width: number }>;
+  leftCovered: number;
+  rightCovered: number;
+}): number {
+  const { direction, scrollLeft, scrollWidth, clientWidth, tabs } = args;
+  const max = Math.max(0, scrollWidth - clientWidth);
+  let target: number;
+  if (direction > 0) {
+    const visibleRight = scrollLeft + clientWidth - args.rightCovered;
+    const next = tabs.find((tab) => tab.left + tab.width > visibleRight + 0.5);
+    target = next ? next.left + next.width - (clientWidth - args.rightCovered) : max;
+  } else {
+    const visibleLeft = scrollLeft + args.leftCovered;
+    const previous = [...tabs].reverse().find((tab) => tab.left < visibleLeft - 0.5);
+    target = previous ? previous.left - args.leftCovered : 0;
+  }
+  return Math.min(max, Math.max(0, target));
+}
 
 function setFadeVisible(fade: HTMLDivElement | null, visible: boolean): void {
   if (!fade) return;
@@ -97,6 +146,21 @@ function placeFade(
   setFadeVisible(fade, visible);
 }
 
+/** Arrows are buttons, so a hidden one must also leave the hit test. A shown
+ *  one inherits rather than forcing `visible`, which would show it through a
+ *  hidden retained workspace layer (the deck's `invisible`). */
+function placeArrow(
+  arrow: HTMLDivElement | null,
+  visible: boolean,
+  left: number,
+): void {
+  if (!arrow) return;
+  const transform = `translate3d(${left}px, 0, 0)`;
+  if (arrow.style.transform !== transform) arrow.style.transform = transform;
+  const visibility = visible ? "inherit" : "hidden";
+  if (arrow.style.visibility !== visibility) arrow.style.visibility = visibility;
+}
+
 // ── Hook ─────────────────────────────────────────────────
 
 export interface StickyTabStripFadeRefs {
@@ -104,6 +168,10 @@ export interface StickyTabStripFadeRefs {
   outerRight: React.MutableRefObject<HTMLDivElement | null>;
   afterPinnedLeft: React.MutableRefObject<HTMLDivElement | null>;
   beforePinnedRight: React.MutableRefObject<HTMLDivElement | null>;
+  leftArrow: React.MutableRefObject<HTMLDivElement | null>;
+  rightArrow: React.MutableRefObject<HTMLDivElement | null>;
+  /** Reveal the next hidden tab on the left (-1) or right (1). */
+  step: (direction: -1 | 1) => void;
 }
 
 export interface StickyTabStripNavProps {
@@ -121,6 +189,8 @@ export interface StickyTabStrip {
   navProps: StickyTabStripNavProps;
   /** Register each tab element under its key (call with null on unmount). */
   registerTab: (key: string, node: HTMLDivElement | null) => void;
+  /** A registered tab element, e.g. to move focus to it. */
+  getTab: (key: string) => HTMLDivElement | null;
   /** Attach to StickyTabStripFades inside the viewport wrapper. */
   fadeRefs: StickyTabStripFadeRefs;
 }
@@ -145,6 +215,13 @@ export function useStickyTabStrip(args: {
   const outerRightFadeRef = useRef<HTMLDivElement | null>(null);
   const afterPinnedLeftFadeRef = useRef<HTMLDivElement | null>(null);
   const beforePinnedRightFadeRef = useRef<HTMLDivElement | null>(null);
+  const leftArrowRef = useRef<HTMLDivElement | null>(null);
+  const rightArrowRef = useRef<HTMLDivElement | null>(null);
+  /** Viewport pixels the visible arrow, fade and pinned tab cover per edge. */
+  const coveredRef = useRef({ left: 0, right: 0 });
+  /** Where an in-flight smooth arrow scroll is heading, so a quick second
+   *  click steps on from there instead of repeating the first. */
+  const stepTargetRef = useRef<number | null>(null);
   const pointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const hoveredTabRef = useRef<HTMLElement | null>(null);
 
@@ -153,6 +230,11 @@ export function useStickyTabStrip(args: {
       if (node) tabRefs.current.set(key, node);
       else tabRefs.current.delete(key);
     },
+    [],
+  );
+
+  const getTab = useCallback(
+    (key: string) => tabRefs.current.get(key) ?? null,
     [],
   );
 
@@ -235,23 +317,81 @@ export function useStickyTabStrip(args: {
         })
       : null;
     const fades = stickyFadeVisibility(overflow, pinSide);
+    // Each edge's arrow sits at the strip edge, or beside a tab pinned there;
+    // its fade follows the arrow.
+    const pinnedLeftEdge = EDGE_INSET_PX + activeTabWidth;
+    const leftArrowAt = fades.afterPinnedLeft ? pinnedLeftEdge : 0;
+    const rightArrowAt = Math.max(
+      0,
+      nav.clientWidth -
+        ARROW_SLOT_PX -
+        (fades.beforePinnedRight ? EDGE_INSET_PX + activeTabWidth : 0),
+    );
+    const leftShown = fades.outerLeft || fades.afterPinnedLeft;
+    const rightShown = fades.outerRight || fades.beforePinnedRight;
+    coveredRef.current = {
+      left: leftShown
+        ? leftArrowAt + ARROW_SLOT_PX + FADE_WIDTH_PX
+        : pinSide === "left" ? pinnedLeftEdge : 0,
+      right: rightShown
+        ? nav.clientWidth - rightArrowAt + FADE_WIDTH_PX
+        : pinSide === "right" ? EDGE_INSET_PX + activeTabWidth : 0,
+    };
+    const stepTarget = stepTargetRef.current;
+    if (stepTarget !== null && Math.abs(nav.scrollLeft - stepTarget) < 1) {
+      stepTargetRef.current = null;
+    }
 
-    setFadeVisible(outerLeftFadeRef.current, fades.outerLeft);
-    setFadeVisible(outerRightFadeRef.current, fades.outerRight);
+    placeFade(outerLeftFadeRef.current, fades.outerLeft, ARROW_SLOT_PX);
+    placeFade(outerRightFadeRef.current, fades.outerRight, -ARROW_SLOT_PX);
     placeFade(
       afterPinnedLeftFadeRef.current,
       fades.afterPinnedLeft,
-      EDGE_INSET_PX + activeTabWidth,
+      pinnedLeftEdge + ARROW_SLOT_PX,
     );
     placeFade(
       beforePinnedRightFadeRef.current,
       fades.beforePinnedRight,
-      Math.max(
-        0,
-        nav.clientWidth - EDGE_INSET_PX - activeTabWidth - FADE_WIDTH_PX,
-      ),
+      Math.max(0, rightArrowAt - FADE_WIDTH_PX),
     );
+    placeArrow(leftArrowRef.current, leftShown, leftArrowAt);
+    placeArrow(rightArrowRef.current, rightShown, rightArrowAt);
   }, [activeKey, naturalOffsetLeft]);
+
+  const step = useCallback(
+    (direction: -1 | 1) => {
+      const nav = navRef.current;
+      if (!nav) return;
+      const activeTab = activeKey ? tabRefs.current.get(activeKey) : null;
+      // DOM order is strip order; the sticky active tab reports a clamped
+      // offset, so it is left out.
+      const tabs = Array.from(
+        nav.querySelectorAll<HTMLElement>(`[${tabAttr}="true"]`),
+      )
+        .filter((tab) => tab !== activeTab)
+        .map((tab) => ({ left: tab.offsetLeft, width: tab.offsetWidth }));
+      const from = stepTargetRef.current ?? nav.scrollLeft;
+      const target = stickyStripStepTarget({
+        direction,
+        scrollLeft: from,
+        scrollWidth: nav.scrollWidth,
+        clientWidth: nav.clientWidth,
+        tabs,
+        leftCovered: coveredRef.current.left,
+        rightCovered: coveredRef.current.right,
+      });
+      if (Math.abs(target - nav.scrollLeft) < 1) return;
+      const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)")
+        .matches;
+      if (smooth && typeof nav.scrollTo === "function") {
+        stepTargetRef.current = target;
+        nav.scrollTo({ left: target, behavior: "smooth" });
+      } else {
+        nav.scrollLeft = target;
+      }
+    },
+    [activeKey, tabAttr],
+  );
 
   const syncStrip = useCallback(() => {
     measureStrip();
@@ -314,6 +454,33 @@ export function useStickyTabStrip(args: {
     };
   }, [resetKey, tabCount, syncStrip]);
 
+  // An up/down mouse wheel scrolls the strip sideways, over the tabs and over
+  // the arrows. Native and non-passive so the page behind does not also
+  // scroll; sideways trackpad gestures keep their native scrolling.
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const targets = [nav, leftArrowRef.current, rightArrowRef.current].filter(
+      (node): node is HTMLDivElement => node !== null,
+    );
+    const onWheel = (event: WheelEvent) => {
+      stepTargetRef.current = null;
+      if (nav.scrollWidth <= nav.clientWidth) return;
+      const delta =
+        stickyStripWheelDelta(event, nav.clientWidth) ||
+        (event.currentTarget === nav || event.ctrlKey ? 0 : event.deltaX);
+      if (!delta) return;
+      event.preventDefault();
+      nav.scrollLeft += delta;
+    };
+    for (const target of targets) {
+      target.addEventListener("wheel", onWheel, { passive: false });
+    }
+    return () => {
+      for (const target of targets) target.removeEventListener("wheel", onWheel);
+    };
+  }, [resetKey, tabCount]);
+
   // Reveal an externally selected/new tab by its NATURAL flow slot.
   // scrollIntoView sees the sticky visual box and can incorrectly no-op.
   useLayoutEffect(() => {
@@ -346,23 +513,29 @@ export function useStickyTabStrip(args: {
       onWheelCapture: handleWheel,
     },
     registerTab,
+    getTab,
     fadeRefs: {
       outerLeft: outerLeftFadeRef,
       outerRight: outerRightFadeRef,
       afterPinnedLeft: afterPinnedLeftFadeRef,
       beforePinnedRight: beforePinnedRightFadeRef,
+      leftArrow: leftArrowRef,
+      rightArrow: rightArrowRef,
+      step,
     },
   };
 }
 
 // ── Fades + gutters overlay ──────────────────────────────
 
-/** The four fades and two solid gutters, rendered as the LAST children of the
- *  viewport wrapper. The active tab (z-20) sits above the fades (z-10); when
- *  pinned, its edge fade relocates beside the tab. The solid four-pixel
- *  gutters (z-30) preserve the lane's edge spacing while preventing scrolled
- *  labels from leaking through it. Both workbench rows sit on bg1; a future
- *  strip on another surface can pass its own gradient/surface classes. */
+/** The four fades, two solid gutters and two arrows, rendered as the LAST
+ *  children of the viewport wrapper. The active tab (z-20) sits above the
+ *  fades (z-10); when pinned, its edge fade relocates beside the tab. The
+ *  solid four-pixel gutters preserve the lane's edge spacing while
+ *  preventing scrolled labels from leaking through it. Each arrow, on the
+ *  strip's surface, sits ahead of its edge's fade and shows only with it;
+ *  gutters and arrows share one z-30 layer above the tabs.
+ *  Workbench rows sit on bg1; the chat strip passes its pane fill. */
 export function StickyTabStripFades({
   fades,
   fromClass = "from-bg1",
@@ -376,12 +549,12 @@ export function StickyTabStripFades({
     <>
       <div
         ref={fades.outerLeft}
-        className={`${fromClass} pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r to-transparent opacity-0`}
+        className={`${fromClass} pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r to-transparent opacity-0 will-change-transform`}
         aria-hidden="true"
       />
       <div
         ref={fades.outerRight}
-        className={`${fromClass} pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l to-transparent opacity-0`}
+        className={`${fromClass} pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l to-transparent opacity-0 will-change-transform`}
         aria-hidden="true"
       />
       <div
@@ -394,14 +567,58 @@ export function StickyTabStripFades({
         className={`${fromClass} pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-l to-transparent opacity-0 will-change-transform`}
         aria-hidden="true"
       />
-      <div
-        className={`${surfaceClass} pointer-events-none absolute inset-y-0 left-0 z-30 w-1`}
-        aria-hidden="true"
-      />
-      <div
-        className={`${surfaceClass} pointer-events-none absolute inset-y-0 right-0 z-30 w-1`}
-        aria-hidden="true"
-      />
+      {/* One layer over the tabs: the gutters, then the arrows above them. */}
+      <div className="pointer-events-none absolute inset-0 z-30">
+        <div
+          className={`${surfaceClass} absolute inset-y-0 left-0 w-1`}
+          aria-hidden="true"
+        />
+        <div
+          className={`${surfaceClass} absolute inset-y-0 right-0 w-1`}
+          aria-hidden="true"
+        />
+        <StripArrow slot={fades.leftArrow} surfaceClass={surfaceClass} label="Scroll tabs left" onStep={() => fades.step(-1)}>
+          <ChevronLeft />
+        </StripArrow>
+        <StripArrow slot={fades.rightArrow} surfaceClass={surfaceClass} label="Scroll tabs right" onStep={() => fades.step(1)}>
+          <ChevronRight />
+        </StripArrow>
+      </div>
     </>
+  );
+}
+
+/** A pointer affordance: keyboard users already move along with the tab keys,
+ *  so the arrow takes no tab stop and a click leaves focus where it was. */
+function StripArrow({
+  slot,
+  surfaceClass,
+  label,
+  onStep,
+  children,
+}: {
+  slot: React.MutableRefObject<HTMLDivElement | null>;
+  surfaceClass: string;
+  label: string;
+  onStep: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      ref={slot}
+      className={`${surfaceClass} invisible absolute inset-y-0 left-0 flex w-5 items-center justify-center will-change-transform`}
+      data-tab-strip-arrow=""
+    >
+      <IconButton
+        size="inline"
+        label={label}
+        tabIndex={-1}
+        className="pointer-events-auto"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onStep}
+      >
+        {children}
+      </IconButton>
+    </div>
   );
 }

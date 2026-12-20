@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { basename, dirname, join } from "node:path";
 import { FILE_MEDIA_SCHEME } from "@zeros/protocol/file-media";
 import { FileMediaStreams } from "./file-media-stream";
+import { recordSavedMedia } from "./media-saves";
 
 const streams = new FileMediaStreams();
 const observed = new WeakSet<Electron.WebContents>();
@@ -42,19 +43,20 @@ export function closeFileMediaSource(args: Record<string, unknown>, event: IpcMa
 export function replyFileMediaRange(args: Record<string, unknown>, event: IpcMainInvokeEvent): void {
   streams.reply(owner(event).id, args);
 }
-export async function downloadFileMediaSource(args: Record<string, unknown>, event: IpcMainInvokeEvent): Promise<boolean> {
+export async function downloadFileMediaSource(args: Record<string, unknown>, event: IpcMainInvokeEvent): Promise<string | null> {
   const sender = owner(event);
   if (typeof args.url !== "string" || typeof args.filename !== "string") throw new Error("Media download unavailable");
   return downloadWindowFileMedia(BrowserWindow.fromWebContents(sender)!, args.url, args.filename);
 }
 
-export async function downloadWindowFileMedia(win: BrowserWindow, url: string, filename: string): Promise<boolean> {
+/** The saved path, or null when the person cancels the save dialog. */
+export async function downloadWindowFileMedia(win: BrowserWindow, url: string, filename: string): Promise<string | null> {
   if (!streams.owns(win.webContents.id, url) || downloads >= 2) throw new Error("Media download unavailable");
   downloads++;
   let temporary: string | undefined;
   try {
     const chosen = await dialog.showSaveDialog(win, { defaultPath: basename(filename) });
-    if (chosen.canceled || !chosen.filePath) return false;
+    if (chosen.canceled || !chosen.filePath) return null;
     temporary = join(dirname(chosen.filePath), `.zeros-download-${randomUUID()}`);
     const response = streams.response(new Request(url));
     if (!response.ok) throw new Error("Media download unavailable");
@@ -62,7 +64,8 @@ export async function downloadWindowFileMedia(win: BrowserWindow, url: string, f
     const source = response.body ? Readable.fromWeb(response.body as import("node:stream/web").ReadableStream) : Readable.from([]);
     await pipeline(source, target);
     await rename(temporary, chosen.filePath);
-    return true;
+    recordSavedMedia(win, chosen.filePath);
+    return chosen.filePath;
   } finally {
     downloads--;
     if (temporary) await rm(temporary, { force: true }).catch(() => {});

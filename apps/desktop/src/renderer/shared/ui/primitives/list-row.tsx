@@ -6,8 +6,10 @@ export interface ListRowProps extends React.ButtonHTMLAttributes<HTMLButtonEleme
   /** `panel`: a full-width row flush with an inspector panel's edges, in the
    * panel's 11px type; `aria-pressed` fills it with `selected-bg`. `settings`:
    * a navigable settings-card row that keeps the card's row height and hovers
-   * on the card's raised surface. */
-  variant?: "inline" | "panel" | "settings";
+   * on the card's raised surface. `card`: a 44px row in a bordered list card
+   * on the canvas (the Browser's server list); the card draws the hairlines
+   * between rows and clips the hover fill to its corners. */
+  variant?: "inline" | "panel" | "settings" | "card";
   /** Panel rows only: `md` is the panel's 28px line with 12px lead, `sm` the
    * same 28px row inside a group (P7), with 6px sides and 4px corners. */
   size?: "md" | "sm";
@@ -25,6 +27,7 @@ const LIST_ROW_SHAPES = {
     "flex w-full min-w-0 items-center py-0 text-3xxs leading-4 aria-pressed:bg-selected-bg aria-pressed:text-fg1 aria-pressed:hover:bg-selected-bg",
   // The card pads each row; the negative margins give the fill room without moving the text.
   settings: "-mx-2 -my-1.5 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-bg1-raised-hover data-selected:bg-selected-bg data-selected:hover:bg-selected-bg",
+  card: "flex h-11 w-full min-w-0 items-center gap-2.5 pr-2.5 pl-3 text-xs leading-4.5",
 } as const;
 
 const PANEL_ROW_SIZES = {

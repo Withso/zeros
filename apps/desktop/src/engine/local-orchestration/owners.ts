@@ -66,6 +66,7 @@ function managedOwner(ws: Workspace): LocalWorkspaceOwner {
     projectId: null,
     archived: ws.archivedAt != null,
     setupState: ws.setupState ?? null,
+    status: ws.status ?? null,
     present: ws.present !== false,
   };
 }
@@ -82,6 +83,7 @@ function folderOwner(project: EngineProject): LocalWorkspaceOwner {
     projectId: project.id,
     archived: false,
     setupState: null,
+    status: null,
     present: true,
   };
 }
@@ -183,7 +185,7 @@ export function requireLocalOwner(
   if (owner === "foreign") {
     throw new LocalOrchestrationError(
       "NOT_LOCAL",
-      "This chat is not in a Local workspace. Zeros Local CLI works only in Local (Personal) workspaces.",
+      "This chat is not in a Local workspace. Zeros Local CLI works only in Local workspaces on this computer.",
     );
   }
   if (!owner) {

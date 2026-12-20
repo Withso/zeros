@@ -57,6 +57,11 @@ import {
   FULL_POLL_MS,
   hasPendingChecks,
 } from "./review-model";
+import {
+  forgetSavedReviewSnapshots,
+  readSavedReviewSnapshot,
+  saveReviewSnapshot,
+} from "./review-saved-snapshot";
 
 export function humanGitError(e: unknown): string {
   if (isGitErrorShape(e))
@@ -111,6 +116,9 @@ export interface ReviewSnapshot {
   /** Cloud only: a read that started after a ref notice (the branch moved) is in flight, so a newer commit than the
    *  shown ones may be coming. Cleared when that read's commits answer or fail. */
   commitsIncoming: boolean;
+  /** Epoch ms of a saved copy from an earlier launch that this snapshot still
+   *  shows (0 = none). Cleared when this session's PR read confirms. */
+  restoredAt: number;
 }
 
 const EMPTY_SNAPSHOT: ReviewSnapshot = {
@@ -127,6 +135,7 @@ const EMPTY_SNAPSHOT: ReviewSnapshot = {
   loadedAt: 0,
   stale: false,
   commitsIncoming: false,
+  restoredAt: 0,
 };
 
 export function reviewStatusPending(
@@ -172,6 +181,8 @@ export const REVIEW_REFRESH_KEY_MIN_INTERVAL_MS = 15_000;
 // Disconnect also retires mounted content. Async tails check entry identity
 // before publication, so they cannot recreate a retired snapshot.
 registerPrWorkspaceCacheForget((workspaceId) => {
+  // Before republishing: a listener's synchronous re-read must not restore it.
+  forgetSavedReviewSnapshots(workspaceId);
   for (const [key, entry] of cache) {
     if (!key.includes(`#${workspaceId}#`)) continue;
     cache.delete(key);
@@ -263,11 +274,29 @@ function isLocalReviewWorkspace(workspaceId: string): boolean {
   return !isCloudWorkspace(workspaceId) && !parseCloudScopedId(workspaceId);
 }
 
-function entryFor(key: string): Entry {
+/** The saved copy is keyed without the cloud presentation scope, which is a
+ * per-launch counter; a scope change forgets the workspace's copies first. */
+function savedReviewKey(provider: ReviewProvider, workspaceId: string, prNumber: number): string {
+  return `${provider.cacheKey}#${workspaceId}#${prNumber}`;
+}
+
+/** A new entry starts from the last confirmed snapshot saved on this Mac. */
+function restoredSnapshot(provider: ReviewProvider, workspaceId: string, prNumber: number): ReviewSnapshot {
+  const saved = readSavedReviewSnapshot(savedReviewKey(provider, workspaceId, prNumber), workspaceId, prNumber);
+  return saved
+    ? { ...EMPTY_SNAPSHOT, pr: saved.pr, checks: saved.checks, commits: saved.commits, timeline: saved.timeline, restoredAt: saved.at }
+    : EMPTY_SNAPSHOT;
+}
+
+function reviewEntry(provider: ReviewProvider, workspaceId: string, prNumber: number, key: string): Entry {
+  return cache.get(key) ?? entryFor(key, () => restoredSnapshot(provider, workspaceId, prNumber));
+}
+
+function entryFor(key: string, initial?: () => ReviewSnapshot): Entry {
   let e = cache.get(key);
   if (!e) {
     e = {
-      snap: EMPTY_SNAPSHOT,
+      snap: initial?.() ?? EMPTY_SNAPSHOT,
       listeners: new Set(),
       inflightFull: null,
       inflightChecks: null,
@@ -346,6 +375,7 @@ async function refreshFull(
   e.inflightFull = (async () => {
     let superseded = false;
     let stopAfterAuth = false;
+    let prConfirmed = false;
     patch(key, { refreshing: true, stale: false, ...(incoming ? { commitsIncoming: true } : {}) });
     try {
       // Probe auth until it confirms a signed-in user, then trust the cached
@@ -381,7 +411,8 @@ async function refreshFull(
             if (authFailed) return;
             if (resource === "pr") {
               const next = livePr(value as PR | null) ? value as PR : null;
-              publish({ ...(next ? { pr: next } : {}), ...(next && commitsPredateHead(e.snap, next) ? { commits: null } : {}),
+              prConfirmed = !!next;
+              publish({ ...(next ? { pr: next, restoredAt: 0 } : {}), ...(next && commitsPredateHead(e.snap, next) ? { commits: null } : {}),
                 authed: true, error: null, loadedAt: Date.now() });
             } else {
               publish({ [resource]: value, resourceErrors: { ...e.snap.resourceErrors, [resource]: null },
@@ -406,6 +437,12 @@ async function refreshFull(
           read("commits", () => provider.getCommits(target)),
           read("timeline", () => provider.getTimeline(target)),
         ]);
+        if (prConfirmed && !superseded && !authFailed && currentReviewEntry(provider, target, key, e) &&
+            e.generation === generation && e.snap.pr) {
+          const { pr, checks, commits, timeline } = e.snap;
+          saveReviewSnapshot(savedReviewKey(provider, target.workspaceId, Number(target.reviewRef)), target.workspaceId,
+            { pr, checks, commits, timeline });
+        }
       }
     } catch (err) {
       // authStatus threw (network / engine down): retain prior exact-key data
@@ -494,9 +531,13 @@ export interface ReviewLiveData {
   markReady: () => Promise<void>;
   /** Absent when the provider can't write the description. */
   updateBody: ((body: string) => Promise<void>) | null;
+  /** Absent when the provider can't rename the pull request. */
+  updateTitle: ((title: string) => Promise<void>) | null;
   /** Start the head commit's failed runs again and reread the checks; resolves
    *  to how many runs restarted. Absent when the provider can't. */
   rerunFailedChecks: (() => Promise<number>) | null;
+  /** Approve the shown revision. Absent when the provider can't. */
+  approve: (() => Promise<void>) | null;
 }
 
 /** Warm or revalidate one exact PR snapshot from pointer/focus intent. Calls
@@ -508,7 +549,7 @@ export function prefetchReviewLiveData(
   options: { force?: boolean } = {},
 ): Promise<void> {
   const key = reviewCacheKey(provider, workspaceId, prNumber);
-  const entry = entryFor(key);
+  const entry = reviewEntry(provider, workspaceId, prNumber, key);
   if (!options.force) {
     if (entry.inflightFull) return entry.inflightFull;
     if (
@@ -535,7 +576,8 @@ export function peekReviewLiveData(
   workspaceId: string,
   prNumber: number,
 ): ReviewSnapshot {
-  return entryFor(reviewCacheKey(provider, workspaceId, prNumber)).snap;
+  const key = reviewCacheKey(provider, workspaceId, prNumber);
+  return reviewEntry(provider, workspaceId, prNumber, key).snap;
 }
 
 const RERUN_REREAD_MS = 4_000;
@@ -556,16 +598,17 @@ export function useReviewLiveData(args: {
   const target = targetForReview(provider, workspaceId, prNumber);
   const refsVersion = workspacePrRefVersion(workspaceId);
 
-  const read = () => entryFor(key).snap;
+  const read = () => reviewEntry(provider, workspaceId, prNumber, key).snap;
   const snap = useSyncExternalStore(
     useCallback(
       (cb: () => void) => {
-        const e = entryFor(key);
+        const e = reviewEntry(provider, workspaceId, prNumber, key);
         e.listeners.add(cb);
         return () => {
           e.listeners.delete(cb);
         };
       },
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- provider, workspace and PR are derived into key
       [key],
     ),
     read,
@@ -742,6 +785,18 @@ export function useReviewLiveData(args: {
     [provider, key, refresh, shownPr],
   );
 
+  const approve = useCallback(
+    async () => {
+      const entry = entryFor(key);
+      if (!provider.approve) return;
+      if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before approving.");
+      await provider.approve(shownTarget(target, shownPr));
+      if (currentReviewEntry(provider, target, key, entry)) await refresh();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+    [provider, key, refresh, shownPr],
+  );
+
   const markReady = useCallback(
     async () => {
       const entry = entryFor(key);
@@ -757,11 +812,12 @@ export function useReviewLiveData(args: {
     [provider, key, refresh, shownPr],
   );
 
-  const writeBody = useCallback(
-    async (body: string) => {
+  const writePr = useCallback(
+    async (patch: { body: string } | { title: string }) => {
       const entry = entryFor(key);
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
-      const pr = await provider.updateBody!(shownTarget(target, shownPr), body);
+      const shown = shownTarget(target, shownPr);
+      const pr = "title" in patch ? await provider.updateTitle!(shown, patch.title) : await provider.updateBody!(shown, patch.body);
       if (!currentReviewEntry(provider, target, key, entry)) return;
       if (livePr(pr)) patchAuthoritative(key, { pr });
       void refresh();
@@ -769,6 +825,8 @@ export function useReviewLiveData(args: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
     [provider, key, refresh, shownPr],
   );
+  const writeBody = useCallback((body: string) => writePr({ body }), [writePr]);
+  const writeTitle = useCallback((title: string) => writePr({ title }), [writePr]);
 
   const rerunFailed = useCallback(
     async () => {
@@ -800,6 +858,8 @@ export function useReviewLiveData(args: {
     merge,
     markReady,
     updateBody: provider.updateBody ? writeBody : null,
+    updateTitle: provider.updateTitle ? writeTitle : null,
     rerunFailedChecks: provider.rerunFailedChecks ? rerunFailed : null,
+    approve: provider.approve ? approve : null,
   };
 }

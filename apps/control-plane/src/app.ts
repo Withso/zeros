@@ -12,6 +12,9 @@ import { configureCloudPersonal, configureCloudTeamOwnership } from "./db-contex
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
+import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
+import { relayIssuer } from "./remote-hosts/relay-issuer.js";
+import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
@@ -27,6 +30,7 @@ import { createCloudApiMcpRoutes } from "./cloud/api/mcp.js";
 import { createMcpPublicRoutes, createMcpRoutes } from "./mcp/routes.js";
 import { createCloudV2WorkerRoutes, CLOUD_V2_WORKER_API, type CloudV2WorkerRouteDeps } from "./cloud/worker-routes.js";
 import { createPrivateRateLimitKey, rateLimit } from "./ratelimit.js";
+import { proxyCredentialAdmission, UnprovenRequests, workerCredentialAdmission } from "./cloud/credential-admission.js";
 import { clientAddress } from "./client-address.js";
 import { createChatTitleRoutes } from "./chat-titles.js";
 import { createRoutes } from "./routes.js";
@@ -65,6 +69,7 @@ import { createWorkOSManagementEventRoutes } from "./workos-sync-events.js";
 import type { MigrationStatus } from "./migrate.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS, observeBackgroundDatabaseTiming, requestTiming, type RequestCostObserverStatus, type RequestDatabaseCost } from "./request-timing.js";
 import { createDatabaseTimingReporter } from "./database-timing.js";
+import { observeDatabaseWireActivity, takeDatabaseWireCensus } from "./database-wire-census.js";
 import { observeDatabaseTiming, tracingMiddleware } from "./tracing.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
 import { createCloudApiRoutes, type CloudApiDependencies } from "./cloud/api/routes.js";
@@ -122,9 +127,11 @@ export function createApp(
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   const app: ControlPlaneApp = new Hono();
-  const databaseTimingReporter = createDatabaseTimingReporter();
+  const databaseTimingReporter = createDatabaseTimingReporter({ wire: takeDatabaseWireCensus });
   // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
   observeBackgroundDatabaseTiming(summary => databaseTimingReporter.observe(summary));
+  // Every transaction this process sends, helper or not, per pool: a commit burst outside the helpers names its code.
+  observeDatabaseWireActivity(databaseTimingReporter.arm);
   const timing = requestTiming({ slowMs: config.slowRequestLogMs ?? DEFAULT_SLOW_REQUEST_LOG_MS,
     timingObserver: summary => { databaseTimingReporter.observe(summary); observeDatabaseTiming(summary); },
     ...(dependencies.requestCostObserver ? { costObserver: dependencies.requestCostObserver, databasePool: pool } : {}) });
@@ -224,11 +231,15 @@ export function createApp(
     app.route("/api/mcp", createCloudApiMcpRoutes(dependencies.cloudApi));
   }
   if (dependencies.cloudV2) {
+    // Before the per-token limiters, so a refused request creates no bucket. Worker and proxy share the process's slots.
+    const unproven = new UnprovenRequests();
+    app.use(`${CLOUD_V2_WORKER_API}/*`, workerCredentialAdmission(unproven));
     app.use(`${CLOUD_V2_WORKER_API}/*`, rateLimit("cloud-v2-worker", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? "")));
     app.route("/", createCloudV2WorkerRoutes(dependencies.cloudV2.workers));
     // Workspace proxy tokens, not user sessions, authenticate the model proxy.
     // Keyed per workspace token: many VMs can share one provider egress address.
+    app.use(`${CLOUD_V2_PROXY_PREFIX}/*`, proxyCredentialAdmission(unproven));
     app.use(`${CLOUD_V2_PROXY_PREFIX}/*`, rateLimit("cloud-v2-proxy", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? c.req.header("x-api-key") ?? "")));
     app.route("/", createCloudV2ProxyRoutes(dependencies.cloudV2.proxy));
@@ -404,13 +415,21 @@ export function createApp(
 
   // Bound anonymous work by Railway's X-Real-IP before body buffering or JWT
   // verification. Invalid/missing IPs share one bucket rather than arbitrary keys.
-  const feedbackPreAuthLimit = rateLimit("feedback-preauth", 5, 60_000, (c) => {
-    const clientIp = c.req.header("X-Real-IP")?.trim() ?? "";
-    return isIP(clientIp) ? clientIp : "unknown";
-  });
-  app.use("/v1/feedback", (c, next) =>
-    c.req.method === "POST" ? feedbackPreAuthLimit(c, next) : next(),
-  );
+  // Logs that follow a message have their own buckets, so attaching them
+  // never spends the sender's feedback allowance.
+  const feedbackRoutes = [
+    { path: "/v1/feedback", bucket: "feedback" },
+    { path: "/v1/feedback/logs", bucket: "feedback-logs" },
+  ] as const;
+  for (const { path, bucket } of feedbackRoutes) {
+    const preAuthLimit = rateLimit(`${bucket}-preauth`, 5, 60_000, (c) => {
+      const clientIp = c.req.header("X-Real-IP")?.trim() ?? "";
+      return isIP(clientIp) ? clientIp : "unknown";
+    });
+    app.use(path, (c, next) =>
+      c.req.method === "POST" ? preAuthLimit(c, next) : next(),
+    );
+  }
 
   // Cap ordinary request bodies BEFORE auth or handlers can inspect them.
   // Feedback's larger ceiling is installed only after authentication below:
@@ -421,7 +440,7 @@ export function createApp(
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
     if (c.req.path.startsWith("/v1/ios/push/")) return pushBodyLimit(c, next);
-    if (c.req.path === "/v1/feedback" || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
+    if (feedbackRoutes.some(({ path }) => c.req.path === path) || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
       await next();
       return;
     }
@@ -434,19 +453,33 @@ export function createApp(
   // Key the blanket mutation limit by verified user identity, after auth.
   // Sensitive routes retain tighter limits.
   app.use("/v1/*", rateLimit("global", 240, 60_000));
-  // Feedback reaches paid APIs and accepts larger bodies, so tighten its per-user limit.
-  app.use("/v1/feedback", rateLimit("feedback", 5, 60_000));
-
   // Only an authenticated, rate-limited sender may attach the deliberate
   // 500k-character, secret-scrubbed log tail. Two MiB covers worst-case UTF-8
   // plus JSON framing without granting that buffer to anonymous traffic.
-  app.use("/v1/feedback", feedbackBodyLimit);
+  // Feedback reaches paid APIs and accepts larger bodies, so tighten its per-user limit.
+  for (const { path, bucket } of feedbackRoutes) {
+    app.use(path, rateLimit(bucket, 5, 60_000));
+    app.use(path, feedbackBodyLimit);
+  }
+
+  if (config.development && "kind" in config.development && config.development.kind === "preview") {
+    const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
+    if (keys) {
+      const remote = createRemoteProviderRoutes({ pool, keys, requireOwnerSession: true });
+      app.route("/", remote.owner);
+      app.route("/", remote.host);
+    }
+    // A preview's one deployment secret. Its HKDF labels keep these keys apart
+    // from the router's HMAC answers, which accept only a hex challenge.
+    if (config.previewRouterProof)
+      app.route("/", createRelayIssuerRoutes({ pool, issuer: relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
+  }
 
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));
   app.route("/", createAccountRecoveryRoutes(pool));
-  app.route("/", createAccountSessionRoutes(pool, workosProvider));
+  app.route("/", createAccountSessionRoutes(pool, workosProvider, !!config.previewWorkOS));
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {

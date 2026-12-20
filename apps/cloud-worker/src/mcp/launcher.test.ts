@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Readable } from "node:stream";
 import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -33,6 +34,20 @@ describe("launched loopback MCP lifecycle", () => {
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(port, "127.0.0.1", resolve));
     await close(server);
     await expect(launcher.ensureRunning()).rejects.toThrow("closed");
+  });
+
+  it("hands a launched server's stdout and stderr to its output sink (U11)", async () => {
+    const { root, server, port, url } = await fixture();
+    await close(server);
+    const seen: string[] = [];
+    const launcher = new McpHttpLauncher({ command: process.execPath, args: ["-e",
+      `console.log('out line'); console.error('err line'); require('node:net').createServer(s=>s.end()).listen(${port},'127.0.0.1');`],
+      listenUrl: url, workspaceRoot: root,
+      onOutput: (streams: readonly Readable[]) => { for (const stream of streams) stream.on("data", (chunk: Buffer) => seen.push(chunk.toString().trim())); } });
+    cleanups.push(() => launcher.dispose());
+    await launcher.ensureRunning();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(seen.sort()).toEqual(["err line", "out line"]);
   });
 
   it("does not hand the worker's own environment to a launched server", async () => {

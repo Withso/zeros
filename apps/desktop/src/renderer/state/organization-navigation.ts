@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect } from "react";
 import { getActiveOrganizationSnapshot } from "../features/team/team-store";
 import { filterRowsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import type { OrganizationSummary } from "../features/team/control-plane";
-import { cloudOrganizationFor } from "../features/team/personal-cloud";
+import { cloudOrganizationFor } from "../features/team/cloud-owner";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { canReadCloudWorkspace, cloudWorkspaceCatalogConfirmed, cloudWorkspaceDocument } from "./cloud-workspace-catalog";
 import { getOrganizationDestination, rememberOrganizationDestination } from "./organization-destination-cache";

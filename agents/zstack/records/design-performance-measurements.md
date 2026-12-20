@@ -330,3 +330,205 @@ Caveats and open items (2026-11-07):
   at 10–15 fps while preparation continued; total memory peaked at
   2.2–3.4 GiB. The owner chose pictures for zoomed-out pages (sharp, never
   enlarged, full quality once zoomed in); see the overview section above.
+
+## Cloud preview and Local preparation comparison
+
+To isolate a frame picker's cost, alternate the same two frames in small and
+1,000-entry catalogs. Separate opening the menu, selecting to decoded pixels,
+and the worker response. Verify the target title and image each time. In a
+Linux optimized viewer with a loopback worker, the large menu previously
+mounted all 1,000 rows. A windowed picker mounted 13–16. Verify A → B → A
+against a changed dependency and a missing file as well as the warm path.
+Count returned images separately from revision-only replies. A quiet image
+observer cannot prove that no requests occurred.
+
+For Local, compare identical generated source on the original and extracted
+preparers. A pass over 1,000 frames with one shared stylesheet gave identical
+sanitized HTML and 999 stylesheet cache hits on both. Keep aggregate process
+RSS, renderer working set and macOS footprint separate. Record the actual
+active tab with the time series before attributing background CPU to a hidden
+canvas.
+
+## Cloud canvas verification, December 2026
+
+Count catalog requests, picture requests, revision-only replies and Chromium
+captures separately. On a 1,000-frame page, verify that fit-all asks for at
+most 16 pictures and that hover and drag add no requests during movement.
+A Linux loopback run of the read-only canvas opened with six visible frames.
+Refresh returned six revision-only replies without recapturing. A request
+count alone would have missed that saving. Check tab reactivation with a
+freshly allocated but equivalent catalog, as object identity alone can
+restart the first capture. Measure the Mac and Boat separately before making
+any end-to-end latency or CPU claim.
+
+For dense pan, start with every frame, border and label inside the viewport.
+Use a 1,050 × 800 browser window at 1× density. Send one wheel delta per
+animation frame for 60 steps, then reverse for 60. Measure animation frame
+intervals separately from time inside the paint callback. In a Linux Chromium
+loopback run with other tests running, the 95th percentile interval was
+33.4 ms with a redraw on each step and 16.7 ms when moving the painted
+overview. Both runs made zero picture requests during movement. Fit-all
+includes outlines for uncaptured frames. Repeat with a clipped edge and
+check newly exposed content, where the canvas must redraw. This is a
+single comparison under load, not a native performance threshold.
+
+## Cloud thumbnail sheets
+
+For a sheet-capable worker, count distinct frame positions drawn after
+Fit All, including the last selected frame. The 16-frame cap above still
+applies to older workers. A sweep can return every requested picture and
+still leave gaps if retained detail pictures displace visible thumbnails.
+Visit distant frames at high zoom before fitting the page to exercise
+this case. Keep the 48 MiB decoded budget and check that a second visit
+can reuse verified sheets after selection changes their request order.
+The scene picture and worker preview tests cover these cases.
+
+## Reopening a dense page
+
+Open the first six frames, jump to frame 1,000, then Fit All. Compare the
+frame IDs in each sheet before and after hiding the tab. Filtering out the
+eight warm frames before grouping changed all 42 groups on the original
+772 × 874 canvas. Test both first and second reopens and count visible
+positions independently of request completion. A fast second reopen alone
+can miss the expensive first one. Verify an edited frame survives another
+hide and reopen without restoring obsolete pixels.
+
+## Dense overview verification
+
+Repeat the 1,000-frame Local workload in reverse build order. Count positions
+every two seconds through the last increase and record missing frame IDs,
+their actual demand ranks, capture results and decode leases. A completed
+60-second sample in one trial can miss persistent gaps in the next.
+
+For Cloud, separate time to first cached pixel, all visible positions and
+completion of source verification. Reload the renderer as well as hiding it.
+Change one source, recheck the whole page and reload again. Count frames
+prepared and captured separately. Measure worker RSS in a dedicated process
+because a bundled test server can trigger the worker's memory guard on its own.
+
+If all requested leases are decoded but positions stay dark, sample the
+encoded images alongside the displayed cells. A whole-sheet uniformity
+test missed a contiguous run of blank crops mixed with valid neighbours.
+For a retry, measure both the number of sheet reads and how many individual
+cells changed, and verify that valid neighbours and intentional transparency
+survive. Test reduced-memory scheduling separately from ordinary cold speed.
+
+For one through nine visible frames, measure first preview, all visible
+previews, and final sharpness separately. Count time from the tab click,
+including catalog lookup. Test a stalled catalog followed by a stalled image
+against one shared placeholder deadline. After a distant detail jump and
+Fit All, revalidate the unchanged overview after browser retirement and
+check whether every requested miniature carried its revision.
+
+## Cloud canvas and checkout changes
+
+Use the real workspace refresh bus for agent-turn tests. Simulate several
+checkout notifications during a slow catalog read, then change placement,
+remove a selected frame and switch owners. Check request counts alongside
+what stays visible. A catalog revision identifies geometry, while a source or
+dependency edit can change the picture without changing that revision.
+
+Measure panel open and resize separately from an explicit Fit or Reveal.
+Opening the floating inspector should preserve the canvas backing size
+and issue no preview reads. Fit and Reveal account for the visible panel.
+
+## Shared canvas input and placement changes
+
+Drive both editor and preview through the workbench boundary. Replace a
+workspace object without changing its semantic key during a slow catalog
+read, then revoke the preview key. Expect one request followed by a cancel.
+Test native passive wheel ownership separately from cancelable browser
+wheels. Count viewport bounds reads during a full pan and each pinch burst.
+Measure camera math separately from paints and host work. A short CPU
+sample of a worker excludes time spent rendering in child processes.
+
+## Active layer editing
+
+Keep HTML and CSS mutation imports on the worker side of the Design socket.
+The control-plane scope test follows imports through the inbound transport,
+so the common source store must stay independent of the editing adapter.
+Check both new and old socket capabilities. In a large page replay count
+layer reads during viewing, apply operations during typing and after save,
+and individual recaptures. Race the save against a second writer and a lost
+reply, then verify the file on disk and what the inspector retains.
+
+Measure native Local and hosted Dev separately. For a measured Cloud frame,
+check the layer offset at a fractional camera scale and count writes over
+the whole drag. Wait for an enabled redo control after undo, then compare
+the source byte for byte. Both history buttons may already be mounted.
+
+## Shared canvas editing checks
+
+Compare both native paths using the same authored nested frame. Keep
+selection, spacing, clipboard and layout semantics in the current canvas
+helpers. Test an Option drag and inspect both saved sides. Check the actual
+subtree and stable IDs after copy, nest, undo and redo. A correct screenshot
+alone cannot establish any of those results. Include an unmerged index entry
+even when the working file has valid HTML, then resolve it and verify the
+draft is still attached to its original frame.
+
+For dense charts, vary each bar's height. Count boxes with full inspector
+coverage as well as response bytes. Identical markup can have distinct used
+sizes. Include the last item in the assertion, keep the table budget fixed
+and verify that changing one selected layer cannot mutate a shared record.
+
+## Multi-layer editing and frame changes
+
+Test a copy between registered frames that have overlapping layer IDs.
+Select two siblings and check that moving both preserves their different
+initial offsets, mixed fields stay mixed until edited, and one save updates
+both. After a paste, switch away and back before undo. Compare both HTML
+files byte for byte and retry after an independent change to each. Include a
+relative image, a local stylesheet and a component tied to the source frame.
+Count calls at the direct bridge. A pointer sample or text keystroke should
+never send a write.
+
+## Page tools on a remote renderer
+
+Start with the inspector open and the page zoomed in. After saving a note,
+wait for its text on the canvas as well as the change on disk. Create a Live
+Page larger than the viewport and click its preview control without scrolling
+the window. Verify that opening and panning issue no Live Page reads, loading
+a second card releases the first picture, and hiding the tab cancels work.
+After undoing a preset, check the frame picker and the camera. Also simulate
+an external revert before the post-save read. The original hash can be a
+fresh answer and should release the toolbar without reviving stale history.
+
+## Live interaction and capture
+
+Use a loopback test app with a button that changes a heading and body
+padding larger than the heading. Click, type and erase in a field, then
+pick the heading. Verify the VM kept the changed text, the picked element
+did not receive a click, and the resulting frame actually paints text.
+Saved markup alone cannot reveal a crop displaced by the app's body styles.
+Check a retired input ticket and verify that a writable chat on another
+workspace cannot receive a pick. Exercise a complete undo and redo cycle
+at the entry limit with small edits before testing byte eviction.
+
+## Distinguish an active app from an idle canvas
+
+For VM playback, verify both changing pixels and the end of delivery.
+Use a loopback fixture that sets an HttpOnly cookie, requires it on a
+mutation and a socket handshake, then changes visible text through the
+socket. Count requests at a second origin. Try the old input ticket after
+the next command and close with an image still pending. Repeat with a CSS
+frame containing a script sentinel to prove the two execution modes stay
+separate. Measure quiet time after the active window and record desktop
+and VM observations separately. A quiet bridge alone says nothing about
+a timer inside an app or the worker's resident memory.
+
+For an unchanged-frame render count, wait for the fixture's initial
+pictures, the batched change notification and the unselected document's
+retirement before resetting counters. A visible image can precede that
+notification. Counting the initial handoff as a refresh can add a canvas
+render even on the original Local renderer. Keep the refresh assertion
+unchanged and check selection and inspector stability separately.
+
+## Rehearse the production socket
+
+Exercise a new operation through both the desktop capability handshake and
+the worker dispatcher. Include an older peer in the tests. When evaluating
+a helper in a browser context, verify that the built function is
+self-contained. A transpiler's injected naming helper can be available
+in the worker and absent in the page. Inspect the actual CSS rule list
+to ensure preview-only animation resets are excluded from authored styles.

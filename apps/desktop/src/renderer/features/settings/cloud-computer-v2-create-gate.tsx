@@ -4,7 +4,7 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useWorkspaceDispatch } from "../../state/store";
 import { Button } from "../../shared/ui";
 import { getTeamStoreState, useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { requestUserSettingsSection } from "./settings-navigation";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { CONTROL_PLANE_URL, ControlPlaneError } from "../team/control-plane";

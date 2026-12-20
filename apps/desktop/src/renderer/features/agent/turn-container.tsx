@@ -35,7 +35,7 @@ import {
   type ComposerInitialContent,
   type ComposerSegment,
 } from "./composer-editor";
-import type { AvailableCommand } from "../../platform/bridge/agent-events";
+import type { AvailableCommand, AvailableSubagent } from "../../platform/bridge/agent-events";
 import {
   PromptInput,
   PromptInputBody,
@@ -151,15 +151,16 @@ export const TurnContainer = memo(function TurnContainer({
     };
   }, [deferContent, initialContent, surfaceActive, scrollRoot]);
   // `zeros-agent-turn` and `zeros-agent-turn-active` stay as hooks for DOM
-  // selectors; styling lives in the utilities.
+  // selectors; styling lives in the utilities. `group/turn` reveals an older
+  // turn's footer actions on hover or focus anywhere in the turn.
   // content-visibility skips layout and paint for finalized off-screen turns;
   // the active turn always renders. `auto` in contain-intrinsic-size makes a
   // skipped turn keep its last rendered height instead of the 240px estimate,
   // so hiding and revealing a chat no longer shifts the reading position.
   // Hover/focus lift the paint clip so the prompt's popup above the turn shows.
   const className = isActive
-    ? "zeros-agent-turn zeros-agent-turn-active flex flex-col gap-4 relative [content-visibility:visible] [contain-intrinsic-size:auto_0px_auto_240px]"
-    : "zeros-agent-turn flex flex-col gap-4 relative [content-visibility:auto] hover:[content-visibility:visible] focus-within:[content-visibility:visible] [contain-intrinsic-size:auto_0px_auto_240px]";
+    ? "group/turn zeros-agent-turn zeros-agent-turn-active flex flex-col gap-4 relative [content-visibility:visible] [contain-intrinsic-size:auto_0px_auto_240px]"
+    : "group/turn zeros-agent-turn flex flex-col gap-4 relative [content-visibility:auto] hover:[content-visibility:visible] focus-within:[content-visibility:visible] [contain-intrinsic-size:auto_0px_auto_240px]";
   // data-checkpoint-id is CheckpointRail's anchor. It sits on this
   // content-visibility boundary because measuring a descendant would force
   // layout of every skipped turn; the prompt is the first child, so their tops
@@ -199,6 +200,7 @@ export interface EditAgentContext {
   /** Picker inputs, so the edit composer has the same pickers as the chat
    *  composer. */
   availableCommands?: AvailableCommand[];
+  availableSubagents?: readonly AvailableSubagent[];
   cwd?: string | null;
   originUrl?: string | null;
 }
@@ -220,6 +222,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   forwardedDraft,
   localFrom,
   sender,
+  pending = false,
   surfaceActive = true,
   onSideChat,
   onSideChatIntent,
@@ -269,6 +272,9 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   localFrom?: LocalMessageChatRef;
   /** Team sharing: another person sent this message (their roster name and avatar). */
   sender?: PromptSender | null;
+  /** Sent now into a running turn, but the agent has not read it yet. The
+   *  bubble stays dimmed until it does. */
+  pending?: boolean;
   /** Whether this chat is currently surfaced in its pane. The retained edit
    *  composer uses this to keep hidden attachment previews inert. Defaults
    *  true for callers that do not track surfacing. */
@@ -345,8 +351,12 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   const bubble = (
     <div
       data-user-bubble=""
+      data-prompt-pending={pending || undefined}
+      aria-busy={pending || undefined}
       className={cn(
         "w-fit max-w-7/8 min-w-0 cursor-text px-3 py-2 select-text",
+        "transition-opacity duration-base ease-out",
+        pending && "opacity-50",
         // Its pills rest on selected-bg with no edge (PILL_GROUND.message).
         PILL_GROUND.message,
         PROMPT_SURFACE_RADIUS,
@@ -510,6 +520,7 @@ function TurnPromptEditor({
     attachmentImagesActive: surfaceActive,
     originUrl: agentContext?.originUrl ?? null,
     availableCommands: agentContext?.availableCommands ?? [],
+    availableSubagents: agentContext?.availableSubagents,
     placeholder: "Edit your message…",
     suggestionPlacement: "caret",
     onSubmit: () => submitRef.current(),

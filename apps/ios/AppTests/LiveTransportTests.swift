@@ -37,7 +37,10 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             if url.path.hasPrefix("/v1/") {
                 #expect(url.host == "api-alpha.zeros.build")
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-                #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points")
+                // Connecting to a workspace also names multi-repository support; every other request names one feature.
+                let features = url.path.hasSuffix("/connect") ? "workspace-title-code-points, workspace-repositories-v1"
+                    : "workspace-title-code-points"
+                #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
                 let authorized = request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true
                 #expect(authorized)
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Chat-Cache") == nil)
@@ -71,6 +74,12 @@ struct LiveTransportTests {
     }
 
     private func login(now: @escaping @Sendable () -> Date = Date.init) async throws -> (SessionStore, NativeAccount, LiveTransport, OrganizationStores) {
+        let (session, native) = try await signIn(now: now)
+        return try (session, native, #require(native.live), #require(session.scope))
+    }
+
+    /// Signs in with `identity` as sign-in's `/v1/me` answer, then opens the session.
+    private func signIn(identity: Data? = nil, now: @escaping @Sendable () -> Date = Date.init) async throws -> (SessionStore, NativeAccount) {
         let config = NativeAuthConfig(channel: .alpha, version: "0.1.0", clientID: client)
         let network = URLSessionConfiguration.ephemeral
         network.protocolClasses = [CloudProtocol.self]
@@ -82,14 +91,23 @@ struct LiveTransportTests {
         let start = try await auth.begin()
         let state = try #require(URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
         try enqueueGrant()
-        CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
+        CloudProtocol.expect("/v1/me", try identity ?? fixture("FixtureIdentity"))
         let me = try await auth.complete(#require(URL(string: config.scheme + "://auth/callback#code=fixture&state=" + state)))
         await native.restore()
         let cache = GRDBChatCache.inMemory()
         try await cache.activate(.init(environment: config.environment, accountID: me.user.id))
         let session = SessionStore(native: native, cache: cache, now: now)
         await session.open()
-        return try (session, native, #require(native.live), #require(session.scope))
+        return (session, native)
+    }
+
+    /// Home's second read: the archived list's first page, here empty.
+    private func expectArchivedList() {
+        CloudProtocol.expect(list, Data(#"{"workspaces":[],"teamSharing":1,"nextCursor":null}"#.utf8)) { request in
+            let url = try #require(request.url)
+            let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(items.contains(.init(name: "archived", value: "only")))
+        }
     }
 
     private func expectHistory(_ op: String, _ result: Data) {
@@ -111,6 +129,23 @@ struct LiveTransportTests {
         }
     }
 
+    @Test func checkAgainReadsPastSignInsEmptyOrganizationList() async throws {
+        defer { CloudProtocol.finish() }
+        var me = try #require(JSONSerialization.jsonObject(with: fixture("FixtureIdentity")) as? [String: Any])
+        me["organizations"] = [Any]()
+        let (session, _) = try await signIn(identity: JSONSerialization.data(withJSONObject: me))
+        #expect(session.scope == nil && session.organizations.isEmpty && session.identity.value != nil)
+        // Opening again reads nothing: sign-in's answer stands until Check again.
+        await session.open()
+        #expect(session.scope == nil)
+        CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
+        await session.checkAgain()
+        #expect(session.scope != nil && !session.organizations.isEmpty)
+        // A later open keeps the server's answer instead of putting sign-in's empty list back.
+        await session.open()
+        #expect(!session.organizations.isEmpty)
+    }
+
     @Test func coldAndWarmOpensHaveBoundedRequests() async throws {
         defer { CloudProtocol.finish() }
         let clock = OSAllocatedUnfairLock(initialState: Date())
@@ -124,11 +159,13 @@ struct LiveTransportTests {
             #expect(Set(items.map(\.name)) == ["organizationId", "archived", "limit"])
             #expect(items.contains(.init(name: "archived", value: "exclude")))
         }
+        // Home's Archived row says how many there are: each Home read also reads the archived list's first page.
+        expectArchivedList()
         await reads.open(nil, in: stores, live: true)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(59) }
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
         let listBody = try #require(JSONSerialization.jsonObject(with: listing) as? [String: Any])
         let row = try #require((listBody["workspaces"] as? [[String: Any]])?.first)
         CloudProtocol.expect(list + "/" + ws, try JSONSerialization.data(withJSONObject: ["workspace": row]))
@@ -136,7 +173,7 @@ struct LiveTransportTests {
         await reads.open(.workspace(key), in: stores, live: true)
         #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 2)
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
         expectHistory("chats.list", try fixture("FixtureSessions"))
         await reads.open(.workspace(key), in: stores, live: true)
         #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 3)
@@ -152,13 +189,20 @@ struct LiveTransportTests {
         #expect(native.auth?.diagnostics.screenCounts["Chat"] == 2)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(59) }
-        await reads.open(.chat(chat), in: stores, live: true)
+        await reads.open(.chat(chat), in: stores, live: true, stream: ScriptedCoverage(.proven))
         #expect(native.auth?.diagnostics.screenCounts["Chat"] == 2)
+        // Signed in but with no stream answer proving the chat: one catch-up read.
+        stores.workspaces.backgrounded()
+        clock.withLock { $0.addTimeInterval(59) }
+        expectHistory("messages.since", Data(#"{"result":{"resync":false,"fromRevision":4,"revision":4,"messageCount":0,"rows":[]}}"#.utf8))
+        await reads.open(.chat(chat), in: stores, live: true, stream: native.stream)
+        #expect(native.auth?.diagnostics.screenCounts["Chat"] == 3)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(60) }
         CloudProtocol.expect(list, listing)
+        expectArchivedList()
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 5)
         CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
         _ = try await transport.identity(for: key.account)
         CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/computer/repositories", try fixture("FixtureRepositories"))
@@ -223,6 +267,49 @@ struct LiveTransportTests {
         CloudProtocol.expect("/auth/ios-revoke", Data())
         await native.logout(.current)
         #expect(native.phase == .signedOut && native.identity == nil)
+    }
+
+    @Test func agentOptionsAreReadAndAnOlderServerKeepsTheChatsAgent() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        let key = stores.key.workspace(ws)
+        let path = list + "/" + ws + "/agent-options"
+        let body = """
+        {"workspaceId":"\(ws)","agents":[{"id":"claude","name":"Claude","available":true,"defaultModel":"m",
+         "models":[{"id":"m","label":"M","effortLevels":[]}]}],
+         "permissionModes":[{"id":"bypass","label":"Full access"}],"defaultPermissionMode":"bypass"}
+        """
+        CloudProtocol.expect(path, Data(body.utf8)) { #expect($0.httpMethod == "GET") }
+        #expect(try await transport.agentOptions(key)?.offeredAgents.map(\.id) == ["claude"])
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8), status: 404)
+        #expect(try await transport.agentOptions(key) == nil)
+        CloudProtocol.expect(path, Data(body.replacingOccurrences(of: ws, with: "55555555-5555-4555-8555-555555555555").utf8))
+        await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.agentOptions(key) }
+        #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
+    }
+
+    @Test func bridgeTicketNeverWakesTheWorkspaceAndOnlyOpensASecureSocket() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        let key = stores.key.workspace(ws)
+        let path = list + "/" + ws + "/connect"
+        let ask: @Sendable (URLRequest) throws -> Void = { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.query == "wakePolicy=explicit")
+            #expect(request.value(forHTTPHeaderField: "Idempotency-Key") != nil)
+        }
+        // A stopped workspace (the control plane's own code) is told apart from a refusal, so listening asks again later.
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"cloud_workspace_not_running","message":"Not running"}}"#.utf8),
+                             status: 409, check: ask)
+        let stopped = await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        #expect(stopped?.status == 409 && stopped?.code == LiveAskConnection.notRunning)
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"forbidden","message":"No"}}"#.utf8), status: 403, check: ask)
+        let refused = await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        #expect(refused?.status == 403 && refused?.code == "forbidden")
+        let insecure = #"{"url":"ws://relay.example.invalid/x","protocols":["zeros.cloud.v2"],"expiresAt":"2026-01-01T00:00:00Z"}"#
+        CloudProtocol.expect(path, Data(insecure.utf8), check: ask)
+        await #expect(throws: BridgeTicketInvalid()) { _ = try await transport.openBridge(key) }
+        #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
     }
 
     @Test func statusMappingAndOwnerBinding() async throws {

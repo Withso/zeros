@@ -9,10 +9,8 @@
 //          Files and Paths tabs. Scripts and run actions live INSIDE the
 //          Environment view (below Secrets). No inner section
 //          nav, no per-page sidebar; Paths carries the repo's identity/paths/
-//          remove-repository content. The only header chrome is the
-//          "Open settings.local.toml" button at the top right, which reveals
-//          the personal file in Finder (created on first use). Hand edits stay
-//          in the user's editor rather than an in-app raw-TOML editor.
+//          remove-repository content. There is no header chrome: settings
+//          live in this Mac's settings database, edited on these tabs.
 //
 //          Workspaces is a day-grouped list (Today / Yesterday / …), replacing
 //          the per-repo kanban.
@@ -20,13 +18,19 @@
 //          MCP is deliberately ABSENT from this page — per-repo (and user)
 //          MCP servers are managed on the Customize page (Home rail →
 //          Customize), which writes this repo's personal
-//          `.zeros/settings.local.toml`.
+//          `.zeros/settings.local.toml` (MCP servers stay in that file).
 //
 //          Settings editing is personal-scope only — every write lands
-//          in the main checkout's .zeros/settings.local.toml (locally excluded
-//          from Git). Linked worktrees use that same owner. The retired shared
-//          repo file is migration input only; user defaults and any applicable
-//          managed/cloud policy retain their provenance tags.
+//          in this Mac's settings database, keyed to the repository folder
+//          (its main checkout; linked worktrees use that checkout's layer).
+//          The Git remote only helps recognise a moved folder; it is not the key.
+//          The retired shared and personal repo files are import input for the
+//          values the database holds. MCP servers, literal env values and
+//          settings that have no screen yet (such as personal Design style
+//          builds) stay in the personal file, which is still read and written
+//          for them.
+//          User defaults and any applicable managed/cloud policy retain their
+//          provenance tags.
 //
 // Reached from a sidebar repository's settings and Configuration actions, its
 // context menu ("Repository Settings"), and the legacy `repo:<id>:<section>`
@@ -37,9 +41,9 @@ import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../team/organization-capabilities";
 import { projectGroupLookup } from "../../state/project-identity";
-import React, { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
-import { Folder, FolderX } from "lucide-react";
+import { Folder, FolderX, RotateCcw } from "lucide-react";
 import { ArchiveIcon } from "../../shared/ui/archive-icon";
 
 import { Switch } from "@/renderer/shared/ui/primitives";
@@ -91,12 +95,13 @@ import {
   setRepoHistoryVisible,
 } from "../../state/repo-history-preferences";
 import { useOpenWorkspace } from "../../state/use-open-workspace";
-import { useArchiveWorkspace } from "../../state/archive-actions";
+import { restoreWorkspaceWithFeedback, useArchiveWorkspace } from "../../state/archive-actions";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { formatCompactAge } from "../agent/format-age";
 import type { Workspace } from "../../platform/git";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
-import { OpenSettingsFileButton } from "../../shared/ui/open-settings-file-button";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { prefetchFilesToCopyForRepo } from "./files-to-copy-section";
 import {
@@ -180,15 +185,19 @@ function dayGroupLabel(ms: number, now: number): string {
 }
 
 /** One workspace row — status, title, branch, PR link, age. Click opens the
- *  workspace; right-click carries the shared Set-status/Archive menu.
+ *  workspace; right-click carries the shared Set-status/Archive menu. An
+ *  archived row opens its history and offers Unarchive on hover.
  *  Deliberately lighter than the Dashboard card (no primary-action state
  *  machine) — the Dashboard stays the cross-repo work surface. */
-function RepoWorkspaceRow({
+export function RepoWorkspaceRow({
   row,
   onOpen,
+  onRestored,
 }: {
   row: ListRow;
   onOpen: () => void;
+  /** Opens the workspace an Unarchive brought back. */
+  onRestored: (workspace: Workspace) => void;
 }) {
   const warmHistory = useWarmWorkspaceHistory();
   const w = row.workspace;
@@ -197,6 +206,17 @@ function RepoWorkspaceRow({
   const archiving = useWorkspaceArchiving(w.id);
   const historyOnly = workspaceIsReadOnly(w);
   const archiveLine = useCloudArchiveLine(w.path);
+  const archived = w.archivedAt != null;
+  const [restoring, setRestoring] = useState(false);
+  const unarchive = () => {
+    if (restoring) return;
+    setRestoring(true);
+    void restoreWorkspaceWithFeedback(w, {
+      label: row.title,
+      onSettled: () => setRestoring(false),
+      onRestored: (result) => onRestored(result.workspace),
+    });
+  };
   const content = (
     <div
       role="button"
@@ -212,8 +232,8 @@ function RepoWorkspaceRow({
           if (!archiving) onOpen();
         }
       }}
-      aria-busy={archiving || undefined}
-      className={`hover:bg-bg2 flex min-w-0 cursor-pointer gap-3 rounded-md px-3 py-2 transition-colors select-none ${archiveLine ? "items-start" : "items-center"}`}
+      aria-busy={archiving || restoring || undefined}
+      className={`${archived ? "group-hover/repo-row:bg-bg2" : "hover:bg-bg2"} flex min-w-0 cursor-pointer gap-3 rounded-md px-3 py-2 transition-colors select-none ${archiveLine ? "items-start" : "items-center"}`}
     >
       {historyOnly ? (
         w.archivedAt == null ? (
@@ -256,6 +276,22 @@ function RepoWorkspaceRow({
       </span>
     </div>
   );
+  if (archived) {
+    return (
+      <div className="group/repo-row relative" data-repo-archived-row={w.id}>
+        {content}
+        <span
+          className={`bg-bg2 pointer-events-none absolute inset-y-0 right-0 flex rounded-r-md pr-2 pl-2 ${archiveLine ? "items-start pt-1.5" : "items-center"} ${restoring ? "opacity-100" : "opacity-0 group-hover/repo-row:opacity-100 focus-within:opacity-100"}`}
+        >
+          <Tooltip label="Unarchive">
+            <IconButton size="compact" className="pointer-events-auto" label={`Unarchive ${row.title}`} disabled={restoring} onClick={unarchive}>
+              {restoring ? <ZerosSpinner size={12} /> : <RotateCcw />}
+            </IconButton>
+          </Tooltip>
+        </span>
+      </div>
+    );
+  }
   return historyOnly ? (
     content
   ) : (
@@ -451,6 +487,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
               key={row.workspace.id}
               row={row}
               onOpen={() => openWorkspace(row.workspace)}
+              onRestored={openWorkspace}
             />
           ))}
         </section>
@@ -460,30 +497,6 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
 }
 
 // ── The page ─────────────────────────────────────────────
-
-/** First-write contents of a repo's `.zeros/settings.local.toml` — comments only
- *  (parses as an empty document), stating the scripts-only contract so a
- *  hand-editor knows what the file is for. */
-const REPO_LOCAL_SETTINGS_SEED = `# Zeros repo settings — personal to this Mac (gitignored).
-# Values you set on this repo's Settings tabs are saved here.
-`;
-
-/** The header button: reveal this repo's personal `.zeros/settings.local.toml`
- *  in Finder — the file the repository's Settings tabs actually write to:
- *  personal-lens only). Seeds it on first use so Finder has something to
- *  select. Same shape as the user Settings page's "Open settings.toml"; hand-
- *  edits happen in your own editor, not an in-app code box. */
-function OpenRepoSettingsButton({ repoRoot }: { repoRoot: string }) {
-  return (
-    <OpenSettingsFileButton
-      layer="repo-local"
-      repoRoot={repoRoot}
-      label="Open settings.local.toml"
-      tooltip=".zeros/settings.local.toml (personal, gitignored) — reveal in Finder"
-      seed={REPO_LOCAL_SETTINGS_SEED}
-    />
-  );
-}
 
 export function RepoPage({ project }: { project: Project }) {
   const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -573,13 +586,8 @@ export function RepoPage({ project }: { project: Project }) {
       ref={pageSurfaceRef}
       className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
     >
-      {/* Header strip — only the Finder-open button, top right. */}
-      <div
-        className="flex shrink-0 items-center justify-end px-6 pt-4"
-        data-tauri-drag-region
-      >
-        <OpenRepoSettingsButton repoRoot={project.repoRoot} />
-      </div>
+      {/* Header strip — a window drag band above the page column. */}
+      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
 
       {/* Left-aligned page column: logo + name, the tabs, then the
           active view. The left gutter is responsive, growing with the window

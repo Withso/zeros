@@ -41,13 +41,13 @@ class FakeSocket implements ReadSocket {
   renewals() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.t === "renew"); }
 }
 
-function fixture(options: { ready?: boolean; capabilities?: string[] } & Life = {}) {
+function fixture(options: { design?: boolean; ready?: boolean; capabilities?: string[] } & Life = {}) {
   const sockets: FakeSocket[] = [];
   let mints = 0;
   const grant = vi.fn(async (_workspaceId: string) => reply(mints++, options));
   const closed: string[] = [], logs: string[] = [];
   const reads = new DirectReads({
-    grant,
+    design: options.design, grant,
     dial: (url, protocol, headers) => {
       const socket = new FakeSocket(url, protocol, headers);
       sockets.push(socket);
@@ -633,5 +633,301 @@ describe("reset", () => {
     await expect(a).resolves.toEqual({ relay: "closed" });
     expect(socket.closed).toEqual([1000]);
     await opened(f, W2);
+  });
+});
+
+it("uses a separate Design socket and pins the workspace and allowed operations", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  const socket = await opened(f);
+  expect(socket.protocol).toBe("zeros.worker.design.v1");
+  expect(socket.url).toMatch(/\/v2\/worker\/design$/);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_main", frameId: "home" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.source.read", params };
+  const options = { workspaceId: W, instanceId: INSTANCE, keep: true };
+  for (const invalid of [read(W2), { ...frame, params: { ...params, workspaceId: W2 } },
+    { ...frame, op: "design.preview.catalog", params: { workspaceId: W, repository: params.repository } }])
+    expect(await f.reads.request({ ...options, frame: invalid })).toEqual({ relay: "invalid" });
+  const pending = f.reads.request({ ...options, frame });
+  expect(socket.requests()).toEqual([frame]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  expect(socket.sent.map(raw => JSON.parse(raw)).at(-1)).toEqual({ type: "DESIGN_CANCEL", id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it("passes a held Design dial only on the Design tab's explicit Retry, never for reads", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  f.grant.mockRejectedValueOnce(refusal(503)).mockRejectedValueOnce(refusal(409, "cloud_workspace_not_running"));
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  expect(f.grant).toHaveBeenCalledTimes(1);
+  await expect(f.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  expect(f.grant).toHaveBeenCalledTimes(2);
+  await expect(f.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+  expect(f.grant).toHaveBeenCalledTimes(3);
+  f.reads.dispose();
+  const reads = fixture();
+  reads.grant.mockRejectedValueOnce(refusal(503));
+  await reads.reads.dial({ workspaceId: W, revision: "1" });
+  await expect(reads.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
+  expect(reads.grant).toHaveBeenCalledTimes(1);
+  reads.reads.dispose();
+});
+
+it("requires the Design capability and never renews an idle Design socket", async () => {
+  const old = fixture({ design: true });
+  expect(await old.reads.dial({ workspaceId: W })).toEqual({ open: false });
+  expect(old.sockets[0]!.requests()).toEqual([]);
+  old.reads.dispose();
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_main", frameId: "home" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.source.read", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame, keep: true });
+  socket.message({ type: "WORKSPACE_RESPONSE", requestId: W2, result: { revision: "a".repeat(64), source: "private" } });
+  await pending;
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(f.grant).toHaveBeenCalledTimes(1);
+  expect(socket.renewals()).toEqual([]);
+  expect(f.logs.join(" ")).not.toContain("private");
+  f.reads.dispose();
+});
+
+it("replaces a nearly expired Design link before dispatch and discards links from another generation", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  const socket = await opened(f);
+  await vi.advanceTimersByTimeAsync(56_000);
+  const fresh = await opened(f);
+  expect(fresh).not.toBe(socket);
+  expect(socket.closed).toContain(1000);
+  await f.reads.dial({ workspaceId: W, revision: "2" });
+  expect(fresh.closed).toContain(1000);
+  expect(f.grant).toHaveBeenCalledTimes(3);
+  f.reads.dispose();
+});
+
+it.each([false, true])("negotiates geometry only on capable Design sockets (canvas=%s)", async canvas => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    ...(canvas ? ["direct-design-canvas-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: canvas ? { ...params, canvas: true } : params }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it("opts in to thumbnail sheets only on a capable connection", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-sheet-v1"] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, sheets: true } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it("does not forward sheets or their smaller tier to a canvas-only worker", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1", "direct-design-canvas-v1"] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_one",
+    revision: "a".repeat(64), maxDimension: 32 };
+  for (const request of [
+    { op: "design.preview.sheet", params: { ...params, items: [{ frameId: "one" }, { frameId: "two" }] } },
+    { op: "design.preview.render", params: { ...params, frameId: "one" } },
+  ]) {
+    const frame = { type: "WORKSPACE_REQUEST", id: W2, ...request };
+    const reply = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+    expect(socket.requests()).toEqual([]);
+    expect(await reply).toEqual({ relay: "invalid" });
+  }
+  f.reads.dispose();
+});
+
+it.each([false, true])("negotiates layer editing separately from viewing (layers=%s)", async layers => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", ...(layers ? ["direct-design-layers-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, ...(layers ? { layers: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  if (!layers) {
+    const edit = { ...frame, op: "design.layers.apply", params: { ...params, directory: "Design",
+      directoryId: "design_one", frameId: "home", nodeId: "heading", expectedRevision: "a".repeat(64),
+      revision: "b".repeat(64), patch: { text: "New" } } };
+    const result = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: edit });
+    expect(socket.requests()).toHaveLength(1);
+    expect(await result).toEqual({ relay: "invalid" });
+  }
+  f.reads.dispose();
+});
+
+it.each([false, true])("only opts into measured layer responses with a compatible VM (layout=%s)", async layout => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", ...(layout ? ["direct-design-layout-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design",
+    directoryId: "design_one", frameId: "home", revision: "a".repeat(64) };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.layers.read", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, ...(layout ? { layout: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  if (!layout) {
+    const edit = { ...frame, op: "design.layers.apply", params: { ...params, nodeId: "heading",
+      expectedRevision: "b".repeat(64), patch: { move: { x: 7, y: 3 } } } };
+    expect(await f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: edit })).toEqual({ relay: "invalid" });
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});
+
+it.each([false, true])("gates inspector tools and conflict reads on the connected VM (tools=%s)", async tools => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-layout-v1", ...(tools ? ["direct-design-tools-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, layers: true, ...(tools ? { tools: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  if (!tools) {
+    const edit = { ...frame, op: "design.layers.apply", params: { ...params, directory: "Design", directoryId: "design_one",
+      frameId: "home", nodeId: "heading", expectedRevision: "a".repeat(64), revision: "b".repeat(64),
+      patch: { transfer: { parentId: "root" } } } };
+    expect(await f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: edit })).toEqual({ relay: "invalid" });
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});
+
+it.each([true, 2, 3] as const)("requests only the supported layer encoding (tools=%s)", async tools => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-layout-v1", "direct-design-tools-v1",
+    ...(tools === 3 ? ["direct-design-tools-v2", "direct-design-tools-v3"] : tools === 2 ? ["direct-design-tools-v2"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design",
+    directoryId: "design_one", frameId: "home", revision: "a".repeat(64) };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.layers.read", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, layout: true, tools } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it.each([false, true])("negotiates page editing on the current Design socket (board=%s)", async board => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", ...(board ? ["direct-design-board-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, layers: true, ...(board ? { board } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  const target = { ...params, directory: "Design", directoryId: "design_one", pageId: "home", revision: "a".repeat(64) };
+  if (!board) {
+    for (const request of [
+      { ...frame, op: "design.canvas.apply", params: { ...target, action: { kind: "remove", id: "note" } } },
+      { ...frame, op: "design.preview.live", params: { ...target, itemId: "demo", url: "http://localhost:5173/" } },
+    ]) {
+      expect(await f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: request })).toEqual({ relay: "invalid" });
+    }
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});
+
+it.each([false, true])("negotiates interaction without sending unsupported live commands (interactive=%s)", async interactive => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-board-v1",
+    ...(interactive ? ["direct-design-interaction-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const catalog = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const input = { workspaceId: W, instanceId: INSTANCE, keep: true };
+  const pending = f.reads.request({ ...input, frame: catalog });
+  expect(socket.requests()).toEqual([{ ...catalog, params: { ...params, canvas: true, layers: true, board: true,
+    ...(interactive ? { interaction: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  const frame = { ...catalog, op: "design.preview.live", params: { ...params, directory: "Design", directoryId: "design_one",
+    pageId: "home", revision: "a".repeat(64), itemId: "site", url: "http://localhost:5173/", input: { kind: "open" } } };
+  const live = f.reads.request({ ...input, frame });
+  if (interactive) {
+    expect(socket.requests().at(-1)).toEqual(frame);
+    f.reads.cancel({ workspaceId: W, id: W2 });
+    await live;
+  } else {
+    expect(await live).toEqual({ relay: "invalid" });
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});
+
+describe("the desktop Design engine on a Design socket (direct-design-engine-v1)", () => {
+  const KEY = `cloud://11111111-1111-4111-8111-111111111111/${W}`;
+  const ENGINE = ["direct-design-v1", "direct-design-engine-v1", "design.catalog.read.v1", "design.preparation.v1", "not-a-design-capability"];
+  const engineFrame = (op = "design.snapshot", workspaceId = KEY, id = W2) => ({ type: "DESIGN_ENGINE_REQUEST", id, op, params: { workspaceId } });
+
+  it("reports the VM's Design capabilities with the dial, and none without the feature", async () => {
+    const f = fixture({ design: true, capabilities: ENGINE });
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE,
+      engine: ["design.catalog.read.v1", "design.preparation.v1"] });
+    // The open socket answers again with the same list.
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toMatchObject({ engine: ["design.catalog.read.v1", "design.preparation.v1"] });
+    f.reads.dispose();
+    const old = fixture({ design: true, capabilities: ["direct-design-v1", "design.catalog.read.v1"] });
+    await expect(old.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+    expect(await old.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: engineFrame(), keep: true })).toEqual({ relay: "invalid" });
+    expect(old.sockets[0]!.sent).toEqual([]);
+    old.reads.dispose();
+  });
+
+  it("sends only this workspace's engine requests and settles them with the engine's reply or error", async () => {
+    const f = fixture({ design: true, capabilities: ENGINE });
+    await f.reads.dial({ workspaceId: W, revision: "1" });
+    const socket = f.sockets.at(-1)!;
+    const options = { workspaceId: W, instanceId: INSTANCE, keep: true };
+    const other = `cloud://11111111-1111-4111-8111-111111111111/${W2}`;
+    for (const invalid of [engineFrame("design.snapshot", other), engineFrame("git.status"), engineFrame("design.snapshot", "/repo"),
+      { ...engineFrame(), extra: true }])
+      expect(await f.reads.request({ ...options, frame: invalid })).toEqual({ relay: "invalid" });
+    expect(await f.reads.request({ ...options, instanceId: "instance-2", frame: engineFrame() })).toEqual({ relay: "instance" });
+    const pending = f.reads.request({ ...options, frame: engineFrame() });
+    expect(socket.sent.map(raw => JSON.parse(raw))).toEqual([engineFrame()]);
+    socket.message({ type: "DESIGN_ENGINE_RESPONSE", requestId: W2, result: { snapshot: null } });
+    await expect(pending).resolves.toEqual({ frame: { type: "DESIGN_ENGINE_RESPONSE", requestId: W2, result: { snapshot: null } } });
+    const failed = f.reads.request({ ...options, frame: engineFrame("design.frame.create") });
+    socket.message({ type: "DESIGN_ENGINE_ERROR", requestId: W2, code: "VALIDATION_FAILED", message: "No." });
+    await expect(failed).resolves.toMatchObject({ frame: { type: "DESIGN_ENGINE_ERROR", code: "VALIDATION_FAILED" } });
+    f.reads.dispose();
+  });
+
+  it("admits a large edit up to the engine's request limit, and cancels on the socket", async () => {
+    const f = fixture({ design: true, capabilities: ENGINE });
+    await f.reads.dial({ workspaceId: W, revision: "1" });
+    const socket = f.sockets.at(-1)!;
+    const options = { workspaceId: W, instanceId: INSTANCE, keep: true };
+    const large = { ...engineFrame("design.node.html"), params: { workspaceId: KEY, html: "x".repeat(3 * 1024 * 1024) } };
+    const pending = f.reads.request({ ...options, frame: large });
+    expect(socket.sent).toHaveLength(1);
+    f.reads.cancel({ workspaceId: W, id: W2 });
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ type: "DESIGN_CANCEL", id: W2 });
+    await expect(pending).resolves.toEqual({ relay: "closed" });
+    const tooLarge = { ...large, params: { workspaceId: KEY, html: "x".repeat(9 * 1024 * 1024) } };
+    expect(await f.reads.request({ ...options, frame: tooLarge })).toEqual({ relay: "invalid" });
+    f.reads.dispose();
   });
 });

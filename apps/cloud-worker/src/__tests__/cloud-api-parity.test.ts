@@ -5,10 +5,29 @@ import * as control from "../../../control-plane/src/cloud/contract";
 import * as sharedPrompts from "@zeros/protocol/cloud-v2-prompts";
 import * as controlPrompts from "../../../control-plane/src/cloud/prompt-contract";
 import * as controlEnvironment from "../../../control-plane/src/cloud/environment-contract";
+import { RecordWriteSchema } from "../../../control-plane/src/cloud/api/session-records";
+import { workspaceOperations } from "@zeros/protocol/workspace-tools";
 import { CloudV2ControlFrameSchema as legacyWorkerFrame } from "../../../control-plane/src/cloud/__fixtures__/worker-contract-before-identity";
 import { WORKSPACE_ID, config } from "./worker-fixtures";
 
 const token = `zw2a_${"a".repeat(43)}`;
+
+it("agrees on coordination records before and after removing the session route parameter", () => {
+  const report = { name: "results.md", mimeType: "text/markdown", content: "OK" };
+  const item = { id: "one", label: "One" };
+  const ask = { question: "Which?", options: [item, { id: "two", label: "Two" }] };
+  const answer = { revision: 1, id: "7f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", optionId: "one" };
+  for (const [operation, input, allowed] of [
+    ["artifact.share", report, true], ["artifact.share", { ...report, name: "../tests" }, false],
+    ["artifact.share", { ...report, content: "a\0b" }, false], ["artifact.share", { ...report, mimeType: "text/html" }, false],
+    ["decision.create", ask, true], ["decision.create", { ...ask, options: [item, item] }, false],
+    ["decision.create", { ...ask, question: "a\0b" }, false], ["decision.create", { ...ask, answeredBy: "user" }, false],
+    ["decision.resolve", answer, true], ["decision.resolve", { ...answer, revision: 2 }, false],
+  ] as const) {
+    expect(workspaceOperations[operation].input.safeParse({ ...input, sessionId: "target" }).success).toBe(allowed);
+    expect(RecordWriteSchema.safeParse({ input, operation, requestId: "attempt1" }).success).toBe(allowed);
+  }
+});
 
 it("keeps the optional workspace API configuration identical across the independently deployed contracts", () => {
   const api = { url: "https://api.example.test/api/v0", token };

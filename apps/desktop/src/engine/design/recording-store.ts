@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DESIGN_RECORDING_CHUNK_ID_PATTERN, DESIGN_RECORDING_MAX_BYTES, DESIGN_RECORDING_MAX_LAYERS, DESIGN_RECORDING_MAX_TYPEFACES, DESIGN_RECORDING_TYPEFACE_MAX_BYTES } from "@zeros/protocol/design-capture";
-import { zerosDataDir } from "../db/paths";
+import { zerosDataDir } from "./host/db-paths";
 import { DESIGN_DIRECTORY_ID_PATTERN } from "./directory-path";
 import { designPrivateStorageDirectory } from "./metadata-storage";
 import { chunkDesignRecording, designRecordingChunkId, DESIGN_RECORDING_CHUNKER, RECORDING_CHUNK_MAX } from "./recording-chunks";

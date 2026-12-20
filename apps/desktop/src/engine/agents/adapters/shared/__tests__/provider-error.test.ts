@@ -86,6 +86,10 @@ describe("normalizeProviderError", () => {
     expect(normalizeProviderError("codex", error).category).toBe("model-unavailable");
   });
 
+  it("reads Cursor's RATE_LIMITED run status as a rate limit, not an unexplained failure", () => {
+    expect(normalizeProviderError("cursor", { code: "RATE_LIMITED", message: "Run ended." })).toMatchObject({ category: "rate-limited", code: "RATE_LIMITED" });
+  });
+
   it("recognizes OpenAI project model access refusals without changing auth or transport precedence", () => {
     const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     for (const value of [new Error(message), { status: 403, message }, {

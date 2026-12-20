@@ -15,7 +15,9 @@ permissions:
 jobs:
   simulator:
     runs-on: macos-26
-    timeout-minutes: 30
+    # The UI tests alone take 25-30 minutes on a slow runner, and both
+    # release builds still follow them, so 45 minutes cut finished runs short.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/ios
@@ -26,6 +28,9 @@ jobs:
       - name: Set up Xcode and XcodeGen
         run: bash setup-ci.sh
       - run: python3 check-logging.py
+      - run: python3 Tools/app-icons.py --check
+      - run: python3 -m unittest discover -s Tools -p 'test_*.py'
+      - run: python3 Tools/privacy-manifest.py
       - run: swift test
       - run: xcodegen generate
       - name: Test Alpha and build both release channels
@@ -34,11 +39,23 @@ jobs:
             [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
             | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
           settings=(-project ZerosApp.xcodeproj -destination "platform=iOS Simulator,id=$device" -derivedDataPath DerivedData)
-          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO
+          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -resultBundlePath TestResults.xcresult
           xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
           ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
           xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production
           python3 check_release_sign_in.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
+          python3 Tools/check-app-icons.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
+          python3 Tools/privacy-manifest.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
+      # Screenshots the UI tests keep (the screen tour among them), for comparing screens with the design boards.
+      - name: Export test screenshots
+        if: ${{ !cancelled() && hashFiles('apps/ios/TestResults.xcresult/Info.plist') != '' }}
+        run: xcrun xcresulttool export attachments --path TestResults.xcresult --output-path Screenshots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('apps/ios/Screenshots/manifest.json') != '' }}
+        with:
+          name: ios-screenshots
+          path: apps/ios/Screenshots
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ZerosAlpha-Simulator

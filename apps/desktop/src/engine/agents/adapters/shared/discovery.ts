@@ -33,6 +33,7 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import { createReadStream, type Dirent } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -77,12 +78,17 @@ export function resolveCommandRoots(args: {
 /** Scan a single directory of .md files into AvailableCommand[]. Returns
  *  empty array on missing/unreadable dir (not an error). */
 export async function scanCommandDir(dir: string): Promise<AvailableCommand[]> {
-  const files = await readDirSafe(dir);
+  const entries = await readDirSafe(dir);
   const out: AvailableCommand[] = [];
-  for (const file of files) {
+  for (const entry of entries) {
+    // Electron main also scans a chosen repository before any session exists;
+    // a FIFO or device named *.md must not hold a pool thread.
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    const file = entry.name;
     if (!file.endsWith(".md")) continue;
     const full = path.join(dir, file);
     const meta = await readFrontmatter(full);
+    if (meta.skip) continue;
     const name = meta.frontmatter.name ?? file.slice(0, -3);
     const description = meta.frontmatter.description ?? meta.firstLine ?? "";
     const input = meta.frontmatter.input as { hint?: unknown } | undefined;
@@ -123,17 +129,20 @@ export async function discoverCommands(args: {
 
 // ── internals ─────────────────────────────────────────────
 
-async function readDirSafe(dir: string): Promise<string[]> {
+async function readDirSafe(dir: string): Promise<Dirent[]> {
   try {
-    return await fsp.readdir(dir);
+    return await fsp.readdir(dir, { withFileTypes: true });
   } catch {
     return [];
   }
 }
 
+const MAX_COMMAND_BYTES = 256 * 1024;
+
 interface ParsedMeta {
   frontmatter: Record<string, unknown>;
   firstLine: string | null;
+  skip?: boolean;
 }
 
 /** Lightweight YAML frontmatter reader. Only handles flat key:value
@@ -144,7 +153,16 @@ interface ParsedMeta {
 async function readFrontmatter(filePath: string): Promise<ParsedMeta> {
   let raw: string;
   try {
-    raw = await fsp.readFile(filePath, "utf-8");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    // `end` is inclusive, so one byte past the limit marks an oversized file.
+    for await (const chunk of createReadStream(filePath, { end: MAX_COMMAND_BYTES })) {
+      chunks.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+    }
+    if (size > MAX_COMMAND_BYTES)
+      return { frontmatter: {}, firstLine: null, skip: true };
+    raw = Buffer.concat(chunks).toString("utf-8");
   } catch {
     return { frontmatter: {}, firstLine: null };
   }

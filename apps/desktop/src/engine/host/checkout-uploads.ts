@@ -1,0 +1,173 @@
+import {
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statfsSync,
+  unlinkSync, writeFileSync, writeSync,
+} from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import { MAX_RESUMABLE_BYTES } from "../../../shared/remote-checkout-contract";
+import { digestAt, fileContent, type CheckoutContent } from "./checkout";
+
+/** What an upload delivers and to whom. Its first chunk fixes it; every later chunk must name exactly the same. */
+export type UploadDeclaration = {
+  uploadId: string;
+  controllerId: string;
+  workspaceId: string;
+  bindingGeneration: number;
+  path: string;
+  size: number;
+  digest: string;
+  expectedDigest: string | null;
+};
+
+export const UPLOAD_LIMITS = Object.freeze({
+  perController: 4,
+  total: 8,
+  stagedBytes: 1024 * 1024 * 1024,
+  /** Free space left on the volume once every staged upload is complete. */
+  reserveBytes: 256 * 1024 * 1024,
+  idleMs: 24 * 60 * 60 * 1000,
+});
+
+const Declared = z.strictObject({
+  uploadId: z.uuid(), controllerId: z.uuid(), workspaceId: z.uuid(), bindingGeneration: z.int().positive(),
+  path: z.string().min(1), size: z.int().positive().max(MAX_RESUMABLE_BYTES), digest: z.string().regex(/^[0-9a-f]{64}$/),
+  expectedDigest: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+});
+const NAME = /^([0-9a-f-]{36})\.json$/;
+
+export type UploadReceipt =
+  | { state: "receiving"; received: number }
+  | { state: "restart" }
+  /** Every byte arrived and matches. `content` reads the staged file; `finish` deletes it. */
+  | { state: "complete"; content: CheckoutContent; finish(): void };
+
+/**
+ * Chunks of uploads in flight, staged in the host profile, never in a checkout,
+ * so a partial file is never visible to Git, agents or other controllers.
+ * Callers serialize chunks of one workspace. An upload untouched for a day,
+ * or over a limit, is deleted; its controller starts again.
+ */
+export class HostCheckoutUploads {
+  constructor(private readonly root: string, private readonly now: () => number = Date.now) {}
+
+  /** Null refuses the chunk: another controller's or workspace's id, a changed declaration, a gap, or no room. */
+  receive(declared: UploadDeclaration, offset: number, bytes: Buffer): UploadReceipt | null {
+    if (!this.ensureRoot()) return null;
+    const sessions = this.sweep();
+    const meta = path.join(this.root, declared.uploadId + ".json");
+    const part = path.join(this.root, declared.uploadId + ".part");
+    const existing = sessions.get(declared.uploadId);
+    if (existing) {
+      if (JSON.stringify(Declared.parse(declared)) !== JSON.stringify(existing)) return null;
+    } else {
+      if (offset !== 0) return { state: "restart" };
+      const mine = [...sessions.values()].filter(entry => entry.controllerId === declared.controllerId).length;
+      const staged = [...sessions.values()].reduce((sum, entry) => sum + entry.size, 0);
+      if (mine >= UPLOAD_LIMITS.perController || sessions.size >= UPLOAD_LIMITS.total ||
+          staged + declared.size > UPLOAD_LIMITS.stagedBytes || !this.room(staged + declared.size)) return null;
+      const temporary = meta + ".tmp";
+      writeFileSync(temporary, JSON.stringify(Declared.parse(declared)), { flag: "wx", mode: 0o600 });
+      renameSync(temporary, meta);
+      closeSync(openSync(part, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+      this.syncRoot();
+    }
+    const fd = openSync(part, constants.O_RDWR | constants.O_NOFOLLOW);
+    let outcome: "keep" | "close" | "drop" = "close";
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > declared.size) {
+        outcome = "drop";
+        return { state: "restart" };
+      }
+      if (offset > stat.size) return null;
+      for (let written = 0; written < bytes.length;) written += writeSync(fd, bytes, written, bytes.length - written, offset + written);
+      fsyncSync(fd);
+      const received = Math.max(stat.size, offset + bytes.length);
+      if (received < declared.size) return { state: "receiving", received };
+      let matches = false;
+      try { matches = digestAt(fd, declared.size) === declared.digest; } catch { /* a changed staged file never matches */ }
+      if (!matches) {
+        outcome = "drop";
+        return { state: "restart" };
+      }
+      outcome = "keep";
+      let finished = false;
+      return {
+        state: "complete",
+        content: fileContent(fd, declared.size, declared.digest),
+        finish: () => {
+          if (finished) return;
+          finished = true;
+          closeSync(fd);
+          this.drop(declared.uploadId);
+        },
+      };
+    } finally {
+      // Closed before any deletion: Windows may refuse to delete a file that is still open.
+      if (outcome !== "keep") closeSync(fd);
+      if (outcome === "drop") this.drop(declared.uploadId);
+    }
+  }
+
+  /** Every readable upload of this host, by id. Unreadable and idle ones are deleted. */
+  private sweep(): Map<string, z.infer<typeof Declared>> {
+    const sessions = new Map<string, z.infer<typeof Declared>>();
+    for (const name of readdirSync(this.root)) {
+      const id = NAME.exec(name)?.[1];
+      if (!id) {
+        if (/\.(?:json\.tmp|part)$/.test(name) && !this.recordExists(name)) this.remove(name);
+        continue;
+      }
+      let declared: z.infer<typeof Declared> | null = null;
+      try {
+        const parsed = Declared.safeParse(JSON.parse(readFileSync(path.join(this.root, name), "utf8")));
+        declared = parsed.success && parsed.data.uploadId === id ? parsed.data : null;
+      } catch { /* unreadable */ }
+      const part = lstatSync(path.join(this.root, id + ".part"), { throwIfNoEntry: false });
+      if (!declared || !part || this.now() - part.mtimeMs > UPLOAD_LIMITS.idleMs) {
+        this.drop(id);
+        continue;
+      }
+      sessions.set(id, declared);
+    }
+    return sessions;
+  }
+
+  private recordExists(name: string): boolean {
+    const id = name.replace(/\.(?:json\.tmp|part)$/, "");
+    return !!lstatSync(path.join(this.root, id + ".json"), { throwIfNoEntry: false });
+  }
+
+  private room(bytes: number): boolean {
+    try {
+      const stat = statfsSync(this.root);
+      return stat.bavail * stat.bsize >= bytes + UPLOAD_LIMITS.reserveBytes;
+    } catch {
+      return false;
+    }
+  }
+
+  private drop(uploadId: string) {
+    for (const suffix of [".part", ".json", ".json.tmp"]) this.remove(uploadId + suffix);
+  }
+
+  private remove(name: string) {
+    try { unlinkSync(path.join(this.root, name)); } catch { /* already gone */ }
+  }
+
+  private ensureRoot(): boolean {
+    try {
+      mkdirSync(this.root, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    }
+    const stat = lstatSync(this.root, { throwIfNoEntry: false });
+    return !!stat?.isDirectory() && !stat.isSymbolicLink();
+  }
+
+  private syncRoot() {
+    if (process.platform === "win32") return;
+    const fd = openSync(this.root, constants.O_RDONLY);
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+}

@@ -1,4 +1,4 @@
-import { execFile, execFileSync, fork } from "node:child_process";
+import { execFile, execFileSync, fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { lockOwnerIdentity } from "../../../../../../../../scripts/exclusive-file-lock.mjs";
 import { acpRuntimeLocation, resolveAcpRuntime } from "../runtime";
 
 const darwinTool = vi.hoisted(() => ({ run: undefined as
@@ -135,6 +136,27 @@ it("serializes cold installation across two engine processes", async () => {
     await Promise.all(installers.map(({ closed }) => closed));
   }
 });
+
+// After a power loss the PID an install lock names is likely alive again as
+// another process; waiting for it would block the install for six minutes.
+it("takes over an install lock whose live PID now names another run", async () => {
+  const { bytes, integrity } = await archive("2.12.1");
+  const provider = descriptor(integrity);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes)));
+  const location = acpRuntimeLocation(provider);
+  await mkdir(dirname(location.root), { recursive: true });
+  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    await new Promise(resolve => holder.once("spawn", resolve));
+    const identity = lockOwnerIdentity();
+    // Written an hour before that process started, in the same boot.
+    await writeFile(location.root + ".lock", JSON.stringify({ pid: holder.pid, token: "earlier", at: Date.now() - 3_600_000,
+      machineBoot: identity.machineBoot, started: identity.started === null ? null : "1" }));
+    await expect(resolveAcpRuntime(provider)).resolves.toEqual({ executable: location.executable, version: "2.12.1" });
+  } finally {
+    holder.kill();
+  }
+}, 15_000);
 
 it("rejects corrupted bytes without publishing them and retries cleanly", async () => {
   const { bytes, integrity } = await archive("2.12.1");

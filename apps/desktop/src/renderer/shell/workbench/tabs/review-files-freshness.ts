@@ -9,6 +9,7 @@ export interface ReviewFilesFreshnessInput {
   /** A published PR diff, whose head and base SHAs are its comparison identity. */
   publishedDiff: boolean;
   prHeadSha?: string | undefined;
+  prBaseSha?: string | undefined;
   reviewHeadSha?: string | undefined;
   reviewBaseSha?: string | undefined;
   now: number;
@@ -16,9 +17,10 @@ export interface ReviewFilesFreshnessInput {
 
 /** Whether a remount can render the cached Review files without reading the diff again. */
 export function reviewFilesStillFresh(input: ReviewFilesFreshnessInput): boolean {
-  const { retained, meta, prHeadSha, reviewHeadSha, reviewBaseSha } = input;
+  const { retained, meta, prHeadSha, prBaseSha, reviewHeadSha, reviewBaseSha } = input;
   if (!retained || !meta || meta.refreshKey !== input.diffGeneration) return false;
   if (prHeadSha && retained.headSha !== prHeadSha) return false;
+  if (prBaseSha && retained.baseSha !== prBaseSha) return false;
   if (reviewHeadSha && retained.headSha !== reviewHeadSha) return false;
   if (reviewBaseSha && retained.baseSha !== reviewBaseSha) return false;
   if (input.publishedDiff && retained.headSha && (prHeadSha || reviewHeadSha)) return true;

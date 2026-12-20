@@ -49,7 +49,8 @@
               : "dark";
           document.documentElement.setAttribute("data-theme", variant);
           // The colour theme saved in Settings → Appearance, as last generated
-          // for this variant (shared/theme/store.ts owns the key). The store
+          // for this variant. This key is only a paint cache, written from the
+          // theme kept in zeros.db (shared/theme/store.ts owns both). The store
           // takes these over, and removes them, from __ZEROS_PREPAINT_VARS__.
           try {
             var saved = JSON.parse(

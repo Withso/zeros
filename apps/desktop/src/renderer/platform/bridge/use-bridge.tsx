@@ -19,6 +19,7 @@ import { getActiveBridge, setActiveBridge } from "./active-bridge";
 import { wireGithubCredentialWriteback } from "./github-token-sync";
 import { nativeListen, useNativeRuntime } from "../runtime";
 import { WorkspaceRuntimeClient } from "./workspace-runtime-client";
+import { cloudDesignEngineCapabilities, requestCloudDesignEngine } from "./direct-design-engine";
 import { cloudWorkspaceKey } from "./cloud-workspace-key";
 import { openCloudV2Runtime } from "./open-cloud-v2-runtime";
 import { cloudV2CheckoutPath, readCloudV2History } from "../cloud-v2";
@@ -83,6 +84,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
             canReadCloudWorkspace(doc) && doc?.sharing?.readOnly !== true && (doc?.status === "ready" || doc?.status === "busy")
             ? String(doc.generation.number) : undefined;
         },
+        designEngine: { request: requestCloudDesignEngine, capabilities: cloudDesignEngineCapabilities },
       }),
   );
   const nativeRuntime = useNativeRuntime();

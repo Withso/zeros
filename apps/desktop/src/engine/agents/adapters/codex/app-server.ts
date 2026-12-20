@@ -381,6 +381,8 @@ export interface CodexAppServerBootOptions {
   generateAttestation?: CodexHostRequestOptions["generateAttestation"];
   /** Provider settings and device prompts must stay out of diagnostic wire logs. */
   privateSettings?: boolean;
+  /** Further per-process `-c` overrides, after Zeros' own: a remote host's permission profiles. */
+  configArgs?: readonly string[];
   /** Called with each line the server writes to stderr. */
   onStderr?: (line: string) => void;
   /** Called when the server exits (gracefully or otherwise). */
@@ -631,7 +633,7 @@ export async function bootCodexAppServerRuntime(
 
   const proc = spawnStdioAgent({
     command,
-    args: [...baseArgs, "app-server", ...featureArgs, ...mcpArgs],
+    args: [...baseArgs, "app-server", ...featureArgs, ...mcpArgs, ...(opts.configArgs ?? [])],
     cwd,
     env,
     executionBoundary: opts.executionBoundary,

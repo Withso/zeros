@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import ZerosCore
 
@@ -5,21 +6,35 @@ actor FixtureTransport: ShellTransport {
     static let account = ChatCacheKey.Account(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
+    /// An organization with cloud workspaces turned off.
+    private let localOnlyID = "66666666-6666-4666-8666-666666666666"
     private let workspaceID = "44444444-4444-4444-8444-444444444444"
 
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
-        return try decode("FixtureIdentity")
+        identityReads += 1
+        guard Self.accessRemoved, identityReads > 1, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+              var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
+        me["organizations"] = organizations.filter { $0["id"] as? String != organizationID }
+        return try decode(me)
     }
+
+    /// `-fixture-access-removed`: the example organization's access ends as the app opens it. Its list answers 404
+    /// as the server's does, and every read of the account after the first leaves it out.
+    static let accessRemoved = ProcessInfo.processInfo.arguments.contains("-fixture-access-removed")
+    private var identityReads = 0
 
     private let personalID = "55555555-5555-4555-8555-555555555555"
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"
     static let refusedLinkID = "88888888-8888-4888-8888-888888888888"
     static let archivedID = "22222222-aaaa-4222-8222-222222222222"
+    /// The one fixture workspace you can send to.
+    static let writableID = "33333333-aaaa-4333-8333-333333333333"
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
-        if owner.organizationID == emptyID { return [] }
+        if owner.organizationID == emptyID || owner.organizationID == localOnlyID { return [] }
         let page: CloudWorkspaceListResponse = try decode("FixtureWorkspaces")
         guard let sample = page.workspaces.first,
               let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
@@ -44,7 +59,10 @@ actor FixtureTransport: ShellTransport {
         shared["createdAt"] = "2025-12-01T00:00:00.000Z"
         shared["activeAt"] = sample.createdAt
         var revisited = template
-        revisited["id"] = "33333333-aaaa-4333-8333-333333333333"
+        revisited["id"] = Self.writableID
+        revisited["readOnly"] = false
+        // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
+        revisited["state"] = Self.asleep ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
@@ -53,11 +71,107 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited]
+        return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
+    }
+
+    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and four that finished within
+    /// the day, dated from the real clock so their times read as on the board. With the repository board's states: one
+    /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
+    static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
+    static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
+    /// Creating frame, so that frame can't finish before it is drawn.
+    static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
+    /// `-fixture-create-unreachable`: the first try to make a workspace gets no answer, as on the board's Couldn't
+    /// create frame; Retry makes it.
+    static let createUnreachable = ProcessInfo.processInfo.arguments.contains("-fixture-create-unreachable")
+    /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
+    /// took 48 s and the UI tests have been running for 2m 14s, timed from the real clock.
+    static let working = ProcessInfo.processInfo.arguments.contains("-fixture-working")
+    /// One you can send to, so the composer offers Stop, as on the board.
+    static let workingWorkspaceID = writableID
+    static let workingChatID = "chat-5"
+    static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
+    /// The agent that asks you something, as the account stream would say.
+    static let listWaitingID = "70000000-0000-4000-8000-000000000003"
+
+    private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
+        guard let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
+        else { throw ShellError.missingFixture }
+        let rows: [(String, String, String, Double, String?)] = [
+            ("Parity executor", "example/project", "parity", 3, nil),
+            ("iOS native redesign", "example/notes", "native", 12, nil),
+            ("iOS app coordinator", "example/project", "coordinator", 1, nil),
+            ("Palette export", "example/notes", "palette", 180, "failed"),
+            ("Bedrock PR review", "example/project", "bedrock", 300, "stopped"),
+            ("Claude context size", "example/project", "context-size", 60, nil),
+            ("Docs cleanup", "example/project", "docs", 5 * 24 * 60, nil),
+        ]
+        return rows.enumerated().map { index, item in
+            var row = template
+            row["id"] = String(format: "70000000-0000-4000-8000-%012d", index + 1)
+            row["name"] = item.0
+            row["repository"] = item.1
+            row["branch"] = "zeros/" + item.2
+            // Claude context size has its pull request open, as on the repository board.
+            let pull: [String: Any] = ["repositoryId": item.1, "baseBranch": "main", "prNumber": 41, "prState": "ready",
+                                       "prUrl": "https://example.invalid/pull/41"]
+            row["github"] = item.2 == "context-size" ? pull : nil
+            // Yours to run, so a working row can be swiped to Stop.
+            row["readOnly"] = false
+            row["state"] = item.4 ?? "running"
+            let when = Date().addingTimeInterval(-item.3 * 60).formatted(.iso8601)
+            row["createdAt"] = when
+            row["activeAt"] = when
+            return row
+        }
+    }
+
+    /// Workspaces made by createWorkspace, newest first, by key.
+    private var created: [[String: Any]] = []
+    private var createKeys: [String: String] = [:]
+    private var createTries = 0
+
+    func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
+        guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
+        guard repository == "example/project" else { throw CloudRefusal(status: 404, code: "github_repository_unavailable") }
+        return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
+    }
+
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        guard owner.account == Self.account, owner.organizationID == organizationID,
+              request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        createTries += 1
+        if Self.slowCreate { while true { try await Task.sleep(for: .seconds(3_600)) } }
+        if Self.createUnreachable && createTries == 1 { throw URLError(.notConnectedToInternet) }
+        if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
+            return try decode(["workspace": row])
+        }
+        // The notes repository is made, then its answer refused, as a replay can be after GitHub access changes: the
+        // same key finds it next time.
+        let refuse = request.repository == "example/notes"
+        var row = try rows(owner).first(where: { $0["id"] as? String == Self.writableID }) ?? [:]
+        let id = String(format: "99999999-aaaa-4999-8999-%012d", created.count + 1)
+        row["id"] = id
+        row["name"] = "New workspace"
+        row["repository"] = request.repository
+        row["branch"] = "zeros/new-workspace-" + String(id.prefix(8))
+        row["createdAt"] = "2026-03-01T00:00:00.000Z"
+        row["activeAt"] = "2026-03-01T00:00:00.000Z"
+        created.insert(row, at: 0)
+        createKeys[key] = id
+        if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
+        return try decode(["workspace": row])
+    }
+
+    private func writable(_ workspaceID: String) -> Bool {
+        workspaceID == Self.writableID || created.contains { $0["id"] as? String == workspaceID }
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
         guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
+        if Self.accessRemoved && owner.organizationID == organizationID { throw CloudRefusal(status: 404, code: "not_found") }
         let list = try rows(owner)
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in
@@ -66,7 +180,7 @@ actor FixtureTransport: ShellTransport {
         }
         let cursor = "\(query.archived.rawValue):\(query.mine)+next"
         guard query.cursor == nil || query.cursor == cursor else { throw ShellError.missingFixture }
-        let limit = min(query.limit, 2)
+        let limit = Self.lists ? query.limit : min(query.limit, 2)
         return try decode(["teamSharing": 1,
                            "workspaces": query.cursor == nil ? Array(matches.prefix(limit)) : Array(matches.dropFirst(limit)),
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
@@ -107,13 +221,33 @@ actor FixtureTransport: ShellTransport {
 
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
-        if workspace.organizationID == organizationID &&
-            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID) {
-            return try decode("FixtureSessions")
+        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
+            || (workspace.organizationID == organizationID && [Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID))
+        else { throw ShellError.mismatchedOwner }
+        var chats: [[String: Any]] = []
+        if workspace.organizationID == organizationID, !created.contains(where: { $0["id"] as? String == workspace.workspaceID }),
+           [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID),
+           let url = Bundle.main.url(forResource: "FixtureSessions", withExtension: "json"),
+           let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+           let result = fixture["result"] as? [String: Any] {
+            chats = result["chats"] as? [[String: Any]] ?? []
         }
-        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
-        return try decode(["result": ["chats": [], "chatDeletions": []]])
+        if Self.newActivity, let index = chats.firstIndex(where: { $0["id"] as? String == Self.newActivityChat }) {
+            let landed = answerReadAt.map { Date().timeIntervalSince($0) >= 5 } ?? false
+            chats[index]["historyCache"] = ["revision": landed ? 2 : 1, "messageCount": 9]
+        }
+        // A session started on the phone is listed once its first message is accepted, as the server does.
+        var started: [String] = []
+        for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
+            && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
+        return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
     }
+
+    /// `-fixture-new-activity`: five seconds after the MCP chat is first read, its last answer grows by one paragraph
+    /// in place (same row, newer revision), as when the agent keeps writing on the Mac while you read.
+    static let newActivity = ProcessInfo.processInfo.arguments.contains("-fixture-new-activity")
+    private static let newActivityChat = "chat-5"
+    private var answerReadAt: Date?
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
         guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
@@ -123,11 +257,15 @@ actor FixtureTransport: ShellTransport {
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        if Self.newActivity, key.chatID == Self.newActivityChat, answerReadAt == nil { answerReadAt = Date() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode("FixtureTranscript")
+        let loaded: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+                                                     "chat-7": "FixtureNeedsYou"][key.chatID]
+            ?? "FixtureTranscript")
+        let sample = try Self.working && key.chatID == Self.workingChatID ? Self.stillWorking(loaded) : loaded
         func row(_ index: Int) throws -> [String: Any] {
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -135,7 +273,17 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if key.chatID == "chat-1" {
+            if Self.newActivity, key.chatID == Self.newActivityChat, history.revision == 2, index == sample.count - 1,
+               let item = sample.last,
+               let fields = try JSONSerialization.jsonObject(with: Data(item.payload.utf8)) as? [String: Any],
+               let text = fields["text"] as? String {
+                var grown = fields
+                grown["text"] = text + "\n\nOne more: the Mac's own settings list a second server."
+                let payload = try JSONSerialization.data(withJSONObject: grown)
+                return ["index": index, "msgId": item.msgId, "kind": item.kind,
+                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": item.createdAt]
+            }
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
@@ -159,17 +307,201 @@ actor FixtureTransport: ShellTransport {
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
     }
 
+    /// The run without its lint and answer: the unit tests that finished, then the UI tests still running.
+    private nonisolated static func stillWorking(_ rows: [CloudMessageRow]) throws -> [CloudMessageRow] {
+        guard rows.count >= 2 else { throw ShellError.missingFixture }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        func step(_ id: String, _ fields: [String: Any], at createdAt: Int) throws -> CloudMessageRow {
+            let payload = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+            let row: [String: Any] = ["msgId": id, "kind": "tool", "payload": payload, "createdAt": createdAt]
+            return try JSONDecoder().decode(CloudMessageRow.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        let unit = try step("run-8", ["toolCallId": "run-unit", "toolKind": "execute", "title": "pnpm test:ios",
+                                      "rawInput": ["command": "pnpm test:ios", "description": "Run iOS unit tests"],
+                                      "rawOutput": ["stdout": "✓ ZerosCoreTests  39 passed", "exitCode": 0],
+                                      "status": "completed", "createdAt": now - 182_000, "settledAt": now - 134_000],
+                            at: now - 182_000)
+        let ui = try step("run-9", ["toolCallId": "run-ui", "toolKind": "execute", "title": "pnpm test:ui",
+                                    "rawInput": ["command": "pnpm test:ui", "description": "Run UI tests"],
+                                    "status": "in_progress", "createdAt": now - 134_000],
+                          at: now - 134_000)
+        return Array(rows.dropLast(2)) + [unit, ui]
+    }
+
     private func decode<T: Decodable>(_ name: String) throws -> T {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json") else { throw ShellError.missingFixture }
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
     }
 
-    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
-        guard key.workspace == ChatCacheKey.Workspace(account: Self.account, organizationID: organizationID,
-                                                       workspaceID: workspaceID),
-              key.chatID == "chat-1", query.chatId == key.chatID, query.after == "0" else {
-            throw ShellError.mismatchedOwner
+    private var sent: [CloudPromptReceipt] = []
+    /// Names of the photos and files each accepted message carried, in order.
+    private(set) var sentAttachments: [[String]] = []
+    private var epoch = 0
+
+    private func ownsChat(_ key: ChatCacheKey) -> Bool {
+        key.workspace.account == Self.account && key.workspace.organizationID == organizationID
+            && (key.workspace.workspaceID == workspaceID || writable(key.workspace.workspaceID))
+    }
+
+    /// The writable workspace's bridge: "Needs you" waits on a question and an approval until each is answered.
+    func openBridge(_ key: ChatCacheKey.Workspace) throws -> any BridgeSocket {
+        guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
+            throw CloudRefusal(status: 403, code: "forbidden")
         }
-        return try decode("FixturePrompts")
+        return FixtureBridge(answered: answeredAsks)
+    }
+
+    /// Asks answered in this run, so a reconnect doesn't ask them again.
+    private let answeredAsks = FixtureBridge.Answered()
+
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
+        guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
+        if mine.isEmpty && epoch == 0 {
+            guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
+            return try decode("FixturePrompts")
+        }
+        // Fixture turns finish as soon as they are read.
+        let after = Int(query.after) ?? 0
+        let items = try mine.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
+            let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt))
+            return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
+        }
+        return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
+    }
+
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
+              prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        guard let receipt: CloudPromptReceipt = try? decode([
+            "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": prompt.userMessageId,
+            "sequence": String(sent.count + 1), "epoch": String(epoch), "acceptedAt": "2026-01-01T00:00:00.000Z",
+            "workspaceState": "running",
+        ]) else { return .lost }
+        sent.append(receipt)
+        sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
+        return .accepted(receipt)
+    }
+
+    func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
+        guard key.account == Self.account, key.organizationID == organizationID,
+              key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
+        func model(_ id: String, _ label: String, _ levels: [String], _ effort: String? = nil) -> [String: Any] {
+            ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
+        }
+        func agent(_ id: String, _ name: String, _ models: [[String: Any]]) -> [String: Any] {
+            ["id": id, "name": name, "available": !models.isEmpty, "defaultModel": models.first?["id"] ?? NSNull(),
+             "models": models] as [String: Any]
+        }
+        let levels = ["low", "medium", "high", "xhigh", "max"]
+        let agents: [[String: Any]] = [
+            agent("claude", "Claude", [model("claude-opus-5-5", "Claude Opus 5.5", levels, "medium"),
+                                       model("claude-sonnet-5-5", "Claude Sonnet 5.5", levels)]),
+            agent("codex", "Codex", [model("gpt-5.5", "GPT-5.5", ["low", "medium", "high"], "high")]),
+            agent("cursor", "Cursor", []),
+        ]
+        let modes: [[String: Any]] = [["id": "bypass", "label": "Full access"], ["id": "plan", "label": "Plan"]]
+        let options: CloudAgentOptions = try decode(["workspaceId": key.workspaceID, "agents": agents,
+                                                     "permissionModes": modes, "defaultPermissionMode": "bypass"])
+        return options
+    }
+
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
+        return .epochAdvanced
     }
 }
+/// A scripted bridge: ready at once, the asks after the load, and each answer taken and settled.
+nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
+    nonisolated final class Answered: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String> = []
+        func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+        func contains(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
+    }
+
+    private let feed: AsyncStream<Data>.Continuation
+    private var frames: AsyncStream<Data>.Iterator
+    private let answered: Answered
+
+    init(answered: Answered) {
+        let (stream, feed) = AsyncStream<Data>.makeStream()
+        self.feed = feed
+        frames = stream.makeAsyncIterator()
+        self.answered = answered
+        push(["type": "ENGINE_READY", "capabilities": []])
+    }
+
+    private func push(_ frame: [String: Any]) {
+        var full = frame
+        full["id"] = UUID().uuidString.lowercased()
+        full["source"] = "engine"
+        full["timestamp"] = 1
+        if let data = try? JSONSerialization.data(withJSONObject: full) { feed.yield(data) }
+    }
+
+    func receive() async throws -> Data {
+        guard let data = await frames.next() else { throw URLError(.networkConnectionLost) }
+        return data
+    }
+
+    func send(_ text: String) async throws {
+        guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let type = frame["type"] as? String else { return }
+        let chat = frame["chatId"] as? String ?? ""
+        switch type {
+        case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if !answered.contains("q:runner-question") { push(Self.question) }
+            if !answered.contains("p:delete-runner") { push(Self.approval) }
+        case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
+            let question = type == "AGENT_QUESTION_RESPONSE"
+            let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
+            answered.insert((question ? "q:" : "p:") + id)
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
+                  "result": ["accepted": true]])
+            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
+                          : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
+        default: break
+        }
+    }
+
+    func close() { feed.finish() }
+
+    private static var question: [String: Any] {
+        [
+            "type": "AGENT_QUESTION_REQUEST", "agentId": "claude", "chatId": "chat-7", "questionId": "runner-question",
+            "request": [
+                "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",
+                "blocking": true,
+                "questions": [[
+                    "id": "runner", "header": "Test runner", "prompt": "Which runner should the parity tests use?",
+                    "allowOther": true, "defaultOptionIds": ["vitest"],
+                    "options": [
+                        ["id": "vitest", "label": "Vitest", "description": "Recommended. Matches the rest of the repo."],
+                        ["id": "jest", "label": "Jest", "description": "Keeps the old config."],
+                    ],
+                ]],
+            ],
+        ]
+    }
+
+    private static var approval: [String: Any] {
+        [
+            "type": "AGENT_PERMISSION_REQUEST", "agentId": "claude", "chatId": "chat-7", "permissionId": "delete-runner",
+            "request": [
+                "sessionId": "exec-7", "executionId": "exec-7",
+                "toolCall": ["toolCallId": "bash-7", "title": "Bash",
+                             "rawInput": ["command": "rm -rf scripts/old-runner && pnpm test:parity",
+                                          "description": "Deletes the old runner, then runs the parity tests."]],
+                "options": [
+                    ["optionId": "allow", "name": "Allow once", "kind": "allow_once"],
+                    ["optionId": "always", "name": "Allow for this chat", "kind": "allow_always"],
+                    ["optionId": "deny", "name": "Deny", "kind": "reject_once"],
+                ],
+            ],
+        ]
+    }
+}
+#endif

@@ -27,7 +27,12 @@ function providerRouting(open: WorkspaceRuntimeOptions["open"]) {
     repository: { owner: "Owner", name: "repo" } }));
   const selection = { folder: null as string | null };
   const wake = { target: null as CloudWorkspaceTarget | null };
+  const designEngine = {
+    request: vi.fn(async (message: Record<string, unknown>) => ({ type: "WORKSPACE_RESPONSE", op: message.op, result: { snapshot: null } })),
+    capabilities: vi.fn((_key: string): ReadonlySet<string> | undefined => new Set(["design.source.write"])),
+  };
   const context: Record<string, unknown> = {
+    requestCloudDesignEngine: designEngine.request, cloudDesignEngineCapabilities: designEngine.capabilities,
     WorkspaceRuntimeClient: class { constructor(options: WorkspaceRuntimeOptions) { context.routing = options; } },
     openCloudV2Runtime: open, getCloudWorkspaceRows: () => [], cloudWorkspaceCatalogConfirmed: () => false,
     canReadCloudWorkspace: (doc: unknown) => !!doc, cloudWorkspaceDocument: document, cloudCatalogGeneration: () => 1,
@@ -39,7 +44,7 @@ function providerRouting(open: WorkspaceRuntimeOptions["open"]) {
     cloudV2CheckoutPath: (doc: { repository: { owner: string; name: string } }) => `/home/user/${doc.repository.owner}/${doc.repository.name}`,
   };
   vm.runInNewContext(ts.transpileModule(expression.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
-  return { routing: context.routing as WorkspaceRuntimeOptions, document, selection, wake };
+  return { routing: context.routing as WorkspaceRuntimeOptions, document, selection, wake, designEngine };
 }
 
 function fakePeer(target: CloudWorkspaceTarget) {
@@ -88,6 +93,26 @@ describe("BridgeProvider Local Git routing", () => {
       }
     },
   );
+});
+
+describe("BridgeProvider cloud Design routing", () => {
+  it("sends a cloud checkout's Design request to its VM's direct Design engine, never a relay peer", async () => {
+    const peer = fakePeer(cloud);
+    const open = vi.fn(async () => peer.peer);
+    const factory = providerRouting(open);
+    const client = new WorkspaceRuntimeClient(factory.routing);
+    const key = cloudWorkspaceKey(cloud);
+    try {
+      const message = { type: "WORKSPACE_REQUEST" as const, op: "design.snapshot", params: { workspaceId: key } };
+      await expect(client.request(message)).resolves.toMatchObject({ op: "design.snapshot", result: { snapshot: null } });
+      expect(factory.designEngine.request).toHaveBeenCalledWith(message, expect.anything());
+      expect(client.supportsEngineCapability("design.source.write", key)).toBe(true);
+      expect(client.supportsEngineCapability("design.history.undo", key)).toBe(false);
+      expect(factory.designEngine.capabilities).toHaveBeenCalledWith(key);
+      expect(open).not.toHaveBeenCalled();
+      expect(peer.request).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
 });
 
 describe("BridgeProvider cloud connection capacity", () => {

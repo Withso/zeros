@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TurnInfo } from "@zeros/protocol/turns";
@@ -55,6 +55,19 @@ describe("cloud recorded turn changes", () => {
     expect(result.patch).not.toContain("later unrelated");
     const identity = { chatId: "chat", turnId: "opening" };
     expect(await gitService.handle("git.diff", { history: { kind: "turn-range", from: identity, to: identity }, rawPatch: true })).toMatchObject({ patch: result.patch });
+  });
+
+  it("leaves a turn's whitespace-only edits out of its patch when asked", async () => {
+    const { root, begin, tool, finish, gitService } = await setup();
+    await begin();
+    await writeFile(join(root, "readme.txt"), "  initial\n");
+    await tool("chat", "edit", "edit", { changes: [{ path: "readme.txt" }] });
+    await finish();
+    const identity = { chatId: "chat", turnId: "opening" };
+    const read = (extra: Record<string, unknown> = {}) =>
+      gitService.handle("git.diff", { history: { kind: "turn-range", from: identity, to: identity }, filePath: "readme.txt", rawPatch: true, ...extra }) as Promise<{ patch: string }>;
+    expect((await read()).patch).toContain("+  initial");
+    expect((await read({ ignoreWhitespace: true })).patch).toBe("");
   });
 
   it("excludes denied, no-op, read-only and other-chat edits while retaining partial shell mutations", async () => {
@@ -137,6 +150,22 @@ describe("cloud recorded turn changes", () => {
     await expect(chat.handle("turns.diff", { chatId: "chat", turnId: "opening", path: "../outside.txt" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     await expect(chat.handle("turns.list", { workspaceId: "another-workspace" })).rejects.toMatchObject({ code: "WORKSPACE_NOT_FOUND" });
     expect(await readFile(join(root, "ignored.txt"), "utf8")).toBe("private\n");
+  });
+
+  it("leaves untracked .context files out of turn changes and keeps tracked ones", async () => {
+    const { root, git, store, begin, tool, finish } = await setup();
+    await mkdir(join(root, ".context", "shared"), { recursive: true });
+    await writeFile(join(root, ".context", "shared", "plan.md"), "v1\n");
+    await git("add", ".context/shared/plan.md"); await git("commit", "-m", "share plan");
+    await begin();
+    await mkdir(join(root, ".context", "task"), { recursive: true });
+    await writeFile(join(root, ".context", "task", "notes.md"), "notes\n");
+    await writeFile(join(root, ".context", "shared", "plan.md"), "v2\n");
+    await tool("chat", "edit", "edit", { changes: [{ path: ".context/task/notes.md" }, { path: ".context/shared/plan.md" }] });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files.map(file => file.path)).toEqual([".context/shared/plan.md"]);
+    const { preSnapshot, postSnapshot } = store.turnRecord("chat", "opening")!;
+    for (const snapshot of [preSnapshot, postSnapshot]) expect(await git("ls-tree", "-r", "--name-only", snapshot!, "--", ".context")).toBe(".context/shared/plan.md");
   });
 
   it("retains worker-owned summaries through stale imports and drops unrecorded claims", async () => {

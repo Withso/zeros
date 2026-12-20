@@ -1,4 +1,5 @@
-// Local migrations are forward-only; this recovery copy is best effort and must not block launch.
+// Local migrations are forward-only; the desktop's recovery copy is best effort and must not block launch.
+// A foreground host requires it (database.ts requireMigrationBackup).
 
 import type Database from "better-sqlite3";
 import { chmodSync, readdirSync, rmSync } from "node:fs";
@@ -6,13 +7,30 @@ import path from "node:path";
 
 const KEEP = 2;
 
-function appliedVersion(db: Database.Database): number {
+export type DatabaseSchema =
+  | { kind: "empty" }
+  | { kind: "versioned"; version: number }
+  | { kind: "unrecognized"; reason: "unversioned" | "invalid-version" | "newer"; version?: number };
+
+/** Reads the schema without writing: an empty database, a recorded version,
+ * or one this engine cannot identify (tables without a migration record, a
+ * record that is not a positive whole version, or a newer schema). */
+export function classifyDatabaseSchema(db: Database.Database, latest: number): DatabaseSchema {
   const table = db
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
     .get();
-  if (!table) return 0;
-  const row = db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null };
-  return row.v ?? 0;
+  const versions = table ? (db.prepare("SELECT version FROM schema_migrations").all() as Array<{ version: unknown }>).map(row => row.version) : [];
+  if (versions.some(v => typeof v !== "number" || !Number.isSafeInteger(v) || v < 1))
+    return { kind: "unrecognized", reason: "invalid-version" };
+  if (versions.length) {
+    const version = Math.max(...(versions as number[]));
+    return version > latest ? { kind: "unrecognized", reason: "newer", version } : { kind: "versioned", version };
+  }
+  // substr, not LIKE: `_` is a LIKE wildcard, so a table named sqliteX would be missed.
+  const other = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND name <> 'schema_migrations' LIMIT 1")
+    .get();
+  return other ? { kind: "unrecognized", reason: "unversioned" } : { kind: "empty" };
 }
 
 const backupName = (file: string) => new RegExp(`^${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.pre-migration-v[0-9]+-[0-9TZ]+\\.bak$`);
@@ -30,20 +48,38 @@ export function migrationBackups(file: string): string[] {
   return names.filter(name => pattern.test(name)).sort((a, b) => stamp(a).localeCompare(stamp(b))).map(name => path.join(dir, name));
 }
 
-export function backupBeforeMigrations(db: Database.Database, file: string, latest: number, now = () => new Date()): string | null {
-  if (file === ":memory:") return null;
+export type MigrationBackup =
+  | { outcome: "not-needed" }
+  | { outcome: "unrecognized"; reason: "unversioned" | "invalid-version" | "newer"; version?: number }
+  | { outcome: "created"; file: string }
+  | { outcome: "failed"; error: Error };
+
+/** A pre-migration copy, or why none was made: an empty or current database
+ * needs none; a schema this engine cannot identify is never assumed fresh. */
+export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date()): MigrationBackup {
+  if (file === ":memory:") return { outcome: "not-needed" };
   try {
-    const applied = appliedVersion(db);
-    if (applied === 0 || applied >= latest) return null;
+    const schema = classifyDatabaseSchema(db, latest);
+    if (schema.kind === "unrecognized") return { outcome: "unrecognized", reason: schema.reason, ...(schema.version === undefined ? {} : { version: schema.version }) };
+    if (schema.kind === "empty" || schema.version === latest) return { outcome: "not-needed" };
+    const applied = schema.version;
     const stamp = now().toISOString().replace(/[-:.]/g, "");
     const target = `${file}.pre-migration-v${applied}-${stamp}.bak`;
     // VACUUM INTO writes a consistent single-file copy, WAL contents included.
     db.prepare("VACUUM INTO ?").run(target);
     chmodSync(target, 0o600);
     for (const old of migrationBackups(file).slice(0, -KEEP)) rmSync(old, { force: true });
-    return target;
+    return { outcome: "created", file: target };
   } catch (error) {
-    console.warn(`[zeros-db] copy before migrations skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return { outcome: "failed", error: error instanceof Error ? error : new Error(String(error)) };
+  }
+}
+
+export function backupBeforeMigrations(db: Database.Database, file: string, latest: number, now = () => new Date()): string | null {
+  const backup = prepareMigrationBackup(db, file, latest, now);
+  if (backup.outcome === "failed") {
+    console.warn(`[zeros-db] copy before migrations skipped: ${backup.error.message}`);
     return null;
   }
+  return backup.outcome === "created" ? backup.file : null;
 }

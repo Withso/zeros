@@ -11,6 +11,63 @@ export function hasOpenNativeBrowserBlockingOverlay(root: {
   return Boolean(root.querySelector(NATIVE_BROWSER_BLOCKING_OVERLAY_SELECTOR));
 }
 
+export interface NativeBrowserOverlayRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/** Room around an overlay that still counts as covering the page: an opening
+ * menu scales up from slightly smaller than its final box. */
+export const NATIVE_BROWSER_OVERLAY_COVER_MARGIN_PX = 8;
+
+/** The page freezes only while an overlay may cross it. A menu, tooltip or
+ * toast elsewhere in the window leaves the live page attached. An overlay
+ * with no box yet, or one placed outside the viewport while its popper
+ * measures, counts as covering until it settles. */
+export function nativeBrowserOverlayCoversSurface(
+  root: {
+    querySelectorAll(selector: string): ArrayLike<{
+      getBoundingClientRect(): NativeBrowserOverlayRect;
+    }>;
+  },
+  /** A getter measures the page only once an overlay is open, so the
+   * observers calling this on every style change force no layout. */
+  surface: NativeBrowserOverlayRect | (() => NativeBrowserOverlayRect),
+  viewport: { width: number; height: number },
+): boolean {
+  const overlays = root.querySelectorAll(
+    NATIVE_BROWSER_BLOCKING_OVERLAY_SELECTOR,
+  );
+  if (overlays.length === 0) return false;
+  const page = typeof surface === "function" ? surface() : surface;
+  for (let index = 0; index < overlays.length; index += 1) {
+    const rect = overlays[index]!.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return true;
+    if (
+      rect.right <= 0 ||
+      rect.bottom <= 0 ||
+      rect.left >= viewport.width ||
+      rect.top >= viewport.height
+    ) {
+      return true;
+    }
+    const margin = NATIVE_BROWSER_OVERLAY_COVER_MARGIN_PX;
+    if (
+      rect.left - margin < page.right &&
+      rect.right + margin > page.left &&
+      rect.top - margin < page.bottom &&
+      rect.bottom + margin > page.top
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Park synchronously from the shared primitive's pre-open intent. A warm
  * compositor snapshot normally fills the host immediately; if the first
  * capture has not arrived yet, a brief blank is safer than letting untrusted

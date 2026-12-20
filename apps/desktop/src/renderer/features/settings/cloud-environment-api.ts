@@ -3,11 +3,14 @@ import { CLOUD_ENVIRONMENT_LIMITS, CloudEnvironmentMetadataSchema, CloudEnvironm
   CloudEnvironmentRepositoryIdSchema, isCloudEnvironmentPath, type CloudEnvironmentMetadata,
   type CloudEnvironmentPatch } from "@zeros/protocol/cloud-v2-relay";
 import { cloudAccountRequest } from "../../platform/cloud-workspaces";
+import { nativeInvoke } from "../../platform/runtime";
+import type { LocalVariableSummary } from "./cloud-environment-bulk";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { CONTROL_PLANE_URL } from "../team/control-plane";
-import { getActiveTeamId, subscribeActiveTeam } from "../team/active-team";
+import { subscribeActiveTeam } from "../team/active-team";
 import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, getTeamStoreState, subscribeOrganizationSnapshots } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
+import { desktopOrganizationChoices } from "../team/personal-organization";
 
 export const cloudEnvironmentCache = new KeyedAsyncCache<CloudEnvironmentMetadata>({ maxEntries: 32 });
 export type EnvironmentRepository = { id: string; owner: string; name: string };
@@ -19,12 +22,11 @@ const scopeSchema = z.tuple([z.string(), z.string(), z.number(), z.string().uuid
 function assertScope(key: string) {
   const [backend, user, epoch, organization, repositoryId, repository] = scopeSchema.parse(JSON.parse(key));
   const me = getTeamStoreState().me;
-  // An organization's environment, or Personal's own cloud's with Pro, while it is the active cloud owner.
-  const personal = usableCloudOrganization(getActiveOrganizationSnapshot());
+  // The active cloud owner's environment, while this account's snapshot lets it hold cloud work.
+  const owner = usableCloudOrganization(getActiveOrganizationSnapshot());
   if (backend !== CONTROL_PLANE_URL || user !== me?.user.id || epoch !== getOrganizationStoreGeneration() ||
-      organization !== (personal?.isPersonal ? personal.id : getActiveTeamId()) ||
-      !(personal?.isPersonal ? personal.id === organization
-        : (me.organizations ?? me.teams).some(org => org.id === organization && !org.isPersonal && org.workspaceCapabilities.cloud)))
+      organization !== owner?.id ||
+      !desktopOrganizationChoices(me).some(org => org.id === organization && usableCloudOrganization(org) && org.workspaceCapabilities.cloud))
     throw new Error("The environment selection changed. Reopen its settings.");
   return { organization, repositoryId, repository };
 }
@@ -85,6 +87,39 @@ export async function saveCloudEnvironmentFile(key: string, expectedRevision: nu
   } finally { owner.dispose(); }
 }
 
+const localFailure = z.object({ ok: z.literal(false), code: z.string().max(64) }).strict();
+const localList = z.union([z.object({ ok: z.literal(true), variables: z.array(z.object({ name: z.string().max(128),
+  tooLarge: z.boolean(), pointsToThisMac: z.boolean() }).strict()).max(1024) }).strict(), localFailure]);
+const localCopy = z.union([z.object({ ok: z.literal(true), environment: CloudEnvironmentMetadataSchema }).strict(), localFailure]);
+const failed = (code: string) => Object.assign(new Error("Cloud environment copy failed."), { code });
+
+/** This Mac's Local variable names. Main keeps the values. */
+export async function listLocalVariables(): Promise<LocalVariableSummary[]> {
+  const result = localList.parse(await nativeInvoke("cloud_environment_local", { action: "list" }));
+  if (!result.ok) throw failed(result.code);
+  return result.variables;
+}
+
+/** Saves the named Local variables to this environment in one write. Main
+ * reads each value from the Local vault and sends it to the control plane. */
+export async function copyLocalVariables(key: string, expectedRevision: number, names: readonly string[],
+  signal?: AbortSignal): Promise<CloudEnvironmentMetadata> {
+  const owner = intent(key, signal);
+  try {
+    const scope = owner.check();
+    const result = localCopy.parse(await nativeInvoke("cloud_environment_local", { action: "copy",
+      organizationId: scope.organization, repositoryId: scope.repositoryId, repository: scope.repository,
+      expectedRevision, operationId: crypto.randomUUID(), names: [...names] }));
+    owner.check();
+    if (!result.ok) throw failed(result.code);
+    if (result.environment.repositoryId !== scope.repositoryId) throw new Error("Environment response changed repository.");
+    const current = cloudEnvironmentCache.getSnapshot(key).data;
+    const latest = current && current.revision > result.environment.revision ? current : result.environment;
+    cloudEnvironmentCache.setData(key, latest);
+    return latest;
+  } finally { owner.dispose(); }
+}
+
 export function cloudEnvironmentError(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
   const messages: Record<string, string> = {
@@ -98,6 +133,9 @@ export function cloudEnvironmentError(error: unknown): string {
     cloud_environment_repository_limit: "The limit of 128 repository environments has been reached.",
     cloud_environment_unreadable: "The saved environment could not be read. Existing values were retained.",
     cloud_environment_invalid: "Check the variable names, values and file paths before saving.",
+    local_environment_unreadable: "Your Local variables could not be read on this Mac.",
+    local_environment_changed: "Your Local variables changed. Reopen the list and try again.",
+    signed_out: "Sign in again to save cloud variables.",
   };
   return typeof code === "string" && Object.hasOwn(messages, code) ? messages[code]! :
     "Cloud environment is unavailable. Check your organization and GitHub connection, then try again.";

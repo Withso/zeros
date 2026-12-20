@@ -14,6 +14,11 @@ import type { RendererContext } from "../renderers/types";
 const controls = vi.hoisted(() => ({
   getLocalHomeDirectory: vi.fn(async () => "/Users/fixture"),
   revealInFinder: vi.fn(async () => {}),
+  shellOpenUrl: vi.fn(async () => {}),
+}));
+vi.mock("@/renderer/platform/files", async (original) => ({
+  ...await original<typeof import("@/renderer/platform/files")>(),
+  readWorkspaceFile: vi.fn(async () => null),
 }));
 vi.mock("@/renderer/platform/app", async (original) => ({
   ...await original<typeof import("@/renderer/platform/app")>(),
@@ -94,6 +99,26 @@ describe("Markdown link activation", () => {
     expect(controls.revealInFinder).toHaveBeenCalledExactlyOnceWith("/Users/fixture/Desktop/out.png");
   });
 
+  it.each([local, cloud])("keeps a cited line and column on chips and links in %s", async (cwd) => {
+    const html = renderMarkdownSegments("See `src/app.tsx:42:7` and [the handler](src/server.ts:9).")
+      .map(segment => segment.type === "html" ? segment.html : "").join("");
+    expect(html).toContain('data-file-path="src/app.tsx" data-file-line="42" data-file-column="7"');
+    expect(html).toContain('data-file-path="src/server.ts" data-file-line="9"');
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    document.body.append(host);
+    for (const [selector, path, location] of [
+      ['[data-file-path="src/app.tsx"]', "src/app.tsx", { line: 42, column: 7 }],
+      ['[data-file-path="src/server.ts"]', "src/server.ts", { line: 9 }],
+    ] as const) {
+      const openFile = vi.fn();
+      const event = { target: host.querySelector(selector), preventDefault: vi.fn() } as unknown as SyntheticEvent;
+      await handleMarkdownActivate(event, { attachmentCwd: cwd, openFile } as unknown as RendererContext);
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(path, location);
+    }
+    expect((await activate("docs/readme.md:12", cwd)).openFile).toHaveBeenCalledWith("docs/readme.md", { line: 12 });
+  });
+
   it("keeps Cloud host paths and inactive Local surfaces inert", async () => {
     for (const [cwd, path, active] of [[cloud, "/outside/file.png", true], [cloud, "~/Desktop/out.png", true],
       [local, "docs/readme.md", false], [local, "~/Desktop/out.png", false]] as const) {
@@ -167,6 +192,87 @@ describe("Markdown link activation", () => {
     } finally {
       await act(() => root.unmount());
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("reply image activation", () => {
+  async function renderReply(cwd: string, markdown: string, active = true) {
+    const openFile = vi.fn();
+    const warmFile = vi.fn();
+    const openPreviewUrl = vi.fn(() => false);
+    const ctx = { isStreaming: false, attachmentCwd: cwd, attachmentImagesActive: active, openFile, warmFile, openPreviewUrl } as unknown as RendererContext;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    await act(() => root.render(h(TooltipProvider, null, h(TextMessage, {
+      message: { id: "reply", kind: "text", role: "agent", createdAt: 1, text: markdown },
+      ctx,
+    }))));
+    const click = (image: Element) => {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+      image.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const unmount = async () => {
+      await act(() => root.unmount());
+      vi.unstubAllGlobals();
+    };
+    return { container, click, open, openFile, warmFile, openPreviewUrl, unmount };
+  }
+
+  it.each([local, cloud])("opens a workspace image through the file-link route in %s", async (cwd) => {
+    const reply = await renderReply(cwd, "Here it is:\n\n![Screenshot](shots/home.png)");
+    try {
+      const image = reply.container.querySelector("img[alt=Screenshot]")!;
+      expect(image.getAttribute("data-file-path")).toBe("shots/home.png");
+      expect(image.getAttribute("role")).toBe("link");
+      expect(image.getAttribute("tabindex")).toBe("0");
+      image.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+      expect(reply.warmFile).toHaveBeenCalledExactlyOnceWith("shots/home.png");
+      expect(reply.click(image)).toBe(true);
+      await act(async () => {});
+      expect(reply.openFile).toHaveBeenCalledExactlyOnceWith("shots/home.png");
+    } finally {
+      await reply.unmount();
+    }
+  });
+
+  it("opens a bare remote image in the browser but leaves linked images to their anchor", async () => {
+    const reply = await renderReply(local,
+      "![Remote](https://example.test/shot.png) [![Linked](https://example.test/thumb.png)](https://example.test/page)");
+    try {
+      expect(reply.click(reply.container.querySelector("img[alt=Remote]")!)).toBe(true);
+      await act(async () => {});
+      expect(reply.openPreviewUrl).toHaveBeenCalledWith("https://example.test/shot.png");
+      // Through the validated shell command: the main window's open handler never opens the browser.
+      expect(controls.shellOpenUrl).toHaveBeenCalledExactlyOnceWith("https://example.test/shot.png");
+      expect(reply.open).not.toHaveBeenCalled();
+      controls.shellOpenUrl.mockClear();
+      reply.click(reply.container.querySelector("img[alt=Linked]")!);
+      await act(async () => {});
+      expect(controls.shellOpenUrl).not.toHaveBeenCalled();
+    } finally {
+      await reply.unmount();
+    }
+  });
+
+  it("keeps HTML-only surfaces and inactive replies inert", async () => {
+    const html = renderMarkdown("![Screenshot](shots/home.png)", { workspaceImages: true });
+    expect(renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: local }))).not.toContain("data-file-path");
+    const reply = await renderReply(local, "![Remote](https://example.test/shot.png)", false);
+    try {
+      reply.click(reply.container.querySelector("img[alt=Remote]")!);
+      await act(async () => {});
+      expect(reply.open).not.toHaveBeenCalled();
+      expect(controls.shellOpenUrl).not.toHaveBeenCalled();
+    } finally {
+      await reply.unmount();
     }
   });
 });

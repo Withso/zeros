@@ -1,7 +1,8 @@
 import { openZerosDb } from "../db/database";
 import { channel } from "../runtime";
 
-/** Dev-only opt-in (settings row, scope 'local', value "1") while This computer MCP servers move from TOML into zeros.db. */
+/** This computer MCP servers live in zeros.db in the dev and Alpha channels (with the Customize redesign);
+ *  a local settings row with value "0" keeps them in TOML there. Production keeps TOML. */
 export const MCP_LOCAL_STORE_FLAG = "mcp_local_store";
 /** Set in the same transaction as the imported rows; TOML layers are never read for MCP again while the store is on. */
 export const MCP_TOML_IMPORT_FLAG = "mcp_toml_import_complete";
@@ -13,10 +14,12 @@ export function readLocalFlag(key: string): string | null {
   return row?.value ?? null;
 }
 
+const MCP_LOCAL_STORE_CHANNELS: readonly string[] = ["dev", "alpha"];
+
 /** The channel is checked first so other channels never open zeros.db from the MCP resolver. */
 export function mcpLocalStoreEnabled(): boolean {
   try {
-    return channel() === "dev" && readLocalFlag(MCP_LOCAL_STORE_FLAG) === "1";
+    return MCP_LOCAL_STORE_CHANNELS.includes(channel()) && readLocalFlag(MCP_LOCAL_STORE_FLAG) !== "0";
   } catch {
     return false;
   }

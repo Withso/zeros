@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloudV2AgentConfig, deviceTopicRoutes } from "./composition.js";
+import { cloudV2AgentConfig, deviceTopicRoutes, workerLinkScheme } from "./composition.js";
 
 const secret = (value: string) => value.padEnd(24, "x");
 const proxy = async () => ({ token: "zw2p_token", expiresAt: 1 });
@@ -28,5 +28,13 @@ describe("the account stream's device topic (CLOUD_V2_DEVICE_TOPIC)", () => {
     expect(deviceTopicRoutes({ accountStreamTopics: true, deviceTopic: false }, lease, routes)).toBeUndefined();
     expect(deviceTopicRoutes({ accountStreamTopics: false, deviceTopic: true }, lease, routes)).toBeUndefined();
     expect(deviceTopicRoutes({ accountStreamTopics: true, deviceTopic: true }, null, routes)).toBeUndefined();
+  });
+});
+
+describe("the workspace link scheme a worker is booted with", () => {
+  it("names the desktop copy paired with each deployment", () => {
+    expect(workerLinkScheme("production")).toBe("zeros");
+    expect(workerLinkScheme("alpha")).toBe("zeros-alpha");
+    expect(workerLinkScheme("development")).toBe("zeros-dev");
   });
 });

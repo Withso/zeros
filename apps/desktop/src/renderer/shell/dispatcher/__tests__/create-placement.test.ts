@@ -6,7 +6,7 @@ vi.mock("../../../platform/settings", () => ({
   setSetting: (key: string, value: unknown) => values.set(key, value),
 }));
 
-import { rememberCreatePlacement, resolveCreatePlacement } from "../create-placement";
+import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement } from "../create-placement";
 
 beforeEach(() => values.clear());
 
@@ -31,5 +31,13 @@ describe("Create placement", () => {
     expect(values.get("create:placement:v1")).toBe("cloud");
     rememberCreatePlacement("local");
     expect(values.get("create:placement:v1")).toBe("local");
+  });
+});
+
+describe("Create placement values", () => {
+  it("accepts only This Mac and Cloud; anything else, remote included, selects nothing", () => {
+    expect(createPlacementFromValue("local")).toBe("local");
+    expect(createPlacementFromValue("cloud")).toBe("cloud");
+    for (const value of ["remote", "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002", "", null, "Local"]) expect(createPlacementFromValue(value)).toBeNull();
   });
 });

@@ -31,6 +31,7 @@ import {
 import { runtimeExecutionKey } from "../../platform/bridge/ws-client";
 import { primeSettingsLayer, useSettingsLayer } from "../settings/use-settings";
 import { mcpDraftError, secretChangesFromDraft, type McpSecretChanges } from "./mcp-form-save";
+import { foundToolName } from "./customize/mcp-drawer-model";
 import {
   asString,
   endpointSummary,
@@ -46,6 +47,8 @@ interface ImportResult {
   entry: RawServer;
   secrets: McpSecretChanges;
 }
+
+export { keyOf as importKeyOf };
 
 /** One discovered server as a settings entry plus its write-only secrets. */
 export function importToSettings(srv: DiscoveredMcpServerWire, credentialId: string = crypto.randomUUID()): ImportResult {
@@ -69,7 +72,7 @@ export function importToSettings(srv: DiscoveredMcpServerWire, credentialId: str
 function selectedImports(sources: DiscoveredMcpSourceWire[], selected: Set<string>, names: Record<string, string>) {
   return sources.flatMap(src => src.servers.flatMap(srv => {
     const key = keyOf(src.source, srv.name);
-    return selected.has(key) ? [{ key, server: { ...srv, name: (names[key] ?? srv.name).trim() } }] : [];
+    return selected.has(key) ? [{ key, tool: foundToolName(src.label), server: { ...srv, name: (names[key] ?? srv.name).trim() } }] : [];
   }));
 }
 
@@ -95,7 +98,14 @@ function sameImportEntry(saved: RawServer, entry: RawServer): boolean {
   return signature(saved) === signature(entry);
 }
 
-export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** The layer's saved servers come from its file, which could not be read: an import would not see them. */
+function savedServersUnreadable(read: Pick<SettingsReadWire, "fileError" | "mcpServersInLocalStore"> | null | undefined): boolean {
+  return !!read?.fileError && !read.mcpServersInLocalStore;
+}
+
+/** Scanning other tools and importing what they hold onto This computer:
+ * the state behind the Import dialog and the Add drawer's Import step. */
+export function useMcpImport({ open, onClose }: { open: boolean; onClose: () => void }) {
   const bridge = useBridge();
   const { projects } = useProjects();
   const {
@@ -220,12 +230,14 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
   const selectedCount = selected.size;
   const found = sources?.flatMap((s) => s.servers) ?? [];
   const hasAny = found.length > 0;
-  const importError = recovery.error?.message ?? settingsError ?? layer?.error;
+  const importError = recovery.error?.message ?? settingsError ?? layer?.error ??
+    (savedServersUnreadable(layer) ? layer?.fileError : undefined);
   const nameErrors = importNameErrors(selectedImports(sources ?? [], selected, names), existingNames, existing, credentialIds.current);
 
   const handleImport = async () => {
     if (!sources || !connected || scanError || loading || busy ||
-        !layer || settingsLoading || settingsReadError || layer.error || !bridge || importPending.current) return;
+        !layer || settingsLoading || settingsReadError || layer.error || savedServersUnreadable(layer) || !bridge ||
+        importPending.current) return;
     importPending.current = true;
     setBusy(true);
     const generation = importGeneration.current;
@@ -238,7 +250,7 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
       if (!picked.length) return;
       const latest = await bridgeSettingsRead(bridge, "user");
       if (!current()) return;
-      if (latest.error) throw new Error("MCP settings are unavailable.");
+      if (latest.error || savedServersUnreadable(latest)) throw new Error("MCP settings are unavailable.");
       primeSettingsLayer("user", undefined, latest);
       let savedServers = readRawServers(latest.doc);
       const taken = new Set([...existingNames, ...savedServers.map(row => String(row.name))]);
@@ -246,12 +258,12 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
         toast.error("Choose a different import name for each selected server.");
         return;
       }
-      const results = picked.map(({ key, server }) => {
+      const results = picked.map(({ key, server, tool }) => {
         const id = credentialIds.current.get(key) ?? crypto.randomUUID();
         credentialIds.current.set(key, id);
-        return { key, ...importToSettings(server, id) };
+        return { key, tool, ...importToSettings(server, id) };
       });
-      for (const { key, entry, secrets } of results) {
+      for (const { key, tool, entry, secrets } of results) {
         // Settings publish only after the vault acknowledgement. A confirmed
         // matching entry completes a lost reply without repeating the mutation.
         const previous = savedServers.find(row => row.credential_id === entry.credential_id) ?? null;
@@ -259,7 +271,7 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
           if (!sameImportEntry(previous, entry)) throw new Error("An imported server changed. Review it before importing again.");
         } else {
           const saved = await workspaceOp(bridge, "mcp.saveServer", {
-            layer: "user", previous: null, server: entry, secrets,
+            layer: "user", previous: null, server: entry, secrets, importedFrom: tool,
           }) as Pick<SettingsReadWire, "path" | "doc">;
           if (!current()) return;
           savedServers = readRawServers(saved.doc);
@@ -283,7 +295,19 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
       setBusy(false);
     }
   };
+  const canImport = !loading && connected && !scanError && !!layer && !settingsLoading && !settingsReadError && !layer.error
+    && !savedServersUnreadable(layer) && selectedCount > 0 && nameErrors.size === 0;
+  return {
+    sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
+    existingServers: existing, nameErrors, names, setNames, busy, loading, selectedCount, canImport, handleImport,
+  };
+}
 
+export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const {
+    sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
+    nameErrors, names, setNames, busy, selectedCount, canImport, handleImport,
+  } = useMcpImport({ open, onClose });
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent className="max-w-lg">
@@ -387,7 +411,7 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
           <Button
             variant="primary"
             loading={busy}
-            disabled={loading || !connected || !!scanError || !layer || settingsLoading || !!settingsReadError || !!layer.error || selectedCount === 0 || nameErrors.size > 0}
+            disabled={!canImport}
             onClick={() => void handleImport()}
           >
             {selectedCount > 0 ? `Import ${selectedCount}` : "Import"}

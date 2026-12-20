@@ -1,12 +1,13 @@
 // Standalone development harness — NOT part of the shipped app.
 //
 // Serves the real DesignWorkspaceColumn — the full-bleed canvas with its
-// floating directory pill, tool rail, and Layers + Inspector panel — with a
+// directory toolbar, bottom tool bar and properties panel — with a
 // warm aggregate snapshot so browser QA can inspect layout and local
 // interactions without an Electron preload or engine. An in-memory bridge
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
+import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemReadGate, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
@@ -666,11 +667,6 @@ const pricingSource = componentOptionsHarness ? COMPONENT_OPTIONS_SOURCE : `<!do
 </html>`;
 
 async function main() {
-  if (new URLSearchParams(location.search).has("motionOwner")) {
-    const { mountDesignMotionOwnerHarness } = await import("./harness-design-motion-owner");
-    mountDesignMotionOwnerHarness();
-    return;
-  }
   const workbenchHarness = new URLSearchParams(location.search).has("workbench");
   const selectionReferencesHarness = new URLSearchParams(location.search).has("selectionReferences");
   // Saved frame pictures are keyed by their Design directory.
@@ -1210,6 +1206,12 @@ async function main() {
       headingDetails,
       HOME_SOURCE_VERSION,
     );
+  // The suites read the inspector, which the product keeps closed until asked.
+  if (
+    !new URLSearchParams(window.location.search).has("panelClosed") &&
+    !useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]
+  )
+    useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true });
   if (!pagesHarness) useDesignWorkspaceUiStore
     .getState()
     .setSelection(workspaceId, "home.html", "home-heading");
@@ -1543,6 +1545,19 @@ async function main() {
           return { type: "WORKSPACE_RESPONSE", result };
         }
       }
+      if (message.op === "file.read") {
+        if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
+        const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
+        if (read) return { type: "WORKSPACE_RESPONSE", result: read };
+      }
+      if (message.op === "file.write") {
+        const params = message.params ?? {};
+        const written = harnessDesignSystemWrite(params.path, params.content, params.expectedContent, harnessDesignSystemServed());
+        if (written) return { type: "WORKSPACE_RESPONSE", result: written };
+      }
+      // The plain listing only: mention searches keep their own answer.
+      if (message.op === "file.tree" && harnessDesignSystemServed() && !message.params?.includeIgnored && !message.params?.query)
+        return { type: "WORKSPACE_RESPONSE", result: { files: harnessDesignSystemListing(), truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.tree") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.ignored") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false } };
       if (workbenchHarness && message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: { scripts: {}, design: {} }, sources: {}, warnings: [] } };

@@ -12,6 +12,8 @@ import {
   isHarnessChange,
   isHarnessSwitchMessage,
   isPendingPick,
+  notSentComposerContents,
+  appendComposerContent,
 } from "../harness-switch";
 import { partitionTurn } from "../turn-partition";
 import { metaForEvent } from "../renderers/event-meta";
@@ -224,5 +226,33 @@ describe("commit harness switch", () => {
     refreshChatTurnRows("c1");
     expect(seen).toEqual([stopped, stopped, settled]);
     offs.forEach((off) => off());
+  });
+});
+
+describe("not-sent messages on an agent switch", () => {
+  const doc = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+  const file = (id: string) => ({ id, name: `${id}.png` }) as never;
+  const message = (id: string, extra: object = {}) => ({ id, ...extra });
+  const content = (row: { id: string }) => ({ json: doc(row.id), attachments: [file(`${row.id}-file`)] });
+
+  it("restores every message, in order, only when all of them failed to send", () => {
+    const messages = [message("a"), message("b")];
+    expect(notSentComposerContents({ notSent: true, queuedCount: 2, messages, content })?.map(part => part.json))
+      .toEqual([doc("a"), doc("b")]);
+    expect(notSentComposerContents({ notSent: false, queuedCount: 2, messages, content })).toBeNull();
+    // Another undelivered prompt (an outbox entry) is not visible here.
+    expect(notSentComposerContents({ notSent: true, queuedCount: 3, messages, content })).toBeNull();
+    expect(notSentComposerContents({ notSent: true, queuedCount: 1, messages: [message("a", { queuedDelivery: "sending" })], content })).toBeNull();
+    expect(notSentComposerContents({ notSent: true, queuedCount: 1, messages: [message("a", { queuedEditable: false })], content })).toBeNull();
+    expect(notSentComposerContents({ notSent: true, queuedCount: 1, messages: [message("a")],
+      content: row => ({ ...content(row), prepareAdditional: async () => [] }) })).toBeNull();
+  });
+
+  it("appends after the draft with a blank line and keeps every attachment", () => {
+    const merged = appendComposerContent({ json: doc("draft"), attachments: [file("draft-file")] },
+      [content({ id: "a" })]);
+    expect(merged.json).toEqual({ type: "doc", content: [doc("draft").content[0], { type: "paragraph" }, doc("a").content[0]] });
+    expect(merged.attachments).toEqual([file("draft-file"), file("a-file")]);
+    expect(appendComposerContent(null, [content({ id: "a" })]).json).toEqual(doc("a"));
   });
 });

@@ -39,6 +39,20 @@ struct CloudContractFixtureTests {
         #expect(stop.workspace.state == .known(.stopping))
     }
 
+    @Test func workspaceAgentOptionsFixture() throws {
+        let options = try fixture("workspace-agent-options-response", as: CloudAgentOptions.self)
+
+        #expect(options.agents.map(\.id) == ["codex", "claude", "cursor"])
+        #expect(options.availableAgents.map(\.id) == ["claude", "cursor"])
+        let claude = try #require(options.agents.first { $0.id == "claude" })
+        #expect(claude.defaultModel == "claude-opus-5-5[1m]")
+        #expect(claude.models.first?.defaultEffort == "medium")
+        #expect(claude.models.last?.effortLevels.isEmpty == true)
+        #expect(options.agents.first { $0.id == "codex" }?.models.isEmpty == true)
+        #expect(options.permissionModes.map(\.id) == ["bypass", "plan"])
+        #expect(options.defaultPermissionMode == "bypass")
+    }
+
     @Test func chatsListHistoryFixtures() throws {
         let request = try fixture("history-chats-list-request", as: CloudHistoryRequest.self)
         let response = try fixture("history-chats-list-response", as: CloudHistoryReply<CloudChatListResult>.self)

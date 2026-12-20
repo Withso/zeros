@@ -175,12 +175,13 @@ export function ProjectPage({
         )}
       </SettingsPageSection>
 
-      {main && <SettingsPageSection title="Run actions">
-        <ProjectLocalPart key={main.id} project={main} part="run-actions" surfaceActive={surfaceActive} />
-      </SettingsPageSection>}
+      <SettingsPageSection title="Run actions">
+        {main && side("mac", <ProjectLocalPart key={main.id} project={main} part="run-actions" surfaceActive={surfaceActive} />)}
+        {cloud && side("cloud", <CloudBehaviorSettings repository={cloud} part="actions" active={surfaceActive} />)}
+      </SettingsPageSection>
       <SettingsPageSection title="Actions">
         {main && side("mac", <ProjectLocalPart key={main.id} project={main} part="actions" surfaceActive={surfaceActive} />)}
-        {cloud && side("cloud", <CloudBehaviorSettings repository={cloud} part="actions" active={surfaceActive} />)}
+        {cloud && side("cloud", <CloudBehaviorSettings repository={cloud} part="prompts" active={surfaceActive} />)}
       </SettingsPageSection>
       {main && (
         <>

@@ -97,7 +97,7 @@ async function show(sourceVersion: string, opacity: string) {
       React.createElement(DesignInspector, {
         workspaceId: "w", folder: "/repo", frame, frameSelected: false, selectedNodeId: "card", selectedNodeIds: ["card"],
         details, lint: null, active: true, canvasBackground: "white", onCanvasBackgroundChange: () => {},
-        motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {}, zoomActionsRef: { current: null },
+        zoomActionsRef: { current: null },
       } as never)));
   });
   await act(async () => {});

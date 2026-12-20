@@ -12,7 +12,7 @@ import { deliverReply } from "../chat-selection";
 import * as lifecycle from "../session-reload-lifecycle";
 import * as retention from "../transcript-retention";
 import { BLANK, useSessionsStore } from "../sessions-store";
-import { SendQueue } from "../send-queue";
+import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
 import { CloudSendWait, CloudSendWaitError } from "../cloud-send-wait";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import { cloudQueuedPrompt } from "../cloud-queued-prompt";
@@ -28,6 +28,8 @@ import { hasDesignFrameAttachmentSelection } from "../design-frame-selection";
 import { providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
+import { remoteGuardGlobals } from "./remote-guard-harness";
+import { appendComposerContent } from "../harness-switch";
 
 const encoding = vi.hoisted(() => ({ run: vi.fn() }));
 const mocks = vi.hoisted(() => ({ failureToast: vi.fn() }));
@@ -47,7 +49,7 @@ function callbacks(sourceFile: ts.SourceFile, names: readonly string[]) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
 }
-const composerCode = callbacks(ast, ["parkUnreadableTranscriptSend", "runSend", "handleSend", "saveQueuedEdit"]);
+const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "runSend", "handleSend", "saveQueuedEdit", "drainParkedTurns"]);
 let pendingSubmissionEffect: ts.Expression | undefined;
 ast.forEachChild(function findPendingSubmissionEffect(node) {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" &&
@@ -63,7 +65,7 @@ const pendingSubmissionCode = ts.transpileModule(`(${pendingSubmissionEffect.get
 const providerSource = readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8");
 const providerAst = ts.createSourceFile("provider.tsx", providerSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const providerCode = callbacks(providerAst, ["pauseQueue", "resumeQueue", "retryCloudQueuedPrompt", "markQueuedDelivery", "refreshQueuedAttachments", "flushQueuedPrompt", "drainNextQueued",
-  "sendPrompt", "beginCloudSendWait", "removeQueued", "editQueued", "getQueuedDraft", "holdQueue", "releaseQueue", "hydrateChat"]);
+  "sendPrompt", "beginCloudSendWait", "removeQueued", "syncQueuedOrder", "reorderQueued", "editQueued", "getQueuedDraft", "holdQueue", "releaseQueue", "hydrateChat"]);
 
 const waits: CloudSendWait[] = [];
 beforeEach(() => {
@@ -89,7 +91,8 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const failureNotice = vi.fn();
   let cancellation = 0, sequence = 0;
   const sending = new Set<string>();
-  const workspace = { chats: [{ id: "chat", folder, agentId: "codex" }], pendingAutoSend: {} };
+  const workspace = { chats: [{ id: "chat", folder, agentId: "codex" }], pendingAutoSend: {} as Record<string, number>,
+    parkedTurns: {} as Record<string, Array<{ id: string; text: string; attachments: unknown[]; json?: object | null }>> };
   const account = { me: {
     user: { id: "nonstaff-member", email: "fixture@example.test", displayName: null, staffRole: null },
     organizations: [{ id: "11111111-1111-4111-8111-111111111111", slug: "fixture", name: "Fixture organization", logo: null,
@@ -109,7 +112,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const connection = (status: string) => { connectionStatus = status; for (const changed of connectionListeners) changed(); };
 
   const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
-    providerFollowUpPolicy, sessionOptionsBlockSend,
+    providerFollowUpPolicy, sessionOptionsBlockSend, queuedMessagesInSendOrder,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),
     hasCloudWorkspaceAccountAccess: (organizationId: string) => cloudWorkspaceAccountAccess(account.me, organizationId),
@@ -139,6 +142,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     reconcileHistoryMessages: (messages: unknown[]) => messages, messageSnapshotsEqual: (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringify(b),
     reconcileChatMessages: vi.fn(),
   };
+  Object.assign(provider, remoteGuardGlobals(provider));
   vm.runInNewContext(providerCode, provider);
   provider.beginCloudSendWaitRef.current = provider.actions.beginCloudSendWait;
   provider.hydrateCloudSendRef.current = provider.actions.hydrateChat;
@@ -163,6 +167,11 @@ function harness(cloud = true, status = "stopped", resident = true) {
     setCloudSendPreparing: vi.fn(), setSendPreparing: vi.fn(), encodeComposerAttachments: encoding.run, reportSkippedAttachments: vi.fn(),
     expandMentionsInText: (text: string) => text, browserPickerSelection: null, toMessageSegments: () => draft.segments, isSubmittedComposerDocument, sendClearsChatDraft,
     clearComposer: clear, clearComposerEditor: clear, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts,
+    appendComposerContent, parkedTurnContent: (d: { json?: object | null; attachments: unknown[] }) => ({ json: d.json ?? null, attachments: d.attachments }),
+    serializeComposerContent: (content: { json: { text?: string } | null }) => ({ isEmpty: false, displayText: content.json?.text ?? "", json: content.json,
+      attachments: [], segments: [{ type: "text", text: content.json?.text ?? "" }] }),
+    updateLiveDraftRef: { current: vi.fn() }, setParkedNotSentReason: vi.fn(), canReadCloudWorkspace: () => false,
+    MAX_PARKED_TURNS: 20, newParkedTurnId: () => `row-${++sequence}`, parkedDrainingRef: { current: false }, setParkedSendingId: vi.fn(),
   };
   vm.runInNewContext(composerCode, composer);
   return { account, provider, composer, queue, store, prepare, delivered, clear, dispatch, cloudError, toasts, draft, failureNotice, connection,
@@ -514,8 +523,8 @@ describe("cloud composer readiness queue", () => {
     h.composer.serializeComposerState = () => ({ isEmpty: true, displayText: "", attachments: [], json: { type: "doc", content: [] }, segments: [] });
     h.composer.designFrameContext.capture = () => references;
     await h.send();
-    const parked = h.dispatch.mock.calls.find(([action]) => action.type === "SET_CHAT_DRAFT")?.[0];
-    expect(parked?.draft.designFrame).toBeUndefined();
+    const parked = h.dispatch.mock.calls.find(([action]) => action.type === "PARK_TURN")?.[0];
+    expect(parked?.turn.designFrame).toBeUndefined();
     if (!prepared) {
       expect(h.dispatch).not.toHaveBeenCalled();
       expect(h.toasts.info).not.toHaveBeenCalled();
@@ -542,10 +551,151 @@ describe("cloud composer readiness queue", () => {
     h.composer.useWorkspaceStore.getState().pendingAutoSend = {};
     h.composer.designFrameContext.capture = () => ({ ...saved, selectionEvent: 7, ownerRevision: 3 });
     await h.send();
-    const parked = h.dispatch.mock.calls.find(([action]) => action.type === "SET_CHAT_DRAFT")?.[0];
-    expect(parked.draft.text).toBe(h.draft.displayText);
-    expect(parked.draft.attachments).toEqual(h.draft.attachments);
-    expect(parked.draft.designFrame).toBeUndefined();
+    const parked = h.dispatch.mock.calls.find(([action]) => action.type === "PARK_TURN")?.[0];
+    expect(parked.turn.text).toBe(h.draft.displayText);
+    expect(parked.turn.attachments).toEqual(h.draft.attachments);
+    expect(parked.turn.designFrame).toBeUndefined();
+  });
+
+  it.each([false, true])("moves a first message sent during setup out of the composer into the queue row (cloud: %s)", async cloud => {
+    const h = harness(cloud, "ready");
+    h.composer.workspaceProvisioning = true;
+    await h.send();
+    const actions = h.dispatch.mock.calls.map(([action]) => action);
+    expect(actions).toEqual([{ type: "PARK_TURN", chatId: "chat",
+      turn: { id: expect.any(String), text: h.draft.displayText, attachments: h.draft.attachments, json: h.draft.json } }]);
+    expect(actions.some(action => action.type === "SET_CHAT_DRAFT")).toBe(false);
+    // The composer is free for the next message, and nothing was sent yet.
+    expect(h.clear).toHaveBeenCalledOnce();
+    expect(h.delivered).not.toHaveBeenCalled();
+    expect(h.composer.session.startSession).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("adds a second Send during setup as its own row, never merged into the first (cloud: %s)", async cloud => {
+    const h = harness(cloud, "ready");
+    h.composer.workspaceProvisioning = true;
+    const workspace = h.composer.useWorkspaceStore.getState();
+    h.dispatch.mockImplementation((action: { type: string; chatId: string; turn: never }) => {
+      if (action.type === "PARK_TURN") {
+        workspace.parkedTurns[action.chatId] = [...workspace.parkedTurns[action.chatId] ?? [], action.turn];
+        workspace.pendingAutoSend[action.chatId] ??= 1;
+      }
+    });
+    h.type("Fix the flaky upload test");
+    await h.send();
+    h.type("Also check the retry path");
+    await h.send();
+    const parks = h.dispatch.mock.calls.map(([action]) => action).filter(action => action.type === "PARK_TURN");
+    expect(parks.map(action => action.turn.text)).toEqual(["Fix the flaky upload test", "Also check the retry path"]);
+    expect(parks[0].turn.id).not.toBe(parks[1].turn.id);
+    expect(parks[1].turn.json).toEqual({ text: "Also check the retry path" });
+    expect(workspace.parkedTurns.chat.map((row: { text: string }) => row.text)).toEqual(["Fix the flaky upload test", "Also check the retry path"]);
+    expect(h.clear).toHaveBeenCalledTimes(2);
+    expect(h.delivered).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("adds a Send as its own row while waiting rows still need their session, never ahead of them (cloud: %s)", async cloud => {
+    const h = harness(cloud, "ready");
+    h.composer.useWorkspaceStore.getState().parkedTurns = { chat: [{ id: "a", text: "first", attachments: [], json: { type: "doc", content: [] } }] };
+    h.composer.useWorkspaceStore.getState().pendingAutoSend = { chat: 1 };
+    h.type("Also check the retry path");
+    await h.send();
+    expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([expect.objectContaining({ type: "PARK_TURN",
+      turn: expect.objectContaining({ text: "Also check the retry path" }) })]);
+    expect(h.delivered).not.toHaveBeenCalled();
+    if (!cloud) expect(h.composer.session.sendPrompt).not.toHaveBeenCalled();
+    // While the rows go out (their arm consumed), a Send still joins the end.
+    h.dispatch.mockClear();
+    h.composer.useWorkspaceStore.getState().pendingAutoSend = {};
+    h.composer.parkedDrainingRef.current = true;
+    h.type("And then this");
+    await h.send();
+    expect(h.dispatch.mock.calls.map(([action]) => action.type)).toEqual(["PARK_TURN"]);
+    // Rows that already failed to send no longer hold the next message back.
+    h.dispatch.mockClear();
+    h.composer.parkedDrainingRef.current = false;
+    h.type("Send this now");
+    await h.send();
+    expect(h.dispatch.mock.calls.map(([action]) => action.type)).not.toContain("PARK_TURN");
+  });
+
+  it.each([false, true])("sends a parked row from the row, not the composer, and keeps the next draft (cloud: %s)", async cloud => {
+    const h = harness(cloud, "ready");
+    const turn = { id: "a", text: "Fix the flaky upload test", attachments: [], json: { type: "doc" } };
+    h.composer.useWorkspaceStore.getState().parkedTurns = { chat: [turn] };
+    h.type("Also check the retry path");
+    const snapshot = { isEmpty: false, displayText: "Fix the flaky upload test", attachments: [], json: { type: "doc" },
+      segments: [{ type: "text", text: "Fix the flaky upload test" }] };
+    h.composer.session.sendPrompt = vi.fn(async (...args: unknown[]) => { (args[5] as () => void)(); });
+    expect(await h.composer.actions.handleSend(undefined, { parked: { turn, snapshot } }, false)).toBe(true);
+    const sent = h.composer.session.sendPrompt.mock.calls[0];
+    expect(sent[1]).toBe("Fix the flaky upload test");
+    expect(h.clear).not.toHaveBeenCalled();
+    const actions = h.dispatch.mock.calls.map(([action]) => action);
+    expect(actions).toContainEqual({ type: "CLEAR_PARKED_TURN", chatId: "chat", id: "a" });
+    expect(actions.some(action => action.type === "CLEAR_CHAT_DRAFT")).toBe(false);
+  });
+
+  it.each([false, true])("sends the waiting rows in order as separate messages, each once, once the chat can run them (cloud: %s)", async cloud => {
+    const h = harness(cloud, "ready");
+    const workspace = h.composer.useWorkspaceStore.getState();
+    const row = (id: string, text: string) => ({ id, text, attachments: [], json: { text } });
+    workspace.parkedTurns = { chat: [row("a", "Fix the flaky upload test"), row("b", "Also check the retry path"), row("c", "Then open a pull request")] };
+    workspace.pendingAutoSend = { chat: 1 };
+    h.dispatch.mockImplementation((action: { type: string; chatId: string; id: string }) => {
+      if (action.type === "CONSUME_AUTO_SEND") delete workspace.pendingAutoSend[action.chatId];
+      if (action.type === "CLEAR_PARKED_TURN") workspace.parkedTurns[action.chatId] = workspace.parkedTurns[action.chatId].filter((turn: { id: string }) => turn.id !== action.id);
+    });
+    const sends: Array<{ text: string; behavior: unknown }> = [];
+    h.composer.session.sendPrompt = vi.fn(async (...args: unknown[]) => {
+      sends.push({ text: args[1] as string, behavior: args[8] });
+      (args[5] as (() => void) | undefined)?.();
+      (args[9] as (() => void) | undefined)?.();
+    });
+    h.type("The next draft");
+    await h.composer.actions.drainParkedTurns(false);
+    // A Send at the same time is not a second drain.
+    await h.composer.actions.drainParkedTurns(false);
+    expect(sends.map(send => send.text)).toEqual(["Fix the flaky upload test", "Also check the retry path", "Then open a pull request"]);
+    // The first starts the session; the rest queue behind it rather than steer.
+    expect(sends.slice(1).every(send => send.behavior === "queue")).toBe(true);
+    expect(workspace.parkedTurns.chat).toEqual([]);
+    expect(workspace.pendingAutoSend).toEqual({});
+    expect(h.clear).not.toHaveBeenCalled();
+  });
+
+  it("stops at a row that didn't send, keeping it and the rows after it for Retry", async () => {
+    const h = harness(false, "ready");
+    const workspace = h.composer.useWorkspaceStore.getState();
+    const row = (id: string, text: string) => ({ id, text, attachments: [], json: { text } });
+    workspace.parkedTurns = { chat: [row("a", "first"), row("b", "second"), row("c", "third")] };
+    workspace.pendingAutoSend = { chat: 1 };
+    h.dispatch.mockImplementation((action: { type: string; chatId: string; id: string }) => {
+      if (action.type === "CONSUME_AUTO_SEND") delete workspace.pendingAutoSend[action.chatId];
+      if (action.type === "CLEAR_PARKED_TURN") workspace.parkedTurns[action.chatId] = workspace.parkedTurns[action.chatId].filter((turn: { id: string }) => turn.id !== action.id);
+    });
+    const sent: string[] = [];
+    h.composer.session.sendPrompt = vi.fn(async (...args: unknown[]) => {
+      if (args[1] === "second") throw new Error("The agent refused the message");
+      sent.push(args[1] as string);
+      (args[5] as (() => void) | undefined)?.();
+    });
+    await h.composer.actions.drainParkedTurns(false);
+    expect(sent).toEqual(["first"]);
+    expect(workspace.parkedTurns.chat.map((turn: { text: string }) => turn.text)).toEqual(["second", "third"]);
+    // Unarmed, so the rows show Not sent with Retry instead of waiting.
+    expect(workspace.pendingAutoSend).toEqual({});
+  });
+
+  it("waits again, keeping the row, when its parked turn meets setup that has not finished", async () => {
+    const h = harness(false, "ready");
+    h.composer.workspaceProvisioning = true;
+    const turn = { id: "a", text: "Fix the flaky upload test", attachments: [], json: { type: "doc" } };
+    h.composer.useWorkspaceStore.getState().parkedTurns = { chat: [turn] };
+    const snapshot = { isEmpty: false, displayText: turn.text, attachments: [], json: turn.json, segments: [] };
+    await h.composer.actions.handleSend(undefined, { parked: { turn, snapshot } }, false);
+    expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "REQUEST_AUTO_SEND", chatId: "chat" }]);
+    expect(h.clear).not.toHaveBeenCalled();
   });
 
   it.each(["stopped", "waking", "setting_up", "ready"])("keeps the first cloud prompt in the queue before %s preparation completes", async status => {
@@ -725,6 +875,19 @@ describe("cloud composer readiness queue", () => {
     expect(h.delivered).toHaveBeenCalledExactlyOnceWith(first.bubbleId, expect.arrayContaining(["Edited"]));
     h.finish(); await vi.advanceTimersByTimeAsync(0);
     expect(h.delivered.mock.calls.map(([id]) => id)).toEqual([first.bubbleId, second.bubbleId]);
+    expect(h.toasts.error).not.toHaveBeenCalled();
+  });
+  it("sends a reordered message first, with one readiness wait for the new head", async () => {
+    const h = harness(); await h.send(); h.type("Second"); await h.send(); h.type("Third"); await h.send();
+    const [first, second, third] = h.queue.get("chat")!;
+    const startedAt = h.store.sessions.chat.cloudSendWait?.startedAt;
+    expect(h.provider.actions.reorderQueued("chat", third.bubbleId, first.bubbleId)).toBe(true);
+    expect(h.store.sessions.chat.cloudSendWait).toMatchObject({ state: "waiting", turnId: third.bubbleId, startedAt });
+    h.ready(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.delivered).toHaveBeenCalledExactlyOnceWith(third.bubbleId, expect.arrayContaining(["Third"]));
+    h.finish(); await vi.advanceTimersByTimeAsync(0);
+    h.finish(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.delivered.mock.calls.map(([id]) => id)).toEqual([third.bubbleId, first.bubbleId, second.bubbleId]);
     expect(h.toasts.error).not.toHaveBeenCalled();
   });
   it("removing the last message cancels readiness and fences a late upgraded admission", async () => {
@@ -925,6 +1088,18 @@ describe("cloud composer readiness queue", () => {
     expect(h.clear).not.toHaveBeenCalled(); expect(h.failureNotice).not.toHaveBeenCalled();
     expect(h.toasts.error).toHaveBeenCalledExactlyOnceWith("Message wasn't sent", expect.anything());
   });
+  it("offers Retry on a Local send error while the message is still in the composer", async () => {
+    const h = harness(false);
+    h.composer.sideChatHandoffFor = async () => { throw new Error("The agent is not installed."); };
+    h.composer.submitRef = { current: vi.fn() };
+    await h.send();
+    expect(h.clear).not.toHaveBeenCalled();
+    const [title, options] = h.toasts.error.mock.calls[0]!;
+    expect(title).toBe("Message wasn't sent");
+    expect(options).toMatchObject({ description: expect.stringContaining("The agent is not installed."), action: { label: "Retry" } });
+    options.action.onClick();
+    expect(h.composer.submitRef.current).toHaveBeenCalledOnce();
+  });
   it("keeps readiness failures out of generic agent toasts for every placement", () => {
     const effects: string[] = [];
     function collect(node: ts.Node) {
@@ -957,4 +1132,17 @@ describe("cloud composer readiness queue", () => {
       expect(toast.error).not.toHaveBeenCalled();
     }
   });
+});
+
+it("captures Cloud Design context before handoff and supplies it to the Cloud queue", async () => {
+  const h = harness(true, "ready");
+  const prepare = vi.fn(async () => []);
+  const capture = vi.fn(() => prepare);
+  h.composer.designFrameContext.captureCloud = capture;
+  h.composer.cloudQueuedPrompt = vi.fn(cloudQueuedPrompt);
+  let atHandoff = false;
+  h.composer.sideChatHandoffFor = async () => { atHandoff = capture.mock.calls.length === 1; return ""; };
+  await h.send();
+  expect(atHandoff).toBe(true);
+  expect(h.composer.cloudQueuedPrompt.mock.calls[0]?.[0].prepareAdditional).toBe(prepare);
 });

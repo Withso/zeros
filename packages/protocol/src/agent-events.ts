@@ -339,6 +339,8 @@ export {
   getBuiltinCommands,
   mergeCommands,
   composerCommandsFor,
+  claudeAvailableCommands,
+  claudeAvailableSubagents,
   slashCommandKind,
   bareInlineSlashCommand,
 } from "./builtin-commands";
@@ -953,6 +955,22 @@ export interface PermissionOption {
   kind: PermissionOptionKind;
 }
 
+export interface McpToolApproval {
+  /** The server's name as the person sees it. */
+  server: string;
+  /** The tool's name, or its title when the server gives one. */
+  tool: string;
+  /** The server marks this tool read-only; otherwise it can make changes. */
+  readOnly: boolean;
+  /** The server's origin (scheme, host and port), for its logo. Older engines
+   * omit it and the card shows the server's letter. */
+  origin?: string;
+  /** The account the call runs as, by its address or name, when the engine
+   * knows it: "· as ada@acme.example" (Cust-MCP-Chat #1). At most 128
+   * characters. Older engines omit it. */
+  account?: string;
+}
+
 export interface RequestPermissionRequest {
   sessionId: SessionId;
   /** Exact native resolver owner, preserved across cloud conversation aliases. */
@@ -985,6 +1003,10 @@ export interface RequestPermissionRequest {
    * and grants nothing further, so the card labels it "Approve once". Older
    * clients ignore it and show their explicit Yes/No gate. */
   approveOnce?: boolean;
+  /** A tool set to Ask in Customize, asked by Zeros rather than the agent.
+   * The card names the server and tool and shows the call's arguments
+   * (`toolCall.rawInput`). Older clients show the ordinary card. */
+  mcpTool?: McpToolApproval;
   /** Vendor correlation id (SDK control request_id / Codex RequestId).
    *  Used by the renderer to dedupe a replayed request on reconnect — the
    *  SDK re-arms in-flight requests on initialize and the adapter mints a
@@ -1069,6 +1091,10 @@ export interface QuestionSpec {
   approvalKind?: "browser_origin" | "tool";
   /** Sanitized HTTP(S) origin for browser-origin approval favicon/copy. */
   approvalTarget?: string;
+  /** One field of an MCP server's form (D47): its own label, so the card can
+   * show the whole form as labelled fields. `prompt` keeps the full copy for
+   * the transcript and for clients that predate it. */
+  mcpField?: { label: string; description?: string };
 }
 
 export interface QuestionRequest {
@@ -1095,6 +1121,11 @@ export interface QuestionRequest {
   expiresAt?: number;
   /** 1..N — drives the carousel. */
   questions: QuestionSpec[];
+  /** An MCP server's form asked mid-turn (D47, Cust-MCP-Chat #4): every
+   * question is one of its fields (`mcpField`), answered at once. `host` is
+   * the server's public site, from its configured address (never from the
+   * request); absent for command servers and private addresses. */
+  mcpForm?: { server?: string; host?: string; message?: string };
 }
 
 export interface QuestionAnswer {
@@ -1171,6 +1202,8 @@ export interface PromptResponse {
    * the requested composer model after a provider fallback or variant
    * resolution. Metadata only; adapters omit it when the protocol is silent. */
   effectiveModel?: string;
+  /** The provider's own request time for this turn, without tool runs. */
+  apiDurationMs?: number;
   userMessageId?: string;
 }
 

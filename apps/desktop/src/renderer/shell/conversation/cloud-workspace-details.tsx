@@ -8,6 +8,7 @@ import { Popover, PopoverContent } from "../../shared/ui/primitives/popover";
 import { toast } from "../../shared/ui/primitives/elements";
 import { shellOpenUrl } from "../../platform/app";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
+import type { Workspace } from "../../platform/git";
 import { describeWorkspaceRuntimeStatus, type WorkspaceAvailability } from "../workbench/tab-status-model";
 import { formatCompactAge } from "../../features/agent/format-age";
 import { useCloudWorkspaceSurfaceActive } from "./use-cloud-workspace-surface";
@@ -26,7 +27,9 @@ import { memberName, useOrganizationRoster } from "../../state/organization-rost
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { WorkspaceIdentityLabel, WorkspaceIdentityTrigger, useWorkspaceDetailsOpen } from "./workspace-identity";
 import { WorkspaceTitle } from "./workspace-title";
+import { useWorkspaceLinkActions } from "./workspace-link-actions";
 import { renameCheckedOutBranch, useCheckedOutBranch, WorkspaceBranchLabel } from "./workspace-branch-label";
+import { openWorkbenchTerminal } from "../workbench/open-terminal";
 
 /** With this desktop's engine connection, Running waits until agents can run. */
 export function cloudStatusLabel(status: string, availability?: WorkspaceAvailability): string {
@@ -46,7 +49,10 @@ function setupLabel(setup: NonNullable<CloudWorkspaceDocument["setup"]>): string
  * and status (with Start, Stop and Restart), its setup and agent cost when the
  * document carries them, then the VM's usage when its worker reports it.
  * Older servers and workers report none, and those rows stay out. */
-export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resources, changing, onChange, creatorName, runnerName, followers, onRename, ownership, branch, checkedOutBranch, onRenameBranch }: {
+export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resources, changing, onChange, creatorName, runnerName, followers, onRename, ownership, branch, checkedOutBranch, onRenameBranch, onCopyLink, onViewSetupLog }: {
+  onCopyLink?: () => void;
+  /** Opens the Setup tab, which reads the worker's saved setup output. */
+  onViewSetupLog?: () => void;
   workspace: CloudWorkspaceDocument;
   /** Team sharing 3B: the current Creator's name (null: none), and Reassign for the Creator or an admin. Replaces "Runs it". */
   ownership?: { creatorName: string | null; onReassign?: () => void } | null;
@@ -109,7 +115,10 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
           : <span className="text-fg3">Sleeps after 15 minutes without agent activity. Servers and terminals stop.</span>}
       </span>
     ) },
-    ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: setupLabel(workspace.setup) }] : []),
+    ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: onViewSetupLog ? <span className="inline-flex min-w-0 items-center justify-end gap-1">
+      <span className="min-w-0 truncate">{setupLabel(workspace.setup)}</span>
+      <Button type="button" variant="ghost" size="compact" onClick={onViewSetupLog}>View setup log</Button>
+    </span> : setupLabel(workspace.setup) }] : []),
     // Same rounding as a turn's usage card.
     ...(workspace.agentCost ? [{ Icon: CircleDollarSign, label: "Agent cost",
       value: `$${workspace.agentCost.totalUsd.toFixed(2)}${workspace.agentCost.estimated ? " · estimated" : ""}` }] : []),
@@ -123,7 +132,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
   ];
   return (
     <>
-      <WorkspaceTitle title={title?.trim() || workspace.name} onRename={onRename} />
+      <WorkspaceTitle title={title?.trim() || workspace.name} onRename={onRename} onCopyLink={onCopyLink} />
       <dl className="space-y-2">
         {rows.map(({ Icon, label, value }) => (
           <div key={label} className="flex min-w-0 items-center gap-2">
@@ -151,13 +160,19 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
 export const cloudStartOperation = (workspace: CloudWorkspaceDocument): "wake" | "recover" =>
   workspace.status === "failed" && workspace.capabilities.recoverable === true ? "recover" : "wake";
 
-/** The control plane refuses a sync grant for several repositories (sync_unsupported); the person reads why where they would turn it on. */
+/** A control plane without sync-repositories-v1 refuses a sync grant for several repositories (sync_unsupported); the
+ * person reads why where they would turn it on. */
 export const SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE = "Syncing to this Mac is not available for projects with several repositories yet.";
+/** Why this workspace cannot sync to a Mac, if it cannot: several repositories on a control plane that does not sync each. */
+export const workspaceSyncUnavailable = (workspace: { repositories?: readonly unknown[]; capabilities: { syncRepositories?: 1 } }): string | undefined =>
+  (workspace.repositories?.length ?? 0) > 1 && workspace.capabilities.syncRepositories !== 1 ? SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE : undefined;
 
 /** A cloud workspace's name and cloud in its header, opening its details.
  * Everything else is the Local workspace UI. The header owns the document's
  * subscription. */
-export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout, readOnly }: {
+export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout, readOnly, owner = null }: {
+  /** The workspace row, for Copy link and Copy ID. */
+  owner?: Workspace | null;
   folder: string;
   /** `w-<n>` when the workspace has a number. */
   name: string;
@@ -170,6 +185,7 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   const target = parseCloudWorkspaceKey(folder);
   const allowed = useCloudWorkspaceAccountAccess(target?.organizationId);
   const signedInCreatorName = useSignedInUserName(workspace?.createdBy);
+  const linkActions = useWorkspaceLinkActions(owner);
   const sharing = workspace?.sharing;
   const me = useMyUserId();
   const pageActive = useWorkspaceStore(state => state.activePage === "workspace");
@@ -206,7 +222,7 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   };
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <WorkspaceIdentityTrigger name={name} title={title} placement="cloud" open={shown}
+      <WorkspaceIdentityTrigger name={name} title={title} placement="cloud" open={shown} linkActions={linkActions}
         warning={resourcesActive && !reader && isDiskAlmostFull(resources) ? DISK_WARNING : undefined} />
       <PopoverContent align="start" sideOffset={6} className="w-[320px]" aria-label="Cloud workspace details">
         {workspace ? (
@@ -217,11 +233,14 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
             branch={checkout?.branch ?? workspace.github?.branch ?? undefined} checkedOutBranch={checkedOutBranch}
             onRenameBranch={!readOnly && !reader && checkout && checkedOutBranch && !checkedOut.error
               ? name => renameCheckedOutBranch(folder, checkout.id, checkedOutBranch, name) : undefined}
+            onCopyLink={linkActions.copyLink}
+            // The running worker serves the log. A reader socket answers only the fixed direct reads, which exclude it.
+            onViewSetupLog={running && !reader ? () => { setOpen(false); openWorkbenchTerminal(folder, { terminalId: "setup", title: "Setup" }); } : undefined}
             statusLabel={cloudStatusLabel(workspace.status, availability)}
             resources={running ? resources : null} changing={changing} onChange={change} />
         ) : <p className="text-fg2 text-xs">Loading workspace details…</p>}
         {workspace && !reader && macs.macs && <ConnectedMacs macs={macs.macs} now={Date.now()} busyDeviceId={macs.busyDeviceId} onConnect={macs.connect} onDisconnect={macs.disconnect} sync={macs.sync} onSetWanted={macs.setWanted}
-          {...((workspace.repositories?.length ?? 0) > 1 ? { syncUnavailable: SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE } : {})} />}
+          {...(workspaceSyncUnavailable(workspace) ? { syncUnavailable: workspaceSyncUnavailable(workspace) } : {})} />}
       </PopoverContent>
     </Popover>
   );

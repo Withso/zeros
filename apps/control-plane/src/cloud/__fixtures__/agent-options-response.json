@@ -1,0 +1,84 @@
+{
+  "workspaceId": "33333333-3333-4333-8333-333333333333",
+  "agents": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "available": false,
+      "defaultModel": null,
+      "models": []
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "available": true,
+      "defaultModel": "claude-opus-5-5[1m]",
+      "models": [
+        {
+          "id": "claude-opus-5-5[1m]",
+          "label": "Claude Opus 5.5",
+          "effortLevels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultracode"
+          ],
+          "defaultEffort": "medium"
+        },
+        {
+          "id": "claude-sonnet-5-5[1m]",
+          "label": "Claude Sonnet 5.5",
+          "effortLevels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-haiku-4-5",
+          "label": "Claude Haiku 4.5",
+          "effortLevels": []
+        }
+      ]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "available": true,
+      "defaultModel": "grok-4.7",
+      "models": [
+        {
+          "id": "default",
+          "label": "Auto",
+          "effortLevels": []
+        },
+        {
+          "id": "grok-4.7",
+          "label": "Grok 4.7",
+          "effortLevels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "defaultEffort": "xhigh"
+        }
+      ]
+    }
+  ],
+  "permissionModes": [
+    {
+      "id": "bypass",
+      "label": "Full access"
+    },
+    {
+      "id": "plan",
+      "label": "Plan"
+    }
+  ],
+  "defaultPermissionMode": "bypass"
+}

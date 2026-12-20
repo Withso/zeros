@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // The frame info panel above Layers: one row with a selected frame's count of
 // changes made by hand and Tidy, the detail on the title's tooltip and the
@@ -35,17 +35,27 @@ export async function runDesignFrameChangesSmoke({ page, check }) {
   // After an undo and then a layer click, a click on a frame's row is
   // sometimes dropped (also without this panel, at the base commit); clicking
   // again selects it.
-  const selectFrame = (file) =>
-    expect(async () => {
+  // Rows live on the Layers tab and the frame info on the Design tab.
+  const selectFrame = async (file) => {
+    await openLayersDrawer(page);
+    await expect(async () => {
       if ((await frameRow(file).getAttribute("aria-selected")) !== "true") await frameRow(file).click();
       await expect(frameRow(file)).toHaveAttribute("aria-selected", "true", { timeout: 1_000 });
     }).toPass();
+    await showPropertiesTab(page);
+  };
+  const selectLayer = async (id) => {
+    await openLayersDrawer(page);
+    await layer(id).click();
+    await expect(layer(id)).toHaveAttribute("aria-selected", "true");
+    await showPropertiesTab(page);
+  };
   const undo = async () => {
     await page.getByLabel("Design canvas", { exact: true }).focus();
     await page.keyboard.press("ControlOrMeta+z");
   };
 
-  await frameRow("home.html").click();
+  await selectFrame("home.html");
   await expect(info).toHaveAttribute("data-design-frame-info", "waiting");
   const waiting = (await info.textContent()) ?? "";
   check(
@@ -71,8 +81,7 @@ export async function runDesignFrameChangesSmoke({ page, check }) {
   await expect.poll(undone).toBeGreaterThan(undoneBefore);
   await expect(gap).toBeEnabled();
 
-  await layer("home-send").click();
-  await expect(layer("home-send")).toHaveAttribute("aria-selected", "true");
+  await selectLayer("home-send");
   await inspector.locator('[data-design-style-property="border-radius"]').first().waitFor();
   check("a layer selection shows no frame info", (await info.count()) === 0);
 
@@ -133,7 +142,7 @@ export async function runDesignFrameChangesSmoke({ page, check }) {
   check("still no toast", (await toasts.count()) === 0);
 
   // Selecting something else dismisses it; the frame then shows its count.
-  await layer("home-send").click();
+  await selectLayer("home-send");
   await expect(info).toHaveCount(0);
   await selectFrame("home.html");
   await expect(info).toHaveAttribute("data-design-frame-info", "waiting");

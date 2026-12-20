@@ -26,6 +26,7 @@ import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { useCallback, useEffect, useState } from "react";
 
 import { getSetting, setSetting } from "../../platform/settings";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { InitializeResponse } from "../../platform/bridge/agent-events";
 import { legacySelectedModel } from "./legacy-default-models";
 import { queueAgentPreferenceChanges } from "../../platform/agent-preferences";
@@ -66,17 +67,20 @@ import {
   DEFAULT_CLAUDE_AUTO_MEMORY_ENABLED,
   DEFAULT_CLAUDE_IDLE_COMPACTION_ENABLED,
   DEFAULT_CLAUDE_IDLE_TIMEOUT_MINUTES,
+  getClaudeAutoCompactWindow,
   getClaudeAutoMemoryEnabled,
   getClaudeIdleCompactionEnabled,
   getClaudeIdleTimeoutMinutes,
   getClaudeOutputStyle,
   isClaudeIdleTimeoutMinutes,
+  setClaudeAutoCompactWindow,
   setClaudeAutoMemoryEnabled,
   setClaudeIdleCompactionEnabled,
   setClaudeIdleTimeoutMinutes,
   setClaudeOutputStyle,
 } from "./reliability-settings";
 import { DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { isClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { ChatEffort, ChatPermissionMode } from "../../state/store";
 
 /** Legacy per-family effort cache. It is read once to migrate the selected
@@ -226,10 +230,26 @@ export function modelForNewChat(agentId: string | null): string | null {
   return effectiveFavoriteModel(agentId);
 }
 
-/** The fields a brand-new chat for `agentId` is born with — the single
- *  source of truth shared by every spawn path (new workspace, "+" → Chat,
- *  ⌘T). Effort/Fast restore this exact model's last user choice. */
-export function newChatBornDefaults(agentId: string | null): {
+/** The Plan mode a new chat in `folder` starts in when the Settings "Start in
+ *  plan mode" switch is on and the agent offers Plan there, else null. Cloud
+ *  Codex offers Plan (read-only); Local Codex's composer has no Plan row, so it
+ *  keeps its remembered mode. */
+export function defaultPlanPermission(
+  agentId: string | null,
+  folder?: string | null,
+): { permissionMode: "plan"; lastModeId: string | undefined } | null {
+  if (!getDefaultPlanMode()) return null;
+  if (agentFamily(agentId) === "codex" && !isCloudWorkspace(folder)) return null;
+  return {
+    permissionMode: "plan",
+    lastModeId: nativeModeIdForPosture(agentId, "plan") ?? undefined,
+  };
+}
+
+/** The fields a brand-new chat for `agentId` in `folder` is born with — the
+ *  single source of truth shared by every spawn path (new workspace, "+" →
+ *  Chat, ⌘T). Effort/Fast restore this exact model's last user choice. */
+export function newChatBornDefaults(agentId: string | null, folder?: string | null): {
   model: string | null;
   effort: ChatEffort;
   permissionMode: ChatPermissionMode;
@@ -242,16 +262,12 @@ export function newChatBornDefaults(agentId: string | null): {
   const { effort, fast, speed } = resolveModelConfiguration(agentId, model, null);
   // Default exact native modes: Claude Auto, Codex Approve for me, Cursor Auto.
   // A user's last choice wins independently per family. The explicit Settings
-  // "Default to plan mode" switch remains a higher-priority override for agents
-  // that expose Plan; Codex intentionally has no Plan row in its composer menu.
+  // "Start in plan mode" switch remains a higher-priority override wherever the
+  // agent offers Plan.
   const remembered = resolvePermissionConfiguration(agentId);
-  const forcePlan = getDefaultPlanMode() && agentFamily(agentId) !== "codex";
-  const lastModeId = forcePlan
-    ? (nativeModeIdForPosture(agentId, "plan") ?? undefined)
-    : (remembered.modeId ?? undefined);
-  const permissionMode: ChatPermissionMode = forcePlan
-    ? "plan"
-    : remembered.permissionMode;
+  const plan = defaultPlanPermission(agentId, folder);
+  const lastModeId = plan ? plan.lastModeId : (remembered.modeId ?? undefined);
+  const permissionMode: ChatPermissionMode = plan ? plan.permissionMode : remembered.permissionMode;
   return { model, effort, permissionMode, lastModeId, fast, ...(speed ? { speed } : {}) };
 }
 
@@ -340,6 +356,7 @@ function buildModelsTable(): Record<string, unknown> {
       auto_memory_enabled: getClaudeAutoMemoryEnabled(),
       idle_compaction_enabled: getClaudeIdleCompactionEnabled(),
       output_style: getClaudeOutputStyle() === DEFAULT_CLAUDE_OUTPUT_STYLE ? null : getClaudeOutputStyle(),
+      auto_compact_window: getClaudeAutoCompactWindow(),
     },
     codex: { default_thinking_level: null },
   };
@@ -502,6 +519,8 @@ export function hydrateModelsFromSettings(
     }
     const outputStyle = isClaudeOutputStyle(cc?.output_style) ? cc.output_style : DEFAULT_CLAUDE_OUTPUT_STYLE;
     if (getClaudeOutputStyle() !== outputStyle) setClaudeOutputStyle(outputStyle);
+    const autoCompactWindow = isClaudeAutoCompactWindow(cc?.auto_compact_window) ? cc.auto_compact_window : null;
+    if (getClaudeAutoCompactWindow() !== autoCompactWindow) setClaudeAutoCompactWindow(autoCompactWindow);
   } finally {
     suppressMirror = false;
     lastProjectedModels = buildModelsTable();
@@ -523,6 +542,7 @@ export function hasModelDefaults(): boolean {
   if (getClaudeIdleCompactionEnabled() !== DEFAULT_CLAUDE_IDLE_COMPACTION_ENABLED)
     return true;
   if (getClaudeOutputStyle() !== DEFAULT_CLAUDE_OUTPUT_STYLE) return true;
+  if (getClaudeAutoCompactWindow() !== null) return true;
   // Legacy values count only until the exact-model migration marker lands.
   if (!hasModelPreferenceStorage()) {
     const effort = readEffortMap();

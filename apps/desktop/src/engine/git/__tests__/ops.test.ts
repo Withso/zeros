@@ -36,7 +36,10 @@ import {
 } from "..";
 import { gitIndexFingerprint } from "../index-fingerprint";
 import * as gitCommands from "../git-exec";
+import { setGitCredentialSourceForTesting } from "../credential-broker";
+import { setGithubHttpsStorePathForTesting } from "../github-https-fallback";
 import { designDirectoryNameFor } from "../../design/directory-registry";
+import { ensureLocalSettingsIgnored } from "../../settings/personal-repo";
 
 const execFileAsync = promisify(execFile);
 
@@ -804,6 +807,32 @@ describe("write ops", () => {
     },
   );
 
+  it("offers HTTPS for a first push whose GitHub SSH probe is blocked", async () => {
+    const ssh = path.join(workdir, "blocked-github-ssh");
+    await writeFile(ssh, [
+      "#!/bin/sh",
+      'for value in "$@"; do if [ "$value" = -G ]; then echo "connecttimeout none"; exit 0; fi; done',
+      "echo 'ssh: connect to host github.com port 22: Connection refused' >&2",
+      "exit 255",
+    ].join("\n") + "\n", { mode: 0o700 });
+    vi.stubEnv("ZEROS_TEST_GIT_SSH_COMMAND", ssh);
+    setGithubHttpsStorePathForTesting(path.join(workdir, "github-https.json"));
+    setGitCredentialSourceForTesting({
+      supports: ({ host }) => host === "github.com",
+      getCredential: async () => ({ username: "x-access-token", password: "token" }),
+    });
+    try {
+      await execFileAsync("git", ["remote", "set-url", "origin", "git@github.com:team/empty.git"], { cwd: repoRoot });
+      await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toMatchObject({
+        context: { githubHttpsOffer: expect.any(String) },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      setGitCredentialSourceForTesting(null);
+      setGithubHttpsStorePathForTesting(null);
+    }
+  });
+
   it("guards an empty GitHub destination on an ordinary push without asking for the default branch", async () => {
     const url = "https://github.com/team/empty.git";
     await execFileAsync("git", ["remote", "set-url", "origin", url], { cwd: repoRoot });
@@ -974,6 +1003,39 @@ describe("write ops", () => {
     const b = await readFile(path.join(ws.path, "b.txt"), "utf8");
     expect(b).toBe("b\n");
   });
+
+  it.each([
+    [undefined, 1],
+    ["false", 2],
+    ["true", 1],
+  ] as const)(
+    "pull without a strategy follows pull.rebase=%s",
+    async (pullRebase, parents) => {
+      const ws = getWorkspace(workspaceId);
+      await push({ workspaceId });
+      const teammate = path.join(workdir, `teammate-pull-${pullRebase ?? "unset"}`);
+      await execFileAsync("git", ["clone", "-q", bareRemote, teammate]);
+      await execFileAsync("git", ["-C", teammate, "config", "user.email", "t2@t"]);
+      await execFileAsync("git", ["-C", teammate, "config", "user.name", "t2"]);
+      await execFileAsync("git", ["-C", teammate, "checkout", "-q", ws.branch]);
+      await writeFile(path.join(teammate, "theirs.txt"), "theirs\n");
+      await execFileAsync("git", ["-C", teammate, "add", "."]);
+      await execFileAsync("git", ["-C", teammate, "commit", "-q", "-m", "theirs"]);
+      await execFileAsync("git", ["-C", teammate, "push", "-q"]);
+
+      await writeFile(path.join(ws.path, "ours.txt"), "ours\n");
+      await stagePaths({ workspaceId, paths: ["ours.txt"] });
+      await commit({ workspaceId, message: "ours" });
+      if (pullRebase)
+        await execFileAsync("git", ["-C", ws.path, "config", "pull.rebase", pullRebase]);
+
+      const result = await pull({ workspaceId, autoStash: true });
+      expect(result.conflicts).toEqual([]);
+      const { stdout } = await execFileAsync("git", ["-C", ws.path, "rev-list", "--parents", "-n", "1", "HEAD"]);
+      expect(stdout.trim().split(" ")).toHaveLength(parents + 1);
+      expect(await readFile(path.join(ws.path, "theirs.txt"), "utf8")).toBe("theirs\n");
+    },
+  );
 
   it("pulls code-only commits while an untracked Design draft stays live", async () => {
     const ws = getWorkspace(workspaceId);
@@ -1161,8 +1223,12 @@ describe("write ops", () => {
 
   it("refuses an integration that would overwrite private workspace settings with a legacy tracked file", async () => {
     const ws = getWorkspace(workspaceId);
+    // A workspace file an older build wrote, still holding an MCP server zeros.db does not.
     const privateFile = path.join(ws.path, ".zeros/settings.toml");
-    const before = await readFile(privateFile, "utf8");
+    const before = '[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
+    await mkdir(path.dirname(privateFile), { recursive: true });
+    await writeFile(privateFile, before);
+    ensureLocalSettingsIgnored(ws.path, ".zeros/settings.toml");
     await mkdir(path.join(repoRoot, ".zeros"), { recursive: true });
     await writeFile(
       path.join(repoRoot, ".zeros/settings.toml"),

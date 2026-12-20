@@ -8,10 +8,10 @@ import { expect } from "@playwright/test";
 export async function runAgentsTabSmoke({ page, check, harnessBase }) {
   await page.goto(`${harnessBase}/harness-agents-tab.html`);
   const tab = page.locator("[data-agents-tab]");
-  await expect(tab.locator("[data-agents-group]")).toHaveCount(4);
+  await expect(tab.locator("[data-agents-group]")).toHaveCount(5);
   expect(await tab.locator("[data-agents-group]").evaluateAll((groups) => groups.map((g) => g.dataset.agentsGroup)))
-    .toEqual(["needs-you", "working", "idle", "archived"]);
-  check("groups read Needs you, Working, Idle, then Archived", true);
+    .toEqual(["needs-you", "working", "background-commands", "idle", "archived"]);
+  check("groups read Needs you, Working, Background commands, Idle, then Archived", true);
 
   await expect(tab.locator('[data-agents-row="side"]')).toHaveCount(0);
   await expect(tab.locator('[data-agents-row="side-legacy"]')).toHaveCount(0);
@@ -71,6 +71,26 @@ export async function runAgentsTabSmoke({ page, check, harnessBase }) {
   await tabsList.evaluate((list) => { list.scrollLeft = 0; });
   await expect(tabsList).not.toHaveAttribute("data-more-left");
   check("the parent strip scrolls without a scrollbar and fades each edge that hides a tab", true);
+
+  const commands = tab.locator('[data-agents-group="background-commands"]');
+  expect(await commands.locator("[data-background-command]").evaluateAll((rows) => rows.map((row) => row.textContent)))
+    .toEqual([expect.stringMatching(/^pnpm devRunning/), expect.stringMatching(/^pnpm test --filter authDone/)]);
+  await commands.getByRole("button", { name: "Open pnpm dev output" }).click();
+  const output = tab.locator('[data-background-command-output="task-dev"]');
+  await expect(output.getByLabel("Output")).toContainText("VITE v7.1.4  ready in 412 ms");
+  await expect(output.getByLabel("Output")).not.toContainText("\u001b");
+  await expect(output.locator("[data-background-command-state]")).toContainText(/Running · \d+m.*Read only/);
+  await expect.poll(() => page.evaluate(() => window.__agentsTabFixture.outputReads.filter((id) => id === "task-dev").length)).toBeGreaterThan(1);
+  await output.getByRole("button", { name: "Stop" }).click();
+  await expect.poll(() => page.evaluate(() => window.__agentsTabFixture.stops)).toEqual(["task-dev"]);
+  await output.getByRole("button", { name: "Back to agents" }).click();
+  await expect(commands).toBeVisible();
+  await commands.getByRole("button", { name: "Open pnpm test --filter auth output" }).click();
+  const finished = tab.locator('[data-background-command-output="task-test"]');
+  await expect(finished.getByLabel("Output")).toHaveText("This command printed nothing.");
+  await expect(finished.getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await finished.getByRole("button", { name: "Back to agents" }).click();
+  check("background commands list beside subagents and open a read-only output view that follows a running command, with Stop", true);
 
   const banner = page.locator("[data-side-chat-banner]").first();
   await expect(banner.locator("[data-side-chat-source]")).toHaveText("Branched from Research multi-agent chat UX");

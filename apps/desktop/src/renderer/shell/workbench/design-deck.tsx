@@ -22,7 +22,9 @@ export function RetainedDesignDeck({
   workspace,
   folder,
   active,
+  cloudPreviewKey,
 }: {
+  cloudPreviewKey?: string;
   workspace: Workspace | null;
   folder: string | null;
   active: boolean;
@@ -82,6 +84,7 @@ export function RetainedDesignDeck({
             workspace={target.workspace}
             folder={target.folder}
             active={visible}
+            cloudPreviewKey={key === currentKey ? cloudPreviewKey : undefined}
           />
         </WorkbenchTabFrame>
       </div>

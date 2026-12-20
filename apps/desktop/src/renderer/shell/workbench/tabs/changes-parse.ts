@@ -168,15 +168,39 @@ export function changedFilesFromDiffResult(result: {
 // ── Folder-tree grouping (for the tree view mode) ────────────
 
 export interface TreeNode {
+  /** One folder name, or a joined chain ("apps/desktop/src"). */
   name: string;
-  /** Full repo-relative path (files only). */
+  /** Full repo-relative path: the file's, or the folder's (the deepest folder
+   *  of a joined chain). */
   path?: string;
   file?: ChangedFile;
   children: TreeNode[];
+  /** Folders only: summed line counts of the files under it, skipping files
+   *  whose counts are unknown. */
+  additions?: number;
+  deletions?: number;
 }
 
-/** Group changed files into a nested folder tree, collapsing single-child
- *  directory chains (`a / b / c`) the way the reference UI does. */
+/** Added and deleted lines across `files`. Files whose counts are not known
+ *  yet (an unread untracked file) are skipped. */
+export function sumLineCounts(files: readonly ChangedFile[]): {
+  additions: number;
+  deletions: number;
+} {
+  let additions = 0;
+  let deletions = 0;
+  for (const file of files) {
+    if (file.lineCountsKnown === false) continue;
+    additions += file.additions;
+    deletions += file.deletions;
+  }
+  return { additions, deletions };
+}
+
+/** Group changed files into a nested folder tree. A folder whose only child is
+ *  another folder joins it into one row ("apps/desktop/src"), and every folder
+ *  carries its files' summed line counts. The Changes list only: the Files tree
+ *  keeps one row per folder. */
 export function buildFileTree(files: ChangedFile[]): TreeNode[] {
   const root: TreeNode = { name: "", children: [] };
   for (const f of files) {
@@ -190,19 +214,38 @@ export function buildFileTree(files: ChangedFile[]): TreeNode[] {
       } else {
         let dir = node.children.find((c) => !c.file && c.name === name);
         if (!dir) {
-          dir = { name, children: [] };
+          dir = {
+            name,
+            path: parts.slice(0, i + 1).join("/"),
+            children: [],
+          };
           node.children.push(dir);
         }
         node = dir;
       }
     }
   }
-  const sortRec = (n: TreeNode): void => {
+  const finish = (n: TreeNode): void => {
+    if (n.file) return;
+    while (n !== root && n.children.length === 1 && !n.children[0].file) {
+      const only = n.children[0];
+      n.name = `${n.name}/${only.name}`;
+      n.path = only.path;
+      n.children = only.children;
+    }
+    // Siblings sort by their own folder names, before their chains join.
     n.children.sort((a, b) =>
       comparePathEntries(a.name, Boolean(a.file), b.name, Boolean(b.file)),
     );
-    n.children.forEach(sortRec);
+    n.additions = 0;
+    n.deletions = 0;
+    for (const child of n.children) {
+      finish(child);
+      if (child.file?.lineCountsKnown === false) continue;
+      n.additions += child.file ? child.file.additions : (child.additions ?? 0);
+      n.deletions += child.file ? child.file.deletions : (child.deletions ?? 0);
+    }
   };
-  sortRec(root);
+  finish(root);
   return root.children;
 }

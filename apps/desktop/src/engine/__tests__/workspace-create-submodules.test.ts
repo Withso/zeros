@@ -40,7 +40,7 @@ function client(): TransportClient {
 }
 
 let port = 29_960;
-function engine(setupCommand: string | null) {
+function engine(setupCommand: string | null, automation?: "off") {
   const state = new ZerosEngine({ root: "/tmp/zeros-submodule-chain", port: port++ }) as unknown as Internals;
   vi.spyOn(state.workspace, "isWriteOp").mockReturnValue(false);
   vi.spyOn(state.workspace, "lifecycleMutationWorkspaceId").mockReturnValue(null);
@@ -50,6 +50,7 @@ function engine(setupCommand: string | null) {
     path: "/tmp/zeros-submodule-chain/ws",
     status: "in-progress",
     setupCommand,
+    ...(automation ? { automation } : {}),
   });
   const order: string[] = [];
   let allowed = true;
@@ -137,6 +138,19 @@ describe("workspace.create post-create chain", () => {
     block();
     await vi.waitFor(() => expect(seen!.aborted).toBe(true), { timeout: 2_000 });
     await vi.waitFor(() => expect(state.workspaceProcessStarts.has("ws_sub")).toBe(false));
+    expect(order).toEqual([]);
+  });
+
+  it("starts no submodule fetch, setup or run-on-create for a workspace created with automation off", async () => {
+    submoduleStep.fetch.mockResolvedValue("Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n");
+    const { state, order } = engine("pnpm install", "off");
+    const processStart = vi.mocked(state.workspaceAllowsProcessStart);
+    await create(state);
+    // Let any chained background work run before checking that none started.
+    for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
+    expect(submoduleStep.fetch).not.toHaveBeenCalled();
+    expect(processStart).not.toHaveBeenCalled();
+    expect(state.workspaceProcessStarts.has("ws_sub")).toBe(false);
     expect(order).toEqual([]);
   });
 

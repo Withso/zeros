@@ -125,6 +125,9 @@ export interface Workspace {
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  /** The pull request's title as GitHub last returned it; null until a PR
+   *  read, create, sync or rename records it. */
+  prTitle?: string | null;
   agentId: string | null;
   lastActiveAt: number | null;
   /** Background setup-script state (see SetupState). Null when no setup is
@@ -248,6 +251,41 @@ export interface PR {
   requestedReviewers?: PrPerson[];
   assignees?: PrPerson[];
   labels?: PrLabel[];
+  /** GitHub's review decision; null when the base branch requires no review.
+   *  Absent when it could not be read (older engines included). */
+  reviewDecision?: PrReviewDecision | null;
+  /** The PR's place in its base branch's merge queue; null when it is not
+   *  queued. Absent when it could not be read (older engines included). */
+  mergeQueue?: PrMergeQueueEntry | null;
+  /** GitHub auto-merge armed on this PR; null when off. Absent when it could not be read (older engines included). */
+  autoMerge?: PrAutoMerge | null;
+  /** Whether GitHub lets this connection turn auto-merge on (the repository allows it, the viewer may merge and the
+   *  PR is not mergeable yet) or off. Absent when unknown. */
+  canEnableAutoMerge?: boolean;
+  canDisableAutoMerge?: boolean;
+}
+
+export interface PrAutoMerge {
+  /** The method GitHub will merge with; null when GitHub reported another. */
+  method: "squash" | "merge" | "rebase" | null;
+  /** Epoch milliseconds; null when unknown. */
+  enabledAt: number | null;
+}
+
+export type PrReviewDecision = "approved" | "changes_requested" | "review_required";
+
+/** What deleting a merged PR's head branch did. `skipped` names why it was left (the repository deletes head
+ *  branches itself, a fork, the default or a protected branch, moved, or used by another open PR); `failed` never
+ *  fails the merge. */
+export interface PrBranchDeletion {
+  status: "deleted" | "skipped" | "failed";
+  branch?: string;
+  reason?: string;
+}
+
+export interface PrMergeQueueEntry {
+  /** 1-based; null when GitHub did not report it. */
+  position: number | null;
 }
 
 export interface PrPerson {
@@ -297,6 +335,15 @@ export interface CreateWorkspaceOptions {
    *  the LOCAL create path — never for a relay/remote client. Even when set,
    *  auto-run still requires the ZEROS_AUTORUN_SETUP_SH opt-in. */
   allowAutoSetup?: boolean;
+  /** "off" (host mode): no remote fetch or ls-remote, no setup or run-on-create,
+   *  no file seeding, copy or symlink provisioning, no submodule fetch. The
+   *  base must already exist locally. Requests that would need any of those
+   *  are refused rather than silently downgraded. */
+  automation?: "off";
+  /** Host creates only: the accepted remote operation and remote workspace
+   *  this create serves, stored with the row and its create journal in one
+   *  transaction so recovery can prove which operation made the workspace. */
+  hostOperation?: { operationId: string; workspaceId: string };
 }
 
 export interface CreatedWorkspace {
@@ -311,6 +358,9 @@ export interface CreatedWorkspace {
    *  never runs host shell). The engine spawns the setup PTY from this; the
    *  renderer can use its presence to open the Setup tab by default. */
   setupCommand?: string | null;
+  /** Present when the create ran with every repository automation disabled;
+   *  the engine then starts no background setup, submodule fetch or actions. */
+  automation?: "off";
 }
 
 export type WorkspaceCleanupMode = "idle-only" | "stop-processes";
@@ -341,6 +391,8 @@ export interface ArchiveResult {
   /** Authoritative row after the archive transaction commits. Renderer caches
    * use it to move the same object from Live to Archived without a refetch gap. */
   workspace: Workspace;
+  /** An optional archive script failed and the archive went ahead: its error. */
+  archiveScriptError?: string;
 }
 
 export interface RestoreResult {

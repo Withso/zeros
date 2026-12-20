@@ -2,9 +2,11 @@ import type { Octokit } from "@octokit/rest";
 import {
   githubReviewPathSchema,
   githubReviewTargetSchema,
+  prApproveSchema,
   prLineCommentSchema,
   prThreadReplySchema,
   prThreadResolveSchema,
+  type PrApproveInput,
   type PrCodeAnnotation,
   type PrCommentResult,
   type PrInlineReview,
@@ -51,6 +53,7 @@ interface ThreadNode {
       url: string;
       createdAt: string;
       updatedAt: string;
+      lastEditedAt?: string | null;
       originalCommit: { oid: string } | null;
       diffHunk?: string;
     }>;
@@ -80,7 +83,7 @@ const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $af
           comments(first: 50) {
             pageInfo { hasNextPage endCursor }
             nodes {
-              id databaseId body url createdAt updatedAt diffHunk
+              id databaseId body url createdAt updatedAt lastEditedAt diffHunk
               author { login avatarUrl __typename }
               originalCommit { oid }
             }
@@ -191,6 +194,7 @@ function threadFromNode(node: ThreadNode): PrReviewThread {
       url: safeUrl(comment.url),
       createdAt: timestamp(comment.createdAt),
       updatedAt: timestamp(comment.updatedAt),
+      editedAt: comment.lastEditedAt ? timestamp(comment.lastEditedAt) : null,
       commitSha: comment.originalCommit?.oid ?? null,
     })),
   };
@@ -511,5 +515,33 @@ export function createGithubInlineReviewService(deps: Dependencies) {
       ),
     );
   }
-  return { get, diff, post, reply, setResolved };
+  async function approve(input: PrApproveInput): Promise<PrCommentResult> {
+    const opts = prApproveSchema.parse(input);
+    const repository = await repositoryFor(opts.workspaceId);
+    const pr = await deps.withAuth((oct) =>
+      oct.pulls.get({ ...repository, pull_number: opts.prNumber }),
+    );
+    if (
+      pr.data.head.sha !== opts.headSha ||
+      pr.data.base.sha !== opts.baseSha ||
+      pr.data.state !== "open" ||
+      pr.data.draft === true
+    )
+      throw new GitError({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+        remediation: "Refresh to review the new commits before approving.",
+      });
+    const result = await deps.withAuth((oct) =>
+      oct.pulls.createReview({
+        ...repository,
+        pull_number: opts.prNumber,
+        event: "APPROVE",
+        commit_id: opts.headSha,
+      }),
+    );
+    return { id: result.data.id, url: result.data.html_url };
+  }
+
+  return { get, diff, post, reply, setResolved, approve };
 }

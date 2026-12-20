@@ -7,6 +7,7 @@ import {
   mergeCodexCommands,
   mergeCommands,
   slashCommandKind,
+  slashCommandRunsOnPick,
 } from "../builtin-commands";
 import type { AvailableCommand } from "../agent-events";
 
@@ -166,7 +167,7 @@ describe("slashCommandKind (Claude command behavior)", () => {
     expect(slashCommandKind("claude", "model")).toBe("text");
   });
   it("codex: only supported commands appear, with model and MCP routing inline", () => {
-    expect(composerCommandsFor("codex").map(command => command.name)).toEqual(["compact", "goal", "mcp", "model", "review"]);
+    expect(composerCommandsFor("codex").map(command => command.name)).toEqual(["compact", "goal", "mcp", "model", "review", "visualize"]);
     expect(slashCommandKind("codex", "compact")).toBe("inline");
     expect(slashCommandKind("openai-codex", "compact")).toBe("inline");
     expect(slashCommandKind("codex", "goal")).toBe("inline");
@@ -208,6 +209,24 @@ describe("bareInlineSlashCommand", () => {
   it("does not consume provider text commands", () => {
     expect(bareInlineSlashCommand("codex", "/review", false)).toBeNull();
     expect(bareInlineSlashCommand("cursor", "/goal", false)).toBeNull();
+  });
+});
+
+describe("slashCommandRunsOnPick", () => {
+  it("inserts /clear and /compact so a mis-pick cannot clear or compact the chat", () => {
+    expect(slashCommandRunsOnPick("clear")).toBe(false);
+    expect(slashCommandRunsOnPick("compact")).toBe(false);
+    // The inserted text is still the bare command Enter runs inline.
+    expect(bareInlineSlashCommand("claude", "/clear ", false)).toBe("clear");
+    expect(bareInlineSlashCommand("claude", "/compact ", false)).toBe("compact");
+    expect(bareInlineSlashCommand("codex", "/compact ", false)).toBe("compact");
+    expect(bareInlineSlashCommand("cursor", "/compact ", false)).toBe("compact");
+  });
+
+  it("keeps instant toggles and other inline actions running on pick", () => {
+    for (const name of ["plan", "fast", "ultracode", "add-dir", "goal", "mcp", "model", "login"]) {
+      expect(slashCommandRunsOnPick(name), name).toBe(true);
+    }
   });
 });
 

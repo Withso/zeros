@@ -69,6 +69,16 @@ function harness(store = new MemoryStore(), options: ConstructorParameters<typeo
 }
 
 describe("Local transcript cache", () => {
+  it("never caches a remote workspace transcript on this Mac", () => {
+    expect(isLocalTranscriptChat("chat-abc", "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002")).toBe(false);
+    expect(isLocalTranscriptChat("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", "/Users/me/repo")).toBe(false);
+    expect(isLocalTranscriptChat("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat")).toBe(false);
+    expect(isLocalTranscriptChat("chat-abc", "remote://broken")).toBe(false);
+    const { cache, scheduled } = harness();
+    cache.remember("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002", window([agent("a")]));
+    expect(cache.peek("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat")).toBeNull();
+    expect(scheduled).toHaveLength(0);
+  });
   it("accepts Local chats only", () => {
     expect(isLocalTranscriptChat("chat-abc", "/Users/me/repo")).toBe(true);
     expect(isLocalTranscriptChat("chat-abc", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222")).toBe(false);

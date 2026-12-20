@@ -4,6 +4,8 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const { app, BrowserWindow, shell } = require("electron");
+const { githubAuthorization } = require("./external-links.cjs");
+const { listenOnSocket } = require("./hook-socket.cjs");
 const inspect = require("./renderer-probe.cjs");
 const { observeTurn, probe } = require("./renderer-runtime.cjs");
 const fixtureAction = require("./renderer-fixture.cjs");
@@ -29,13 +31,18 @@ app.setAppLogsPath(path.join(profile, "logs"));
 app.setAsDefaultProtocolClient = () => false;
 app.removeAsDefaultProtocolClient = () => false;
 let authorization;
+let github;
 shell.openExternal = async raw => {
   const url = new URL(raw);
-  if (url.origin !== "https://dev-app.zeros.build" || url.pathname !== `/p/${target}/auth/desktop` ||
-      url.username || url.password || !/^zeros-dev\.[A-Za-z0-9_-]{43}$/.test(url.searchParams.get("state"))) {
-    throw new Error("External navigation is disabled in the Dev acceptance run");
+  if (url.origin === "https://dev-app.zeros.build" && url.pathname === `/p/${target}/auth/desktop` &&
+      !url.username && !url.password && /^zeros-dev\.[A-Za-z0-9_-]{43}$/.test(url.searchParams.get("state"))) {
+    authorization = url.href;
+    return;
   }
-  authorization = url.href;
+  // Cloud GitHub: a separate browser signed in as the assigned tester opens the broker's OAuth start.
+  const start = githubAuthorization(raw);
+  if (!start) throw new Error("External navigation is disabled in the Dev acceptance run");
+  github = start;
 };
 
 async function command({ action, value }) {
@@ -48,6 +55,7 @@ async function command({ action, value }) {
     case "identity": return { slug, profile: app.getPath("userData"), sessionData: app.getPath("sessionData"),
       port: process.env.ZEROS_VITE_PORT, engine: process.env.ZEROS_ENGINE_BASE_PORT };
     case "authorize": return authorization ?? null;
+    case "github-authorize": return github ?? null;
     case "callback": {
       if (!authorization) return false;
       const url = new URL(value);
@@ -135,6 +143,16 @@ const server = net.createServer(socket => {
     );
   });
 });
-server.on("error", () => app.exit(1));
-server.listen(path.join(root, `${slug.at(-1)}.sock`));
-app.on("will-quit", () => server.close());
+let releaseSocket;
+listenOnSocket(server, path.join(root, `${slug.at(-1)}.sock`)).then(
+  release => {
+    releaseSocket = release;
+    server.on("error", () => app.exit(1));
+  },
+  () => app.exit(1),
+);
+// Release the slot only after closing the server, which removes its socket file.
+app.on("will-quit", () => {
+  server.close();
+  releaseSocket?.();
+});

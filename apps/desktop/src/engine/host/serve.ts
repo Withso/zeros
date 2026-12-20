@@ -1,0 +1,353 @@
+import type Database from "better-sqlite3";
+import { setChatWorkspaceResolver } from "../db/chats";
+import { getWorkspaceByPath } from "../git/state";
+import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
+import { HostAdapter, type HostAgentEvent, type HostDiagnostic, type HostEnginePort } from "./adapter";
+import { createHostAdmin, type HostAdmin } from "./admin";
+import { HostWorkspaceBindings } from "./bindings";
+import { controllerAuthority, HostControllers } from "./controllers";
+import { HostFixtureEdits, HostTranscript } from "./transcript";
+import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
+import { HostPairings } from "./pairing";
+import { RealHostEnginePort } from "./engine-port";
+import { ensureHostIdentity, type HostIdentity } from "./host-db";
+import { HostReceiptLedger } from "./receipt-ledger";
+import { recoverHostWorkspaceCreates } from "./recovery";
+import { HostRepositories } from "./repositories";
+import { openHostProfile, type OpenHostProfile } from "./start";
+import { HostWorkspaceAdmin } from "./workspace-removal";
+
+/**
+ * The services a host profile runs, chosen explicitly rather than inherited
+ * from desktop startup. Only the controller's private Unix socket listens:
+ * no loopback TCP server (LocalTransport), no MCP gateway, and no Cloud or
+ * legacy relay admission. Desktop startup does not read this and is unchanged.
+ */
+export const HOST_SERVICES = Object.freeze({
+  controllerSocket: true,
+  localTransport: false,
+  mcpGateway: false,
+  cloudTransport: false,
+  legacyRelay: false,
+} as const);
+export type HostServiceSelection = typeof HOST_SERVICES;
+
+export type HostServeStep =
+  | "open-profile"
+  | "install-chat-resolver"
+  | "recover-lifecycles"
+  | "compose-services"
+  | "reconcile-reservations"
+  | "admit-controllers";
+
+/** What serving needs of an opened profile. */
+export interface HostServeProfile {
+  bootId: string;
+  layout: { root: string; runtimeDir: string };
+  hostDb: Database.Database;
+  release(): void;
+}
+
+/** The services serving starts. Nothing here admits a controller until `transport.start`. */
+export interface HostServices {
+  port?: HostEnginePort;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits">;
+  transport: { start(): Promise<void>; stop(): Promise<void> };
+}
+
+export interface HostServeSteps<P extends HostServeProfile, S extends HostServices> {
+  /** Takes the profile's lock and opens both databases, recovering interrupted receipts. */
+  openProfile(): P;
+  installChatWorkspaceResolver(profile: P): void;
+  /**
+   * Finishes or rolls back workspace creates an earlier run left open, and
+   * only those proven to be this profile's own; refuses to start when the
+   * record of them can't be read.
+   */
+  recoverWorkspaceLifecycles(profile: P): Promise<unknown>;
+  composeServices(profile: P): S;
+  /** Undoes installChatWorkspaceResolver. */
+  uninstallChatWorkspaceResolver?(profile: P): void;
+  /** How often unanswered prompts are checked for expiry. */
+  expirySweepMs?: number;
+  /** Observes each step as it begins. */
+  onStep?(step: HostServeStep): void;
+}
+
+export interface RunningHost<P extends HostServeProfile, S extends HostServices> {
+  profile: P;
+  services: S;
+  selection: HostServiceSelection;
+  reconciliation: Awaited<ReturnType<HostAdapter["reconcileReservations"]>>;
+  /**
+   * Stops admitting and closes every controller, waits for every accepted
+   * request and expiry pass to settle, then releases the profile. A release
+   * that fails (a database that would not close) leaves the profile owned and
+   * can be retried by calling stop again.
+   */
+  stop(): Promise<void>;
+}
+
+const DEFAULT_EXPIRY_SWEEP_MS = 15_000;
+
+/**
+ * Starts a host profile in the one safe order: own the profile and open both
+ * databases, install the host's chat workspace resolver, recover interrupted
+ * engine workspace lifecycles, reconcile workspace reservations against what
+ * the engine recovered, and only then admit controllers. A failure at any
+ * step stops there: the socket never listens, and the profile is released.
+ */
+export async function serveHost<P extends HostServeProfile, S extends HostServices>(
+  steps: HostServeSteps<P, S>,
+): Promise<RunningHost<P, S>> {
+  const step = (name: HostServeStep) => steps.onStep?.(name);
+  step("open-profile");
+  const profile = steps.openProfile();
+  let resolverInstalled = false;
+  let services: S | undefined;
+  let transportStarted = false;
+  let sweeping: Promise<unknown> | null = null;
+  // Admission stops and accepted work drains before anything the work uses
+  // (resolver, databases, Git environment, profile lock) is released.
+  const unwind = async () => {
+    if (transportStarted && services) await services.transport.stop();
+    await services?.port?.stopTurns?.();
+    // A controlled edit runs on after the request that raised it: it settles
+    // (and is recorded) before its Git, databases or profile are released.
+    if (services) await services.adapter.drainEdits();
+    while (sweeping) await sweeping;
+    if (resolverInstalled) {
+      steps.uninstallChatWorkspaceResolver?.(profile);
+      resolverInstalled = false;
+    }
+    profile.release();
+  };
+  try {
+    step("install-chat-resolver");
+    steps.installChatWorkspaceResolver(profile);
+    resolverInstalled = true;
+    step("recover-lifecycles");
+    await steps.recoverWorkspaceLifecycles(profile);
+    step("compose-services");
+    services = steps.composeServices(profile);
+    step("reconcile-reservations");
+    const reconciliation = await services.adapter.reconcileReservations();
+    step("admit-controllers");
+    transportStarted = true;
+    await services.transport.start();
+
+    const adapter = services.adapter;
+    // One expiry pass at a time, tracked so stop can wait for it.
+    const sweep = setInterval(() => {
+      if (sweeping) return;
+      const pass: Promise<unknown> = adapter.expirePending().catch(() => undefined).finally(() => {
+        if (sweeping === pass) sweeping = null;
+      });
+      sweeping = pass;
+    }, steps.expirySweepMs ?? DEFAULT_EXPIRY_SWEEP_MS);
+    sweep.unref?.();
+    let stopped = false;
+    let stopping: Promise<void> | null = null;
+    return {
+      profile,
+      services,
+      selection: HOST_SERVICES,
+      reconciliation,
+      stop() {
+        if (stopped) return Promise.resolve();
+        // Concurrent callers share one shutdown; a failed one can be retried.
+        stopping ??= (async () => {
+          clearInterval(sweep);
+          await unwind();
+          stopped = true;
+        })().finally(() => {
+          stopping = null;
+        });
+        return stopping;
+      },
+    };
+  } catch (error) {
+    try {
+      await unwind();
+    } catch {
+      // The original failure is the one to report; a release that failed keeps the profile owned.
+    }
+    throw error;
+  }
+}
+
+/** A chat belongs to the host workspace registered at its folder, and to nothing else: no Local main checkout mapping. */
+export function hostChatWorkspaceResolver(folder: string): string | null {
+  return getWorkspaceByPath(folder)?.id ?? null;
+}
+
+export interface ComposedHostServices extends HostServices {
+  adapter: HostAdapter;
+  transport: RemoteHostTransport;
+  controllers: HostControllers;
+  repositories: HostRepositories;
+  admin: HostAdmin;
+  port: HostEnginePort;
+  /** Present only with device-key admission. */
+  pairings: HostPairings | null;
+}
+
+/**
+ * Device-key admission (the v2 handshake and pairing). Gate 2 is fixture-only:
+ * the only key store is the plaintext fixture file, so device admission runs
+ * only on a profile a test harness marked as a fixture, in a source build. The
+ * harness passes it explicitly; `zeros host start` resolves it with
+ * {@link resolveHostAdmission}.
+ */
+export interface HostDeviceAdmissionOptions {
+  store: HostKeyStore;
+  /** Injected by the source harness only. The SSH host never installs it. */
+  relay?: (
+    controllers: HostControllers, signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner,
+  ) => ControllerListener;
+  nonce?: () => string;
+}
+
+/** The dev flag that asks `zeros host start` for device-key admission on a fixture profile that has none yet. */
+export const HOST_DEVICE_ADMISSION_FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
+
+/**
+ * How a served profile admits controllers.
+ *
+ * - A profile with an established device identity (a recorded host key or a
+ *   paired controller) always uses device admission: dropping the flag never
+ *   falls back to fixture credentials, and its key must load and match.
+ * - Otherwise the flag asks for device admission on a fixture profile.
+ * - Without it, gate 1's fixture credential hello, again only on a fixture profile.
+ *
+ * Anything else refuses to start: this build and profile have no admission
+ * that has been reviewed for use outside the test harness.
+ */
+export function resolveHostAdmission(
+  db: Database.Database,
+  stateRoot: string,
+  env: Record<string, string | undefined> = process.env,
+): HostDeviceAdmissionOptions | undefined {
+  const established = readHostDeviceKey(db) !== null ||
+    db.prepare("SELECT 1 FROM host_controllers WHERE credential_kind = 'device' LIMIT 1").get() !== undefined;
+  if (!hostFixtureKeysAllowedInBuild() || !isHostFixtureProfile(stateRoot))
+    throw new HostDeviceKeyError("HOST_DEVICE_KEY_FIXTURE_ONLY", established
+      ? "This host profile pairs with device keys, which only disposable fixture profiles can hold in this build. It never falls back to fixture credentials."
+      : "Only disposable fixture profiles can serve until device admission is reviewed for real keys.");
+  if (established || env[HOST_DEVICE_ADMISSION_FLAG] === "1") return { store: new FixtureFileKeyStore(stateRoot) };
+  return undefined;
+}
+
+/** Builds the host's adapter and controller transport over an opened profile's host database. */
+export function composeHostServices(
+  profile: HostServeProfile & { desktopRoots?: readonly string[] },
+  options: {
+    hostId: string;
+    profileId: string;
+    createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
+      signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
+    now?: () => number;
+    deviceAdmission?: HostDeviceAdmissionOptions;
+    diagnostic?: (entry: HostDiagnostic) => void;
+  },
+): ComposedHostServices {
+  const now = options.now ?? Date.now;
+  const db = profile.hostDb;
+  const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
+  const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
+    now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
+  });
+  // A missing or mismatched device key stops here, before anything listens.
+  const signer = options.deviceAdmission ? hostDeviceSigner(db, options.deviceAdmission.store, now) : null;
+  const pairings = signer ? new HostPairings({ controllers, hostKey: signer.publicKey, now }) : null;
+  const bindings = new HostWorkspaceBindings(db, now);
+  const ledger = new HostReceiptLedger(db, profile.bootId);
+  const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
+  const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
+    repositories, event => sink.adapter?.onAgentEvent(event), signer,
+  );
+  const adapter = sink.adapter = new HostAdapter({
+    hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
+    grant: controllerId => controllers.grant(controllerId),
+    publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
+    now,
+    transcript: new HostTranscript(db, now),
+    fixtureEdits: new HostFixtureEdits(db, now),
+    ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
+  });
+  const transport = sink.transport = new RemoteHostTransport({
+    hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,
+    runtimeDir: profile.layout.runtimeDir,
+    authority: controllerAuthority(controllers),
+    adapter,
+    repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
+    binding: workspaceId => bindings.get(workspaceId),
+    now,
+    ...(signer && pairings ? {
+      admission: {
+        kind: "device" as const, signer, pairings,
+        relay: options.deviceAdmission?.relay?.(controllers, signer),
+        ...(options.deviceAdmission?.nonce ? { nonce: options.deviceAdmission.nonce } : {}),
+      },
+    } : {}),
+  });
+  const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
+    bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+  }) : null;
+  return {
+    adapter, transport, controllers, repositories, port, pairings,
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces }),
+  };
+}
+
+/** An opened profile with the ids controllers address it by. */
+export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
+
+/**
+ * The steps a real host profile serves with; `zeros host start` runs these.
+ * The host and profile ids are the profile's own, recorded the first time it
+ * serves; ids passed here only seed that first record and must match it after.
+ */
+export function hostServeSteps(options: {
+  expectRoot?: { dev: bigint; ino: bigint };
+  root: string; hostId?: string; profileId?: string;
+  createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
+      signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
+  /** Device-key admission; by default resolved from the profile and the dev flag. */
+  deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
+  /** The host's own log of why operations failed (never sent to controllers). */
+  diagnostic?: (entry: HostDiagnostic) => void;
+}): HostServeSteps<ServedHostProfile, ComposedHostServices> {
+  return {
+    openProfile: () => {
+      const profile = openHostProfile({ root: options.root }, { expectRoot: options.expectRoot });
+      let identity: HostIdentity;
+      try {
+        identity = ensureHostIdentity(profile.hostDb, { hostId: options.hostId, profileId: options.profileId });
+      } catch (error) {
+        profile.release();
+        throw error;
+      }
+      return Object.assign(profile, { identity });
+    },
+    installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
+    uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
+    // Host recovery, never the desktop lifecycle recovery: only creates proven
+    // to be this profile's own are rolled forward or back.
+    recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({
+      hostId: profile.identity.hostId,
+      profileId: profile.identity.profileId,
+      reservations: new HostWorkspaceBindings(profile.hostDb),
+      repositories: new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots }),
+    }),
+    composeServices: profile => composeHostServices(profile, {
+      ...profile.identity,
+      createPort: options.createPort,
+      deviceAdmission: options.deviceAdmission
+        ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
+        : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
+      ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
+    }),
+  };
+}

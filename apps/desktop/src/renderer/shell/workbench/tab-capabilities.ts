@@ -1,3 +1,4 @@
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import type { Project } from "../../state/projects-store";
 import { githubReviewAvailable } from "../../platform/bridge/code-review-availability";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -23,11 +24,11 @@ export function availableWorkspaceTabs(
   tabs: WorkbenchTab[],
   project: (Pick<Project, "isGitRepository" | "originUrl"> & { repoRoot?: string }) | null,
   remoteUrl = project?.originUrl,
+  cloudPreview = false,
 ): WorkbenchTab[] {
   const reviewAvailable = isWorkspaceReviewAvailable(project, remoteUrl);
-  // Cloud workspaces have no Design authoring yet, so their Design home stays
-  // hidden while its persisted identity is kept for when cloud Design ships.
-  const designAvailable = !isCloudWorkspace(project?.repoRoot);
+  const designAvailable = !isRemoteDestinationValue(project?.repoRoot) &&
+    (!isCloudWorkspace(project?.repoRoot) || cloudPreview);
   return visibleWorkbenchTabs(tabs).filter(
     (tab) => (tab.type !== "review" || reviewAvailable) && (tab.type !== "design" || designAvailable),
   );

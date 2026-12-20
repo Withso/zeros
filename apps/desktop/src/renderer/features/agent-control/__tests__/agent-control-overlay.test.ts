@@ -42,6 +42,37 @@ describe("readAgentControlOverlayState", () => {
     ).toEqual({ title: "Codex", detail: "is using Safari", visible: true, escapeHint: false });
   });
 
+  it("reads the Browser page's mode, Take over and click hint", () => {
+    expect(
+      readAgentControlOverlayState({
+        title: "Codex",
+        detail: "Clicking…",
+        visible: true,
+        mode: "paused",
+        takeOver: true,
+        attention: 3,
+      }),
+    ).toEqual({
+      title: "Codex",
+      detail: "Clicking…",
+      visible: true,
+      escapeHint: true,
+      mode: "paused",
+      takeOver: true,
+      attention: 3,
+    });
+    expect(
+      readAgentControlOverlayState({
+        title: "Codex",
+        detail: "",
+        visible: true,
+        mode: "nope",
+        takeOver: "yes",
+        attention: 1.5,
+      }),
+    ).toEqual({ title: "Codex", detail: "", visible: true, escapeHint: true });
+  });
+
   it("ignores anything else", () => {
     for (const value of [
       null,
@@ -113,8 +144,74 @@ describe("AgentControlOverlayFrame", () => {
     expect(markup).toContain(">Typing…</span>");
     expect(markup).toContain('aria-label="Stop Codex"');
     expect(markup).toContain('aria-keyshortcuts="Escape"');
-    expect(markup).toContain(">esc</span>");
+    // No "esc" keycap in any pill.
+    expect(markup).not.toContain(">esc</span>");
     expect(markup).toContain("opacity-100");
+  });
+
+  it("puts Take over inside the pill before Stop, and lights it on request", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AgentControlOverlayFrame, {
+        state: {
+          title: "Claude Code",
+          detail: "Clicking Continue…",
+          visible: true,
+          mode: "agent",
+          takeOver: true,
+        },
+        stopping: false,
+        onStop: () => undefined,
+        onTakeOver: () => undefined,
+        takeOverLit: true,
+      }),
+    );
+    expect(markup).toMatch(/Take over<\/button>[\s\S]*aria-label="Stop Claude Code"/);
+    expect(markup).toContain('title="Take over · click and type yourself"');
+    expect(markup).toContain("data-lit");
+    expect(markup).toContain("bg-accent-bg");
+  });
+
+  it("offers only Stop while an approval waits, with a yellow mark", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AgentControlOverlayFrame, {
+        state: {
+          title: "Claude Code",
+          detail: "Waiting for approval",
+          visible: true,
+          mode: "waiting",
+        },
+        stopping: false,
+        onStop: () => undefined,
+        onTakeOver: () => undefined,
+      }),
+    );
+    expect(markup).not.toContain("Take over");
+    expect(markup).toContain("bg-yellow-text");
+    expect(markup).toContain('aria-label="Stop Claude Code"');
+  });
+
+  it("offers Resume instead of Stop once the person took over", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AgentControlOverlayFrame, {
+        state: {
+          title: "You’re in control",
+          detail: "Claude Code is paused",
+          visible: true,
+          mode: "paused",
+          escapeHint: false,
+        },
+        stopping: false,
+        onStop: () => undefined,
+        onTakeOver: () => undefined,
+        onResume: () => undefined,
+      }),
+    );
+    expect(markup).toContain(">You’re in control</strong>");
+    expect(markup).toContain(">Claude Code is paused</span>");
+    expect(markup).toContain("Resume</button>");
+    expect(markup).not.toContain("Stop</button>");
+    expect(markup).not.toContain("Take over");
+    expect(markup).not.toContain("aria-keyshortcuts");
   });
 
   it("fades out while hidden and disables Stop while stopping", () => {

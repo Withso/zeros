@@ -22,6 +22,7 @@ import {
 } from "../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
+import { forgetLastRunActions } from "../shell/terminal/last-run-action";
 import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { ControlPlaneError } from "../features/team/control-plane";
 import { registerSharingRoleLookup, subscribeWorkspaceReadOnly } from "../platform/team-sharing-registry";
@@ -111,6 +112,14 @@ export const subscribeCloudWorkspaces = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
+/** A lifecycle request this Mac starts or settles (cloudWorkspaceLifecycleTask): a row reads a wake as waking, not
+ * asleep, before the catalog reports the machine waking, and holds Restart while a stop or restart is in flight. Kept
+ * apart from catalog observers, which reconcile work. */
+const lifecycleRequestListeners = new Set<() => void>();
+export const subscribeCloudWorkspaceLifecycleRequests = (listener: () => void) => {
+  lifecycleRequestListeners.add(listener);
+  return () => { lifecycleRequestListeners.delete(listener); };
+};
 export const subscribeCloudWorkspaceRows = (listener: (change: CloudWorkspaceRowsChange) => void) => {
   rowListeners.add(listener);
   return () => { rowListeners.delete(listener); };
@@ -191,6 +200,24 @@ export function readCloudWorkspaceByNumber(address: WorkspaceAddress): Promise<C
   return getCloudWorkspaceDocumentByNumber(address);
 }
 
+const repositoryGroupKey = (doc: CloudWorkspaceDocument) =>
+  `${doc.organizationId}:${doc.repository.forge}:${`${doc.repository.owner}/${doc.repository.name}`.toLowerCase()}`;
+
+/** One-repository groups, by key, whose workspaces all come from one project
+ * named other than the repository: that project's name. */
+function cloudRepositoryProjectNames(
+  single: readonly CloudWorkspaceDocument[],
+): Map<string, string> {
+  const named = new Map<string, { id: string; name: string } | null>();
+  for (const doc of single) {
+    const key = repositoryGroupKey(doc);
+    const project = doc.project && doc.project.name.trim().toLowerCase() !== doc.repository.name.trim().toLowerCase() ? doc.project : null;
+    const seen = named.get(key);
+    named.set(key, project && (seen === undefined || (seen?.id === project.id && seen.name === project.name)) ? project : null);
+  }
+  return new Map([...named].flatMap(([key, project]) => project ? [[key, project.name] as const] : []));
+}
+
 function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = {}): void {
   publishCloudGithubPrCapabilities(documents.filter(canReadCloudWorkspace));
   const knownKeys = new Set(
@@ -210,26 +237,30 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
   const nextOwners = new Map<string, Project>();
   const layouts = new Map<string, CloudRepositoryLayout>();
   const prior = new Map(rows.map((row) => [row.id, row]));
-  const nextRows = documents
-    .filter(canReadCloudWorkspace)
+  const readable = documents.filter(canReadCloudWorkspace);
+  const severalOf = new Map(readable.map(doc => [doc, cloudWorkspaceRepositories(doc, documentKey(doc))]));
+  const projectNames = cloudRepositoryProjectNames(readable.filter(doc => !severalOf.get(doc)));
+  const nextRows = readable
     .map((doc) => {
       const key = cloudWorkspaceKey({
         organizationId: doc.organizationId,
         workspaceId: doc.id,
       });
       const slug = `${doc.repository.owner}/${doc.repository.name}`;
-      const several = cloudWorkspaceRepositories(doc, key);
+      const several = severalOf.get(doc);
       if (several) layouts.set(key, { repositories: several.map(entry => ({ repository: entry.repository, folder: entry.folder })) });
       // A workspace of several repositories is grouped under its project, which
       // joins no Mac folder (Local workspaces hold one repository); one of one
       // repository stays under its repository, as before projects.
       const projectKey = several
         ? `${doc.organizationId}:project:${doc.project?.id ?? doc.root!.split("/").pop()!}`
-        : `${doc.organizationId}:${doc.repository.forge}:${slug.toLowerCase()}`;
+        : repositoryGroupKey(doc);
       const id = several ? `cloud-project:${projectKey}` : `cloud-repository:${projectKey}`;
       const name = several ? doc.project?.name ?? doc.root!.split("/").pop()! : doc.repository.name;
+      const cloudProjectName = several ? undefined : projectNames.get(projectKey);
       const known = projects.find(p => p.id === id && knownKeys.has(p.repoRoot));
-      const project = nextProjects.get(projectKey) ?? (known && (!several || known.name === name) ? known : undefined) ?? {
+      const project = nextProjects.get(projectKey) ??
+        (known && (!several || known.name === name) && known.cloudProjectName === cloudProjectName ? known : undefined) ?? {
           id,
           name,
           repoRoot: known?.repoRoot ?? key,
@@ -237,6 +268,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
           originUrl: several ? null : `https://${doc.repository.forge}/${slug}.git`,
           isGitRepository: true,
           addedAt: known?.addedAt ?? Date.parse(doc.createdAt),
+          ...(cloudProjectName ? { cloudProjectName } : {}),
         };
       nextProjects.set(projectKey, project);
       nextFilterOwners.set(project.id, sidebarRepositoryFilterOwner(doc.createdBy, doc.organizationId));
@@ -268,6 +300,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         prNumber: github ? github.prNumber : engine?.prNumber ?? null,
         prState: github ? github.prState : engine?.prState ?? null,
         prUrl: github ? github.prUrl : engine?.prUrl ?? null,
+        prTitle: github ? github.prTitle ?? null : engine?.prTitle ?? null,
         agentId: engine?.agentId ?? null,
         lastActiveAt: engine?.lastActiveAt ?? null,
         present: true,
@@ -275,7 +308,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         ...(several ? { repositories: several.map((entry, index) => index === 0 ? { ...entry, branch: doc.github?.branch || engine?.branch || entry.branch,
           baseBranch: github?.baseBranch || engine?.baseBranch || entry.baseBranch,
           prNumber: github ? github.prNumber : engine?.prNumber ?? null, prState: github ? github.prState : engine?.prState ?? null,
-          prUrl: github ? github.prUrl : engine?.prUrl ?? null } : entry) } : {}),
+          prUrl: github ? github.prUrl : engine?.prUrl ?? null, prTitle: github ? github.prTitle ?? null : engine?.prTitle ?? null } : entry) } : {}),
         setupState:
           ["failed", "error"].includes(doc.status)
             ? "failed"
@@ -315,6 +348,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
       ...documents.filter(doc => !canReadCloudWorkspace(doc)).map(documentKey),
     ];
     forgetViewedWorkspaces(removed);
+    forgetLastRunActions(removed);
     if (removed.length) {
       const removedKeys = new Set(removed);
       useTerminalPanelLayoutStore.getState().clearFolders((scope) => {
@@ -620,11 +654,14 @@ export function isCloudWorkspaceArchiveUndone(error: unknown): boolean {
   return error instanceof Error && error.name === ARCHIVE_UNDONE;
 }
 
+/** Why a lifecycle action waits: this Mac's earlier request for the workspace has not settled. */
+export const CLOUD_LIFECYCLE_STILL_RUNNING = "The cloud workspace operation is still running. Its status will update when it finishes.";
+
 type LifecycleIntent = { id: string; task?: Promise<CloudWorkspaceDocument>; owner?: number; generation?: number; version?: number; reason?: "interaction" };
 const lifecycleIntents = new Map<string, LifecycleIntent>();
 export function cloudWorkspaceLifecycleTask(
   target: CloudWorkspaceTarget,
-  operation: "wake" | "stop" | "archive" | "delete",
+  operation: "wake" | "stop" | "restart" | "recover" | "archive" | "delete",
 ): Promise<CloudWorkspaceDocument> | undefined {
   return lifecycleIntents.get(`${epoch}:${cloudWorkspaceKey(target)}:${operation}`)?.task;
 }
@@ -654,9 +691,7 @@ export async function waitForCloudWorkspaceLifecycle(
     let settled = false;
     let reading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const safety = setTimeout(() => fail(new Error(
-      "The cloud workspace operation is still running. Its status will update when it finishes.",
-    )), 60_000);
+    const safety = setTimeout(() => fail(new Error(CLOUD_LIFECYCLE_STILL_RUNNING)), 60_000);
     const cleanup = () => {
       settled = true;
       clearTimeout(timer);
@@ -833,9 +868,11 @@ export async function manageCloudWorkspace(
     throw error;
   }).finally(() => {
     if (intent.task === task) delete intent.task;
+    for (const listener of lifecycleRequestListeners) listener();
   });
   intent.task = task;
   lifecycleIntents.set(key, intent);
+  for (const listener of lifecycleRequestListeners) listener();
   const doc = await task;
   return wait ? waitForCloudWorkspaceLifecycle(target, operation, doc) : doc;
 }
@@ -881,7 +918,7 @@ subscribeWorkspaceReadOnly(workspaceId => {
 
 /** A workspace of several repositories' repositories, each a folder of its project
  * folder keyed `<workspace key>/<folder>`; undefined for one repository. */
-function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
+export function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
   const root = doc.root, list = doc.repositories;
   if (!root || !list || list.length < 2) return undefined;
   const entries = list.map(entry => {
@@ -891,7 +928,8 @@ function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): W
     const github = entry.github && entry.github.branch === branch ? entry.github : undefined;
     const environment = entry.environment?.state === "failed" || entry.environment?.state === "unavailable" ? entry.environment.state : undefined;
     return { repository: entry.repository, folder, target: `${key}/${folder}`, branch, baseBranch: entry.github?.baseBranch ?? entry.baseBranch,
-      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, ...(environment ? { environment } : {}) };
+      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, prTitle: github?.prTitle ?? null,
+      ...(environment ? { environment } : {}) };
   });
   return entries.every(entry => entry.folder && !entry.folder.includes("/")) && new Set(entries.map(entry => entry.folder)).size === entries.length
     ? entries : undefined;

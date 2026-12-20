@@ -36,7 +36,8 @@ describe("RunLocalCommand", () => {
     expect(result.isError).toBeFalsy();
     expect(result.content[0].text).toBe("outcome: completed\nmac: Alex's MacBook\ncwd: /Users/alex\nexit code: 0\n--- stdout ---\nhello\n");
     expect(f.acknowledged).toHaveBeenCalledOnce();
-    for (const bad of [{}, { command: "" }, { command: "x", timeoutMs: 600_000 }, { command: "x", extra: true }]) {
+    // `device` (a paired computer) is not offered until the worker is configured for it: refused, never sent to a Mac.
+    for (const bad of [{}, { command: "" }, { command: "x", timeoutMs: 600_000 }, { command: "x", extra: true }, { command: "x", device: "Build box" }]) {
       const refused = await call(f.tools, bad);
       expect(refused.isError).toBe(true); expect(refused.content[0].text).toContain("INVALID_INPUT");
     }

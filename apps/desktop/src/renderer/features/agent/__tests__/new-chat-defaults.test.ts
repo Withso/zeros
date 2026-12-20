@@ -37,11 +37,13 @@ import {
   getClaudeIdleTimeoutMinutes,
   getClaudeIdleCompactionEnabled,
   getClaudeOutputStyle,
+  getClaudeAutoCompactWindow,
   isClaudeWakeupBeyondIdleTimeout,
   setClaudeAutoMemoryEnabled,
   setClaudeIdleTimeoutMinutes,
   setClaudeIdleCompactionEnabled,
   setClaudeOutputStyle,
+  setClaudeAutoCompactWindow,
 } from "../reliability-settings";
 import {
   resolveModelConfiguration,
@@ -52,6 +54,12 @@ import {
 import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
 import { getSetting, setSetting } from "../../../platform/settings";
 import { acceptAgentPreferences, pendingAgentPreferences } from "../../../platform/agent-preferences";
+import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+
+const CLOUD_FOLDER = cloudWorkspaceKey({
+  organizationId: "11111111-1111-4111-8111-111111111111",
+  workspaceId: "22222222-2222-4222-8222-222222222222",
+});
 
 // The test env is `environment: "node"`; native/settings is localStorage-backed.
 // Install a minimal in-memory Storage so the default-agent / favorite caches work.
@@ -297,6 +305,28 @@ describe("Claude output style", () => {
   });
 });
 
+describe("Claude auto-compact window", () => {
+  beforeEach(() => installLocalStorage());
+  afterEach(() => {
+    delete (globalThis as { localStorage?: Storage }).localStorage;
+  });
+
+  it("defaults to Claude's own rule and round-trips an offered window through settings.toml", () => {
+    hydrateModelsFromSettings({}, true);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
+    expect(hasModelDefaults()).toBe(false);
+    setClaudeAutoCompactWindow(200_000);
+    expect(hasModelDefaults()).toBe(true);
+    mirrorModelsToSettings();
+    expect(pendingAgentPreferences().get(JSON.stringify(["models", "claude_code", "auto_compact_window"]))?.value).toBe(200_000);
+    acceptAgentPreferences({}, pendingAgentPreferences());
+    hydrateModelsFromSettings({ claude_code: { auto_compact_window: 50_000 } }, true);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
+    hydrateModelsFromSettings({ claude_code: { auto_compact_window: 300_000 } }, true);
+    expect(getClaudeAutoCompactWindow()).toBe(300_000);
+  });
+});
+
 // ── One global default model + per-family product fallbacks ──
 
 describe("favorite models — catalog fallbacks + user stars", () => {
@@ -497,10 +527,23 @@ describe("favorite models — catalog fallbacks + user stars", () => {
       permissionMode: "plan",
       lastModeId: "plan",
     });
-    // Codex intentionally exposes no Plan mode in the composer.
+    // Local Codex offers no Plan row in its composer, so it keeps its own mode.
     expect(newChatBornDefaults("codex")).toMatchObject({
       permissionMode: "tool-approval",
       lastModeId: "ask",
+    });
+    expect(newChatBornDefaults("codex", "/Users/me/repo")).toMatchObject({
+      permissionMode: "tool-approval",
+      lastModeId: "ask",
+    });
+    // Cloud Codex offers Plan (its read-only mode).
+    expect(newChatBornDefaults("codex", CLOUD_FOLDER)).toMatchObject({
+      permissionMode: "plan",
+      lastModeId: "read-only",
+    });
+    expect(newChatBornDefaults("claude", CLOUD_FOLDER)).toMatchObject({
+      permissionMode: "plan",
+      lastModeId: "plan",
     });
     expect(newChatBornDefaults("cursor")).toMatchObject({
       permissionMode: "plan",
@@ -511,6 +554,10 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     expect(newChatBornDefaults("claude")).toMatchObject({
       permissionMode: "tool-approval",
       lastModeId: "default",
+    });
+    expect(newChatBornDefaults("codex", CLOUD_FOLDER)).toMatchObject({
+      permissionMode: "tool-approval",
+      lastModeId: "ask",
     });
   });
 

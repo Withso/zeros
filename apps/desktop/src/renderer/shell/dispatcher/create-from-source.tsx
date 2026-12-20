@@ -17,6 +17,7 @@ import {
   Laptop,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
 import { cn } from "../../shared/ui/cn";
@@ -52,13 +53,18 @@ import {
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
+import { toast } from "../../shared/ui/primitives/elements";
 import {
   branchBase,
   defaultDispatcherBase,
+  linkedBranchBase,
   searchBranches,
   searchPullRequests,
   type DispatcherBase,
 } from "./dispatcher-source";
+import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
+
+import { CreateTargetPicker } from "./create-target-picker";
 
 export type { DispatcherBase } from "./dispatcher-source";
 const NO_BRANCHES: Branch[] = [];
@@ -138,6 +144,9 @@ interface CreateFromSourceProps {
    *  Each new id opens it once; the caller clears it via onOpenRequestHandled. */
   openRequestId?: number | null;
   onOpenRequestHandled?: () => void;
+  /** A Create link's branch to choose once this project's branches are read. */
+  branchRequest?: { id: number; branch: string } | null;
+  onBranchRequestHandled?: (id: number) => void;
 }
 
 export function CreateFromSource({
@@ -148,6 +157,8 @@ export function CreateFromSource({
   disabled = false,
   openRequestId = null,
   onOpenRequestHandled,
+  branchRequest = null,
+  onBranchRequestHandled,
 }: CreateFromSourceProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab | null>(null);
@@ -203,6 +214,8 @@ export function CreateFromSource({
         : remote
           ? "remote"
           : "local");
+  // A chosen source opens its own tab; otherwise the tab used last.
+  const openTab = () => (value ? null : rememberedCreateSourceTab("local"));
   const activeTab: Tab =
     (requestedTab === "remote" && !remote) ||
     (requestedTab === "prs" && !originUrl)
@@ -271,11 +284,30 @@ export function CreateFromSource({
     onOpenRequestHandled?.();
     if (!active || disabled || !project) return;
     setQuery("");
-    setTab(null);
+    setTab(openTab());
     warm();
     setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequestId]);
+
+  // The default needs the catalog, so a linked default branch still means
+  // "start fresh" rather than continuing it.
+  const fetched = remoteRead.data !== undefined || !!remoteRead.error;
+  const localKnown = branchesRead.data !== undefined || !!branchesRead.error;
+  const catalogKnown = catalog !== undefined || !!catalogRead.error;
+  useEffect(() => {
+    if (!branchRequest || !active || !catalogKnown) return;
+    const base = linkedBranchBase(branchRequest.branch, {
+      catalogs: [catalogRead.data, remoteRead.data],
+      fetched,
+      localBranches: branchesRead.data,
+      localKnown,
+    });
+    if (base === "wait") return;
+    onBranchRequestHandled?.(branchRequest.id);
+    if (base) onChange(base.kind === "branch" && base.branch === defaultBase?.branch ? null : base);
+    else toast.info(`Couldn't find the branch ${branchRequest.branch}. Create starts from the default branch.`);
+  }, [active, branchRequest, branchesRead.data, catalogKnown, catalogRead.data, defaultBase, fetched, localKnown, onBranchRequestHandled, onChange, remoteRead.data]);
 
   const pick = (base: DispatcherBase) => {
     // Selecting the default restores the engine's fresh-default behavior.
@@ -316,7 +348,7 @@ export function CreateFromSource({
         setOpen(next);
         if (next) {
           setQuery("");
-          setTab(null);
+          setTab(openTab());
         }
       }}
     >
@@ -359,6 +391,7 @@ export function CreateFromSource({
           </Button>
         </PopoverTrigger>
       </Tooltip>
+      {value && project && !disabled && <UseDefaultBranch onClick={() => onChange(null)} />}
       <PopoverContent
         align="start"
         sideOffset={6}
@@ -405,7 +438,10 @@ export function CreateFromSource({
         </div>
         <Tabs
           value={activeTab}
-          onValueChange={(next) => setTab(next as Tab)}
+          onValueChange={(next) => {
+            setTab(next as Tab);
+            rememberCreateSourceTab("local", next as Tab);
+          }}
           className="flex min-h-0 flex-col"
         >
           <TabsList
@@ -548,6 +584,17 @@ export function CreateFromSource({
         </Tabs>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Beside a chosen source: back to the repository's default branch. */
+export function UseDefaultBranch({ onClick }: { onClick: () => void }) {
+  return (
+    <Tooltip label="Use default branch">
+      <IconButton type="button" size="inline" label="Use default branch" data-create-source-clear="" className="-ml-1" onClick={onClick}>
+        <X aria-hidden="true" />
+      </IconButton>
+    </Tooltip>
   );
 }
 
@@ -733,5 +780,36 @@ export function BaseList({
         ) : rows.map((_, index) => renderRow(index))}
       </div>
     </div>
+  );
+}
+
+/** Create's "Merge into" for a Local repository: the branches of its listed
+ * remote, where a pull request merges. A repository without one has no choice. */
+export function LocalCreateTarget({ project, source, value, onChange, active, disabled }: {
+  project: Project;
+  source: DispatcherBase | null;
+  value: string | null;
+  /** The branch and its remote-tracking ref, which a fresh branch starts from. */
+  onChange(target: { branch: string; ref: string } | null): void;
+  active: boolean;
+  disabled: boolean;
+}) {
+  const connected = useBridgeStatus(project.repoRoot) === "connected";
+  const catalogKey = JSON.stringify([project.repoRoot, project.originUrl]);
+  const catalogRead = useRecoveringRead(createBranchCatalogCache, catalogKey, readCatalog,
+    { enabled: active, maxAgeMs: GIT_READ_MAX_AGE_MS, connected });
+  const remoteRead = useRecoveringRead(createRemoteCatalogCache, catalogKey, (key) => readCatalog(key, true),
+    { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS, connected });
+  const catalog = remoteRead.data && remoteRead.updatedAt > catalogRead.updatedAt ? remoteRead.data : catalogRead.data;
+  const remote = catalog?.remotes.find((r) => r.name === catalog.listedRemote);
+  const names = useMemo(
+    () => catalog?.branchSource === "remote" ? catalog.branches.map((branch) => branch.name) : [],
+    [catalog],
+  );
+  if (catalog && (catalog.branchSource !== "remote" || !remote)) return null;
+  return (
+    <CreateTargetPicker branches={names} fallback={source?.localPullRequest?.targetBranch ?? catalog?.effectiveBase ?? null}
+      value={value} loading={!catalog && catalogRead.loading} active={active} disabled={disabled || !catalog}
+      onChange={(branch) => onChange(branch && remote ? { branch, ref: branchBase(branch, remote).branch } : null)} />
   );
 }

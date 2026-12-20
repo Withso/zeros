@@ -187,6 +187,7 @@ async function fenceRevokedSessions(
 export function createAccountSessionRoutes(
   pool: pg.Pool,
   provider?: WorkOSSessionProvider,
+  preview = false,
 ): Hono {
   const app = new Hono();
   app.use(`${path}/*`, async (c, next) => {
@@ -194,6 +195,18 @@ export function createAccountSessionRoutes(
     await next();
   });
   const limit = rateLimit("account-session-revocation", 10, 60_000);
+  // Dev previews have no provider management key. End the caller's
+  // session in this preview only, including any later refresh of that SID.
+  if (preview) {
+    app.post(`${path}/end-current`, limit, async c => {
+      const user = c.get("user");
+      const { sessionId, clientKind } = user.authentication;
+      if (!sessionId || clientKind !== "desktop" || user.identity.provider !== "workos")
+        return c.body(null, 403);
+      await fenceRevokedSessions(pool, user, [sessionId]);
+      return c.body(null, 204);
+    });
+  }
   app.get(path, async (c) =>
     c.json({ sessions: await listSessions(pool, c.get("user")) }),
   );

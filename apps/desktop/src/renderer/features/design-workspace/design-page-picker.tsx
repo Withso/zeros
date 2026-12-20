@@ -1,4 +1,4 @@
-import { ChevronDown, File } from "lucide-react";
+import { DesignPageMenu } from "./design-canvas-controls";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   DESIGN_MAX_PAGES,
@@ -9,19 +9,13 @@ import type { DesignCanvasFrameWire } from "../../platform/git";
 import {
   Button,
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
   Input,
   toast,
 } from "../../shared/ui/primitives";
@@ -42,6 +36,7 @@ import {
 /** Shared menu/dialog behavior owns focus; page switches publish no bridge read. */
 export function DesignPagePicker({
   workspaceId,
+  remote,
   directoryId,
   pages,
   activePageId,
@@ -49,6 +44,10 @@ export function DesignPagePicker({
   active,
 }: {
   workspaceId: string;
+  remote?: {
+    visit(id: string): void;
+    apply(action: { kind: "page"; operation: "add" | "rename" | "remove"; title?: string }): Promise<unknown>;
+  };
   directoryId?: string;
   pages: readonly DesignPageSummary[];
   activePageId?: string;
@@ -94,6 +93,7 @@ export function DesignPagePicker({
       focused.closest("[data-design-inspector]")
     )
       focused.blur();
+    if (remote) return remote.visit(id);
     useDesignWorkspaceUiStore
       .getState()
       .setActivePage(workspaceId, id, directoryId, { user: true });
@@ -103,6 +103,12 @@ export function DesignPagePicker({
     submitting.current = true;
     setPending(true);
     try {
+      if (remote) {
+        let index = pages.length + 1;
+        while (pages.some(p => p.title.toLowerCase() === "page " + index)) index++;
+        await remote.apply({ kind: "page", operation: "add", title: "Page " + index });
+        return;
+      }
       const result = await createDesignPageCached(workspaceId);
       if (!isCurrentDesignPageOwner(owner)) return;
       bindDesignWorkspacePages(
@@ -112,7 +118,7 @@ export function DesignPagePicker({
       );
       switchPage(result.page.id);
     } catch (error) {
-      toast.error("Couldn't create the Design page", {
+      toast.error("Couldn’t create the Design page", {
         description: errorMessage(error),
       });
     } finally {
@@ -121,7 +127,7 @@ export function DesignPagePicker({
     }
   };
   const captureRenameFocus = () => captureDeferredFocus(
-    inputRef.current?.closest<HTMLElement>("[data-design-inspector-header]") ?? null,
+    inputRef.current?.closest<HTMLElement>("[data-design-directory-header]") ?? null,
   );
   const finishRename = (mayRestoreFocus?: () => boolean) => {
     // The trigger replaces the input; its mounting commit owns restoration.
@@ -135,7 +141,7 @@ export function DesignPagePicker({
       return;
     const parsed = designPageTitleSchema.safeParse(rename.draft);
     if (!parsed.success) {
-      toast.error("Couldn't rename the Design page", {
+      toast.error("Couldn’t rename the Design page", {
         description: parsed.error.issues[0].message,
       });
       return;
@@ -148,12 +154,17 @@ export function DesignPagePicker({
     submitting.current = true;
     setPending(true);
     try {
+      if (remote) {
+        await remote.apply({ kind: "page", operation: "rename", title: parsed.data });
+        finishRename(mayRestoreFocus);
+        return;
+      }
       await renameDesignPageCached(workspaceId, rename.page.id, parsed.data);
       if (isCurrentDesignPageOwner(owner)) {
         finishRename(mayRestoreFocus);
       }
     } catch (error) {
-      toast.error("Couldn't rename the Design page", {
+      toast.error("Couldn’t rename the Design page", {
         description: errorMessage(error),
       });
     } finally {
@@ -171,6 +182,11 @@ export function DesignPagePicker({
     const index = pages.findIndex((page) => page.id === confirmed.page.id);
     const neighborId = pages[index + 1]?.id ?? pages[index - 1]?.id;
     try {
+      if (remote) {
+        await remote.apply({ kind: "page", operation: "remove" });
+        setDeletion(null);
+        return;
+      }
       await deleteDesignPageCached(
         workspaceId,
         confirmed.page.id,
@@ -187,7 +203,7 @@ export function DesignPagePicker({
       );
       setDeletion(null);
     } catch (error) {
-      toast.error("Couldn't delete the Design page", {
+      toast.error("Couldn’t delete the Design page", {
         description: errorMessage(error),
       });
       setDeletion(null);
@@ -203,7 +219,7 @@ export function DesignPagePicker({
         (file) => frames.find((frame) => frame.file === file)?.frameId,
       );
     if (ids.some((id) => !id)) {
-      toast.error("Couldn't delete the Design page", {
+      toast.error("Couldn’t delete the Design page", {
         description:
           "Frame membership is unavailable. Refresh the Design directory before deleting this page.",
       });
@@ -216,13 +232,12 @@ export function DesignPagePicker({
   return (
     <>
       {rename ? (
-        <div className="flex h-7 min-w-0 flex-1 items-center gap-2">
-          <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+        <div className="flex h-7 min-w-0 items-center">
           <Input
             ref={inputRef}
             autoFocus
             aria-label="Page title"
-            className="h-7 min-w-0 flex-1 text-xs"
+            className="h-7 w-48 min-w-0 text-xs"
             value={rename.draft}
             disabled={pending}
             maxLength={120}
@@ -245,78 +260,41 @@ export function DesignPagePicker({
           />
         </div>
       ) : (
-        <DropdownMenu open={open && active} onOpenChange={setOpen}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              ref={triggerRef}
-              variant="ghost"
-              className="h-7 min-w-0 flex-1 justify-start gap-2 px-0 text-xs"
-              aria-label={`Page: ${page.title}`}
-              disabled={!active || pending}
-            >
-              <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-left">
-                {page.title}
-              </span>
-              <ChevronDown
-                className="text-fg2 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-64"
-            aria-label="Design pages"
-            onCloseAutoFocus={(event) => {
-              if (rename) {
-                event.preventDefault();
-                inputRef.current?.focus();
-              }
+        <DesignPageMenu page={page} pages={pages} switchPage={switchPage} triggerRef={triggerRef}
+          active={active} pending={pending} open={open} setOpen={setOpen}
+          onCloseAutoFocus={(event) => {
+            if (rename) {
+              event.preventDefault();
+              inputRef.current?.focus();
+            }
+          }}
+        >
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="h-7"
+            disabled={pending || pages.length >= DESIGN_MAX_PAGES}
+            onSelect={() => void create()}
+          >
+            New page
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="h-7"
+            disabled={pending}
+            onSelect={() => {
+              renameCancelled.current = false;
+              setRename({ page, draft: page.title });
             }}
           >
-            <DropdownMenuRadioGroup
-              aria-label="Pages"
-              value={page.id}
-              onValueChange={switchPage}
-            >
-              {pages.map((candidate) => (
-                <DropdownMenuRadioItem
-                  key={candidate.id}
-                  value={candidate.id}
-                  className="h-7"
-                >
-                  <span className="truncate">{candidate.title}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="h-7"
-              disabled={pending || pages.length >= DESIGN_MAX_PAGES}
-              onSelect={() => void create()}
-            >
-              New page
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="h-7"
-              disabled={pending}
-              onSelect={() => {
-                renameCancelled.current = false;
-                setRename({ page, draft: page.title });
-              }}
-            >
-              Rename page…
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="text-red-text focus:text-red-text h-7"
-              disabled={pending || pages.length === 1}
-              onSelect={requestDelete}
-            >
-              Delete page…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            Rename page…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="text-red-text focus:text-red-text h-7"
+            disabled={pending || pages.length === 1 || (!!remote && !!(page.frameIds?.length || page.items?.length))}
+            onSelect={requestDelete}
+          >
+            Delete page…
+          </DropdownMenuItem>
+        </DesignPageMenu>
       )}
       <Dialog
         open={!!deletion && active}
@@ -325,22 +303,20 @@ export function DesignPagePicker({
         }}
       >
         <DialogContent
-          className="max-w-[440px]"
+          size="sm"
           onCloseAutoFocus={() => triggerRef.current?.focus()}
         >
           <DialogHeader>
             <DialogTitle>Delete page “{deletion?.page.title}”?</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
             <DialogDescription>
-              This deletes its {deletion?.ids.length}{" "}
+              Deletes its {deletion?.ids.length}{" "}
               {deletion?.ids.length === 1 ? "frame" : "frames"}. Other files in{" "}
-              <code>{deletion?.page.folder}/</code> are kept.
+              <code>{deletion?.page.folder}/</code> stay.
             </DialogDescription>
-          </DialogBody>
+          </DialogHeader>
           <DialogFooter>
             <Button
-              variant="secondary"
+              variant="ghost"
               disabled={pending}
               onClick={() => setDeletion(null)}
             >

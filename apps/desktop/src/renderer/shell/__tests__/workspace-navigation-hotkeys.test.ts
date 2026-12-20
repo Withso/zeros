@@ -17,6 +17,8 @@ vi.mock("../../state/store", () => ({
 vi.mock("../../features/team/team-store", () => ({
   getActiveOrganizationIdSnapshot: () => harness.organizationId,
 }));
+const openNextChatNeedingYou = vi.hoisted(() => vi.fn(() => true));
+vi.mock("../next-chat-needs-you", () => ({ openNextChatNeedingYou }));
 
 import { useWorkspaceNavigationHotkeys } from "../use-workspace-navigation-hotkeys";
 import { claimShortcutPriority } from "../../features/agent/shortcut-priority";
@@ -26,8 +28,9 @@ import { registerShellTabsActions } from "../shell-tabs-actions";
 const showTabNumber = vi.fn((digit: number) => digit <= 3);
 
 class Target {
-  constructor(readonly overlay = false, readonly composer = false) {}
+  constructor(readonly overlay = false, readonly composer = false, readonly terminal = false) {}
   closest(selector: string) {
+    if (this.terminal && selector === ".xterm") return this;
     return (this.composer ? selector.includes(".composer-pm") : this.overlay) ? this : null;
   }
 }
@@ -58,7 +61,8 @@ beforeEach(() => {
   harness.state = { activePage: "workspace", folder: null };
   harness.organizationId = null;
   showTabNumber.mockClear();
-  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber });
+  openNextChatNeedingYou.mockClear();
+  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber, goBack: () => false, openWorkspace: () => false, leaveSettings: () => false });
 });
 afterEach(() => {
   registerShellTabsActions(null);
@@ -120,6 +124,19 @@ describe("workspace navigation from the current sidebar projection", () => {
     expect(onCreate).toHaveBeenCalledOnce();
   });
 
+  it("opens Create with its source picker on Shift+Command+N", () => {
+    const onCreate = vi.fn();
+    const onCreateFromSource = vi.fn();
+    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate, onCreateFromSource });
+    expect(key("KeyN", { key: "N", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(onCreateFromSource).toHaveBeenCalledOnce();
+    expect(onCreate).not.toHaveBeenCalled();
+    key("KeyN", { key: "N", shiftKey: true, altKey: true });
+    key("KeyN", { key: "N", shiftKey: true, metaKey: false, ctrlKey: true });
+    key("KeyN", { key: "N", shiftKey: true }, new Target(true));
+    expect(onCreateFromSource).toHaveBeenCalledOnce();
+  });
+
   it("leaves overlay keys, Control terminal bindings, IME input, and extra modifiers alone", () => {
     const onCreate = vi.fn();
     const onSelect = vi.fn();
@@ -134,6 +151,19 @@ describe("workspace navigation from the current sidebar projection", () => {
     expect(onCreate).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
     expect(showTabNumber).not.toHaveBeenCalled();
+  });
+
+  it("opens the next chat that needs you with Shift+Command+U, editor focused or not", () => {
+    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate: vi.fn() });
+    expect(key("KeyU", { key: "U", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(key("KeyU", { key: "U", shiftKey: true }, new Target(false, true)).defaultPrevented).toBe(true);
+    expect(openNextChatNeedingYou).toHaveBeenCalledTimes(2);
+    key("KeyU");
+    key("KeyU", { key: "U", shiftKey: true, altKey: true });
+    key("KeyU", { key: "U", shiftKey: true, metaKey: false, ctrlKey: true });
+    key("KeyU", { key: "U", shiftKey: true, isComposing: true });
+    key("KeyU", { key: "U", shiftKey: true }, new Target(true));
+    expect(openNextChatNeedingYou).toHaveBeenCalledTimes(2);
   });
 
   it("refuses the previous owner's list before the new owner has rendered", () => {
@@ -171,7 +201,9 @@ describe("arrow shortcut ownership", () => {
   ])("assigns Command%s+%s to one surface", (code, altKey, kind, direction) => {
     const event = { key: code, code, altKey, metaKey: true, ctrlKey: false, shiftKey: false, isComposing: false };
     expect(resolveNavigationShortcut(event)).toEqual({ kind, direction });
-    if (kind !== "message") expect(resolveNavigationShortcut({ ...event, shiftKey: true })).toBeNull();
+    if (kind !== "message" && kind !== "parent-session") {
+      expect(resolveNavigationShortcut({ ...event, shiftKey: true })).toBeNull();
+    }
     expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
   });
 
@@ -182,6 +214,32 @@ describe("arrow shortcut ownership", () => {
     expect(resolveNavigationShortcut({ ...event, ctrlKey: true })).toBeNull();
     expect(resolveNavigationShortcut({ ...event, metaKey: false, ctrlKey: true })).toBeNull();
     expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
+  });
+
+  it.each([["BracketLeft", "{", -1], ["BracketRight", "}", 1]] as const)(
+    "switches chat tabs with Shift+Command+%s, from the composer too, but not from a terminal",
+    (code, shifted, direction) => {
+      const event = { key: shifted, code, altKey: false, metaKey: true, ctrlKey: false, shiftKey: true, isComposing: false };
+      expect(resolveNavigationShortcut(event)).toEqual({ kind: "chat-tab", direction });
+      expect(resolveNavigationShortcut({ ...event, altKey: true })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, ctrlKey: true })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, metaKey: false })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, metaKey: false, ctrlKey: true })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
+      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }, new Target(false, true)))).toBe(false);
+      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }))).toBe(false);
+      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }, new Target(false, false, true)))).toBe(true);
+      // Command+[/] (parent sessions) keeps working from a terminal.
+      expect(navigationShortcutBlocked(key(code, {}, new Target(false, false, true)))).toBe(false);
+    },
+  );
+
+  it("leaves Control+Tab to the workspace tab strip", () => {
+    for (const shiftKey of [false, true]) {
+      expect(resolveNavigationShortcut({
+        key: "Tab", code: "Tab", altKey: false, metaKey: false, ctrlKey: true, shiftKey, isComposing: false,
+      })).toBeNull();
+    }
   });
 
   it.each(["ArrowUp", "ArrowDown"])("leaves Shift+Command+%s to text selection in the composer", (code) => {

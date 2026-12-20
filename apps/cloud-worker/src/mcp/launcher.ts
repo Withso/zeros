@@ -3,6 +3,7 @@ import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 export interface McpHttpLaunchOptions {
@@ -15,6 +16,9 @@ export interface McpHttpLaunchOptions {
   homeDirectory?: string;
   startupTimeoutMs?: number;
   terminateTimeoutMs?: number;
+  /** Takes the process's stdout and stderr each start (U11). Without it
+   * both stay closed, as the output is not read. */
+  onOutput?: (streams: readonly Readable[]) => void;
 }
 
 export function resolveMcpCwd(cwd: string | undefined, workspaceRoot: string, homeDirectory = homedir()): string {
@@ -101,9 +105,11 @@ export class McpHttpLauncher {
       const child = spawn(this.options.command, this.options.args ?? [], {
         cwd: resolveMcpCwd(this.options.cwd, this.options.workspaceRoot, this.options.homeDirectory),
         // The same base a direct stdio server gets, not the worker's own env.
-        env: { ...getDefaultEnvironment(), ...this.options.env }, shell: false, detached: process.platform !== "win32", stdio: "ignore",
+        env: { ...getDefaultEnvironment(), ...this.options.env }, shell: false, detached: process.platform !== "win32",
+        stdio: this.options.onOutput ? ["ignore", "pipe", "pipe"] : "ignore",
       });
       this.child = child;
+      if (this.options.onOutput) this.options.onOutput([child.stdout, child.stderr].filter((stream): stream is Readable => !!stream));
       let exited = false;
       this.childClosed = new Promise(resolve => child.once("close", () => { exited = true; if (this.child === child) this.ready = false; resolve(); }));
       child.once("error", () => { exited = true; });

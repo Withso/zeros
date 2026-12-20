@@ -39,6 +39,31 @@ describe("device control client", () => {
     await expect(foreign.control.workspaceGitScope(device, workspaceId)).rejects.toBeInstanceOf(DeviceControlError);
   });
 
+  it("names one repository of a workspace of several in its grant and read token, and lists them passively", async () => {
+    const workspaceId = "11111111-1111-4111-8111-111111111111", expiresAt = new Date(Date.parse(iso) + 60 * 60_000).toISOString();
+    const repository = { position: 1, repositoryId: "42", folder: "api" };
+    const grant = { url: "https://worker.example.test/", portAuth: "synthetic-port-auth-0123", grant: "v1.synthetic.grant", expiresAt };
+    const listed = [{ position: 0, repository: "example/web", repositoryId: "41", folder: "web" }, { position: 1, repository: "example/api", repositoryId: "42", folder: "api" }];
+    const f = fake((_method, path) => Response.json(path.endsWith("/sync/repositories") ? { repositories: listed }
+      : path.endsWith("/github-read-token") ? { token: "synthetic-read-token", expiresAt, repository: "example/api" } : { ...grant, repository }));
+    expect(await f.control.syncRepositories(device, workspaceId)).toEqual({ repositories: listed });
+    expect(await f.control.syncGrant(device, workspaceId, repository)).toEqual({ ...grant, repository });
+    expect(await f.control.githubReadToken(device, workspaceId, undefined, repository)).toEqual({ token: "synthetic-read-token", expiresAt, repository: "example/api" });
+    expect(f.calls.map(call => [call.method, call.path, call.body])).toEqual([
+      ["GET", `/v1/cloud-v2/workspaces/${workspaceId}/sync/repositories`, undefined],
+      ["POST", `/v1/cloud-v2/workspaces/${workspaceId}/sync/grant`, { repository }],
+      ["POST", `/v1/cloud-v2/workspaces/${workspaceId}/github-read-token`, { repository }],
+    ]);
+    for (const call of f.calls) expect([call.headers.get("x-zeros-device-id"), call.headers.get("x-zeros-device-registration")]).toEqual([deviceId, registrationId]);
+    // A grant for another repository than the one asked for is not this one's.
+    const other = fake(() => Response.json({ ...grant, repository: { ...repository, folder: "web" } }));
+    await expect(other.control.syncGrant(device, workspaceId, repository)).rejects.toMatchObject({ code: "invalid_response" });
+    // Without a repository the body and reply stay as before.
+    const single = fake(() => Response.json(grant));
+    expect(await single.control.syncGrant(device, workspaceId)).toEqual(grant);
+    expect(single.calls[0]!.body).toEqual({});
+  });
+
   it("sends exactly the capabilities it is given: no fallback hides a second body under the same request id", async () => {
     const deviceId = "7f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", requestId = "0f0e0d0c-0b0a-4908-8706-050403020100";
     const f = fake(() => Response.json({ error: { code: "invalid_request" } }, { status: 400 }));

@@ -77,7 +77,7 @@ export async function runDesignAgentDraftsSmoke({ page, check }) {
     (await frame.locator("[data-design-agent-draft]").count()) === 1 &&
       (await shownTitle('[data-design-frame="home.html"]').textContent()) === "Drafting one" &&
       (await frame.locator("iframe[data-design-agent-draft-buffer]").first().getAttribute("sandbox")) === "" &&
-      /Agent writing/.test(
+      /^Writing$/.test(
         await frame.locator("[data-design-agent-draft-status]").innerText(),
       ),
   );

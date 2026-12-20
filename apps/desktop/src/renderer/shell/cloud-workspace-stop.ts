@@ -2,7 +2,14 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
-import { cloudWorkspaceDocument, manageCloudWorkspace, subscribeCloudWorkspaces } from "../state/cloud-workspace-catalog";
+import {
+  CLOUD_LIFECYCLE_STILL_RUNNING,
+  cloudWorkspaceDocument,
+  cloudWorkspaceLifecycleTask,
+  manageCloudWorkspace,
+  subscribeCloudWorkspaceLifecycleRequests,
+  subscribeCloudWorkspaces,
+} from "../state/cloud-workspace-catalog";
 import { toast } from "../shared/ui/primitives/elements";
 
 export type CloudLifecycleChange = "wake" | "stop" | "restart" | "recover";
@@ -44,4 +51,43 @@ export function useCloudWorkspaceStop(folder: string | null): (() => void) | und
       void manageCloudWorkspace(target, "stop").catch(error => toastCloudLifecycleFailure("stop", error));
     };
   }, [canStop, folder]);
+}
+
+/** Restart is the details card's: whoever the workspace runs as, while it runs. An admin may stop a teammate's
+ * workspace, never restart it. */
+export const cloudWorkspaceCanRestart = (workspace: CloudWorkspaceDocument) =>
+  cloudWorkspaceRunsAsViewer(workspace) && ["ready", "busy"].includes(workspace.status);
+
+function subscribeCloudWorkspaceRestart(listener: () => void): () => void {
+  const offCatalog = subscribeCloudWorkspaces(listener), offRequests = subscribeCloudWorkspaceLifecycleRequests(listener);
+  return () => { offCatalog(); offRequests(); };
+}
+
+export type CloudWorkspaceRestart = { onRestart: () => void; disabledReason: string | undefined };
+
+/** A sidebar row's Restart for its cloud workspace, or undefined (Local rows, a stopped machine, a reader, a teammate it
+ * does not run as, no account access). While this Mac's stop or restart of it is in flight, Restart waits with why. */
+export function useCloudWorkspaceRestart(folder: string | null): CloudWorkspaceRestart | undefined {
+  const read = useCallback(() => {
+    const target = folder ? parseCloudWorkspaceKey(folder) : null;
+    const doc = target && !target.relativePath ? cloudWorkspaceDocument(target) : undefined;
+    if (!target || !doc || !cloudWorkspaceCanRestart(doc)) return null;
+    const busy = !!cloudWorkspaceLifecycleTask(target, "restart") || !!cloudWorkspaceLifecycleTask(target, "stop");
+    return `${busy ? "busy" : "idle"}:${doc.organizationId}`;
+  }, [folder]);
+  const state = useSyncExternalStore(subscribeCloudWorkspaceRestart, read, read);
+  const organizationId = state ? state.slice(state.indexOf(":") + 1) : undefined;
+  const allowed = useCloudWorkspaceAccountAccess(organizationId);
+  const busy = state?.startsWith("busy:") ?? false;
+  const canRestart = state !== null && allowed;
+  return useMemo(() => {
+    const target = canRestart && folder ? parseCloudWorkspaceKey(folder) : null;
+    if (!target) return undefined;
+    return {
+      onRestart: () => {
+        void manageCloudWorkspace(target, "restart").catch(error => toastCloudLifecycleFailure("restart", error));
+      },
+      disabledReason: busy ? CLOUD_LIFECYCLE_STILL_RUNNING : undefined,
+    };
+  }, [busy, canRestart, folder]);
 }

@@ -7,7 +7,7 @@ import {
 import { Fragment, Slice, type Schema } from "@tiptap/pm/model";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import { LocalLinkPill } from "../local-links/pill";
-import { localLinkSpans } from "../local-links/model";
+import { localLinkSpans, type LocalLinkScope } from "../local-links/model";
 
 function LocalLinkNodeView({ node, selected }: NodeViewProps) {
   return (
@@ -67,15 +67,16 @@ export function localLinkPasteSlice(
   schema: Schema,
   scheme?: LocalLinkScheme,
   preserveLineBreaks = false,
+  scope?: LocalLinkScope,
 ): Slice | null {
-  if (!(preserveLineBreaks && /[\r\n]/.test(text)) && (!scheme || !localLinkSpans(text, scheme).length)) return null;
+  if (!(preserveLineBreaks && /[\r\n]/.test(text)) && (!scheme || !localLinkSpans(text, scheme, scope).length)) return null;
   const paragraphs = text
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => {
       const children = [];
       let offset = 0;
-      for (const span of scheme ? localLinkSpans(line, scheme) : []) {
+      for (const span of scheme ? localLinkSpans(line, scheme, scope) : []) {
         if (span.start > offset)
           children.push(schema.text(line.slice(offset, span.start)));
         children.push(schema.nodes.localLink.create({ href: span.href }));

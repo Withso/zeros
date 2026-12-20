@@ -67,7 +67,6 @@ async function renderEditor(
           onPreviewStyles: async () => {},
           onCancelStylePreview: async () => {},
           onCommitStyles: onCommit,
-          onOpenMotionTimeline: () => {},
           ...props,
         }),
       ),

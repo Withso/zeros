@@ -17,6 +17,13 @@ describe("a v2 reply becomes the popup's document", () => {
     expect(error("repository_empty")?.message).toBe("This cloud workspace is unavailable.");
     expect(error("repository_branch_not_found")?.message).toContain("Choose another branch");
   });
+  it("shows a create Boat refused as failed, with its own copy and no Start", () => {
+    const document = cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state: "failed", errorCode: "cloud_create_refused" }));
+    expect(document.status).toBe("failed");
+    expect(document.error).toEqual({ code: "cloud_create_refused",
+      message: "The workspace computer could not be created. Delete this workspace and create a new one." });
+    expect(document.capabilities).toMatchObject({ canStart: false, startUnavailableReason: "This workspace failed. Create a new one." });
+  });
   it("carries the top-level setup and agentCost through the mapping the app actually uses", () => {
     const setup = { state: "succeeded", startedAt: 1, finishedAt: 2, exitCode: 0 }, agentCost = { totalUsd: 1.25, estimated: true };
     const document = CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, setup, agentCost })));
@@ -39,6 +46,15 @@ describe("a v2 reply becomes the popup's document", () => {
     // A desktop from before the field: the same document still parses, the field dropped.
     const older = CloudWorkspaceDocumentSchema.omit({ unrestoredSubmodules: true });
     expect(older.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, unrestoredSubmodules: unrestored })))).not.toHaveProperty("unrestoredSubmodules");
+  });
+  it("carries whether this Mac may sync each repository of a workspace of several, as other capabilities are", () => {
+    const parse = (capabilities: Record<string, unknown>) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, capabilities: { ...reply.capabilities, ...capabilities } })));
+    expect(parse({ syncRepositories: 1 }).capabilities.syncRepositories).toBe(1);
+    expect(parse({ syncRepositories: 1, designPreview: 1 }).capabilities).toMatchObject({ syncRepositories: 1, designPreview: 1 });
+    expect(parse({ designPreview: 1 }).capabilities).not.toHaveProperty("syncRepositories");
+    expect(parse({ syncRepositories: 1 }).capabilities).not.toHaveProperty("designPreview");
+    expect(parse({}).capabilities).not.toHaveProperty("syncRepositories");
+    expect(CloudV2WorkspaceSchema.safeParse({ ...reply, capabilities: { ...reply.capabilities, syncRepositories: 2 } }).success).toBe(false);
   });
   it("drops a malformed field alone, and keeps absent fields absent", () => {
     const document = CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, setup: { state: "paused" }, agentCost: -1 })));

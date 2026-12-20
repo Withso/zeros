@@ -1,8 +1,11 @@
+import type { McpServerLogEntry } from "../agents/gateway/server-logs";
+import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
+import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpRestoreInputSchema, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -37,6 +40,7 @@ import {
   type WorkspaceDesignHistoryState,
 } from "../design/workspace-history";
 import { validateMcpWorkingDirectory } from "../agents/mcp-working-directory";
+import { ackMcpChatNoticesOp, listMcpChatNotices, mcpChatNoticesRetrySchema, retryMcpChatServer, type McpRetryGateway } from "../agents/mcp-chat-notices";
 import {
   changesHistorySchema,
   turnHistoryCursorSchema,
@@ -49,17 +53,25 @@ import {
   postPrLineComment,
   replyPrReviewThread,
   setPrReviewThreadResolved,
+  approvePr,
 } from "../git/github";
 import {
   prLineCommentSchema,
   prThreadReplySchema,
   prThreadResolveSchema,
+  prApproveSchema,
 } from "@zeros/protocol/github-review";
 
 import {
   sessionToolQuerySchema,
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
+  LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
+  countedSessionToolInventory,
+  labeledSessionToolInventory,
   legacySessionToolInventory,
+  scopedSessionToolInventory,
   sessionToolAuthSchema,
   type SessionToolsSnapshot,
   type SessionToolsInventorySnapshot,
@@ -97,6 +109,9 @@ import {
   extensionQuerySchema,
   saveZerosSkillSchema,
   removeZerosSkillSchema,
+  setZerosSkillEnabledSchema,
+  renameZerosSkillSchema,
+  setZerosSkillUsedInSchema,
   type ExtensionInventory,
   type ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
@@ -104,6 +119,8 @@ import { nativeExtensionInventory } from "../agents/native-extensions";
 import { collectExtensionInventory } from "../agents/extension-inventory";
 import { readCursorCommitCredit, writeCursorCommitCredit } from "../agents/adapters/cursor-sdk/commit-credit";
 import { syncPersonalPreferences } from "../settings/preferences";
+import { settingsStoreRevision } from "../settings/store";
+import { applySettingsNoticeChange, listSettingsNotices, markSettingsNoticeShown, SettingsNoticeError } from "../settings/notices";
 import { syncAgentPreferences } from "../settings/agent-preferences";
 import {
   designDirectoryFromSettings,
@@ -116,6 +133,10 @@ import {
   effectiveZerosSkills,
   saveZerosSkill,
   removeZerosSkill,
+  setZerosSkillEnabled,
+  renameZerosSkill,
+  setBuiltinZerosSkillEnabled,
+  setZerosSkillUsedIn,
 } from "../agents/zeros-skills";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -139,7 +160,10 @@ import {
   fetch,
   getAuthStatus,
   getPrChecks,
+  getCheckRunAnnotations,
+  getCheckRunLog,
   rerunFailedPrChecks,
+  setPrAutoMerge,
   getPrCommits,
   getPrReviews,
   getRepositoryOwnerAvatar,
@@ -240,6 +264,7 @@ import {
   proposeBranchRename,
   listPrs,
   listRepositoryBranches,
+  listUserRepositories,
   parseGitHubRemote,
   detachStart,
   detachStop,
@@ -320,6 +345,7 @@ import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
+import { answerGithubHttpsOffer } from "../git/github-https-fallback";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
@@ -371,6 +397,7 @@ import {
   WINDOW_MAX_ROWS,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  listChatPromptIndex,
   upsertChatMessagesBulk,
   searchMessages,
   clearChatMessages,
@@ -562,10 +589,13 @@ const WRITE_OPS = new Set<string>([
   "mcp.saveServer",
   "mcp.deleteServer",
   "mcp.restoreServer",
+  "mcp.setUsedIn",
+  "mcp.setLogo",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
   "codeReview.deleteComment",
+  "codeReview.editComment",
   // Workspace lifecycle — create a worktree (remote == local for trusted devices).
   "workspace.create",
   "workspace.setStatus",
@@ -598,6 +628,7 @@ const WRITE_OPS = new Set<string>([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
   // Detect + backfill a workspace's PR (prNumber/prState/prUrl) from GitHub for
   // PRs opened outside the engine (agent `gh pr create`, terminal, github.com).
   // Writes only the workspace's OWN row from real GitHub state (no client-
@@ -744,6 +775,22 @@ const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
   "workspace.continueOnNewBranch",
   "workspace.proposeBranchName",
   "detach.start",
+]);
+
+/** Serialized ops that only touch their own worktree's index and files. They
+ * skip the repository lane, so they never wait for a push, fetch or commit in
+ * another workspace of the same repository. */
+const WORKTREE_ONLY_GIT_MUTATION_OPS = new Set<string>([
+  "design.stage",
+  "design.unstage",
+  "git.stage",
+  "git.unstage",
+  "git.discard",
+  "git.clean",
+  "git.restore",
+  "git.stageHunk",
+  "git.unstageHunk",
+  "git.discardHunk",
 ]);
 
 /** Zeros-owned operations that mutate a worktree's Git index or refs. Code and
@@ -1184,6 +1231,7 @@ const REMOTE_READABLE = new Set<string>([
   // Transcripts
   "messages.window",
   "messages.windowOlder",
+  "messages.prompts",
   "messages.search",
   // Files. `file.ignored` is deliberately NOT here — see its handler.
   "file.tree",
@@ -1217,6 +1265,8 @@ const REMOTE_READABLE = new Set<string>([
   "gh.branchList",
   "gh.prGet",
   "gh.prChecks",
+  "gh.prCheckAnnotations",
+  "gh.prCheckLog",
   "gh.prCommits",
   "gh.prReviews",
   "gh.prInlineReview",
@@ -1238,6 +1288,9 @@ const REMOTE_READABLE = new Set<string>([
   "tools.session.list",
   "tools.session.inventory",
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
+  LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -1478,6 +1531,16 @@ export class WorkspaceService {
   setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
+  /** Retry on a This computer command server: runs the SAVED command once (by name, never a draft). */
+  private mcpCommandRun?: (name: string, repoRoot: string | undefined, requestId: string, cancel: boolean, shown?: { command: string; args: string[] }) => Promise<unknown>;
+  setMcpCommandRun(run: NonNullable<WorkspaceService["mcpCommandRun"]>): void { this.mcpCommandRun = run; }
+  /** Every live MCP gateway: This computer's, projects' and workspaces' organization ones (C5). */
+  private mcpGateways?: () => Promise<readonly McpRetryGateway[]>;
+  setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
+  private mcpServerLogs?: () => McpServerLogEntry[];
+  setMcpServerLogs(read: NonNullable<WorkspaceService["mcpServerLogs"]>): void { this.mcpServerLogs = read; }
+  private mcpOrganizationStatus?: () => OrganizationMcpStatus[];
+  setMcpOrganizationStatus(read: NonNullable<WorkspaceService["mcpOrganizationStatus"]>): void { this.mcpOrganizationStatus = read; }
   private nativeExtensionReader:
     | ((query: ExtensionQuery) => Promise<ExtensionInventory | null>)
     | null = null;
@@ -1769,6 +1832,10 @@ export class WorkspaceService {
   private setupActivityGetter: (() => boolean) | null = null;
   setSetupActivityGetter(fn: () => boolean): void {
     this.setupActivityGetter = fn;
+  }
+  private runActivityGetter: (() => boolean) | null = null;
+  setRunActivityGetter(fn: () => boolean): void {
+    this.runActivityGetter = fn;
   }
   /** Starts a run-action PTY (RunManager). Wired by the engine; driven by the
    *  LOCAL-ONLY workspace.startRun op. */
@@ -2710,8 +2777,14 @@ export class WorkspaceService {
         lifecycleMutationWorkspaceId,
         remote,
       );
-      return withWorkspaceGitMutation(workspacePath, () =>
-        this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
+      return withWorkspaceGitMutation(
+        workspacePath,
+        () => this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
+        {
+          scope: WORKTREE_ONLY_GIT_MUTATION_OPS.has(op)
+            ? "worktree"
+            : "repository",
+        },
       );
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {
@@ -2916,6 +2989,7 @@ export class WorkspaceService {
           baseBranch: optStr(params, "baseBranch"),
           basePullRequest: localCreatePullRequest(params.basePullRequest),
           continueSource: params.continueSource === true,
+          targetBranch: optStr(params, "targetBranch"),
           prompt: optStr(params, "prompt"),
           setupScript: optStr(params, "setupScript"),
           copyPaths: optStrArr(params, "copyPaths"),
@@ -2975,9 +3049,13 @@ export class WorkspaceService {
         });
       }
 
-      // App-wide activity includes rowless trunk setup. This op is local-only.
+      // App-wide activity includes rowless trunk setup and run actions. This op
+      // is local-only; `running` stays setup-only for older renderers.
       case "workspace.localSetupActivity":
-        return { running: this.setupActivityGetter?.() ?? null };
+        return {
+          running: this.setupActivityGetter?.() ?? null,
+          runActions: this.runActivityGetter?.() ?? null,
+        };
 
       // ── Setup tab: live setup output + state. LOCAL-ONLY (absent from every
       // remote allowlist) so a remote client can't read host setup output. The
@@ -3322,7 +3400,7 @@ export class WorkspaceService {
           !Array.isArray(params.doc)
             ? (params.doc as Record<string, unknown>)
             : null;
-        setTeamContext({ teamId: optStr(params, "teamId") ?? null, doc });
+        setTeamContext({ teamId: optStr(params, "teamId") ?? null, doc, mcpOrganizationId: optStr(params, "mcpOrganizationId") ?? null });
         return { ok: true, ...getTeamContextMeta() };
       }
 
@@ -3385,10 +3463,12 @@ export class WorkspaceService {
       case "settings.syncPreferences": {
         if (remote)
           throw new Error("Personal preferences belong to this device.");
-        return syncPersonalPreferences(
+        const preferences = syncPersonalPreferences(
           params.legacy ?? {},
           params.changes ?? {},
         );
+        // Read with the answer, before anything else can commit.
+        return { preferences, revision: settingsStoreRevision() };
       }
       case "settings.syncAgentPreferences": {
         if (remote) throw new Error("Agent preferences belong to this device.");
@@ -3397,7 +3477,10 @@ export class WorkspaceService {
       case "extensions.list":
       case "skills.listZeros":
       case "skills.saveZeros":
-      case "skills.removeZeros": {
+      case "skills.removeZeros":
+      case "skills.setZerosEnabled":
+      case "skills.renameZeros":
+      case "skills.setZerosUsedIn": {
         if (remote)
           throw new Error(
             "Local customization is available only on this device.",
@@ -3417,6 +3500,26 @@ export class WorkspaceService {
           const input = removeZerosSkillSchema.parse({ ...params, repoRoot });
           removeZerosSkill(input.name, repoRoot, input.expectedRevision);
           return { ok: true };
+        }
+        if (op === "skills.setZerosEnabled") {
+          const input = setZerosSkillEnabledSchema.parse({ ...params, repoRoot });
+          if (input.builtin) {
+            if (repoRoot) throw new Error("Built-in skills are switched for this computer.");
+            setBuiltinZerosSkillEnabled(input.name, input.enabled);
+          } else setZerosSkillEnabled(input.name, repoRoot, input.enabled);
+          return { ok: true };
+        }
+        if (op === "skills.setZerosUsedIn") {
+          if (repoRoot) throw new Error("Used in belongs to your own skills.");
+          const input = setZerosSkillUsedInSchema.parse(params);
+          // Each repository is one of this computer's checkouts; it is kept as its main checkout.
+          for (const folder of input.repoRoots ?? []) this.assertSettingsRepoRoot(folder, false);
+          setZerosSkillUsedIn(input.name, input.repoRoots);
+          return { ok: true };
+        }
+        if (op === "skills.renameZeros") {
+          const input = renameZerosSkillSchema.parse({ ...params, repoRoot });
+          return renameZerosSkill(input.name, input.newName, repoRoot, input.expectedRevision);
         }
         const query = extensionQuerySchema.parse({ ...params, repoRoot });
         return collectExtensionInventory(
@@ -3446,6 +3549,9 @@ export class WorkspaceService {
           this.settingsOp(() => opSettingsRead(layer as ReadableLayer, repoRoot)),
           repoRoot,
         );
+        // Orders this answer against the personal preference sync's writes in other windows.
+        if (layer === "user" && !remote)
+          return { ...result, revision: settingsStoreRevision() };
         // Strip the raw `text` for remote — it's the unmasked file (secret-shaped
         // env VALUES would leak); the redacted `doc` is enough for the web form.
         return remote
@@ -3845,7 +3951,10 @@ export class WorkspaceService {
       // Gateway status is credential-free and shared with qualified cloud UI.
       case "tools.session.list":
       case "tools.session.inventory":
-      case SCOPED_SESSION_INVENTORY_OP: {
+      case SCOPED_SESSION_INVENTORY_OP:
+      case COUNTED_SESSION_INVENTORY_OP:
+      case LABELED_SESSION_INVENTORY_OP:
+      case REPOSITORY_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
@@ -3860,7 +3969,10 @@ export class WorkspaceService {
           query.sessionId,
           cwd,
         );
-        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot) : snapshot;
+        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot)
+          : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot)
+          : op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
+          : op === LABELED_SESSION_INVENTORY_OP ? labeledSessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,
@@ -3917,6 +4029,52 @@ export class WorkspaceService {
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return restoreStoredMcpServer(mcpRestoreInputSchema.parse(params), this.mcpLocalStore);
       }
+      // LOCAL-ONLY: a Local chat's MCP toasts (B17); cloud chats read theirs from the transcript.
+      case "mcp.chatNotices.list": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        return { notices: listMcpChatNotices(params) };
+      }
+      case "mcp.chatNotices.ack": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        return ackMcpChatNoticesOp(params);
+      }
+      case "mcp.chatNotices.retry": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        const { serverKey } = mcpChatNoticesRetrySchema.parse(params);
+        return { retried: await retryMcpChatServer((await this.mcpGateways?.()) ?? [], serverKey) };
+      }
+      // LOCAL-ONLY: where each This computer server for every repository is off (D45, D85; local MCP store only).
+      case "mcp.usedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        return listStoredMcpUsedIn(mcpUsedInInputSchema.parse(params));
+      }
+      // LOCAL-ONLY: turn a This computer server off (or on again) for single repositories.
+      case "mcp.setUsedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpUsedIn(mcpSetUsedInInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: the logo a This computer server shows (Cust-MCP-Add-flows #2; local MCP store only).
+      case "mcp.setLogo": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpLogo(mcpSetLogoInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY, and not a remote write: secret values leave the vault only for the private host pipe.
+      case "mcp.moveToCloud": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return moveStoredMcpServerToCloud(mcpMoveToCloudInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: a This computer sign-in server's accounts (Cust-MCP-Accounts).
+      case "mcp.accounts":
+      case "mcp.account": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return op === "mcp.accounts"
+          ? listStoredMcpAccounts(mcpAccountsInputSchema.parse(params), this.mcpLocalStore)
+          : changeStoredMcpAccount(mcpAccountInputSchema.parse(params), this.mcpLocalStore);
+      }
       case "mcp.probe":
       case "mcp.cancelProbe": {
         if (remote || !hostLocalResources || !this.mcpProbe) throw new Error("Connection checks are unavailable on this device.");
@@ -3924,12 +4082,40 @@ export class WorkspaceService {
         if (root) this.assertSettingsRepoRoot(root, false);
         return this.mcpProbe(params.server, (params.secrets ?? {}) as Record<string, unknown>, root ? personalRepoRoot(root) : undefined, reqStr(params, "requestId"), op === "mcp.cancelProbe");
       }
+      // LOCAL-ONLY: Retry runs a saved command server once on this Mac and
+      // replaces its last start failure. A paired or cloud client never starts a command here.
+      case "mcp.runCommand":
+      case "mcp.cancelRunCommand": {
+        if (remote || !hostLocalResources || !this.mcpCommandRun) throw new Error("Command servers can be retried only on this Mac.");
+        const root = optStr(params, "repoRoot");
+        // Only a repository open in Zeros: its local settings name the command.
+        if (root) this.assertSettingsRepoRoot(root, true);
+        const name = op === "mcp.runCommand" ? reqStr(params, "name") : "";
+        // The command and arguments Customize shows, so Retry never runs another same-named server.
+        const command = optStr(params, "command");
+        const args = Array.isArray(params.args) && params.args.length <= 256 && params.args.every((arg): arg is string => typeof arg === "string") ? params.args : undefined;
+        return this.mcpCommandRun(name, root, reqStr(params, "requestId"), op === "mcp.cancelRunCommand", command !== undefined && args ? { command, args } : undefined);
+      }
+      // LOCAL-ONLY: start failures and the masked output of This computer's
+      // servers. Output can name local paths, so no paired or cloud client reads it.
+      case "mcp.serverLogs": {
+        if (remote || !hostLocalResources) throw new Error("MCP logs are available only on this Mac.");
+        return { servers: this.mcpServerLogs?.() ?? [] };
+      }
+      // LOCAL-ONLY (U1): how organization and Myself servers run in this Mac's
+      // organization-owned Local workspaces, for Customize beside the cloud's last check.
+      case "mcp.organizationStatus": {
+        if (remote || !hostLocalResources) throw new Error("This computer's MCP status is available only on this Mac.");
+        return { servers: this.mcpOrganizationStatus?.() ?? [] };
+      }
       case "mcp.gateway.status": {
         const gw = await this.gatewayForScope(params, remote);
         return {
           running: gw?.running ?? false,
           error: this.gatewayErrorAccessor?.() ?? null,
           servers: gw?.getStatuses() ?? [],
+          // The loopback address a server's own OAuth app registers (D33).
+          ...(gw ? { callbackUrl: gw.callbackUrl } : {}),
         };
       }
       case "mcp.validateWorkingDirectory": {
@@ -3976,7 +4162,8 @@ export class WorkspaceService {
               "The MCP gateway isn't running — add an OAuth server first.",
           });
         }
-        return { status: await gw.authorize(reqStr(params, "server")) };
+        const accountId = optStr(params, "accountId");
+        return { status: await gw.authorize(reqStr(params, "server"), accountId ? mcpAccountSignIn(accountId) : undefined) };
       }
       case "mcp.gateway.disconnect": {
         const gw = await this.gatewayForScope(params, remote);
@@ -3993,7 +4180,9 @@ export class WorkspaceService {
             message: "The MCP gateway isn't running.",
           });
         }
-        return await gw.beginAuthorize(reqStr(params, "server"));
+        const accountId = optStr(params, "accountId");
+        if (accountId && remote) throw new Error("Signing in another account is desktop-only.");
+        return await gw.beginAuthorize(reqStr(params, "server"), accountId ? mcpAccountSignIn(accountId) : undefined);
       }
       case "mcp.gateway.completeAuth": {
         // Headless sign-in step 2 — finish with the pasted code/URL.
@@ -4041,6 +4230,24 @@ export class WorkspaceService {
         return this.settingsOp(() =>
           opSettingsMigrateLegacy((params ?? {}) as MigrateLegacyInput),
         );
+      }
+      // LOCAL-ONLY (not on any remote allowlist): notices about this Mac's own settings files. The renderer names a
+      // notice by id; the file and the change it applies come from the engine's own record, never from the client.
+      case "settings.notices.list": {
+        return { notices: listSettingsNotices() };
+      }
+      case "settings.notices.shown": {
+        markSettingsNoticeShown(reqStr(params, "id"));
+        return { ok: true };
+      }
+      case "settings.notices.apply": {
+        try {
+          applySettingsNoticeChange(reqStr(params, "id"));
+        } catch (error) {
+          if (error instanceof SettingsNoticeError) throw new GitError({ code: "VALIDATION_FAILED", message: error.message });
+          throw error;
+        }
+        return { ok: true };
       }
       // ── Chats (sidebar list). Not a restriction-gated write: a chat is the
       // user's own metadata and a remote client edits its list freely (it would
@@ -4272,6 +4479,9 @@ export class WorkspaceService {
             : messages,
         };
       }
+      // The checkpoint rail's index of every prompt (id, time, opening text).
+      case "messages.prompts":
+        return { prompts: listChatPromptIndex(reqStr(params, "chatId")) };
       // Import legacy transcripts into the engine so the web sees a chat's full
       // history. The user's
       // own data; idempotent (upsert by msg_id). The messages.import op is
@@ -4457,6 +4667,7 @@ export class WorkspaceService {
               "refusing to read a secret/credential file over a remote connection",
           });
         }
+        if (params.blob !== undefined) return readBlobImage(cwd, rel, params.blob, { remote });
         // readWorkspaceFile re-checks the RESOLVED + realpath target so a
         // collapsing path ('.env/.') or an innocuously-named symlink can't leak.
         const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true });
@@ -4689,6 +4900,7 @@ export class WorkspaceService {
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
           fullContext: params.fullContext === true,
+          ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),
         };
         const result = history?.success
@@ -4836,9 +5048,10 @@ export class WorkspaceService {
       case "git.pull":
         return pull({
           workspaceId: reqStr(params, "workspaceId"),
-          strategy: (optStr(params, "strategy") ?? "rebase") as
+          strategy: optStr(params, "strategy") as
             | "rebase"
-            | "merge",
+            | "merge"
+            | undefined,
           autoStash: optBool(params, "autoStash") ?? false,
           remote: optStr(params, "remote"),
         });
@@ -4848,6 +5061,19 @@ export class WorkspaceService {
           ontoBranch: reqStr(params, "ontoBranch"),
           autoStash: optBool(params, "autoStash") ?? false,
         });
+      case "git.githubHttps": {
+        // Local only: deliberately absent from every remote allowlist.
+        const choice = reqStr(params, "choice");
+        if (choice !== "https" && choice !== "not-now") {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "choice must be https or not-now" });
+        }
+        answerGithubHttpsOffer(
+          reqStr(params, "offerId"),
+          choice,
+          this.resolveReadCwd(reqStr(params, "workspaceId"), false),
+        );
+        return { ok: true };
+      }
       case "git.fetch":
         return fetch({
           workspaceId: reqStr(params, "workspaceId"),
@@ -4903,6 +5129,9 @@ export class WorkspaceService {
       case "gh.authStatus":
         // No workspaceId: probes the host's token, never leaks repo paths.
         return getAuthStatus();
+      case "gh.repoList":
+        // Local only: the Mac's GitHub account. Absent from REMOTE_READABLE, so a remote client is refused.
+        return listUserRepositories();
       case "gh.repoOwnerAvatar": {
         // Automatic repository-icon fallback. Resolve the origin from the
         // already-open checkout instead of trusting an arbitrary owner/repo
@@ -4999,6 +5228,18 @@ export class WorkspaceService {
           workspaceId: reqStr(params, "workspaceId"),
           prNumber: reqNum(params, "prNumber"),
         });
+      case "gh.prCheckAnnotations": {
+        const checkRunId = reqNum(params, "checkRunId");
+        if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prCheckAnnotations requires a check run ID" });
+        return getCheckRunAnnotations({ workspaceId: reqStr(params, "workspaceId"), checkRunId });
+      }
+      case "gh.prCheckLog": {
+        const checkRunId = reqNum(params, "checkRunId");
+        if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prCheckLog requires a check run ID" });
+        return getCheckRunLog({ workspaceId: reqStr(params, "workspaceId"), checkRunId });
+      }
       case "gh.prRerunFailed": {
         const headSha = reqStr(params, "headSha");
         if (!/^[a-f0-9]{40}$/.test(headSha))
@@ -5082,6 +5323,13 @@ export class WorkspaceService {
             message: `gh.prMerge: 'method' must be 'squash', 'merge', or 'rebase', got "${method}"`,
           });
         }
+        const expectedHeadSha = optStr(params, "expectedHeadSha");
+        if (expectedHeadSha !== undefined && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedHeadSha)) {
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message: "gh.prMerge: 'expectedHeadSha' must be a full commit ID",
+          });
+        }
         const workspaceId = reqStr(params, "workspaceId");
         const repository =
           await githubForgeAdapter.resolveRepository(workspaceId);
@@ -5090,10 +5338,32 @@ export class WorkspaceService {
           repository,
           number: reqNum(params, "prNumber"),
           method,
+          ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
           commitTitle: optStr(params, "commitTitle"),
           commitMessage: optStr(params, "commitMessage"),
+          ...(optBool(params, "deleteBranch") === true ? { deleteBranch: true } : {}),
         });
-        return { sha: result.resultGitObject.hex };
+        return {
+          sha: result.resultGitObject.hex,
+          ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
+        };
+      }
+      case "gh.prAutoMerge": {
+        const method = optStr(params, "method");
+        if (method !== undefined && method !== "squash" && method !== "merge" && method !== "rebase") {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prAutoMerge: 'method' must be 'squash', 'merge', or 'rebase'" });
+        }
+        const expectedHeadSha = optStr(params, "expectedHeadSha");
+        if (expectedHeadSha !== undefined && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedHeadSha)) {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prAutoMerge: 'expectedHeadSha' must be a full commit ID" });
+        }
+        return setPrAutoMerge({
+          workspaceId: reqStr(params, "workspaceId"),
+          prNumber: reqNum(params, "prNumber"),
+          enable: optBool(params, "enable") === true,
+          ...(method !== undefined ? { method } : {}),
+          ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
+        });
       }
       case "gh.prComment": {
         if (params.kind === "line") {
@@ -5105,6 +5375,9 @@ export class WorkspaceService {
         if (params.kind === "resolve") {
           await setPrReviewThreadResolved(prThreadResolveSchema.parse(params));
           return { ok: true };
+        }
+        if (params.kind === "approve") {
+          return approvePr(prApproveSchema.parse(params));
         }
         if (params.kind !== undefined) {
           throw new GitError({ code: "VALIDATION_FAILED", message: "Unknown review comment action." });
@@ -5575,7 +5848,6 @@ export class WorkspaceService {
         return proposeBranchRename({
           workspaceId: reqStr(params, "workspaceId"),
           prompt: reqStr(params, "prompt"),
-          force: optBool(params, "force") ?? false,
         });
       // GitHub: list PRs (DB-free, but routed here so ALL PR ops live on the
       // bridge; auth ops stay in Electron main). Remote discovery is bound to

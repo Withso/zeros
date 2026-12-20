@@ -158,6 +158,21 @@ describe("design document", () => {
     expect(await duplicateDesignFrame(root, file, cut)).toMatchObject({ file: file.replace(".HTML", "-2.HTML"), kind: "text" });
   });
 
+  it("creates a frame around captured markup, checked like any HTML write", async () => {
+    const html = '<div data-zd-captured="localhost:5173"><style>.card{padding:16px}</style><section class="card"><h2>Plans</h2></section></div>';
+    const frame = await createDesignFrame(root, { title: "Card — captured", seed: { kind: "capture", html } });
+    const { source } = await captureDesignFrameRestorePoint(root, frame.file);
+    expect(frame.kind).toBe("frame");
+    expect(source).toMatch(/<main data-oid="f-[0-9a-f]{8}-main"[^>]*><div data-zd-captured="localhost:5173"/);
+    // The new elements take layer ids; the root keeps its own.
+    expect(source).toMatch(/<section class="card" data-oid="[^"]+"><h2 data-oid="[^"]+">Plans<\/h2>/);
+    await expect(createDesignFrame(root, { seed: { kind: "capture", html: "<div><script>steal()</script></div>" } }))
+      .rejects.toThrow(/Active design element/);
+    await expect(createDesignFrame(root, { seed: { kind: "capture", html: '<img src="https://evil.test/a.png">' } }))
+      .rejects.toThrow(/inside the design document/);
+    expect(await listDesignFrames(root)).toHaveLength(1);
+  });
+
   it("accepts an earlier client's cut payload without explicit identity metadata", async () => {
     const frame = await createDesignFrame(root, { title: "Earlier client" });
     const point = await captureDesignFrameRestorePoint(root, frame.file);

@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { designCanvasPoint, designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignLayerRenameSmoke } from "./ui-smoke-design-layer-rename.mjs";
 
@@ -12,10 +13,8 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
   try {
     await page.evaluate(() => {
       for (const key of [
-        "zeros.design.layers.height",
         "zeros.design.style.width",
         "zeros:design-workspace-ui-v1",
-        "zeros.design.motion-timeline-height",
       ]) {
         localStorage.removeItem(key);
       }
@@ -30,16 +29,16 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     const layersViewport = layers.locator("[data-radix-scroll-area-viewport]");
     const inspector = page.locator("[data-design-inspector]");
     const toggle = page.getByRole("button", {
-      name: "Toggle Layers and Inspector",
+      name: "Toggle properties panel",
     });
-    const fold = layers.locator("[data-design-layers-fold]");
-    const split = page.getByRole("separator", { name: "Resize Layers panel" });
-    const seam = page.getByRole("separator", { name: "Resize Style panel" });
+    const panelTab = (name) =>
+      inspector.locator('[role="tab"]', { hasText: new RegExp(`^${name}$`) }).first();
+    // Radix tabs select on mousedown, not click.
+    const showTab = (name) => panelTab(name).dispatchEvent("mousedown", { button: 0 });
+    const seam = page.getByRole("separator", { name: "Resize properties panel" });
     const world = page.locator("[data-design-canvas-world]");
     const transform = () =>
       world.evaluate((element) => getComputedStyle(element).transform);
-    const height = () =>
-      layersSlot.evaluate((element) => element.getBoundingClientRect().height);
     const width = () =>
       panel.evaluate((element) => element.getBoundingClientRect().width);
     await layers.waitFor();
@@ -48,6 +47,26 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         '[data-design-frame="home.html"] iframe[data-design-document-ready]',
       )
       .waitFor();
+    // Frames carry no lint badge, so the Properties button marks a page with findings.
+    await expect.poll(() => toggle.locator("[data-design-page-findings]").count()).toBe(1);
+    check("the Properties button marks a page with findings", true);
+
+    // Where canvas items can't be written, Note and Live page stay in the
+    // toolbar, inert, and their tooltip says why.
+    const tools = page.getByRole("toolbar", { name: "Canvas tools" });
+    for (const name of ["Note tool", "Live page tool"]) {
+      const tool = tools.getByRole("button", { name, exact: true });
+      await expect(tool).toHaveAttribute("aria-disabled", "true");
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await tool.hover();
+      await expect(page.getByRole("tooltip")).toHaveCount(1);
+      await expect(page.getByRole("tooltip")).toHaveText("Needs a newer version of Zeros");
+      await tool.click({ force: true });
+      await expect(tool).toHaveAttribute("aria-pressed", "false");
+      await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
+      await page.mouse.move(0, 0);
+    }
+    check("without canvas items, Note and Live page stay visible and inert, with a tooltip that says why", true);
 
     const geometry = () =>
       page.evaluate(() => {
@@ -65,12 +84,11 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           inspector: rect("[data-design-inspector]"),
           rail: rect("[data-design-canvas-tools-rail]"),
           toolbar: rect('[role="toolbar"][aria-label="Canvas tools"]'),
-          timeline: rect("[data-design-motion-timeline]"),
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       });
     const near = (a, b) => Math.abs(a - b) < 1;
-    const checkGeometry = async (label, motion = false) => {
+    const checkGeometry = async (label) => {
       const g = await geometry();
       check(
         `${label}: canvas fills the content area below the secondary toolbar`,
@@ -80,62 +98,63 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         JSON.stringify(g),
       );
       check(
-        `${label}: full-width toolbar and panel attach to the workbench edges`,
+        `${label}: full-width toolbar attaches to the workbench edges and the panel floats 8px inside the canvas`,
         near(g.pill.x, g.surface.x) &&
           near(g.pill.y, g.surface.y) &&
           near(g.pill.width, g.surface.width) &&
           near(g.pill.height, 40) &&
           near(g.canvas.y, g.pill.bottom) &&
-          near(g.panel.right, g.canvas.right) &&
-          near(g.panel.y, g.canvas.y) &&
-          near(g.panel.bottom, g.canvas.bottom) &&
+          near(g.panel.right, g.canvas.right - 8) &&
+          near(g.panel.y, g.canvas.y + 8) &&
+          near(g.panel.bottom, g.canvas.bottom - 8) &&
           near(g.layers.width, g.inspector.width) &&
           near(g.inspector.bottom, g.layers.top) &&
           near(g.layers.bottom, g.panel.bottom),
       );
       check(
-        `${label}: vertical tools sit inside the viewport and center above Motion`,
+        `${label}: tools sit bottom centre of the space beside the panel`,
         (await page
           .getByRole("toolbar", { name: "Canvas tools" })
           .evaluate(
             (element) =>
-              element.getAttribute("aria-orientation") === "vertical" &&
+              element.getAttribute("aria-orientation") === "horizontal" &&
               !!element.closest("[data-design-canvas-viewport]"),
           )) &&
-          near(g.toolbar.x, g.canvas.x + 8) &&
-          near(g.toolbar.width, 36) &&
+          near(g.toolbar.height, 36) &&
           near(
-            g.toolbar.y + g.toolbar.height / 2,
-            g.rail.y + g.rail.height / 2,
+            g.toolbar.x + g.toolbar.width / 2,
+            (g.canvas.x + g.panel.left) / 2,
           ) &&
-          g.toolbar.top >= g.pill.bottom + 8 &&
-          (motion
-            ? near(g.rail.bottom, g.timeline.top - 8)
-            : near(g.rail.bottom, g.canvas.bottom - 8)),
+          g.toolbar.left >= g.canvas.left + 8 &&
+          g.toolbar.right <= g.panel.left - 8 &&
+          near(g.toolbar.bottom, g.canvas.bottom - 8),
       );
-      if (motion)
-        check(
-          `${label}: Motion floats bottom-left clear of the panel`,
-          near(g.timeline.left, g.canvas.left + 8) &&
-            near(g.timeline.bottom, g.canvas.bottom - 8) &&
-            near(g.timeline.right, g.panel.left - 8) &&
-            g.toolbar.bottom + 8 <= g.timeline.top,
-        );
     };
     await checkGeometry("1440x900");
     check(
-      "attached properties panel has no rounded corners or floating shadow",
+      "floating properties panel has rounded corners and a shadow",
       await panel.evaluate((element) => {
         const style = getComputedStyle(element);
-        return style.borderRadius === "0px" && style.boxShadow === "none";
+        return style.borderRadius === "12px" && style.boxShadow !== "none";
       }),
     );
-    check(
-      "panel toggle is at the left of the directory picker",
-      (await toggle.boundingBox()).x + (await toggle.boundingBox()).width <=
-        (await page.getByRole("button", { name: "Choose Design directory" }).boundingBox()).x,
-    );
-    for (const [separator, cursor] of [[split, "ns-resize"], [seam, "ew-resize"]]) {
+    {
+      const boxes = [];
+      for (const control of [
+        page.getByRole("button", { name: "Choose Design directory" }),
+        page.getByRole("button", { name: /^Canvas zoom/ }),
+        page.getByRole("button", { name: "Open theme editor" }),
+        toggle,
+      ])
+        boxes.push(await control.boundingBox());
+      check(
+        "the Design toolbar reads directory, then zoom, Design system and the panel toggle at its right end",
+        boxes.every((box, index) => index === 0 || boxes[index - 1].x + boxes[index - 1].width <= box.x) &&
+          boxes.slice(1).every((box) => box.y >= 0 && box.y + box.height <= 40),
+        JSON.stringify(boxes),
+      );
+    }
+    for (const [separator, cursor] of [[seam, "ew-resize"]]) {
       await separator.hover();
       await page.waitForTimeout(600);
       check(
@@ -167,75 +186,17 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           .getByRole("region", { name: "Design workspace sidebar" })
           .count()) === 0,
     );
-    await page.getByRole("button", { name: "Toggle motion timeline" }).click();
-    await page.locator("[data-design-motion-timeline]").waitFor();
-    await page.waitForTimeout(200);
-    await checkGeometry("1440x900 Motion", true);
     await page.setViewportSize({ width: 700, height: 700 });
-    await checkGeometry("700x700 Motion", true);
-    await page.getByRole("button", { name: "Close motion timeline" }).click();
     await page.waitForTimeout(200);
     await checkGeometry("700x700");
     await page.setViewportSize({ width: 1440, height: 900 });
 
     check(
-      "Layers split starts at 240px with horizontal separator semantics",
-      near(await height(), 240) &&
-        (await split.getAttribute("aria-orientation")) === "horizontal",
-    );
-    // The drawer's top edge moves: up grows it, down shrinks it.
-    await split.press("ArrowUp");
-    check("Layers split ArrowUp adds 8px", near(await height(), 248));
-    await split.press("Shift+ArrowUp");
-    check("Layers split Shift+ArrowUp adds 32px", near(await height(), 280));
-    await split.press("ArrowDown");
-    await split.press("Shift+ArrowDown");
-    check(
-      "Layers split ArrowDown and Shift+ArrowDown restore the height",
-      near(await height(), 240),
-    );
-    await split.press("Home");
-    check(
-      "Layers split Home keeps the header and two rows",
-      near(await height(), 96),
-    );
-    await split.press("End");
-    check(
-      "Layers split End leaves at least 200px for Inspector",
-      (await height()) > 600 && (await inspector.boundingBox()).height >= 198,
-    );
-    await split.dblclick();
-    check(
-      "double-click restores the default Layers height",
-      near(await height(), 240),
-    );
-    const splitBox = await split.boundingBox();
-    const slotBox = await layersSlot.boundingBox();
-    await page.mouse.move(
-      splitBox.x + splitBox.width / 2,
-      splitBox.y + splitBox.height / 2,
-    );
-    await page.mouse.down();
-    // Dragging the top edge up by 72px grows the 240px drawer to 312px.
-    await page.mouse.move(
-      splitBox.x + splitBox.width / 2,
-      splitBox.y + splitBox.height / 2 - (312 - slotBox.height),
-      { steps: 6 },
-    );
-    check(
-      "dragging the Layers split paints the live height",
-      await waitFor(
-        async () => near(await height(), 312),
-        "layers live height",
-      ),
-    );
-    await page.mouse.up();
-    check(
-      "Layers split commits its own persisted height",
-      near(await height(), 312) &&
-        (await page.evaluate(
-          () => localStorage.getItem("zeros.design.layers.height") === "312",
-        )),
+      "Layers is a panel tab that fills the panel below the tabs, with no height seam",
+      (await panelTab("Layers").getAttribute("aria-selected")) === "true" &&
+        (await page.getByRole("separator", { name: "Resize Layers panel" }).count()) === 0 &&
+        (await layersViewport.isVisible()) &&
+        (await panel.getAttribute("data-design-panel-view")) === "layers",
     );
     await seam.press("ArrowLeft");
     await seam.press("Shift+ArrowLeft");
@@ -274,28 +235,25 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     await page.reload({ waitUntil: "networkidle" });
     await layers.waitFor();
     check(
-      "Layers height and floating panel width survive reload",
-      near(await height(), 312) && near(await width(), 352),
+      "the Layers tab and the floating panel width survive reload",
+      (await panelTab("Layers").getAttribute("aria-selected")) === "true" &&
+        near(await width(), 352),
     );
-    await split.dblclick();
     await seam.dblclick();
-    check(
-      "both resize seams reset to their defaults",
-      near(await height(), 240) && near(await width(), 280),
-    );
+    check("the width seam resets to its default", near(await width(), 280));
 
-    await fold.click();
+    await showTab("Design");
     check(
-      "closing the drawer leaves its 40px header and renders no tree",
-      near(await layers.evaluate((element) => element.getBoundingClientRect().height), 40) &&
-        (await fold.getAttribute("aria-expanded")) === "false" &&
-        (await split.count()) === 0 &&
-        (await layersViewport.count()) === 0,
+      "the Design tab hides the Layers tree and shows the inspector",
+      (await panelTab("Design").getAttribute("aria-selected")) === "true" &&
+        !(await layersSlot.isVisible()) &&
+        (await panel.getAttribute("data-design-panel-view")) === "properties",
     );
-    await fold.click();
+    await showTab("Layers");
     check(
-      "opening the drawer restores its height and renders the tree",
-      near(await height(), 240) && (await layersViewport.isVisible()),
+      "the Layers tab shows the tree again",
+      (await layersViewport.isVisible()) &&
+        (await panel.getAttribute("data-design-panel-view")) === "layers",
     );
     await inspector.evaluate((element) => {
       window.__smokeInspector = element;
@@ -358,7 +316,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       !(await panel.isVisible()),
     );
     await toggle.click();
-    await fold.focus();
+    await panelTab("Layers").focus();
     await page.keyboard.press("Meta+Backslash");
     check(
       "hiding a panel that owns focus returns focus to the canvas",
@@ -460,7 +418,9 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       await page.mouse.click(point.x, point.y);
       await page.keyboard.up("Meta");
     };
-    await layers.getByRole("button", { name: "Collapse all layers" }).click();
+    await showTab("Layers");
+    // Collapse all sits at the end of the tab row (S4).
+    await page.locator("[data-design-layers-actions]").getByRole("button", { name: "Collapse all layers" }).click();
     const scrollsBefore = await ancestorScrolls();
     await clickDeep();
     check(
@@ -513,14 +473,16 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       await waitFor(() => rowVisible(deepId), "repeat reveal"),
     );
     check(
-      "an out-of-sight selected row is centered in Layers",
+      "an out-of-sight selected row is centered in Layers, as far as its scroll range allows",
       await layersViewport.evaluate((viewport, id) => {
         const row = viewport
           .querySelector(`[data-design-layer-id="${id}"]`)
           .getBoundingClientRect();
         const bounds = viewport.getBoundingClientRect();
+        const atEnd = viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1;
         return (
-          Math.abs(row.y + row.height / 2 - bounds.y - bounds.height / 2) < 1
+          Math.abs(row.y + row.height / 2 - bounds.y - bounds.height / 2) < 1 ||
+          (atEnd && row.y >= bounds.y && row.bottom <= bounds.bottom)
         );
       }, deepId),
     );
@@ -583,6 +545,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         "layers wheel",
       ),
     );
+    await showTab("Design");
     const inspectorViewport = inspector
       .locator("[data-radix-scroll-area-viewport]")
       .first();
@@ -606,7 +569,9 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       ),
     );
 
-    await layers.getByRole("button", { name: "Collapse all layers" }).click();
+    await showTab("Layers");
+    // Collapse all sits at the end of the tab row (S4).
+    await page.locator("[data-design-layers-actions]").getByRole("button", { name: "Collapse all layers" }).click();
     await page.evaluate(async () => {
       const { selectDesignNode } =
         await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
@@ -642,11 +607,11 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       "showing a hidden panel reveals its pending selected row",
       await waitFor(() => rowVisible(deepId), "hidden panel reveal"),
     );
-    await fold.click();
+    await showTab("Design");
     await clickDeep();
-    await fold.click();
+    await showTab("Layers");
     check(
-      "unfolding Layers reveals its selected row",
+      "returning to the Layers tab reveals its selected row",
       await waitFor(() => rowVisible(deepId), "folded reveal"),
     );
 

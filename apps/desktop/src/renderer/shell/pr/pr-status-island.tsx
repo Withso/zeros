@@ -1,4 +1,3 @@
-import { branchDisplayName } from "../../shared/lib/branch-name";
 // The shared Changes/Review PR row: one derived state ("Draft PR open", "Ready
 // to merge", "Merged", …) with the button that resolves it. Inputs are net
 // change counts, gitStatus, ghPrGet and ghPrChecks. Local changes refetch on
@@ -11,6 +10,15 @@ import { branchDisplayName } from "../../shared/lib/branch-name";
 // the engine and flip the state optimistically.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { announceMergedArchive } from "./merged-archive";
+import { mergeFailureToast } from "./merge-failure-toast";
+import { noticeBranchDeletion } from "./branch-deletion-notice";
+import { githubSettingsToastAction } from "./pr-github-access";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
+import { defaultGithubMergeMethod, GITHUB_MERGE_METHOD_LABELS, mergeButtonTooltip } from "../../platform/pr-merge-method";
+import { autoMergeWhenReady } from "../../platform/merge-preferences";
+import { githubAutoMergeReachable } from "../../platform/cloud-github-pr";
+import { useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
 import {
   Archive as ArchiveIcon,
   ArrowDown,
@@ -28,6 +36,7 @@ import { CommitPushIcon } from "../../features/agent/auto-action";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import {
+  ghPrAutoMerge,
   ghPrChecks,
   ghPrGet,
   ghPrMarkReady,
@@ -38,7 +47,6 @@ import {
   gitPull,
   gitPush,
   isGitErrorShape,
-  workspaceContinueOnNewBranch,
   type PR,
   type ChangeCounts,
   type PrChecksResult,
@@ -53,6 +61,8 @@ import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { useArchiveWorkspace } from "../../state/archive-actions";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import { useShowReviewTab } from "./use-open-review-tab";
+import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
+import { isMacPlatform } from "../../platform/external-links";
 import { GitStatusCard } from "./git-status-card";
 import {
   deriveGitStatus,
@@ -67,6 +77,7 @@ import {
   type PrIslandTone,
 } from "./pr-status";
 import { buildActionPrompt, promptActionBubble } from "./pr-action-prompts";
+import { useRepositoryPrompts, withRepositoryInstructions } from "./repository-prompts";
 import {
   clearPrIslandStability,
   stabilizeGitStatusState,
@@ -104,9 +115,18 @@ import { cloudPrRefVersion } from "../../platform/cloud-github-pr";
 import { documentIsForeground } from "../../shared/lib/element-activity";
 import { CloudPrStatusReads } from "./cloud-pr-status-reads";
 import {
+  canContinueOnNewBranch,
+  continueWorkspaceOnNewBranch,
+  stageContinueNote,
+  toastContinued,
+} from "./continue-on-new-branch";
+import {
   claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim,
   type WorkspaceGitActionClaim,
 } from "./workspace-git-action-claims";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
+
+const ISLAND_SHORTCUTS: readonly SurfaceGitShortcut[] = ["commit-and-push", "pull", "merge"];
 
 interface PrStatusIslandProps {
   workspace: Workspace;
@@ -159,6 +179,42 @@ const CHIP_TONE: Record<PrIslandTone, string> = {
     "border-[var(--pr-status-chip-border-closed)] text-red-on-bg hover:text-red-text",
 };
 
+/** The island's View PR chip. A click shows Review; ⌘-click (Ctrl-click off
+ * Mac) and middle-click open the PR on GitHub; right-click is the PR badge menu. */
+export function ViewPrChip({ prNumber, url, className, onShow }: {
+  prNumber: number | null;
+  url: string | null;
+  className: string;
+  onShow: () => void;
+}) {
+  const label = url
+    ? `Show pull request #${prNumber} · ${isMacPlatform() ? "⌘" : "Ctrl"}-click to open on GitHub`
+    : `Show pull request #${prNumber}`;
+  return (
+    <Tooltip label={label}>
+      <PrBadgeMenu pulls={prNumber != null ? [{ number: prNumber, url }] : []}>
+        <button
+          type="button"
+          data-pr-view-chip=""
+          onClick={(event) => {
+            if (url && (isMacPlatform() ? event.metaKey : event.ctrlKey)) openPrOnGithub(url);
+            else onShow();
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1 || !url) return;
+            event.preventDefault();
+            openPrOnGithub(url);
+          }}
+          className={cn(CHIP_BASE, className)}
+        >
+          View PR
+          <ArrowUpRight className="size-3" />
+        </button>
+      </PrBadgeMenu>
+    </Tooltip>
+  );
+}
+
 const ACTION_ICON: Partial<
   Record<
     PrIslandActionKind,
@@ -175,7 +231,21 @@ const ACTION_ICON: Partial<
   archive: ArchiveIcon,
   continue: Play,
   "show-checks": ListChecks,
+  "merge-when-ready": GitPullRequestArrow,
 };
+
+/** PR heads (`dataKey@head`) GitHub refused auto-merge for this session: their bar falls back to the normal Merge. */
+const autoMergeRefused = new Set<string>();
+function rememberAutoMergeRefused(key: string): void {
+  autoMergeRefused.add(key);
+  if (autoMergeRefused.size > 64) autoMergeRefused.delete(autoMergeRefused.values().next().value!);
+}
+
+/** "Squash and merge once required checks pass" — the method Merge when ready arms. */
+function mergeWhenReadyTooltip(allowed: PR["allowedMergeMethods"]): string {
+  const method = defaultGithubMergeMethod(allowed);
+  return method ? `${GITHUB_MERGE_METHOD_LABELS[method]} once required checks pass` : "Merge once required checks pass";
+}
 
 // `enabled:` hovers (not `disabled:pointer-events-none`): a disabled button
 // must still receive pointer events so its Tooltip can explain WHY it's
@@ -190,7 +260,7 @@ const BTN_BASE =
  *  green fill, Continue the violet fill, Archive the white primary. */
 function actionButtonClass(action: PrIslandAction, tone: PrIslandTone): string {
   if (action.variant === "primary") {
-    if (action.kind === "merge") {
+    if (action.kind === "merge" || action.kind === "merge-when-ready") {
       return "bg-green-text text-[var(--pr-status-merge-fg)] enabled:hover:opacity-90";
     }
     // Archive. On the Light closed row the dark inverted fill reads harsh on
@@ -293,6 +363,10 @@ export function PrStatusIsland({
   // The repo's configured push/PR remote — action prompts must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
+  const conflictInstructions = useRepositoryPrompts(workspace, foreground).resolve_merge_conflicts;
+  const waitForAllChecks = useWaitForAllChecks();
+  const autoMergeSetting = autoMergeWhenReady.use();
+  const [, setAutoMergeRefusals] = useState(0);
   const refreshKey = useGitRefreshKey(workspace.path, workspace.id, observing);
   const refsVersion = cloudPrRefVersion(workspace.id);
   // Focus workbench's pinned Review tab — shared by the View-PR chip and the
@@ -358,7 +432,7 @@ export function PrStatusIsland({
     void archiveWorkspace(workspace, {
       mergedPullRequest: { number: prNumber, head: mergedHead },
       onDeferred: () => setDeferred(workspace.id),
-      onArchived: () => toast.info(`Archived ${workspace.title || branchDisplayName(workspace.branch)} after its PR merged.`),
+      onArchived: announceMergedArchive,
     });
   }, [foreground, archiveEnabled, retry, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
   const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;
@@ -547,9 +621,10 @@ export function PrStatusIsland({
     [dataKey, local, workspace.id, scope],
   );
 
+  const openGithubSettings = useOpenGithubSettings();
   const actionErrorToast = useCallback((title: string, err: unknown) => {
-    toast.error(title, { description: gitErrorDescription(err) });
-  }, []);
+    toast.error(title, { description: gitErrorDescription(err), ...githubSettingsToastAction(err, openGithubSettings) });
+  }, [openGithubSettings]);
 
   /** Direct engine actions: push, pull, ready, merge, and continue. They emit no
    *  agent message; the button shows a spinner and applies an optimistic state. */
@@ -571,16 +646,16 @@ export function PrStatusIsland({
             break;
           }
           case "pull": {
-            // Behind and diverged states pull with rebase + autostash, keeping
-            // a racing local commit/edit safe rather than failing.
+            // Behind and diverged states pull with the branch's Git pull
+            // setting + autostash, keeping a racing local commit/edit safe
+            // rather than failing.
             const res = await gitPull({
               workspaceId: workspace.id,
-              strategy: "rebase",
               autoStash: true,
             });
-            // A conflicted rebase RESOLVES (with the conflict list) rather
+            // A conflicted pull RESOLVES (with the conflict list) rather
             // than throwing — treating it as success would paint "up to date"
-            // over a mid-rebase tree. Skip the optimistic patch; the op's
+            // over a mid-pull tree. Skip the optimistic patch; the op's
             // refresh generation re-derives the Merge-conflicts state, whose
             // Resolve button hands the cleanup to the agent.
             if (res.conflicts.length > 0) {
@@ -641,29 +716,59 @@ export function PrStatusIsland({
             }));
             notifyWorkspacesChanged(workspace.repoSlug);
             toast.success(`PR #${prNumber} merged`);
+            noticeBranchDeletion(merged);
+            break;
+          }
+          case "auto-merge": {
+            if (prNumber == null || !data?.pr) break;
+            const method = defaultGithubMergeMethod(data.pr.allowedMergeMethods);
+            if (!method) throw new Error("This repository has no merge method enabled.");
+            const armed = await ghPrAutoMerge({
+              workspaceId: workspace.id,
+              prNumber,
+              enable: true,
+              method,
+              revision: { headSha: data.pr.headSha, baseSha: data.pr.baseSha },
+            });
+            applyOptimistic((d) => ({
+              ...d,
+              // Whoever just armed it may cancel it; the confirming read replaces both.
+              pr: d.pr ? { ...d.pr, autoMerge: armed.autoMerge ?? { method, enabledAt: Date.now() }, canDisableAutoMerge: true } : d.pr,
+              at: Date.now(),
+            }));
+            toast.success(`PR #${prNumber} will merge when ready`);
+            break;
+          }
+          case "cancel-auto-merge": {
+            if (prNumber == null || !data?.pr) break;
+            await ghPrAutoMerge({
+              workspaceId: workspace.id,
+              prNumber,
+              enable: false,
+              revision: { headSha: data.pr.headSha, baseSha: data.pr.baseSha },
+            });
+            applyOptimistic((d) => ({ ...d, pr: d.pr ? { ...d.pr, autoMerge: null, canEnableAutoMerge: true } : d.pr, at: Date.now() }));
             break;
           }
           case "continue": {
             if (!localDesktop) break;
-            // Same worktree + chats, fresh branch: the engine creates and
-            // checks it out from the target generation, then clears the PR
-            // fields. GitHub's merge SHA is the exact offline fallback.
-            const res = await workspaceContinueOnNewBranch({
-              workspaceId: workspace.id,
-              baseBranch: data?.pr?.baseBranch ?? workspace.baseBranch,
+            // Same worktree + chats, fresh branch from the target generation;
+            // GitHub's merge SHA is the exact offline fallback for Local.
+            const baseBranch = data?.pr?.baseBranch ?? workspace.baseBranch;
+            const res = await continueWorkspaceOnNewBranch(workspace, {
+              baseBranch,
               mergedSha: data?.pr?.mergeCommitSha ?? undefined,
             });
             notifyWorkspacesChanged(workspace.repoSlug);
-            // Uncommitted edits are carried; ones the target also changed
-            // can come back as conflicts (older engines omit the list).
-            const conflicts = res.conflicts ?? [];
-            if (conflicts.length > 0) {
-              toast.warning(`Continuing on ${res.branch} with conflicts`, {
-                description: `${conflicts.length} file(s) have conflict markers — resolve them in the worktree. Your previous edits are also in the Git stash list.`,
-              });
-            } else {
-              toast.success(`Continuing on ${res.branch}`);
-            }
+            const noted = stageContinueNote(workspace, {
+              previousBranch: workspace.branch,
+              branch: res.branch,
+              baseBranch,
+              mergedPr: prNumber,
+              startCommit: res.startCommit,
+              conflicts: res.conflicts,
+            });
+            toastContinued(res, noted);
             break;
           }
         }
@@ -683,9 +788,19 @@ export function PrStatusIsland({
           } else toast.error(err.message);
           return;
         }
+        if (action.behavior === "auto-merge") {
+          // GitHub refused (auto-merge off for the repository, no permission, or mergeable now): say why and offer
+          // the normal Merge for this head instead.
+          rememberAutoMergeRefused(`${dataKey}@${data?.pr?.headSha ?? ""}`);
+          setAutoMergeRefusals((n) => n + 1);
+          toast.error("Couldn't turn on auto-merge", { description: gitErrorDescription(err) });
+          return;
+        }
         const title =
           action.behavior === "merge"
             ? "Couldn't merge PR"
+            : action.behavior === "cancel-auto-merge"
+              ? "Couldn't cancel auto-merge"
             : action.behavior === "push"
               ? "Couldn't push"
               : action.behavior === "pull"
@@ -693,7 +808,8 @@ export function PrStatusIsland({
                 : action.behavior === "ready"
                   ? "Couldn't mark ready for review"
                   : "Couldn't continue on a new branch";
-        actionErrorToast(title, err);
+        if (action.behavior === "merge") mergeFailureToast(title, err, data?.pr?.url ?? workspace.prUrl);
+        else actionErrorToast(title, err);
       } finally {
         finishAction(owner);
       }
@@ -704,14 +820,13 @@ export function PrStatusIsland({
       data?.pr,
       stabilityKey,
       localDesktop,
-      workspace.id,
-      workspace.baseBranch,
-      workspace.repoSlug,
+      workspace,
       prNumber,
       applyOptimistic,
       actionErrorToast,
       pushRetryKey,
       scope,
+      dataKey,
     ],
   );
 
@@ -743,13 +858,16 @@ export function PrStatusIsland({
           const owner = claimAction(action.kind, action.behavior);
           if (!owner) return;
           const pushed = data?.status;
-          const text = buildActionPrompt(action.kind, {
+          const brief = buildActionPrompt(action.kind, {
             baseBranch: workspace.baseBranch,
             remote,
             publish: pushed?.pushBranch && pushed.pushRemote
               ? { remote: pushed.pushRemote, branch: pushed.pushBranch } : null,
             fork: pushed?.forkSource ?? null,
           });
+          const text = brief && (action.kind === "resolve" || action.kind === "update-from-base")
+            ? withRepositoryInstructions(brief, conflictInstructions)
+            : brief;
           if (!text) {
             finishAction(owner);
             return;
@@ -778,6 +896,7 @@ export function PrStatusIsland({
       finishAction,
       workspace.baseBranch,
       remote,
+      conflictInstructions,
       data?.status,
       sendToChat,
       runDirect,
@@ -810,7 +929,12 @@ export function PrStatusIsland({
           checks,
       }
     : null;
-  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && local }) : null;
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, {
+    allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace),
+    waitForAllChecks,
+    autoMerge: autoMergeSetting && githubAutoMergeReachable(workspace.id) &&
+      !autoMergeRefused.has(`${dataKey}@${pr?.headSha ?? ""}`),
+  }) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
@@ -872,6 +996,37 @@ export function PrStatusIsland({
     }
   }, [workspace.id, prNumber, islandKind]);
 
+  // ⇧⌘K, ⌥⌘L and ⇧⌘M run the button this row shows, under its own gates.
+  // Commit and push falls back to Push when there is nothing to commit.
+  useGitShortcutRequests(
+    ISLAND_SHORTCUTS,
+    active && derived !== null && island !== null,
+    (kind) => {
+      const actions = island?.actions ?? [];
+      const action =
+        actions.find((candidate) => candidate.kind === kind) ??
+        (kind === "commit-and-push" ? actions.find((candidate) => candidate.kind === "push") : undefined);
+      const title = `${GIT_SHORTCUTS[kind].label} isn't available`;
+      if (!action) {
+        toast.error(title, island ? { description: island.label } : undefined);
+        return;
+      }
+      const gated = agentWorking && isActionGatedWhileAgentWorking(action);
+      const claimBlocked = isActionDisabledByIslandClaim(
+        acting?.behavior === "create" ? "push" : acting?.behavior ?? null,
+        action,
+      );
+      const reason = gated
+        ? AGENT_WORKING_REASON
+        : action.disabledReason ?? (claimBlocked ? "Another Git action is running." : null);
+      if (reason) {
+        toast.error(title, { description: reason });
+        return;
+      }
+      runAction(action);
+    },
+  );
+
   if (prNumber == null) return null;
 
   const actionState = (action: PrIslandAction) => {
@@ -916,6 +1071,7 @@ export function PrStatusIsland({
   }
 
   const tone: PrIslandTone = island?.tone ?? "neutral";
+  const prWebUrl = data?.pr?.url || workspace.prUrl || null;
   const wakingForMerge = acting?.kind === "merge" && (cloudDocument?.status === "stopped" || cloudDocument?.status === "waking");
 
   return (
@@ -931,16 +1087,7 @@ export function PrStatusIsland({
     >
       {/* View PR ↗ — focuses the Review tab (the in-app review surface); the
           tab's own header keeps the "Open on GitHub" external link. */}
-      <Tooltip label={`Show pull request #${prNumber}`}>
-        <button
-          type="button"
-          onClick={() => showPr()}
-          className={cn(CHIP_BASE, CHIP_TONE[tone])}
-        >
-          View PR
-          <ArrowUpRight className="size-3" />
-        </button>
-      </Tooltip>
+      <ViewPrChip prNumber={prNumber} url={prWebUrl} className={CHIP_TONE[tone]} onShow={() => showPr()} />
       {island ? (
         <span
           className={cn(
@@ -975,7 +1122,9 @@ export function PrStatusIsland({
         return (
           <Tooltip
             key={action.kind}
-            label={gated ? AGENT_WORKING_REASON : action.disabledReason ?? action.label}
+            label={gated ? AGENT_WORKING_REASON : action.disabledReason ??
+              (action.kind === "merge" ? mergeButtonTooltip(data?.pr?.allowedMergeMethods)
+                : action.kind === "merge-when-ready" ? mergeWhenReadyTooltip(data?.pr?.allowedMergeMethods) : action.label)}
           >
             {/* span keeps the tooltip live over a disabled button (disabled
                 elements receive no pointer events, so the wrapper triggers). */}

@@ -16,16 +16,35 @@ import {
 } from "../../platform/runtime";
 import type { ForkSnapshotPayload } from "./variant-types";
 import { sanitizeForkBehavior } from "./fork-behavior-policy";
-import { capturePickerSelection } from "./picker-capture";
 import {
-  computePickerCaptureRegion,
+  capturePickerSelection,
+  captureRegionShot,
+  reusePickerScreenshots,
+  type FrameCaptureShot,
+} from "./picker-capture";
+import {
+  computePickerCaptureBox,
   createPickerRateLimiter,
   createPickerToggleGate,
   isLocalDevelopmentPickerOrigin,
   isPickerPageUrl,
   isPickerSenderOrigin,
+  pickerPageKeyAllowed,
   sanitizePickerBatch,
+  sanitizePickerCaptureReady,
+  sanitizePickerPicks,
+  sanitizePickerPinEvent,
+  sanitizePickerPinRect,
+  sanitizePickerPinsStatus,
+  sanitizePickerRegionDrag,
+  sanitizePickerRegionKey,
+  sanitizePickerScroll,
   sanitizePickerSelection,
+  sanitizePickerSpaceHeld,
+  type PickerCaptureRect,
+  type PickerRegionDrag,
+  type PickerRegionElement,
+  type PickerRegionKey,
   type PickerViewport,
 } from "./picker-message-guard";
 import {
@@ -33,6 +52,11 @@ import {
   snapshotIframeHistory,
   type IframeHistorySnapshot,
 } from "./iframe-history";
+import {
+  nextIframeLoadFailure,
+  type IframeLoadFailure,
+  type IframeLoadFailureEvent,
+} from "./browser-load-failure";
 import {
   beginBrowserTabFaviconNavigation,
   publishBrowserTabFavicon,
@@ -47,6 +71,9 @@ export interface IframeWebviewState {
   canGoForward: boolean;
   isLoading: boolean;
   loadError?: string | null;
+  /** The current address's failed load, shown as a Zeros state when it has
+   * one (browser-load-failure.ts). */
+  loadFailure?: IframeLoadFailure | null;
   loadedUrl?: string;
 }
 
@@ -78,6 +105,12 @@ export interface SelectedElement {
   /** Picker-supplied DPR — useful for downstream renderers that
    *  need to scale screenshots back to CSS px. */
   devicePixelRatio?: number;
+  /** Annotate pick colour (index into ANNOTATE_PICK_COLORS). */
+  colorIndex?: number;
+  /** Leading page text, used to find the element again after a reload. */
+  text?: string;
+  /** The page no longer has this element (reload, code change). */
+  missing?: boolean;
 }
 
 // Parent ↔ iframe main-world messages are all typed "zeros:picker:<op>".
@@ -96,6 +129,12 @@ type PickerInbound =
       type: "zeros:picker:batch-selected";
       elements: Omit<SelectedElement, "screenshot">[];
       click: { x: number; y: number };
+    }
+  | {
+      type: "zeros:picker:picks-changed";
+      picks: Omit<SelectedElement, "screenshot">[];
+      reason: string;
+      active: number;
     }
   | {
       type: "zeros:picker:fork-result";
@@ -124,6 +163,71 @@ interface UseIframeWebviewOptions {
   trustedPreviewOrigin?: string;
   /** Committed navigation from Electron's exact named-frame event channel. */
   onNavigation?: (url: string) => void;
+  /** Annotate keeps its note in step with every pick the page makes, so page
+   *  pick changes are mirrored even before a selection message opens a
+   *  review. Canvas's chip leaves this off. */
+  livePicks?: boolean;
+  /** The pointer entered (`id`) or left (null) a pin, or clicked one. */
+  onPinEvent?: (event: AnnotatePinEvent) => void;
+  /** Which pins the page can find. */
+  onPinsStatus?: (pins: Array<{ id: string; found: boolean }>) => void;
+  /** A drag on the page drawing a region box, or its end. */
+  onRegionDrag?: (drag: PickerRegionDrag) => void;
+  /** The page scrolled (Annotate draws regions in page coordinates). */
+  onPageScroll?: (scroll: { x: number; y: number }) => void;
+  /** Escape in the page with regions drawn on it. */
+  onRegionsEscape?: () => void;
+  /** A drawing tool's key, or ⌘Z, pressed in the page. */
+  onRegionKey?: (key: PickerRegionKey) => void;
+}
+
+/** A region screenshot: the picture of the part that was on screen, that part
+ *  in iframe-viewport CSS px, and the elements the page found under it. */
+export interface RegionCaptureResult {
+  screenshot?: string;
+  box?: PickerCaptureRect;
+  /** Null when the page did not answer; keep what was known. */
+  elements: PickerRegionElement[] | null;
+}
+
+/** How long a region capture waits for the page to hide its overlays. */
+export const REGION_CAPTURE_READY_MS = 400;
+
+/** Why the pick list last changed: the page's own `picks-changed` reasons,
+ *  or a selection message, or the parent's own removal. */
+export type PicksChangeReason =
+  | "click"
+  | "toggle"
+  | "move"
+  | "add-related"
+  | "escape"
+  | "resolved"
+  | "single"
+  | "batch"
+  | "remove"
+  | "clear"
+  | "reset";
+
+export interface PickerPicksMeta {
+  reason: PicksChangeReason;
+  /** The pick ↑/↓ act on, or -1. */
+  activeIndex: number;
+}
+
+export interface AnnotatePinEvent {
+  type: "hover" | "click";
+  id: string | null;
+  /** The pin's box in iframe-viewport CSS px, when the page named it. */
+  rect: PickerCaptureRect | null;
+}
+
+/** What the page draws for one saved note: a numbered pin on its elements. */
+export interface AnnotatePinSpec {
+  id: string;
+  number: number;
+  targets: Array<{ selector: string; tag: string; text: string }>;
+  /** A region's box in page document CSS px, for a note without elements. */
+  rect?: { x: number; y: number; width: number; height: number };
 }
 
 export interface ForkSnapshotRequestResult {
@@ -149,6 +253,8 @@ export interface UseIframeWebviewResult {
   back: () => void;
   forward: () => void;
   reload: () => void;
+  /** End the current load; a pending navigation keeps the committed page. */
+  stop: () => void;
   reloadAndWait: () => Promise<void>;
   /** Clear the shared iframe HTTP cache, then reload the current page. */
   hardReload: () => void;
@@ -166,6 +272,26 @@ export interface UseIframeWebviewResult {
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
   clearAltClickedElement: () => void;
+  /** Why `selectedElements` last changed. */
+  picksMeta: PickerPicksMeta;
+  /** Space is handing the page its clicks (held in the page or the chrome). */
+  pageSpaceHeld: boolean;
+  /** ↑/↓ from the app chrome: move the active pick, or with `add` keep it
+   *  and add its parent or child. */
+  movePick: (direction: "up" | "down", add: boolean) => void;
+  /** Space pressed or released in the app chrome. */
+  holdSpace: (held: boolean) => void;
+  /** Light one pick while its pill is hovered or selected; null clears. */
+  lightPick: (index: number | null) => void;
+  /** The pins this page should draw; kept and redrawn after each load. */
+  setPins: (pins: readonly AnnotatePinSpec[]) => void;
+  highlightPin: (id: string | null) => void;
+  /** How many regions Annotate draws on this page, and the colours its note's
+   *  regions take; kept and resent after each load. */
+  setRegions: (live: number, colors: readonly number[]) => void;
+  /** Screenshot a region (iframe-viewport CSS px) with the page's own Zeros
+   *  overlays hidden. Null when the page changed or Annotate ended meanwhile. */
+  captureRegion: (rect: PickerCaptureRect) => Promise<RegionCaptureResult | null>;
   /** Ask the in-iframe picker to capture HTML+CSS for a selected element. */
   lastForkError: string | null;
   requestForkSnapshot: (
@@ -247,6 +373,20 @@ export function useIframeWebview(
   const nativeReady = useNativeRuntime().ready;
   const onNavigationRef = useRef(opts.onNavigation);
   onNavigationRef.current = opts.onNavigation;
+  const livePicksRef = useRef(opts.livePicks === true);
+  livePicksRef.current = opts.livePicks === true;
+  const onPinEventRef = useRef(opts.onPinEvent);
+  onPinEventRef.current = opts.onPinEvent;
+  const onPinsStatusRef = useRef(opts.onPinsStatus);
+  onPinsStatusRef.current = opts.onPinsStatus;
+  const onRegionDragRef = useRef(opts.onRegionDrag);
+  onRegionDragRef.current = opts.onRegionDrag;
+  const onPageScrollRef = useRef(opts.onPageScroll);
+  onPageScrollRef.current = opts.onPageScroll;
+  const onRegionsEscapeRef = useRef(opts.onRegionsEscape);
+  onRegionsEscapeRef.current = opts.onRegionsEscape;
+  const onRegionKeyRef = useRef(opts.onRegionKey);
+  onRegionKeyRef.current = opts.onRegionKey;
 
   // Typed nullable so the callback ref (setIframeNode) can assign
   // `ref.current` — an object ref initialized with null is otherwise
@@ -291,6 +431,8 @@ export function useIframeWebview(
     isLoading: Boolean(initialUrl),
   }));
   const faviconDataUrl = useBrowserTabFavicon(frameName);
+  const currentUrlRef = useRef(state.currentUrl);
+  currentUrlRef.current = state.currentUrl;
 
   const loadWaiters = useRef(new Set<() => void>());
   const updateState = useCallback((patch: Partial<IframeWebviewState>) => {
@@ -306,6 +448,16 @@ export function useIframeWebview(
       loadWaiters.current.clear();
     },
     [],
+  );
+  const loadFailureRef = useRef<IframeLoadFailure | null>(null);
+  const updateLoadFailure = useCallback(
+    (event: IframeLoadFailureEvent) => {
+      const next = nextIframeLoadFailure(loadFailureRef.current, event);
+      if (next === loadFailureRef.current) return;
+      loadFailureRef.current = next;
+      updateState({ loadFailure: next });
+    },
+    [updateState],
   );
 
   const recomputeNav = useCallback(() => {
@@ -378,6 +530,12 @@ export function useIframeWebview(
           title: restoredTitle,
           isLoading: false,
         });
+        updateLoadFailure({
+          type: "navigated",
+          url: restoredUrl,
+          loading: false,
+          cancelled: true,
+        });
         recomputeNav();
 
         // Browser-only fallback address/back/forward navigation remounts the
@@ -420,11 +578,20 @@ export function useIframeWebview(
         indexRef.current = reconciled.index;
         pendingFrameNavigationRef.current = null;
       }
+      updateLoadFailure({ type: "navigated", url, loading });
+      // Chromium's error page has its own title; a failed address keeps
+      // naming its host.
+      const failedHere = loadFailureRef.current?.url === url;
       const rawTitle =
-        typeof payload.title === "string" ? payload.title.trim() : "";
+        typeof payload.title === "string" && !failedHere
+          ? payload.title.trim()
+          : "";
       updateState({
         currentUrl: url,
-        title: rawTitle.slice(0, 512) || parsed.hostname || "Browser",
+        title:
+          rawTitle.slice(0, 512) ||
+          (failedHere ? parsed.host : parsed.hostname) ||
+          "Browser",
         isLoading: loading,
       });
       recomputeNav();
@@ -449,11 +616,38 @@ export function useIframeWebview(
         payload.faviconDataUrl,
       );
     };
-    // Install both subscriptions before asking main for a catch-up snapshot;
+    const onLoadFailed = (payload: {
+      frameName?: unknown;
+      url?: unknown;
+      errorCode?: unknown;
+    }) => {
+      if (
+        disposed ||
+        payload?.frameName !== frameName ||
+        typeof payload.url !== "string" ||
+        typeof payload.errorCode !== "number" ||
+        !Number.isInteger(payload.errorCode)
+      ) {
+        return;
+      }
+      let url: string;
+      try {
+        const parsed = new URL(payload.url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+        parsed.username = "";
+        parsed.password = "";
+        url = parsed.href;
+      } catch {
+        return;
+      }
+      updateLoadFailure({ type: "failed", url, errorCode: payload.errorCode });
+    };
+    // Install every subscription before asking main for a catch-up snapshot;
     // otherwise a cached iframe can publish its favicon between two effects.
     void Promise.all([
       nativeListen("browser-frame-navigated", onNavigation),
       nativeListen("browser-frame-favicon", onFavicon),
+      nativeListen("browser-frame-load-failed", onLoadFailed),
     ]).then((off) => {
       if (disposed) {
         for (const unsubscribe of off) unsubscribe();
@@ -468,7 +662,7 @@ export function useIframeWebview(
       disposed = true;
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
-  }, [frameName, nativeReady, updateState, recomputeNav]);
+  }, [frameName, nativeReady, updateState, updateLoadFailure, recomputeNav]);
 
   // Load and error listeners attach through the `setIframeNode` callback ref, not
   // an effect: a fresh tab's iframe mounts later, an effect keyed on stable deps
@@ -495,7 +689,7 @@ export function useIframeWebview(
 
   const controlNativeFrame = useCallback(
     (
-      action: "navigate" | "back" | "forward" | "reload",
+      action: "navigate" | "back" | "forward" | "reload" | "stop",
       url?: string,
       fallback?: () => void,
     ): boolean => {
@@ -539,6 +733,7 @@ export function useIframeWebview(
       }
       documentGenerationRef.current += 1;
       if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+      updateLoadFailure({ type: "navigate" });
       pendingFrameNavigationRef.current = {
         requestedUrl: url,
         previousHistory,
@@ -563,6 +758,7 @@ export function useIframeWebview(
       frameName,
       requestFrameNavigation,
       updateState,
+      updateLoadFailure,
       recomputeNav,
     ],
   );
@@ -581,6 +777,7 @@ export function useIframeWebview(
         historyRef.current[indexRef.current] = url;
       }
       documentGenerationRef.current += 1;
+      updateLoadFailure({ type: "navigate" });
       let completion: Promise<void> | undefined;
       if (options?.preserveFrame) {
         pendingFrameNavigationRef.current = { requestedUrl: url, previousHistory, replaceFrameOnCancel: false };
@@ -592,7 +789,7 @@ export function useIframeWebview(
       recomputeNav();
       return completion;
     },
-    [frameName, requestFrameNavigation, updateState, recomputeNav],
+    [frameName, requestFrameNavigation, updateState, updateLoadFailure, recomputeNav],
   );
 
   const back = useCallback(() => {
@@ -605,6 +802,7 @@ export function useIframeWebview(
     const url = historyRef.current[indexRef.current];
     documentGenerationRef.current += 1;
     if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+    updateLoadFailure({ type: "navigate" });
     pendingFrameNavigationRef.current = {
       requestedUrl: url,
       previousHistory,
@@ -627,6 +825,7 @@ export function useIframeWebview(
     frameName,
     requestFrameNavigation,
     updateState,
+    updateLoadFailure,
     recomputeNav,
   ]);
 
@@ -640,6 +839,7 @@ export function useIframeWebview(
     const url = historyRef.current[indexRef.current];
     documentGenerationRef.current += 1;
     if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+    updateLoadFailure({ type: "navigate" });
     pendingFrameNavigationRef.current = {
       requestedUrl: url,
       previousHistory,
@@ -662,6 +862,7 @@ export function useIframeWebview(
     frameName,
     requestFrameNavigation,
     updateState,
+    updateLoadFailure,
     recomputeNav,
   ]);
 
@@ -670,7 +871,20 @@ export function useIframeWebview(
     if (!iframe) return;
     documentGenerationRef.current += 1;
     updateState({ isLoading: true });
-    if (controlNativeFrame("reload")) return;
+    updateLoadFailure({ type: "retry" });
+    // Main can't reload a frame whose renderer process died (the crash card's
+    // Reload): like navigate, load the current entry into a fresh frame.
+    const current = historyRef.current[indexRef.current];
+    const previousHistory = snapshotIframeHistory(historyRef.current, indexRef.current);
+    if (
+      controlNativeFrame(
+        "reload",
+        undefined,
+        current ? () => requestFrameNavigation(current, previousHistory) : undefined,
+      )
+    ) {
+      return;
+    }
     // Same-origin: reload() preserves form state; cross-origin
     // falls back to re-setting src (forces a fresh load).
     try {
@@ -688,7 +902,16 @@ export function useIframeWebview(
         }, 0);
       }
     }
-  }, [controlNativeFrame, updateState]);
+  }, [controlNativeFrame, requestFrameNavigation, updateState, updateLoadFailure]);
+
+  const stop = useCallback(() => {
+    // A pending navigation's cancel event restores the committed URL; the
+    // browser-only fallback has nothing to stop but the spinner.
+    controlNativeFrame("stop", undefined, () => undefined);
+    updateState({ isLoading: false });
+    updateLoadFailure({ type: "stopped" });
+  }, [controlNativeFrame, updateState, updateLoadFailure]);
+
   const reloadAndWait = useCallback(() => {
     if (!ref.current) return Promise.resolve();
     const promise = new Promise<void>((resolve) =>
@@ -739,6 +962,18 @@ export function useIframeWebview(
   const [selectedElements, setSelectedElements] = useState<SelectedElement[]>(
     [],
   );
+  const selectedElementsRef = useRef(selectedElements);
+  selectedElementsRef.current = selectedElements;
+  const [picksMeta, setPicksMeta] = useState<PickerPicksMeta>({
+    reason: "reset",
+    activeIndex: -1,
+  });
+  const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
+  const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
+  const regionsRef = useRef<{ live: number; colors: readonly number[] }>({ live: 0, colors: [] });
+  const pendingCapturesRef = useRef(
+    new Map<string, (elements: PickerRegionElement[] | null) => void>(),
+  );
   const [altClickedElement, setAltClickedElement] =
     useState<SelectedElement | null>(null);
   const [forkPending, setForkPending] = useState(false);
@@ -771,6 +1006,8 @@ export function useIframeWebview(
     if (!state.isLoading) return;
     selectionGenerationRef.current += 1;
     setSelectedElements([]);
+    setPicksMeta({ reason: "reset", activeIndex: -1 });
+    setPageSpaceHeld(false);
     setAltClickedElement(null);
     if (forkResolverRef.current) cancelPendingFork();
   }, [state.isLoading, cancelPendingFork]);
@@ -787,6 +1024,8 @@ export function useIframeWebview(
       const resolve = forkResolverRef.current;
       forkResolverRef.current = null;
       if (resolve) resolve({ snapshot: null, error: "cancelled" });
+      for (const settle of pendingCapturesRef.current.values()) settle(null);
+      pendingCapturesRef.current.clear();
     },
     [],
   );
@@ -800,6 +1039,8 @@ export function useIframeWebview(
       if (!active) {
         documentGenerationRef.current += 1;
         setSelectedElements([]);
+        setPicksMeta({ reason: "reset", activeIndex: -1 });
+        setPageSpaceHeld(false);
         setAltClickedElement(null);
         if (forkResolverRef.current) cancelPendingFork();
       }
@@ -829,6 +1070,17 @@ export function useIframeWebview(
     [],
   );
 
+  /** Activate the picker and redraw this page's pins: a fresh document's
+   *  picker starts with none, and deactivating clears them. */
+  const activatePicker = useCallback(() => {
+    postToPicker("activate");
+    if (pinsRef.current.length > 0)
+      postToPicker("set-pins", { pins: pinsRef.current });
+    const regions = regionsRef.current;
+    if (regions.live > 0 || regions.colors.length > 0)
+      postToPicker("set-regions", { live: regions.live, colors: regions.colors });
+  }, [postToPicker]);
+
   // The handler refs are reassigned every render, so the stable listeners below
   // always see current state without re-attaching.
   const handleLoadRef = useRef<() => void>(() => {});
@@ -857,8 +1109,10 @@ export function useIframeWebview(
     // Fresh document: drop stale picker selection + overlays and re-arm
     // design mode (the picker re-injects dormant on every load).
     setSelectedElements([]);
+    setPicksMeta({ reason: "reset", activeIndex: -1 });
+    setPageSpaceHeld(false);
     setAltClickedElement(null);
-    if (designModeActive) postToPicker("activate");
+    if (designModeActive) activatePicker();
   };
 
   handleErrorRef.current = () => {
@@ -902,13 +1156,15 @@ export function useIframeWebview(
   // cleared the moment it ends.
   useEffect(() => {
     if (!state.isLoading || opts.active === false) return;
-    const id = setTimeout(
-      () =>
-        updateState({ isLoading: false, loadError: "Preview load timed out" }),
-      30_000,
-    );
+    const id = setTimeout(() => {
+      updateState({ isLoading: false, loadError: "Preview load timed out" });
+      updateLoadFailure({
+        type: "timed-out",
+        url: currentUrlRef.current,
+      });
+    }, 30_000);
     return () => clearTimeout(id);
-  }, [state.isLoading, updateState, opts.active]);
+  }, [state.isLoading, updateState, updateLoadFailure, opts.active]);
 
   /** Capture a screenshot of the picked element via main process.
    *  Element rect comes from the picker in iframe-viewport CSS
@@ -917,17 +1173,20 @@ export function useIframeWebview(
    *  so spillover (element scrolled partly off-screen) doesn't
    *  blow up capturePage. Main clamps again to the named iframe's
    *  on-screen bounds, because the rect is page-controlled. */
-  const captureElementScreenshot = useCallback(
-    async (rect: SelectedElement["rect"]): Promise<string | undefined> => {
-      if (!isElectron() || !frameName) return undefined;
+  const captureFrameRect = useCallback(
+    async (
+      rect: SelectedElement["rect"],
+      fit: boolean,
+    ): Promise<FrameCaptureShot<PickerCaptureRect>> => {
+      if (!isElectron() || !frameName) return {};
       const iframe = ref.current;
       if (!iframe || !iframe.isConnected || iframe.closest("[inert]"))
-        return undefined;
+        return {};
       if (
         typeof iframe.checkVisibility === "function" &&
         !iframe.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       )
-        return undefined;
+        return {};
       const ifr = iframe.getBoundingClientRect();
       // Canvas frames can be panned beyond an overflow-hidden ancestor. Clamp
       // to every clipping ancestor as well as the iframe itself so capturePage
@@ -952,27 +1211,40 @@ export function useIframeWebview(
         }
         ancestor = ancestor.parentElement;
       }
-      const region = computePickerCaptureRegion({
+      const region = computePickerCaptureBox({
         frame: ifr,
         layout: { width: iframe.offsetWidth, height: iframe.offsetHeight },
         element: rect,
         window: { width: window.innerWidth, height: window.innerHeight },
         clips,
       });
-      if (!region) return undefined;
+      if (!region) return {};
       try {
-        const res = await nativeInvoke<{ ok: boolean; dataUrl?: string }>(
+        const res = await nativeInvoke<{ ok: boolean; dataUrl?: string; error?: string }>(
           "iframe-picker:capture-region",
-          { frameName, ...region },
+          { frameName, ...region.window, ...(fit ? { fit: true } : {}) },
         );
-        return res.ok && typeof res.dataUrl === "string"
-          ? res.dataUrl
-          : undefined;
+        if (res.ok && typeof res.dataUrl === "string")
+          return { dataUrl: res.dataUrl, box: region.viewport };
+        return typeof res.error === "string" ? { error: res.error } : {};
       } catch {
-        return undefined;
+        return {};
       }
     },
     [frameName],
+  );
+
+  /** Capture a screenshot of the picked element via main process.
+   *  Element rect comes from the picker in iframe-viewport CSS
+   *  coords; we translate to main-window CSS coords by adding the
+   *  iframe's bounding rect, then clamp to the visible iframe area
+   *  so spillover (element scrolled partly off-screen) doesn't
+   *  blow up capturePage. Main clamps again to the named iframe's
+   *  on-screen bounds, because the rect is page-controlled. */
+  const captureElementScreenshot = useCallback(
+    async (rect: SelectedElement["rect"]): Promise<string | undefined> =>
+      (await captureFrameRect(rect, false)).dataUrl,
+    [captureFrameRect],
   );
 
   /** Unscaled iframe viewport size used to clamp page-reported geometry. */
@@ -985,6 +1257,7 @@ export function useIframeWebview(
   }, []);
   const toggleGateRef = useRef(createPickerToggleGate());
   const selectionLimiterRef = useRef(createPickerRateLimiter());
+  const picksLimiterRef = useRef(createPickerRateLimiter());
   const tabActiveRef = useRef(opts.active !== false);
   tabActiveRef.current = opts.active !== false;
 
@@ -1000,11 +1273,11 @@ export function useIframeWebview(
           frameName,
         }).catch(() => {});
       }
-      postToPicker("activate");
+      activatePicker();
       return;
     }
     postToPicker("deactivate");
-  }, [designModeActive, frameName, state.isLoading, postToPicker]);
+  }, [designModeActive, frameName, state.isLoading, postToPicker, activatePicker]);
 
   /** Forward a Shift release to the picker. Keyboard events go to the focused
    *  window: after shift+clicking inside the iframe and moving to the React
@@ -1040,7 +1313,82 @@ export function useIframeWebview(
       if (op === "ready") {
         // Picker booted (initial inject or post-navigation re-inject).
         // If design mode is supposed to be on, tell it to activate.
-        if (designModeActive) postToPicker("activate");
+        if (designModeActive) activatePicker();
+        return;
+      }
+      if (op === "space-held") {
+        if (!designModeActiveRef.current) return;
+        const held = sanitizePickerSpaceHeld(msg);
+        if (held !== null) setPageSpaceHeld(held);
+        return;
+      }
+      if (op === "pin-hover" || op === "pin-click") {
+        if (!designModeActiveRef.current || !tabActiveRef.current) return;
+        const id = sanitizePickerPinEvent(msg);
+        if (id === undefined || (op === "pin-click" && id === null)) return;
+        // Only the pins this parent sent can be named.
+        if (id !== null && !pinsRef.current.some((pin) => pin.id === id)) return;
+        onPinEventRef.current?.({
+          type: op === "pin-hover" ? "hover" : "click",
+          id,
+          rect: id === null ? null : sanitizePickerPinRect(msg, pickerViewport()),
+        });
+        return;
+      }
+      if (op === "region-drag") {
+        if (!designModeActiveRef.current || !tabActiveRef.current) return;
+        const drag = sanitizePickerRegionDrag(msg, pickerViewport());
+        if (!drag) return;
+        // An end starts a screenshot, so it is limited like a selection.
+        if (drag.phase === "end" && !selectionLimiterRef.current(performance.now())) {
+          onRegionDragRef.current?.({ ...drag, phase: "cancel" });
+          return;
+        }
+        onRegionDragRef.current?.(drag);
+        return;
+      }
+      if (op === "page-scroll") {
+        if (!designModeActiveRef.current) return;
+        const scroll = sanitizePickerScroll(msg);
+        if (scroll) onPageScrollRef.current?.(scroll);
+        return;
+      }
+      if (op === "capture-ready") {
+        const ready = sanitizePickerCaptureReady(msg, (id) =>
+          pendingCapturesRef.current.has(id),
+        );
+        if (!ready) return;
+        const settle = pendingCapturesRef.current.get(ready.requestId);
+        pendingCapturesRef.current.delete(ready.requestId);
+        settle?.(ready.elements);
+        return;
+      }
+      if (op === "regions-escape" || op === "region-key") {
+        if (
+          !designModeActiveRef.current ||
+          !pickerPageKeyAllowed({
+            tabActive: tabActiveRef.current,
+            windowFocused: document.hasFocus(),
+            frameFocused: document.activeElement === iframe,
+          })
+        )
+          return;
+      }
+      if (op === "regions-escape") {
+        onRegionsEscapeRef.current?.();
+        return;
+      }
+      if (op === "region-key") {
+        const key = sanitizePickerRegionKey(msg);
+        if (key) onRegionKeyRef.current?.(key);
+        return;
+      }
+      if (op === "pins-status") {
+        if (!designModeActiveRef.current) return;
+        const pins = sanitizePickerPinsStatus(msg);
+        if (!pins) return;
+        const known = new Set(pinsRef.current.map((pin) => pin.id));
+        onPinsStatusRef.current?.(pins.filter((pin) => known.has(pin.id)));
         return;
       }
       if (op === "exited") {
@@ -1078,7 +1426,10 @@ export function useIframeWebview(
             : sanitized;
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
-        if (!payload.altKey) setSelectedElements([payload]);
+        if (!payload.altKey) {
+          setSelectedElements([payload]);
+          setPicksMeta({ reason: "single", activeIndex: 0 });
+        }
         const screenshot = await captureElementScreenshot(payload.rect);
         if (
           generation !== documentGenerationRef.current ||
@@ -1109,6 +1460,7 @@ export function useIframeWebview(
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
         setSelectedElements(valid);
+        setPicksMeta({ reason: "batch", activeIndex: valid.length - 1 });
         const enriched = await capturePickerSelection(valid, captureElementScreenshot, () =>
           selectionGeneration === selectionGenerationRef.current && generation === documentGenerationRef.current && designModeActiveRef.current && tabActiveRef.current);
         if (
@@ -1117,6 +1469,44 @@ export function useIframeWebview(
           !designModeActiveRef.current || !tabActiveRef.current
         )
           return;
+        setSelectedElements(enriched);
+        return;
+      }
+      if (op === "picks-changed") {
+        // The review chip opens on single-/batch-selected. While it is open,
+        // this keeps it in step with picks the page changed itself (Escape,
+        // ↑/↓, a re-rendered or vanished element). The page posts it before
+        // the message that opens the chip, so an unopened chip ignores it.
+        if (!designModeActiveRef.current || !tabActiveRef.current) return;
+        if (!livePicksRef.current && selectedElementsRef.current.length === 0)
+          return;
+        if (!picksLimiterRef.current(performance.now())) return;
+        const update = sanitizePickerPicks(msg, {
+          origin: ev.origin,
+          viewport: pickerViewport(),
+        });
+        if (!update) return;
+        const generation = documentGenerationRef.current;
+        const selectionGeneration = ++selectionGenerationRef.current;
+        const current = () =>
+          selectionGeneration === selectionGenerationRef.current &&
+          generation === documentGenerationRef.current &&
+          designModeActiveRef.current &&
+          tabActiveRef.current;
+        const next = reusePickerScreenshots(
+          selectedElementsRef.current,
+          update.picks,
+        );
+        setSelectedElements(next);
+        setPicksMeta({ reason: update.reason, activeIndex: update.activeIndex });
+        if (next.every((element) => element.screenshot || element.missing))
+          return;
+        const enriched = await capturePickerSelection(
+          next,
+          captureElementScreenshot,
+          current,
+        );
+        if (!current()) return;
         setSelectedElements(enriched);
         return;
       }
@@ -1170,6 +1560,7 @@ export function useIframeWebview(
     designModeActive,
     setDesignMode,
     postToPicker,
+    activatePicker,
     captureElementScreenshot,
     pickerViewport,
     cancelPendingFork,
@@ -1179,6 +1570,7 @@ export function useIframeWebview(
   const clearSelectedElements = useCallback(() => {
     selectionGenerationRef.current += 1;
     setSelectedElements([]);
+    setPicksMeta({ reason: "clear", activeIndex: -1 });
     postToPicker("clear-selections");
   }, [postToPicker]);
 
@@ -1192,6 +1584,7 @@ export function useIframeWebview(
       // a closure that hasn't observed our update yet.
       const willBeEmpty = selectedElements.length === 1;
       setSelectedElements((prev) => prev.filter((_, i) => i !== index));
+      setPicksMeta({ reason: willBeEmpty ? "clear" : "remove", activeIndex: -1 });
       if (willBeEmpty) {
         postToPicker("clear-selections");
       } else {
@@ -1199,6 +1592,99 @@ export function useIframeWebview(
       }
     },
     [selectedElements.length, postToPicker],
+  );
+
+  const movePick = useCallback(
+    (direction: "up" | "down", add: boolean) => {
+      if (!designModeActiveRef.current) return;
+      postToPicker("move-pick", { direction, add });
+    },
+    [postToPicker],
+  );
+
+  const holdSpace = useCallback(
+    (held: boolean) => {
+      if (!designModeActiveRef.current) return;
+      postToPicker("space-hold", { held });
+    },
+    [postToPicker],
+  );
+
+  const lightPick = useCallback(
+    (index: number | null) => {
+      postToPicker("light-pick", { index });
+    },
+    [postToPicker],
+  );
+
+  const setPins = useCallback(
+    (pins: readonly AnnotatePinSpec[]) => {
+      pinsRef.current = pins;
+      if (designModeActiveRef.current) postToPicker("set-pins", { pins });
+    },
+    [postToPicker],
+  );
+
+  const highlightPin = useCallback(
+    (id: string | null) => {
+      postToPicker("highlight-pin", { id });
+    },
+    [postToPicker],
+  );
+
+  const setRegions = useCallback(
+    (live: number, colors: readonly number[]) => {
+      const previous = regionsRef.current;
+      if (
+        previous.live === live &&
+        previous.colors.length === colors.length &&
+        previous.colors.every((color, index) => color === colors[index])
+      )
+        return;
+      regionsRef.current = { live, colors: [...colors] };
+      if (designModeActiveRef.current)
+        postToPicker("set-regions", { live, colors: regionsRef.current.colors });
+    },
+    [postToPicker],
+  );
+
+  const captureRegion = useCallback(
+    async (rect: PickerCaptureRect): Promise<RegionCaptureResult | null> => {
+      if (!designModeActiveRef.current) return null;
+      const generation = documentGenerationRef.current;
+      const requestId = `capture-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const ready = new Promise<PickerRegionElement[] | null>((resolve) => {
+        pendingCapturesRef.current.set(requestId, resolve);
+        setTimeout(() => {
+          if (pendingCapturesRef.current.delete(requestId)) resolve(null);
+        }, REGION_CAPTURE_READY_MS);
+      });
+      postToPicker("capture-prepare", { requestId, rect });
+      // The page answers after its overlays are off screen; this window's own
+      // layer over the page needs its frames too.
+      const [elements] = await Promise.all([ready, afterFrames(2)]);
+      const current = () =>
+        generation === documentGenerationRef.current && designModeActiveRef.current;
+      if (!current()) {
+        postToPicker("capture-done", { requestId });
+        return null;
+      }
+      // A retry hides the page's overlays again: the page shows them by
+      // itself a moment after a prepare that is never followed by a done.
+      const shot = await captureRegionShot(
+        () => captureFrameRect(rect, true),
+        current,
+        async (ms) => {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          postToPicker("capture-prepare", { requestId, rect });
+          await afterFrames(2);
+        },
+      );
+      postToPicker("capture-done", { requestId });
+      if (!current()) return null;
+      return { screenshot: shot.dataUrl, box: shot.box, elements };
+    },
+    [postToPicker, captureFrameRect],
   );
 
   const clearAltClickedElement = useCallback(() => {
@@ -1250,6 +1736,7 @@ export function useIframeWebview(
     forward,
     reload,
     reloadAndWait,
+    stop,
     hardReload,
     clearCache,
     clearCookies,
@@ -1263,5 +1750,29 @@ export function useIframeWebview(
     requestForkSnapshot,
     forkPending,
     lastForkError,
+    picksMeta,
+    pageSpaceHeld,
+    movePick,
+    holdSpace,
+    lightPick,
+    setPins,
+    highlightPin,
+    setRegions,
+    captureRegion,
   };
+}
+
+/** Resolves after `count` frames, or soon anyway where frames are paused. */
+function afterFrames(count: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 250);
+    const step = (left: number) => {
+      if (left <= 0 || typeof requestAnimationFrame !== "function") {
+        resolve();
+        return;
+      }
+      requestAnimationFrame(() => step(left - 1));
+    };
+    step(count);
+  });
 }

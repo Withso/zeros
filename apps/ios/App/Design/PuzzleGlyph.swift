@@ -93,6 +93,8 @@ struct PuzzleGlyph: View {
     var style: LoaderStyle = .agent
     var surfaceActive = true
     var size: CGFloat = 20
+    /// One colour for every tile in place of the quiet greys, as the boards draw the Run stream in a row or a card.
+    var tint: Color? = nil
 
     static func workspaceSeed(repositorySlug: String?, branch: String) -> String {
         "\(repositorySlug ?? "")/\(branch)"
@@ -133,9 +135,10 @@ private struct TileCanvas: View {
             let side = pitch - gap
             let inset = ((box.width - pitch * 4 + gap) / 2 * scale).rounded() / scale
             let color =
-                glyph.working
-                ? (contrast == .increased ? ZerosColor.ink : ZerosColor.secondary)
-                : (contrast == .increased ? ZerosColor.secondary : ZerosColor.quiet)
+                glyph.tint
+                ?? (glyph.working
+                    ? (contrast == .increased ? ZerosColor.ink : ZerosColor.secondary)
+                    : (contrast == .increased ? ZerosColor.secondary : ZerosColor.quiet))
             func draw(_ x: CGFloat, _ y: CGFloat, _ tone: Color) {
                 let rect = CGRect(
                     x: inset + pitch * x, y: inset + pitch * y, width: side, height: side)

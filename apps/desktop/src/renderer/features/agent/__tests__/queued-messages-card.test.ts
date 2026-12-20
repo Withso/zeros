@@ -111,3 +111,63 @@ describe("why the queue is paused", () => {
     expect(html).not.toContain("Paused");
   });
 });
+
+describe("copying and reordering queued rows", () => {
+  const two = [...props.messages, { ...props.messages[0], id: "second", text: "Second line one\nSecond line two" }];
+  it("offers Copy before Edit and shows a tick for the row just copied", () => {
+    const html = render({ messages: two, onCopy: vi.fn() });
+    expect(html.indexOf('aria-label="Copy"')).toBeLessThan(html.indexOf('aria-label="Edit"'));
+    expect(html.match(/aria-label="Copy"/g)).toHaveLength(2);
+    const copied = render({ messages: two, onCopy: vi.fn(), copiedId: "second" });
+    expect(copied.match(/aria-label="Copied"/g)).toHaveLength(1);
+    expect(render()).not.toContain('aria-label="Copy"');
+  });
+  it("keeps Copy on a row that is already being delivered", () => {
+    const html = render({ onCopy: vi.fn(), messages: [{ ...props.messages[0], queuedDelivery: "sending" }] });
+    expect(html).toMatch(/aria-label="Copy"(?![^>]*aria-disabled)/);
+  });
+  it("hints the move keys only for a selected movable row with somewhere to go", () => {
+    expect(render({ messages: two, onMove: vi.fn() })).toMatch(/> move</);
+    expect(render({ messages: two })).not.toMatch(/> move</);
+    expect(render({ onMove: vi.fn() })).not.toMatch(/> move</);
+    expect(render({ messages: two, onMove: vi.fn(), editingId: "queued" })).not.toMatch(/> move</);
+    expect(render({ messages: [{ ...two[0]!, queuedDelivery: "sending" }, two[1]!], onMove: vi.fn() })).not.toMatch(/> move</);
+  });
+  it("copies the full text and moves rows through the queue store", () => {
+    const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
+    expect(card).toContain("onCopy={copyQueued}");
+    expect(card).toContain("session.reorderQueued?.(id, beforeId)");
+    expect(chat).toMatch(/const copyQueued = [\s\S]*?\.find\(\(m\) => m\.id === id\)\?\.text;[\s\S]*?navigator\.clipboard\.writeText\(text\.trimEnd\(\)\)/);
+  });
+});
+
+describe("a first message waiting for its workspace", () => {
+  it("says what it waits for in place of the queued count, with no timer", () => {
+    const html = render({ waitingForWorkspace: true });
+    expect(header(html)).toBe("Waiting for workspace");
+    expect(html).not.toContain("queued message");
+    expect(html).not.toMatch(/\d:\d\d/);
+  });
+  it("shows the waiting message as a row with Edit and Delete, and holds Send until setup finishes", () => {
+    const html = render({ waitingForWorkspace: true, selectedId: null,
+      messages: [{ id: "parked-first-turn", kind: "text", role: "user", text: "Fix the flaky upload test", createdAt: 0, queued: true }] });
+    expect(header(html)).toBe("Waiting for workspace");
+    expect(html).toContain('data-queued-id="parked-first-turn"');
+    expect(html).toContain("Fix the flaky upload test");
+    expect(html).toMatch(/aria-label="Edit"(?![^>]*disabled)/);
+    expect(html).toMatch(/aria-label="Delete"(?![^>]*disabled)/);
+    expect(html).toMatch(/aria-label="Waiting for workspace"[^>]*disabled/);
+  });
+  it("renders nothing without a row: the parked message is never left in the composer", () => {
+    expect(render({ messages: [], waitingForWorkspace: true })).toBe("");
+    expect(render({ messages: [] })).toBe("");
+  });
+  it("docks the parked first turn as the first row of the same card", () => {
+    const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
+    expect(card).toContain("messages={dockQueue}");
+    expect(card).toContain("waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}");
+    expect(card).toContain("notSent={parkedTurnNotSent ||");
+  });
+});

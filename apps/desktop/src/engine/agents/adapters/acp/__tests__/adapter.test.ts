@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1282,4 +1283,18 @@ it("reaps an idle process and reopens its native session for the next prompt", a
   await vi.waitFor(async () => expect((await calls()).filter(call => call.method === "session/close")).toHaveLength(1));
   await prompt("second");
   expect((await calls()).filter(call => call.method === "session/resume").map(call => call.sessionId)).toEqual([session.providerBinding.resumeId]);
+});
+
+it("refuses to start or run a turn while the provider rejects the checkout, before the agent sees either", async () => {
+  const refuse = join(cwd, "refuse");
+  const { adapter, opts, prompt } = setup({
+    checkCheckout: async dir => { if (existsSync(join(dir, "refuse"))) throw new Error("Checkout refused"); },
+  });
+  await writeFile(refuse, "");
+  await expect(adapter.newSession(opts)).rejects.toThrow("Checkout refused");
+  await rm(refuse);
+  await adapter.newSession(opts);
+  await writeFile(refuse, "");
+  await expect(prompt("hello")).rejects.toThrow("Checkout refused");
+  expect((await calls()).filter(call => call.method === "session/prompt")).toEqual([]);
 });

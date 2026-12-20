@@ -9,6 +9,7 @@ import {
   assertNoTopLevelTransactionControl,
   migrationChecksum,
   migrationFailureDiagnostic,
+  MigrationOperatorError,
   renamedMigrationAliasesFor,
   runMigrations,
   runServiceBootMigrations,
@@ -475,6 +476,44 @@ describe("migration runner connection boundary", () => {
     ]) {
       expect(migrationFailureDiagnostic(error)).not.toContain("SECRET");
       expect(migrationFailureDiagnostic(error)).toMatch(/^Migration failed(?: \((?:Invalid environment: DATABASE_URL)\))?\. Check/);
+    }
+  });
+
+  it("names the concurrent prebuild, as fixed text, when the position index migration refuses to build it", async () => {
+    const file = LADDER.find(name => name.endsWith("_cloud_v2_message_positions.sql"))!;
+    const sentinel = "private-row-content-from-database";
+    const fail = async (target: string, code: string) => {
+      const { pool } = poolWithAppliedMigrations(LADDER.filter(name => name < target));
+      const client = await pool.connect();
+      const query = vi.mocked(client.query).getMockImplementation()!;
+      const source = readFileSync(path.join(MIGRATIONS_DIR, target), "utf8");
+      vi.spyOn(client, "query").mockImplementation(((sql: string, values?: unknown[]) => {
+        if (sql === source) return Promise.reject(Object.assign(new Error(sentinel), { code, detail: sentinel, hint: sentinel }));
+        return query(sql, values);
+      }) as typeof client.query);
+      return runMigrations(pool).then(() => { throw new Error("Expected migration failure"); }, (error: unknown) => error as Error);
+    };
+    const refused = await fail(file, "55000");
+    expect(refused).toBeInstanceOf(MigrationOperatorError);
+    expect(migrationFailureDiagnostic(refused)).toBe(refused.message);
+    expect(refused.message).toBe(`Migration ${file} failed (SQLSTATE 55000). cloud_v2_messages is too large to index inside a migration, `
+      + "or cloud_v2_messages_position is invalid or defined differently. Build it first without blocking writes, dropping a different "
+      + "or invalid one with DROP INDEX CONCURRENTLY cloud_v2_messages_position: CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+      + "cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id); then run the migration again.");
+    // Running out of time or being cancelled, usually behind another transaction's lock, has its own instruction.
+    const contended = await fail(file, "55P03");
+    expect(contended).toBeInstanceOf(MigrationOperatorError);
+    expect(contended.message).toBe(`Migration ${file} failed (SQLSTATE 55P03). cloud_v2_messages_position was not checked and built `
+      + "within 4 s, or was cancelled, most likely while waiting for another transaction's lock on cloud_v2_messages. Find and end "
+      + "long-running transactions on that table (pg_stat_activity, pg_locks), then run the migration again. Only if it still runs "
+      + "out of time on a large table, build the index first: CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON "
+      + "cloud_v2_messages (workspace_id, chat_id, ord, msg_id).");
+    // Only that file's refusals carry one: another failure of the file, an inherited property name, or the same state from
+    // another file stays bare.
+    for (const [target, code] of [[file, "57014"], [file, "constructor"], [file, "toString"], [LADDER[0]!, "55000"], [LADDER[0]!, "55P03"]] as const) {
+      const other = await fail(target, code);
+      expect(other).not.toBeInstanceOf(MigrationOperatorError);
+      expect(other.message).toBe(`Migration ${target} failed${/^[0-9A-Z]{5}$/.test(code) ? ` (SQLSTATE ${code})` : ""}.`);
     }
   });
 

@@ -214,7 +214,7 @@ export function DesignComponentOptions({
   };
   const failed = (label: string) => (error: unknown) => {
     preview.clear();
-    toast.error(`Couldn't change ${label}`, { description: errorMessage(error) });
+    toast.error(`Couldn’t change ${label}`, { description: errorMessage(error) });
   };
   const commit = (option: ComponentOption, value: ComponentOptionValue) => {
     if (!active) return;
@@ -311,7 +311,7 @@ export function DesignComponentOptions({
     if (!active) return;
     void commitDesignComponentStateVariant(workspaceId, frame, preset)
       .then(() => showDesignComponentVariant(workspaceId, frame.file, preset.name))
-      .catch((error) => toast.error(`Couldn't add the ${preset.label} state`, { description: errorMessage(error) }));
+      .catch((error) => toast.error(`Couldn’t add the ${preset.label} state`, { description: errorMessage(error) }));
   };
   const saveVariant = (typed: string) => {
     if (!active) return null;
@@ -320,7 +320,7 @@ export function DesignComponentOptions({
     setNaming(false);
     void commitDesignComponentVariant(workspaceId, frame, declaration, named.name, shownValues())
       .then(() => showDesignComponentVariant(workspaceId, frame.file, named.name))
-      .catch((error) => toast.error("Couldn't save the variant", { description: errorMessage(error) }));
+      .catch((error) => toast.error("Couldn’t save the variant", { description: errorMessage(error) }));
     return null;
   };
 
@@ -548,16 +548,16 @@ export function DesignComponentOptions({
       )}
       </InspectorSection>
       <Dialog open={confirmResetAll} onOpenChange={setConfirmResetAll}>
-        <DialogContent>
+        <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>Reset all overrides?</DialogTitle>
             <DialogDescription>
-              This removes supplied slot layers and text from this instance, and resets its controls and visual styles. The main component and other instances are unchanged.
+              Removes this instance’s slot layers, text, controls and styles. The main component and other instances stay as they are.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => setConfirmResetAll(false)}>Cancel</Button>
-            <Button type="button" variant="secondary" onClick={resetAll}>Reset all overrides</Button>
+            <Button type="button" variant="ghost" onClick={() => setConfirmResetAll(false)}>Cancel</Button>
+            <Button type="button" variant="destructive" onClick={resetAll}>Reset overrides</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

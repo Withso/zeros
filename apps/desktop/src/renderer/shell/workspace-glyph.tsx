@@ -23,7 +23,8 @@ export type WorkspacePrTone = "open" | "ready" | "merged" | "closed" | "conflict
  *  workspace whose island isn't mounted (merged on github.com while this
  *  workspace sat in the background); otherwise the island derives it, and an
  *  open PR it hasn't derived yet is plain "open". Failing checks wear the
- *  conflicts warning so they never read as ready. */
+ *  conflicts warning so they never read as ready; every other open state
+ *  (checks running, waiting for review, queued) is plain "open". */
 export function workspacePrTone(
   workspace: Pick<Workspace, "prNumber" | "prState">,
   islandKind: string | null,

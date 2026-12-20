@@ -21,12 +21,12 @@ describe("PrPill", () => {
   });
 
   it.each([
-    ["open", "border-(--pr-status-chip-border-success)", "text-green-text"],
+    ["open", "border-border2", "text-fg2"],
     ["conflicts", "border-(--pr-status-chip-border-warning)", "text-yellow-text"],
     ["ready", "border-(--pr-status-chip-border-success)", "text-green-text"],
     ["merged", "border-(--pr-status-chip-border-merged)", "text-violet-on-bg"],
     ["closed", "border-(--pr-status-chip-border-closed)", "text-red-on-bg"],
-  ] as const)("wears the PR status island's %s colours", (tone, border, text) => {
+  ] as const)("wears the %s colours; only ready is green", (tone, border, text) => {
     const markup = pill(tone);
     expect(markup).toContain(border);
     expect(markup).toContain(text);

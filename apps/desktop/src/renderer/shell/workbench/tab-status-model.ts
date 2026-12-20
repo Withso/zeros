@@ -16,6 +16,7 @@ import {
   CloudRuntimeAccessError,
 } from "../../platform/bridge/cloud-runtime-access-error";
 import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
+import { isLoopbackUrl, normalizeBrowserUrl } from "./tabs/localhost-url";
 import {
   describeConnectionRejection,
   type ConnectionRejection,
@@ -137,8 +138,10 @@ export interface WorkbenchStatus {
   message: string;
   diagnostic?: string;
   action?: "Retry";
-  /** Replaces Retry when retrying cannot fix the condition. */
+  /** Replaces Retry when retrying cannot fix the condition, or follows it when retrying still may. */
   command?: WorkbenchCommand;
+  /** The empty pane's line when the condition names its own next step. */
+  empty?: string;
   connectionPhase?: "connecting" | "reconnecting";
 }
 
@@ -188,6 +191,7 @@ export function describeWorkbenchEmptyState(
   status: WorkbenchStatus | null,
   singleFile = false,
 ): string {
+  if (status?.empty) return status.empty;
   const kind: EmptyStateKind =
     status?.tone === "pending"
       ? "pending"
@@ -331,13 +335,18 @@ export function workbenchFailureDiagnostic(error: unknown): string {
  * stays diagnostic. */
 export class WorkbenchConditionError extends Error {
   readonly command?: WorkbenchCommand;
+  /** Keep Retry beside the command. */
+  readonly retry?: boolean;
+  readonly empty?: string;
   constructor(
     message: string,
-    options?: { cause?: unknown; command?: WorkbenchCommand },
+    options?: { cause?: unknown; command?: WorkbenchCommand; retry?: boolean; empty?: string },
   ) {
     super(message, options);
     this.name = "WorkbenchConditionError";
     if (options?.command) this.command = options.command;
+    if (options?.retry) this.retry = true;
+    if (options?.empty) this.empty = options.empty;
   }
 }
 
@@ -352,7 +361,9 @@ export function describeWorkbenchFailure(
       tone: "error",
       message: error.message,
       diagnostic: workbenchFailureDiagnostic(error.cause ?? error),
-      ...(error.command ? { command: error.command } : { action: "Retry" as const }),
+      ...(error.command ? { command: error.command } : {}),
+      ...(!error.command || error.retry ? { action: "Retry" as const } : {}),
+      ...(error.empty ? { empty: error.empty } : {}),
     };
   const diagnostic = workbenchFailureDiagnostic(error);
   const state =
@@ -386,6 +397,17 @@ export function describeWorkbenchFailure(
     diagnostic,
     action: "Retry",
   };
+}
+
+/** Whether the workspace's engine or machine state concerns this tab. A
+ * Browser tab needs it for a local page, a preview, or its start page (which
+ * lists the workspace's local servers); a public site loads the same whether
+ * or not the engine is reachable. */
+export function workbenchTabUsesWorkspaceRuntime(tab: WorkbenchTab): boolean {
+  if (tab.type !== "browser") return true;
+  if (tab.previewSource) return true;
+  const url = normalizeBrowserUrl(tab.url ?? "");
+  return !url || isLoopbackUrl(url);
 }
 
 export function workbenchStatusKey(
@@ -429,7 +451,9 @@ export interface WorkbenchSource {
   pending: boolean;
   primary?: boolean;
   hasContent?: boolean;
-  retry?: () => void | Promise<unknown>;
+  /** `explicit`: the person pressed Retry, rather than the single silent retry after a first failure. A read that
+   * remembers a permanent failure retries it only then. */
+  retry?: (request?: { explicit: boolean }) => void | Promise<unknown>;
   /** Equivalent mounted consumers identify the same exact read, even when
    * their retry closures or failure publication times differ. */
   retryKey?: string;
@@ -705,7 +729,7 @@ export class WorkbenchStatusSources {
         if (reconnect) await reconnect();
         if (ended) return;
         await Promise.allSettled(
-          callbacks.map((callback) => Promise.resolve().then(callback)),
+          callbacks.map((callback) => Promise.resolve().then(() => callback({ explicit: !silent }))),
         );
         completed = true;
         settled();

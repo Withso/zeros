@@ -29,6 +29,6 @@ Use already-declared styles and tokens when they fit. A standalone reference put
 
 - Reuse what the directory already declares: its style sources, the application's utility classes and tokens, `tokens.css`, its Design stylesheets and its components. A frame never reinvents a class that exists under another name, and defines none of its own: a new shared class goes in a Design stylesheet, a component's in its main.
 - Write a token as `var(--name)` rather than the value it holds; copy exact values from source only where no token exists.
-- Declarations shared by several elements belong in one class; inline `style` is for one-off values and people's Style panel edits.
+- Declarations shared by several elements belong in one class; inline `style` is for one-off values and people's properties panel edits.
 - Markup repeated three or more times belongs in a component (`reference/format.md`, Components).
 - A targeted request stays targeted: change what was asked and leave unrelated layout, spacing, colors and copy as they are.

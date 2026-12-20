@@ -13,7 +13,9 @@ const state = vi.hoisted(() => ({
   user: "",
   refresh: vi.fn(),
   warmAccess: vi.fn(),
+  branchPrefix: undefined as string | null | undefined,
 }));
+vi.mock("../../../features/settings/use-cloud-branch-prefix", () => ({ useCloudBranchPrefix: (enabled: boolean) => enabled ? state.branchPrefix : undefined }));
 vi.mock("../cloud-create-access-warm", () => ({ warmCloudCreateAccess: state.warmAccess }));
 vi.mock("../../../features/team/team-store", () => ({
   getActiveOrganizationIdSnapshot: () => state.personal ? null : state.org,
@@ -67,6 +69,7 @@ beforeEach(() => {
   state.repositories = [first, second];
   state.refresh.mockReset();
   state.warmAccess.mockReset();
+  state.branchPrefix = undefined;
   rememberComputerRepository(JSON.stringify([computerUser, computerOrg]), null);
 });
 describe("Create from the active Cloud Computer", () => {
@@ -110,6 +113,19 @@ describe("Create from the active Cloud Computer", () => {
       organizationId: computerOrg,
       repository: { owner: "example", name: "project" },
     });
+  });
+  it("names the new branch under the creator's Settings → Git prefix, empty for none", () => {
+    state.branchPrefix = "jordan";
+    expect(cloudCreateRequest(create({ owner: create().sourceOwner!, base: computerBranchBase("trunk") }))).toEqual({
+      organizationId: computerOrg,
+      repository: { owner: "example", name: "project" },
+      sourceBranch: "trunk",
+      branchPrefix: "jordan",
+    });
+    state.branchPrefix = null;
+    expect(cloudCreateRequest(create())).toMatchObject({ branchPrefix: null });
+    // Not read while Create is inactive.
+    expect(create(null, false).branchPrefix).toBeUndefined();
   });
   it("blocks creation until the organization has a live build or a repository", () => {
     state.repositories = null;

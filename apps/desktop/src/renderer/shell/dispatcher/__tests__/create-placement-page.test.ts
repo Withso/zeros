@@ -9,11 +9,35 @@ const s = vi.hoisted(() => ({
   cloudFeature: true,
   settings: new Map<string, unknown>(),
   organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } } as { id: string; name: string; isPersonal: boolean; workspaceCapabilities?: { local: boolean; cloud: boolean } },
-  projects: [] as Array<{ id: string; name: string; repoRoot: string; repoSlug: string; isGitRepository?: boolean }>,
+  projects: [] as Array<{ id: string; name: string; repoRoot: string; repoSlug: string; isGitRepository?: boolean; originUrl?: string }>,
   cloudReason: null as string | null,
   dispatch: vi.fn(),
   composerKeys: [] as Array<string | null>,
+  composerProps: null as null | { initialConfiguration?: { selection: { agentId: string } }; onConfigurationChange?: (configuration: unknown) => void },
+  cloudRepositories: [{ id: "withso/zeros", owner: "withso", name: "zeros", defaultBranch: "main" }],
+  selectedCloud: null as string | null,
+  selectComputerRepository: vi.fn(),
+  computerSources: [] as unknown[],
+  sourceProps: null as null | { branchRequest: unknown; onBranchRequestHandled: (id: number) => void },
+  toastInfo: vi.fn(),
+  localSource: null as null | { openRequestId?: number | null },
+  cloudSource: null as null | { openRequestId?: number | null },
+  cloudTarget: null as null | { value: string | null; onChange(branch: string | null): void },
+  goBack: vi.fn(() => true),
+  createCloud: vi.fn(),
+  watchOutcome: vi.fn(),
 }));
+vi.mock("../../../state/cloud-workspace-create", () => ({
+  createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args),
+}));
+vi.mock("../cloud-create-outcome", async (original) => ({
+  ...(await original<typeof import("../cloud-create-outcome")>()),
+  watchCloudCreateOutcome: (...args: unknown[]) => s.watchOutcome(...args),
+}));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => {
+  const actual = await original<typeof import("../../../shared/ui/primitives/elements")>();
+  return { ...actual, toast: Object.assign(Object.create(actual.toast), { info: s.toastInfo }) };
+});
 
 vi.mock("../../../config/release-channel", async (original) => ({
   ...(await original<typeof import("../../../config/release-channel")>()),
@@ -54,35 +78,59 @@ vi.mock("../../../platform/runtime", async (original) => ({
   ...(await original<typeof import("../../../platform/runtime")>()),
   useNativeRuntime: () => ({ ready: false, expectedElectron: false }),
 }));
-vi.mock("../create-from-source", () => ({ CreateFromSource: () => null, warmCreateSourceProject: () => {} }));
+vi.mock("../../shell-tabs-actions", () => ({ goBackInShellHistory: s.goBack }));
+vi.mock("../create-from-source", () => ({
+  CreateFromSource: (props: NonNullable<typeof s.sourceProps> & { openRequestId?: number | null }) => {
+    s.sourceProps = props;
+    s.localSource = props;
+    return null;
+  },
+  warmCreateSourceProject: () => {},
+  LocalCreateTarget: () => null,
+}));
 vi.mock("../cloud-computer-source", () => ({
-  CloudComputerSourcePicker: () => null,
+  CloudComputerSourcePicker: (props: { openRequestId?: number | null }) => { s.cloudSource = props; return null; },
   computerSourceReadKey: () => "source",
+  computerBranchBase: (name: string) => ({ kind: "branch", branch: `refs/heads/${name}`, label: name, source: "github" }),
   warmComputerSources: () => {},
+  CloudCreateTarget: (props: NonNullable<typeof s.cloudTarget>) => { s.cloudTarget = props; return null; },
 }));
 vi.mock("../dispatcher-composer", () => ({
-  DispatcherComposer: ({ draftKey }: { draftKey: string | null }) => {
+  DispatcherComposer: (props: { draftKey: string | null; onOpenAttachment?: (attachment: { id: string; name: string }) => void } & NonNullable<typeof s.composerProps>) => {
+    const { draftKey, onOpenAttachment } = props;
     s.composerKeys.push(draftKey);
-    return createElement("div", { "data-composer": draftKey ?? "none" });
+    s.composerProps = props;
+    return createElement("div", null,
+      createElement("textarea", { "data-composer": draftKey ?? "none", "aria-label": "Prompt" }),
+      createElement("button", { type: "button", onClick: () => onOpenAttachment?.({ id: "file", name: "notes.md" }) }, "Open notes.md"));
   },
 }));
+vi.mock("../create-attachment-preview-panel", () => ({
+  CreateAttachmentPreviewPanel: () => createElement("aside", { "aria-label": "Attachment preview" }),
+}));
 vi.mock("../cloud-create", () => ({
-  useCloudCreate: (_a: boolean, _b: unknown, _c: unknown, _d: unknown, placement?: "local" | "cloud") => {
+  useCloudCreate: (_a: boolean, computerSource: unknown, _c: unknown, _d: unknown, placement?: "local" | "cloud") => {
     const computerMode = placement === "cloud";
     const repository = { id: "repo-1", owner: "withso", name: "zeros", defaultBranch: "main" };
+    s.computerSources.push(computerSource);
+    const sourceOwner = computerMode && !s.organization.isPersonal ? "owner" : null;
     return {
       reason: computerMode ? s.cloudReason : null,
       checking: false,
       organization: s.organization,
-      repository: null,
+      repository: computerMode && !s.organization.isPersonal ? { owner: "withso", repo: "zeros" } : null,
       baseBranch: null,
       computerMode,
       computerOwner: s.organization.isPersonal ? null : JSON.stringify(["member", s.organization.id]),
-      computerRepository: computerMode && !s.organization.isPersonal ? repository : null,
+      computerRepository: computerMode && !s.organization.isPersonal
+        ? s.cloudRepositories.find(row => row.id === s.selectedCloud) ?? repository : null,
       rememberedRepositoryId: s.organization.isPersonal ? null : "repo-1",
-      computerRepositories: s.organization.isPersonal ? [] : [repository],
-      selectComputerRepository: vi.fn(),
-      sourceOwner: null,
+      computerRepositories: s.organization.isPersonal ? [] : [repository, ...s.cloudRepositories],
+      selectComputerRepository: s.selectComputerRepository,
+      projects: null,
+      project: null,
+      githubLevels: { key: "levels", connections: null, projects: undefined, refresh: () => {} },
+      sourceOwner,
       computerBase: null,
       defaultBranch: "main",
       refreshComputer: vi.fn(),
@@ -103,16 +151,20 @@ import { DispatcherPage } from "../dispatcher-modal";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
+import { peekCreateLinkRequest, requestCreateLink, resetCreateLinkRequestForTests } from "../create-link-request";
+import { useWorkspaceStore } from "../../../state/store";
+import type { DispatcherCreatePayload } from "../dispatcher-composer";
+import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
 
 let container: HTMLDivElement;
 let root: Root | null = null;
 const noop = () => {};
 
-function render() {
+function render(initialProjectId?: string | null) {
   act(() => {
     root?.render(
       createElement(TooltipProvider, null,
-        createElement(DispatcherPage, { active: true, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
+        createElement(DispatcherPage, { active: true, initialProjectId, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
     );
   });
 }
@@ -146,7 +198,22 @@ beforeEach(() => {
   ];
   s.cloudReason = null;
   s.dispatch.mockClear();
+  s.goBack.mockClear();
+  s.createCloud.mockReset();
+  s.watchOutcome.mockReset();
   s.composerKeys = [];
+  s.composerProps = null;
+  s.selectedCloud = null;
+  s.selectComputerRepository.mockReset();
+  s.selectComputerRepository.mockImplementation((id: string) => { s.selectedCloud = id; });
+  s.toastInfo.mockClear();
+  s.computerSources = [];
+  s.sourceProps = null;
+  resetCreateLinkRequestForTests();
+  s.localSource = null;
+  s.cloudSource = null;
+  s.cloudTarget = null;
+  resetCreateFromSourceRequestForTests();
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
 afterEach(() => {
@@ -231,6 +298,21 @@ describe("Create placement control", () => {
     expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("ship it");
   });
 
+  it("carries the agent choice to the cloud side only when cloud workspaces can run it", () => {
+    const configuration = (agentId: string) => ({ selection: { agentId, agentName: agentId, model: null },
+      effort: "high", fast: false, permissionMode: "auto", lastModeId: null });
+    render();
+    act(() => s.composerProps!.onConfigurationChange!(configuration("opencode")));
+    press(tab("Cloud")!);
+    // The cloud composer seeds its own default from the agents the cloud runs.
+    expect(s.composerProps!.initialConfiguration).toBeUndefined();
+    press(tab("This Mac")!);
+    expect(s.composerProps!.initialConfiguration?.selection.agentId).toBe("opencode");
+    act(() => s.composerProps!.onConfigurationChange!(configuration("claude")));
+    press(tab("Cloud")!);
+    expect(s.composerProps!.initialConfiguration?.selection.agentId).toBe("claude");
+  });
+
   it("explains a blocked cloud side in the tray under the composer, with nothing above it", () => {
     s.settings.set("create:placement:v1", "cloud");
     s.cloudReason = "Creating a cloud workspace requires Pro.";
@@ -254,5 +336,201 @@ describe("Create placement control", () => {
     expect(container.querySelector("[data-composer]")?.getAttribute("data-composer")).toBe(
       createComposerDraftKey({ owner: "local", placement: "cloud", project: null }),
     );
+  });
+});
+
+describe("Create links", () => {
+  const link = (repository: string, branch: string | null = null) => act(() => requestCreateLink({ repository, branch }));
+
+  it("chooses the linked Local repository and hands its branch to the source picker, creating nothing", () => {
+    s.projects = [
+      { id: "local-other", name: "Other", repoRoot: "/Users/me/other", repoSlug: "other", originUrl: "https://github.com/withso/other.git" },
+      { id: "local-zeros", name: "Zeros", repoRoot: "/Users/me/zeros", repoSlug: "zeros", originUrl: "git@github.com:Withso/Zeros.git" },
+    ];
+    render();
+    link("withso/zeros", "feature/x");
+    expect(s.dispatch).toHaveBeenCalledWith({ type: "OPEN_CREATE_PAGE", projectId: "local-zeros" });
+    expect(peekCreateLinkRequest()).toBeNull();
+    expect(tab("This Mac")?.getAttribute("aria-selected")).toBe("true");
+    expect(s.sourceProps?.branchRequest).toMatchObject({ branch: "feature/x", placement: "local", target: "local-zeros" });
+    act(() => s.sourceProps!.onBranchRequestHandled((s.sourceProps!.branchRequest as { id: number }).id));
+    expect(s.sourceProps?.branchRequest).toBeNull();
+    expect(s.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("switches to Cloud for a repository only the cloud has, then chooses it and its branch", () => {
+    render();
+    link("withso/zeros", "feature/x");
+    expect(tab("Cloud")?.getAttribute("aria-selected")).toBe("true");
+    expect(s.selectComputerRepository).toHaveBeenCalledExactlyOnceWith("withso/zeros");
+    expect(peekCreateLinkRequest()).toBeNull();
+    expect(s.computerSources.at(-1)).toEqual({
+      owner: "owner",
+      base: { kind: "branch", branch: "refs/heads/feature/x", label: "feature/x", source: "github" },
+    });
+    expect(s.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("opens Create with a short note for a repository on neither side", () => {
+    render();
+    link("acme/unknown");
+    expect(peekCreateLinkRequest()).toBeNull();
+    expect(s.selectComputerRepository).not.toHaveBeenCalled();
+    expect(s.toastInfo).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("acme/unknown"));
+  });
+});
+
+describe("Create from a branch or pull request (⇧⌘N)", () => {
+  it("opens This Mac's source picker for the routed repository", () => {
+    requestCreateFromSource("local-zeros");
+    render("local-zeros");
+    expect(s.localSource?.openRequestId).toEqual(expect.any(Number));
+    expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+
+  it("opens the cloud source picker for a cloud repository", () => {
+    requestCreateFromSource("cloud-zeros");
+    render("cloud-zeros");
+    expect(tab("Cloud")?.getAttribute("aria-selected")).toBe("true");
+    expect(s.cloudSource?.openRequestId).toEqual(expect.any(Number));
+    expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+
+  it("follows Create's own repository when the request names none", () => {
+    requestCreateFromSource(null);
+    render(null);
+    expect(s.localSource?.openRequestId).toEqual(expect.any(Number));
+  });
+
+  it("opens the repository menu first when there is no repository", () => {
+    s.organization = { id: "local-personal", name: "Personal", isPersonal: true };
+    s.projects = [];
+    requestCreateFromSource(null);
+    render(null);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+});
+
+describe("Escape on the Create page", () => {
+  const escape = (target: EventTarget = document.body) => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { target.dispatchEvent(event); });
+    return event;
+  };
+
+  it("leaves the prompt first, then goes back with the draft kept", () => {
+    render();
+    createComposerDrafts.set(localDraft, { text: "half a thought", json: null, attachments: [] });
+    const prompt = container.querySelector<HTMLTextAreaElement>("[data-composer]")!;
+    prompt.focus();
+    escape(prompt);
+    expect(document.activeElement).not.toBe(prompt);
+    expect(s.goBack).not.toHaveBeenCalled();
+    expect(escape().defaultPrevented).toBe(true);
+    expect(s.goBack).toHaveBeenCalledTimes(1);
+    expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("half a thought");
+  });
+
+  it("closes a shown attachment preview before going back", () => {
+    render();
+    const open = [...container.querySelectorAll("button")].find((button) => button.textContent === "Open notes.md")!;
+    act(() => { open.click(); });
+    expect(container.querySelector('[aria-label="Attachment preview"]')).not.toBeNull();
+    escape();
+    expect(container.querySelector('[aria-label="Attachment preview"]')).toBeNull();
+    expect(s.goBack).not.toHaveBeenCalled();
+    escape();
+    expect(s.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Escape to an open menu or dialog, and does nothing while hidden", () => {
+    render();
+    const menu = document.body.appendChild(document.createElement("div"));
+    menu.setAttribute("role", "menu");
+    escape();
+    menu.remove();
+    expect(s.goBack).not.toHaveBeenCalled();
+    act(() => {
+      root?.render(
+        createElement(TooltipProvider, null,
+          createElement(DispatcherPage, { active: false, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
+      );
+    });
+    escape();
+    expect(s.goBack).not.toHaveBeenCalled();
+  });
+});
+
+describe("Create in the cloud hands the prompt to the new workspace's chat", () => {
+  const WORKSPACE = "33333333-3333-4333-8333-333333333333";
+  const folder = `cloud://${ORG}/${WORKSPACE}`;
+  const submit = () => {
+    s.settings.set("create:placement:v1", "cloud");
+    render();
+    const saved = createComposerDrafts.set(cloudDraft(), { text: "Reply with exactly: pong", json: null, attachments: [] })!;
+    const payload: DispatcherCreatePayload = {
+      serialized: { isEmpty: false, segments: [{ type: "text", text: "Reply with exactly: pong" }], displayText: "Reply with exactly: pong", attachments: [], json: null },
+      selection: { agentId: "claude", agentName: "Claude Code", model: null },
+      effort: "high", fast: false, permissionMode: "auto", lastModeId: null, additionalDirectories: [],
+      draft: { key: cloudDraft(), revision: saved.revision },
+    } as unknown as DispatcherCreatePayload;
+    let resolve!: (document: unknown) => void;
+    s.createCloud.mockReturnValue(new Promise(done => { resolve = done; }));
+    let created!: Promise<void>;
+    act(() => { created = (s.composerProps as unknown as { onCreate: (payload: DispatcherCreatePayload) => Promise<void> }).onCreate(payload); });
+    expect(s.createCloud).toHaveBeenCalledTimes(1);
+    return async () => {
+      await act(async () => {
+        resolve({ id: WORKSPACE, organizationId: ORG });
+        await created;
+      });
+    };
+  };
+  const actions = () => s.dispatch.mock.calls.map(([action]) => action as { type: string; chat?: { folder: string }; openWorkspace?: unknown; chats?: { folder: string }[] });
+
+  it("starts the workspace from the branch chosen in Merge into", async () => {
+    s.settings.set("create:placement:v1", "cloud");
+    render();
+    expect(s.cloudTarget?.value).toBeNull();
+    act(() => s.cloudTarget!.onChange("release"));
+    expect(s.cloudTarget?.value).toBe("release");
+    s.createCloud.mockReturnValue(new Promise(() => {}));
+    act(() => { void (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
+    expect(s.createCloud).toHaveBeenCalledWith(expect.objectContaining({ repository: { owner: "withso", name: "zeros" }, baseBranch: "release" }), "code");
+  });
+
+  it("opens the chat when the first workspace replaces the empty-home Create before the create confirms", async () => {
+    const confirm = submit();
+    // The shell shows Create in place of an empty Dashboard; the new workspace's
+    // project ends that, so Create unmounts although the person navigated nowhere.
+    act(() => root?.render(null));
+    await confirm();
+    const added = actions().find(action => action.type === "ADD_CHAT");
+    expect(added?.chat?.folder).toBe(folder);
+    expect(added?.openWorkspace).toBeTruthy();
+    expect(actions().map(action => action.type)).toContain("REQUEST_AUTO_SEND");
+    expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+  });
+
+  it("keeps the prompt in a chat of the workspace without opening it once the person has moved on", async () => {
+    const confirm = submit();
+    act(() => root?.render(null));
+    act(() => useWorkspaceStore.setState(state => ({ navigationVersion: (state.navigationVersion ?? 0) + 1 })));
+    await confirm();
+    expect(actions().some(action => action.type === "ADD_CHAT" || action.type === "OPEN_WORKSPACE")).toBe(false);
+    const merged = actions().find(action => action.type === "MERGE_CHATS");
+    expect(merged?.chats?.[0]?.folder).toBe(folder);
+    expect(actions().map(action => action.type)).toEqual(expect.arrayContaining(["SET_CHAT_DRAFT", "REQUEST_AUTO_SEND"]));
+    expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+  });
+
+  it("never pulls another organization into the chat and keeps the prompt in Create", async () => {
+    const confirm = submit();
+    s.organization = { id: "44444444-4444-4444-8444-444444444444", name: "Other", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } };
+    await confirm();
+    expect(actions().some(action => ["ADD_CHAT", "MERGE_CHATS", "SET_CHAT_DRAFT", "REQUEST_AUTO_SEND"].includes(action.type))).toBe(false);
+    expect(s.watchOutcome).toHaveBeenCalledWith(expect.objectContaining({ backgroundOrganization: "Withso" }));
+    expect(createComposerDrafts.get(cloudDraft())?.draft.text).toBe("Reply with exactly: pong");
   });
 });

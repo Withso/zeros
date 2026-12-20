@@ -96,6 +96,9 @@ const cmdArgs = [
   `--target=${mapping.bunTarget}`,
   "--define",
   `__ZEROS_CLOUD_WORKSPACES_ENABLED_BAKED__=${JSON.stringify(cloudWorkspacesEnabled)}`,
+  // The remote host's plaintext fixture key store is for source runs only.
+  "--define",
+  "__ZEROS_HOST_FIXTURE_KEYS_BAKED__=false",
   "--outfile",
   outfile,
 ];

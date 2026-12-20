@@ -2,6 +2,7 @@ import { toast } from "../../shared/ui/primitives/elements/toast";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useSessionsStore } from "./sessions-store";
 import { logEvent } from "../../platform/observability/logging/renderer-log";
+import { backgroundChatToast } from "../../platform/notify-user";
 
 /** Closed renderer reasons. Queue readiness maps its terminal causes here. */
 export type AgentSendFailureReason =
@@ -91,7 +92,9 @@ export function notifyAgentSendFailure(input: AgentSendFailureInput): boolean {
       break;
     case "workspace_archived":
       message = "Cloud workspace is archived";
-      description = "Restore the workspace before sending again.";
+      description = "Unarchive the workspace before sending again.";
+      // The sidebar's Unarchive. It sends nothing; the message stays queued.
+      if (input.folder) action = { label: "Unarchive", onClick: () => unarchiveFolder(input.folder!) };
       break;
     case "workspace_unavailable":
       message = "Cloud workspace is unavailable";
@@ -101,6 +104,15 @@ export function notifyAgentSendFailure(input: AgentSendFailureInput): boolean {
   if (input.onRetry && ["queued_timeout", "history_unavailable", "workspace_start_timeout", "workspace_stopped", "workspace_unavailable"].includes(reason)) {
     action = { label: "Retry", onClick: input.onRetry };
   }
-  toast.error(message, { id: `agent-send-failure:${key}`, description, action });
+  toast.error(message, { id: `agent-send-failure:${key}`, ...backgroundChatToast(input.chatId, { description, action }) });
   return true;
 }
+
+function unarchiveFolder(folder: string): void {
+  // Loaded on click: archive actions pull in the workspace lifecycle graph.
+  void import("../../state/archive-actions").then(({ unarchiveWorkspaceForFolder }) => {
+    if (!unarchiveWorkspaceForFolder(folder))
+      toast.error("Couldn't find this workspace", { description: "Unarchive it from the sidebar." });
+  });
+}
+

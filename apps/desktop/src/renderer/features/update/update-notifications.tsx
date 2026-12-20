@@ -9,14 +9,16 @@
 //
 //   • A persistent "New update available" toast (See changes · [Restart when
 //     idle] · Restart) only after the platform installer confirms staging.
-//     Deferred restarts wait for agents and Local setup.
+//     Deferred restarts wait for agents, Local setup and Local run actions.
 //     The General preference can arm this automatically for staged updates.
 //   • Dismissing (×) suppresses the toast and re-surfaces it after
 //     RESHOW_INTERVAL_MS. An update installs only from Restart (or the
 //     automatic preference), never on an ordinary quit.
 //   • The macOS "Check for Updates" menu item (menu-check-for-updates event)
 //     runs a manual check and, when nothing's newer, shows a "You're up to
-//     date!" toast.
+//     date!" toast. When it finds an update still downloading, the same toast
+//     shows "Downloading update" with its percent until it is ready. Background
+//     downloads stay silent.
 //
 // The actual download/install lives in apps/desktop/electron/updater.ts; this is just the
 // view. Under `pnpm dev` (no packaged main) the updater no-ops, so a manual
@@ -30,6 +32,7 @@ import {
   nativeInvoke,
   nativeListen,
 } from "@/renderer/platform/runtime";
+import { openChangelog } from "./changelog";
 import { useUpdater } from "@/renderer/platform/updater";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
 import {
@@ -48,10 +51,10 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
-import { readLocalSetupRunning, useLocalSetupRunning } from "./local-setup-activity";
+import { readLocalWork, useLocalWork, type LocalWork } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
-
-const CHANGELOG_URL = "https://zeros.build/changelog";
+import { onUpdateCheckRequest } from "./update-actions";
+import { downloadPercent } from "./download-progress";
 
 // How long to suppress the toast after the user dismisses it (×): re-surfacing
 // every hour just nags — a few hours strikes the balance. Tune freely.
@@ -77,13 +80,15 @@ async function readUserIdleSeconds(): Promise<number> {
   }
 }
 
-function openChangelog(): void {
-  if (isElectron()) {
-    void nativeInvoke("shell_open_url", { url: CHANGELOG_URL });
-  } else {
-    window.open(CHANGELOG_URL, "_blank", "noopener,noreferrer");
-  }
-}
+const LOCAL_WORK_ACTIVITY: Record<LocalWork, { running: string; still: string; withAgents: string }> = {
+  setup: { running: "Setup script running", still: "Setup still running", withAgents: "Agents and setup running" },
+  run: { running: "Run action running", still: "Run action still running", withAgents: "Agents and run action running" },
+  "setup and run": {
+    running: "Setup and run action running",
+    still: "Setup and run action still running",
+    withAgents: "Agents, setup and run action running",
+  },
+};
 
 export function UpdateNotifications(): ReactElement | null {
   const { status, install } = useUpdater();
@@ -102,6 +107,7 @@ export function UpdateNotifications(): ReactElement | null {
   const [startingRestart, setStartingRestart] = useState(false);
   const [setupWaitExpiredVersion, setSetupWaitExpiredVersion] = useState<string | null>(null);
   const setupWait = useRef<{ version: string; deadline: number } | null>(null);
+  const [waitWork, setWaitWork] = useState<LocalWork>("setup");
   // Keep explicit one-time intent independent: disabling the preference only
   // cancels automatic restarts, not a restart the user separately requested.
   const shouldRestartWhenIdle = restartWhenIdle !== null || restartAutomatically;
@@ -111,6 +117,8 @@ export function UpdateNotifications(): ReactElement | null {
   // is freed, and used to loop invisibly forever). Show each distinct message
   // once, not once per 5-minute retry.
   const [shownError, setShownError] = useState("");
+  // The version a manual check found, followed until it is ready, fails or is dismissed.
+  const [followedVersion, setFollowedVersion] = useState<string | null>(null);
 
   const ready = status.kind === "ready";
   // From the Restart click until the app quits or main reports a failure.
@@ -119,16 +127,22 @@ export function UpdateNotifications(): ReactElement | null {
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
     (!shouldRestartWhenIdle || setupWaitExpired) && !restarting;
-  const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast && !setupWaitExpired));
+  const showDownloadToast = followedVersion !== null && !required &&
+    (status.kind === "checking" || status.kind === "available" || status.kind === "downloading");
+  const percent = downloadPercent(status);
+  const downloadVersion = version || followedVersion;
+  const localWork = useLocalWork(useDocumentActive(showReadyToast && !setupWaitExpired));
   const activity = anyAgentRunning
-    ? (setupRunning && !setupWaitExpired ? "Agents and setup running" : "Agents running")
-    : setupWaitExpired ? "Setup still running" : setupRunning ? "Setup script running" : undefined;
+    ? (localWork && !setupWaitExpired ? LOCAL_WORK_ACTIVITY[localWork].withAgents : "Agents running")
+    : setupWaitExpired
+      ? LOCAL_WORK_ACTIVITY[waitWork].still
+      : localWork ? LOCAL_WORK_ACTIVITY[localWork].running : undefined;
 
-  // ── Manual "Check for Updates" (macOS app menu) ──
+  // ── Manual "Check for Updates" (macOS app menu, command palette) ──
   useEffect(() => {
     if (!isElectron()) return;
     let unlisten: (() => void) | null = null;
-    void nativeListen("menu-check-for-updates", () => {
+    const check = () => {
       void (async () => {
         // An explicit menu click means "show me the state now": let a still-
         // persisting failure toast again with this fresh attempt.
@@ -150,9 +164,10 @@ export function UpdateNotifications(): ReactElement | null {
             // acknowledge the automatic restart while keeping it armed.
             setSuppressedUntil(0);
             setRestartWhenIdle(null);
+            setFollowedVersion(meta.version);
             if (getRestartAutomaticallyOnUpdate()) {
               toast.info(
-                "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
+                "Zeros will restart to update once agents, setup and run actions are idle and you've been away for 10 minutes.",
               );
             }
           }
@@ -162,10 +177,18 @@ export function UpdateNotifications(): ReactElement | null {
           toast.error("Couldn't check for updates — try again in a bit.");
         }
       })();
-    }).then((fn) => {
-      unlisten = fn;
+    };
+    const offRequest = onUpdateCheckRequest(check);
+    let disposed = false;
+    void nativeListen("menu-check-for-updates", check).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      offRequest();
+      unlisten?.();
+    };
   }, []);
 
   // ── Action handlers (stable identities) ──
@@ -176,18 +199,42 @@ export function UpdateNotifications(): ReactElement | null {
   }, [install, setupWaitExpired]);
 
   const handleRestartWhenIdle = useCallback(() => {
-    setRestartWhenIdle(setupRunning ? "setup" : "idle");
+    setRestartWhenIdle(localWork ? "setup" : "idle");
     dismissUpdateToast();
-  }, [setupRunning]);
+  }, [localWork]);
 
   const handleDismiss = useCallback(() => {
     setSuppressedUntil(Date.now() + RESHOW_INTERVAL_MS);
   }, []);
 
+  const handleStopFollowing = useCallback(() => setFollowedVersion(null), []);
+
+  // ── Follow a manually found download until it settles ──
+  useEffect(() => {
+    if (followedVersion === null) return;
+    if (status.kind === "ready" || status.kind === "error") setFollowedVersion(null);
+    else if (status.kind === "idle") {
+      // Main reports a failed background download as idle; this one was asked for.
+      setFollowedVersion(null);
+      toast.error("Couldn't download the update — try again in a bit.");
+    }
+  }, [followedVersion, status.kind]);
+
   // ── Show / update / hide the persistent toast ──
   useEffect(() => {
     if (!showReadyToast) {
-      dismissUpdateToast();
+      if (!showDownloadToast) {
+        dismissUpdateToast();
+        return;
+      }
+      // Same toast id: it turns into the ready toast in place once staged.
+      showUpdateToast({
+        title: "Downloading update",
+        description: [`Version ${downloadVersion}`, percent === null ? null : `${percent}%`].filter(Boolean).join(" · "),
+        progress: percent,
+        onSeeChanges: openChangelog,
+        onDismiss: handleStopFollowing,
+      });
       return;
     }
     showUpdateToast({
@@ -204,6 +251,10 @@ export function UpdateNotifications(): ReactElement | null {
     });
   }, [
     showReadyToast,
+    showDownloadToast,
+    downloadVersion,
+    percent,
+    handleStopFollowing,
     version,
     activity,
     anyAgentRunning,
@@ -245,12 +296,13 @@ export function UpdateNotifications(): ReactElement | null {
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
     const canRestart = () => stillWanted() && !anyAgentHasActiveWork(useSessionsStore.getState());
-    function setupBlocksRestart(setup: boolean | null): boolean {
+    function setupBlocksRestart(setup: LocalWork | false | null): boolean {
       if (setup === false || (setup === null && !setupWait.current)) {
         setupWait.current = null;
         setSetupWaitExpiredVersion(null);
         return false;
       }
+      if (setup) setWaitWork(setup);
       const now = Date.now();
       const waiting = setupWait.current ??= { version, deadline: now + SETUP_WAIT_LIMIT_MS };
       const remaining = waiting.deadline - now;
@@ -260,7 +312,7 @@ export function UpdateNotifications(): ReactElement | null {
     }
     async function waitForSetup() {
       if (!stillWanted()) return;
-      const setup = await readLocalSetupRunning();
+      const setup = await readLocalWork();
       if (!stillWanted()) return;
       if (!setupBlocksRestart(setup) && canRestart()) {
         id = window.setTimeout(attempt, IDLE_GRACE_MS);
@@ -276,7 +328,7 @@ export function UpdateNotifications(): ReactElement | null {
           return;
         }
       }
-      const setup = await readLocalSetupRunning();
+      const setup = await readLocalWork();
       if (!canRestart()) return;
       if (setupBlocksRestart(setup)) return;
       // A stale ready snapshot must never arm main's install-on-download latch.

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sessionToolInventoryEntrySchema, sessionToolGroupSchema, sessionToolsSnapshotSchema } from "@zeros/protocol/agent-extensions";
+import { parseDesignManifest } from "../../design/manifest";
 import { createDesignDirectoryPages } from "../../design/metadata";
 import {
   parseCanvasFixture,
@@ -20,6 +21,7 @@ import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { createDesignWebDocumentState } from "@zeros/design-web";
 import { WorkspaceService, LOCAL_MAIN_WORKSPACE_ID } from "../service";
+import { readSettingsLayer, writeSettingsLayer } from "../../settings/store";
 import * as mcpRegistry from "../../agents/mcp-registry";
 import * as git from "../../git";
 import * as gitCommands from "../../git/git-exec";
@@ -755,6 +757,31 @@ describe("WorkspaceService", () => {
     expect(local.turnOpening?.msgId).toBe("u1");
   });
 
+  it("answers the prompt index for prompts outside the tail window", async () => {
+    const { upsertChatMessagesBulk } = await import("../../db/messages");
+    const chatId = "indexed";
+    const row = (id: string, role: string) => ({
+      msgId: id,
+      kind: "text",
+      payload: JSON.stringify({ id, kind: "text", role, text: `${role} ${id}`, createdAt: 1 }),
+      createdAt: 1,
+    });
+    upsertChatMessagesBulk(chatId, [
+      row("u1", "user"),
+      ...Array.from({ length: 400 }, (_, i) => row(`a${i}`, "agent")),
+      row("u2", "user"),
+    ]);
+
+    const result = (await svc.handle("messages.prompts", { chatId })) as {
+      prompts: Array<{ msgId: string; text: string }>;
+    };
+    expect(result.prompts.map(({ msgId, text }) => ({ msgId, text }))).toEqual([
+      { msgId: "u1", text: "user u1" },
+      { msgId: "u2", text: "user u2" },
+    ]);
+    await expect(svc.handle("messages.prompts", {})).rejects.toThrow();
+  });
+
   it("registers transcript-window migrations with the owning workspace barrier", async () => {
     const { upsertChat } = await import("../../db/chats");
     upsertChat({
@@ -1138,20 +1165,18 @@ describe("WorkspaceService", () => {
         target: { directory: string; exists: boolean } | null;
       };
       expect(initialized.target).toEqual({ directory, exists: true });
-      const settingsFile = path.join(created.path, ".zeros", "settings.toml");
-      const original = fs.readFileSync(settingsFile, "utf8");
+      // A stored pointer whose folder is gone (written by another build) resolves to no target.
+      const layer = { layer: "workspace-local" as const, checkout: created.path };
+      const original = readSettingsLayer(layer).doc;
       try {
-        fs.writeFileSync(
-          settingsFile,
-          '[design]\ndirectory_id="design_missing"\n',
-        );
+        writeSettingsLayer(layer, { design: { directory_id: "design_missing" } });
         await expect(
           svc.handle("design.listDirectories", {
             workspaceId: created.workspaceId,
           }),
         ).resolves.toMatchObject({ target: null });
       } finally {
-        fs.writeFileSync(settingsFile, original);
+        writeSettingsLayer(layer, original);
       }
     } finally {
       await svc.handle("workspace.delete", {
@@ -2905,6 +2930,52 @@ describe("WorkspaceService", () => {
     }
   });
 
+  it("binds the Local catalog to the selected registration for identical A to B to A page layouts", async () => {
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
+    execFileSync("git", ["add", "hello.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+    const created = await createWorkspace({
+      repoRoot: dir,
+      repoSlug: "design-catalog-switch",
+      kind: "design",
+    });
+    try {
+      const currentDesign = path.join(
+        created.path,
+        designDirectoryNameFor(created.path),
+      );
+      const alternateDesign = path.join(created.path, "Alternate Design");
+      fs.cpSync(currentDesign, alternateDesign, { recursive: true });
+      fs.rmSync(path.join(alternateDesign, "meta/design.toml"));
+      const copiedCanvas = fs.readFileSync(path.join(alternateDesign, "meta/canvas.json"), "utf8");
+      createDesignDirectoryPages(created.path, "Alternate Design", parseCanvasFixture(copiedCanvas), {
+        preservedCanvas: copiedCanvas, directories: [designDirectoryNameFor(created.path), "Alternate Design"],
+      });
+      const markerId = (folder: string) => parseDesignManifest(
+        fs.readFileSync(path.join(folder, "meta/design.toml"), "utf8"),
+      )!.id;
+      const first = markerId(currentDesign);
+      const second = markerId(alternateDesign);
+      expect(second).not.toBe(first);
+      const workspaceId = created.workspaceId;
+      await svc.handle("design.listDirectories", { workspaceId });
+      const catalogAdmission = { connectionId: "local-picker", authority: "local", authorized: () => true };
+      for (const [intent, directoryId] of [first, second, first].entries()) {
+        await svc.handle("settings.write", {
+          layer: "workspace-local", repoRoot: created.path,
+          patch: { design: { directory_id: directoryId, directory: null } },
+          confirmDesignDirectoryChange: true,
+        });
+        await expect(svc.handle("design.snapshot", { workspaceId })).resolves.toMatchObject({ snapshot: { directoryId } });
+        await expect(svc.handle("design.catalog.read", { version: 1, workspaceId, directoryId, intent }, { catalogAdmission }))
+          .resolves.toMatchObject({ status: "ready", owner: { directoryId, workspaceId } });
+      }
+    } finally {
+      await svc.handle("workspace.delete", { workspaceId: created.workspaceId, includeBranch: true });
+    }
+  });
+
   it("requires explicit confirmation before changing a live design-directory pointer", async () => {
     execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
     execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
@@ -3774,6 +3845,9 @@ describe("WorkspaceService", () => {
       ),
     ).rejects.toThrow(/restricted/i);
     await expect(
+      svc.handle("messages.prompts", { chatId: "c1" }, { remote: true }),
+    ).rejects.toThrow(/restricted/i);
+    await expect(
       svc.handle(
         "messages.truncateFrom",
         { chatId: "c1", fromMsgId: "m1" },
@@ -4355,6 +4429,82 @@ describe("WorkspaceService", () => {
     await expect(changing).resolves.toMatchObject({ baseBranch: "release" });
   });
 
+  it("lets index-only Git actions in a linked workspace skip another workspace's history lane", async () => {
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "Zeros Test", GIT_AUTHOR_EMAIL: "test@zeros.local", GIT_COMMITTER_NAME: "Zeros Test", GIT_COMMITTER_EMAIL: "test@zeros.local" };
+    execFileSync("git", ["add", "hello.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir, env: gitEnv });
+    const linkedParent = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-ws-linked-"));
+    const linked = path.join(linkedParent, "linked");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "linked", linked], { cwd: dir });
+    const workspaceId = "ws_linked-index-lane";
+    const now = Date.now();
+    insertWorkspace({
+      id: workspaceId,
+      repoSlug: "linked-index-lane",
+      repoRoot: dir,
+      branch: "linked",
+      baseBranch: "main",
+      path: linked,
+      status: "in-progress",
+      createdAt: now,
+      archivedAt: null,
+      stashRef: null,
+      prNumber: null,
+      prState: null,
+      prUrl: null,
+      agentId: null,
+      lastActiveAt: now,
+      setupState: null,
+    } satisfies Workspace);
+    fs.writeFileSync(path.join(linked, "linked.txt"), "linked\n");
+
+    let release!: () => void;
+    let entered!: () => void;
+    const admitted = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocker = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Stands in for a slow push in the primary checkout of the same repository.
+    const held = withWorkspaceGitMutation(dir, async () => {
+      entered();
+      await blocker;
+    });
+    await admitted;
+
+    let committed = false;
+    let committing: Promise<unknown> | undefined;
+    try {
+      const staged = svc.handle("git.stage", { workspaceId, paths: ["linked.txt"] });
+      const state = await Promise.race([
+        staged.then(() => "staged" as const),
+        new Promise<"blocked">((resolve) => setTimeout(() => resolve("blocked"), 2_000)),
+      ]);
+      expect(state).toBe("staged");
+      await expect(
+        svc.handle("git.unstageHunk", {
+          workspaceId,
+          patch: execFileSync("git", ["diff", "--cached", "--", "linked.txt"], { cwd: linked, encoding: "utf8" }),
+        }),
+      ).resolves.toEqual({ ok: true });
+      await svc.handle("git.stage", { workspaceId, paths: ["linked.txt"] });
+
+      committing = svc
+        .handle("git.commit", { workspaceId, message: "linked" })
+        .finally(() => {
+          committed = true;
+        });
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      expect(committed).toBe(false);
+    } finally {
+      release();
+      await held;
+      await committing?.catch(() => undefined);
+      fs.rmSync(linkedParent, { recursive: true, force: true });
+    }
+  });
+
   it("reads a file under local-main", async () => {
     const r = (await svc.handle("file.read", {
       workspaceId: LOCAL_MAIN_WORKSPACE_ID,
@@ -4862,6 +5012,36 @@ describe("WorkspaceService", () => {
     expect(error).toMatchObject({ code: expect.any(String) });
   });
 
+  it.each([0, -1, 1.5, "7", Number.MAX_SAFE_INTEGER + 1])("refuses a check run that isn't a GitHub ID (%j)", async (checkRunId) => {
+    await expect(svc.handle("gh.prCheckAnnotations", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, checkRunId }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it("hands a check run to the GitHub annotations read as a read", async () => {
+    const error = await svc
+      .handle("gh.prCheckAnnotations", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, checkRunId: 42 })
+      .catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(TypeError);
+    expect(error).toMatchObject({ code: expect.any(String) });
+    expect(svc.isWriteOp("gh.prCheckAnnotations")).toBe(false);
+    expect(svc.remoteReadable("gh.prCheckAnnotations")).toBe(true);
+  });
+
+  it.each([0, -1, 1.5, "7", Number.MAX_SAFE_INTEGER + 1])("refuses a job log for a check run that isn't a GitHub ID (%j)", async (checkRunId) => {
+    await expect(svc.handle("gh.prCheckLog", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, checkRunId }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it("hands a check run to the GitHub job log read as a read", async () => {
+    const error = await svc
+      .handle("gh.prCheckLog", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, checkRunId: 42 })
+      .catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(TypeError);
+    expect(error).toMatchObject({ code: expect.any(String) });
+    expect(svc.isWriteOp("gh.prCheckLog")).toBe(false);
+    expect(svc.remoteReadable("gh.prCheckLog")).toBe(true);
+  });
+
   it("classifies read vs write ops (incl. GitHub PR mutations)", () => {
     expect(svc.isWriteOp("git.commit")).toBe(true);
     expect(svc.isWriteOp("git.push")).toBe(true);
@@ -4873,6 +5053,7 @@ describe("WorkspaceService", () => {
     expect(svc.isWriteOp("gh.prMerge")).toBe(true);
     expect(svc.isWriteOp("gh.prComment")).toBe(true);
     expect(svc.isWriteOp("gh.prRerunFailed")).toBe(true);
+    expect(svc.isWriteOp("gh.prAutoMerge")).toBe(true);
     expect(svc.isWriteOp("gh.prGet")).toBe(false);
     expect(svc.isWriteOp("gh.authStatus")).toBe(false);
   });
@@ -5557,6 +5738,16 @@ describe("WorkspaceService", () => {
       expect(list).not.toHaveBeenCalled();
     } finally { resolve.mockRestore(); list.mockRestore(); }
   });
+  it("lists the Mac's GitHub repositories locally and keeps them from remote clients", async () => {
+    const rows = [{ owner: "acme", name: "atlas", private: true, pushedAt: "2026-12-15T10:00:00Z" }];
+    const list = vi.spyOn(git, "listUserRepositories").mockResolvedValue(rows);
+    try {
+      expect(await svc.handle("gh.repoList", {})).toEqual(rows);
+      list.mockClear();
+      expect(svc.isRemoteAllowed("gh.repoList")).toBe(false);
+      expect(list).not.toHaveBeenCalled();
+    } finally { list.mockRestore(); }
+  });
   it("preserves the Local create-from repository PR discovery contract", async () => {
     const list = vi.spyOn(git, "listPrs").mockResolvedValue([]);
     try {
@@ -5584,6 +5775,7 @@ describe("WorkspaceService", () => {
       "db.pull",
       "messages.window",
       "messages.windowOlder",
+      "messages.prompts",
       "messages.search",
       "file.tree",
       "file.read",
@@ -5672,9 +5864,19 @@ describe("WorkspaceService", () => {
       "gh.publishRepo",
       "git.initInPlace",
       "workspace.adoptExisting",
+      "git.githubHttps",
     ]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
+  });
+
+  it("answers a GitHub HTTPS offer only for a known workspace, offer and choice", async () => {
+    await expect(svc.handle("git.githubHttps", { workspaceId: "missing", offerId: "unknown", choice: "https" }))
+      .rejects.toThrow();
+    await expect(svc.handle("git.githubHttps", { workspaceId: dir, offerId: "unknown", choice: "https" }))
+      .rejects.toThrow();
+    await expect(svc.handle("git.githubHttps", { workspaceId: dir, offerId: "unknown", choice: "always" }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
   it("only admits validated custom provider commands from the Local host", async () => {
@@ -5796,6 +5998,33 @@ describe("WorkspaceService", () => {
       });
     },
   );
+
+  it("sends MCP labels only to the labeled inventory (D21)", async () => {
+    const entry = { id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3, label: "Linear · Acme" };
+    svc.setSessionToolAccess({ list: vi.fn(), authenticate: vi.fn(),
+      inventory: vi.fn().mockResolvedValue({ state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [entry] }] }) });
+    vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+    const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+    expect(svc.isRemoteAllowed("tools.session.labeledInventory")).toBe(true);
+    expect(await svc.handle("tools.session.labeledInventory", query)).toMatchObject({ groups: [{ entries: [entry] }] });
+    const counted = await svc.handle("tools.session.countedInventory", query) as { groups: { entries: object[] }[] };
+    expect(counted.groups[0]!.entries[0]).toEqual({ id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3 });
+  });
+
+  it("sends servers off for this repository only to the repository inventory (U6)", async () => {
+    const running = { id: "linear", name: "Linear", status: "connected", toolCount: 3, label: "Linear · Acme" };
+    const off = { id: "excluded:notion", name: "Notion", status: "excluded" };
+    svc.setSessionToolAccess({ list: vi.fn(), authenticate: vi.fn(),
+      inventory: vi.fn().mockResolvedValue({ state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [running, off] }] }) });
+    vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+    const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+    expect(svc.isRemoteAllowed("tools.session.repositoryInventory")).toBe(true);
+    expect(await svc.handle("tools.session.repositoryInventory", query)).toMatchObject({ groups: [{ entries: [running, off] }] });
+    for (const op of ["tools.session.labeledInventory", "tools.session.countedInventory", "tools.session.scopedInventory", "tools.session.inventory"]) {
+      const older = await svc.handle(op, query) as { groups: { entries: { id: string }[] }[] };
+      expect(older.groups[0]!.entries.map((entry) => entry.id)).toEqual(["linear"]);
+    }
+  });
 
   it("opts into grouped inventory while retaining the legacy list and removing remote authentication actions", async () => {
     const list = vi.fn().mockResolvedValue({ state: "ready", entries: [] });
@@ -5957,6 +6186,46 @@ describe("WorkspaceService", () => {
         value: "Bearer secret",
       },
     ]);
+  });
+
+  it("reads This computer's MCP start failures and logs on this Mac only", async () => {
+    const entries = [{ name: "playwright", failure: { at: "2026-12-16T10:00:00.000Z", detail: "The command exited with code 1.", lines: ["npm ERR! code ENOTFOUND"] } }];
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: true })).resolves.toEqual({ servers: [] });
+    svc.setMcpServerLogs(() => entries);
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: true })).resolves.toEqual({ servers: entries });
+    // A paired or cloud client never reads them: a server's output can name local paths.
+    await expect(svc.handle("mcp.serverLogs", {}, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: false })).rejects.toThrow();
+  });
+
+  it("retries a saved command server by name on this Mac only", async () => {
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r1" }, { hostLocalResources: true })).rejects.toThrow(/only on this Mac/);
+    const run = vi.fn(async () => ({ status: "connected", stages: [], toolCount: 3 }));
+    svc.setMcpCommandRun(run);
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r1" }, { hostLocalResources: true })).resolves.toMatchObject({ toolCount: 3 });
+    expect(run).toHaveBeenLastCalledWith("notes", undefined, "r1", false, undefined);
+    // The command the row shows travels along, so the engine can refuse another same-named server.
+    await svc.handle("mcp.runCommand", { name: "notes", requestId: "r1", command: "npx", args: ["-y", "notes-mcp"] }, { hostLocalResources: true });
+    expect(run).toHaveBeenLastCalledWith("notes", undefined, "r1", false, { command: "npx", args: ["-y", "notes-mcp"] });
+    await svc.handle("mcp.cancelRunCommand", { requestId: "r1" }, { hostLocalResources: true });
+    expect(run).toHaveBeenLastCalledWith("", undefined, "r1", true, undefined);
+    // A paired or cloud client never starts a command on this Mac.
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r2" }, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r2" }, { hostLocalResources: false })).rejects.toThrow();
+    // Only a repository open in Zeros names the command.
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r3", repoRoot: "/not/open/here" }, { hostLocalResources: true })).rejects.toThrow(/isn't open in Zeros/);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads how organization and Myself servers run on this Mac only (U1)", async () => {
+    const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0";
+    const entries = [{ organizationId: one, id: one, state: "connected" as const, toolCount: 12 }];
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: true })).resolves.toEqual({ servers: [] });
+    svc.setMcpOrganizationStatus(() => entries);
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: true })).resolves.toEqual({ servers: entries });
+    // Only this Mac's runtime runs them; a paired or cloud client never reads it.
+    await expect(svc.handle("mcp.organizationStatus", {}, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: false })).rejects.toThrow();
   });
 
   it("validates MCP directories on the engine and defers user-wide relative folders", async () => {

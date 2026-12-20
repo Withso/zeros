@@ -46,7 +46,19 @@ import {
   loadWorkspaceFiles,
 } from "../workspace-files-cache";
 import { ZerosSpinner } from "../../shared/ui/loading";
-import { shouldInitializeFreshWorkspace } from "./fresh-workspace";
+import {
+  armFreshWorkspaceChangesSwitch,
+  disarmFreshWorkspaceChangesSwitch,
+  shouldInitializeFreshWorkspace,
+} from "./fresh-workspace";
+import {
+  clearFirstTerminalLanding,
+  firstPanelOwner,
+  observeFirstPanelChoice,
+  peekFirstWorkbenchPanel,
+  recordFirstWorkbenchPanel,
+  requestFirstTerminalLanding,
+} from "./first-panel";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { DiffWorkerPoolProvider } from "./diff-worker-pool";
 import { restoreScrollWithin } from "../scroll-memory";
@@ -61,6 +73,8 @@ import { RepositorySwitcher, repositoryOriginUrl } from "./repository-switcher";
 import { useBrowserFloatEntries } from "../../features/browser/browser-float-store";
 import { activeBrowserDeckKeys, browserViewKey } from "./browser-deck-keys";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
+import { cloudDesignTarget } from "../../platform/bridge/direct-design";
+import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { adjacentNavigationIndex, navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "../../features/agent/shortcut-priority";
@@ -256,12 +270,18 @@ interface WorkbenchPaneProps {
   surfaceActive?: boolean;
   /** Keep the view deck mounted but out of layout while Workbench is closed. */
   collapsed?: boolean;
+  /** The workspace route is showing, even with Workbench collapsed. Defaults to
+   *  `surfaceActive`. */
+  workspaceActive?: boolean;
 }
+
+const noSubscription = () => () => {};
 
 export function WorkbenchPane({
   onToggleWorkbench,
   surfaceActive = true,
   collapsed = false,
+  workspaceActive = surfaceActive,
 }: WorkbenchPaneProps) {
   const allTabs = useWorkbenchTabs();
   const [terminalHost, setTerminalHost] = useState<HTMLDivElement | null>(null);
@@ -277,9 +297,14 @@ export function WorkbenchPane({
   const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(
     activeProject?.repoRoot, activeProject?.originUrl ?? null, surfaceActive && !collapsed,
   );
+  const cloudFolder = isCloudWorkspace(activeWorkspace?.path) ? activeWorkspace?.path : undefined;
+  const previewKey = React.useSyncExternalStore(
+    cloudFolder && surfaceActive ? subscribeCloudWorkspaces : noSubscription,
+    () => cloudFolder ? cloudDesignTarget(cloudFolder)?.key : undefined,
+  );
   const tabs = useMemo(
-    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl),
-    [allTabs, activeProject, reviewRemoteUrl],
+    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl, !!previewKey),
+    [allTabs, activeProject, reviewRemoteUrl, previewKey],
   );
   const storedActiveId = activeWorkspace
     ? migrateDesignPresentation(workbenchSlice, activeWorkspace.kind === "design" ? "design" : "code").activeId
@@ -414,6 +439,7 @@ export function WorkbenchPane({
   const lastWorkbenchInteractionRef = useRef(0);
   const markWorkbenchInteraction = () => {
     lastWorkbenchInteractionRef.current = Date.now();
+    disarmFreshWorkspaceChangesSwitch(scope);
   };
   const seenPrByWorkspace = useRef(new Map<string, number | null>());
   // The current repository's key: its pull request number is that repository's.
@@ -455,9 +481,43 @@ export function WorkbenchPane({
     // write Setup under the temporary "~" fallback and never retry.
     if (!chatCwd) return;
     initializedFreshWorkspaceIds.add(id);
-    dispatch({ type: "RESET_WORKBENCH_TABS" });
+    const firstPanel = peekFirstWorkbenchPanel(firstPanelOwner(activeWorkspace));
+    if (firstPanel === "terminal") requestFirstTerminalLanding(scope);
+    else clearFirstTerminalLanding(scope);
+    dispatch({ type: "RESET_WORKBENCH_TABS", firstPanel });
+    if (firstPanel === "files") armFreshWorkspaceChangesSwitch(scope);
     useTerminalStore.getState().setActiveTerminalTab(folderKey, SETUP_SUBTAB);
-  }, [activeWorkspace, chatCwd, folderKey, dispatch]);
+  }, [activeWorkspace, chatCwd, folderKey, scope, dispatch]);
+
+  // Remember Files vs terminal for this owner's next new workspace. Watch the
+  // stored id, not the validated one: a tab hidden until its project loads
+  // briefly falls back to Files, which is not a choice.
+  const activeOrganizationId = activeWorkspace?.organizationId;
+  const activePlacement = activeWorkspace?.placement;
+  const activePath = activeWorkspace?.path;
+  const firstPanelOwnerKey = useMemo(
+    () =>
+      activePath === undefined
+        ? null
+        : firstPanelOwner({
+            organizationId: activeOrganizationId,
+            placement: activePlacement,
+            path: activePath,
+          }),
+    [activeOrganizationId, activePlacement, activePath],
+  );
+  const lastActiveRef = useRef<{ scope: string; id: string | null } | null>(null);
+  useEffect(() => {
+    const previous = lastActiveRef.current;
+    const next = { scope, id: storedActiveId };
+    lastActiveRef.current = next;
+    const kind = observeFirstPanelChoice(
+      previous,
+      next,
+      allTabs.find((tab) => tab.id === storedActiveId),
+    );
+    if (kind && firstPanelOwnerKey) recordFirstWorkbenchPanel(firstPanelOwnerKey, kind);
+  }, [scope, storedActiveId, allTabs, firstPanelOwnerKey]);
 
   useEffect(() => {
     if (!surfaceActive || collapsed || settling) return;
@@ -573,6 +633,7 @@ export function WorkbenchPane({
                 )}
                 <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                   <RetainedDesignDeck
+                    cloudPreviewKey={previewKey}
                     workspace={activeWorkspace}
                     folder={folderKey}
                     active={surfaceActive && !collapsed && activeWorkbenchTab?.type === "design"}
@@ -637,6 +698,7 @@ export function WorkbenchPane({
                 folderKey={folderKey}
                 chatCwd={chatCwd}
                 surfaceActive={surfaceActive && !collapsed}
+                hotkeysActive={workspaceActive}
                 workbenchHost={terminalHost}
                 containerRef={bodyRef}
               />

@@ -7,6 +7,7 @@
 // subprocess) for fast, structured commit history.
 
 import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
+import { isContextFolderPath } from "@zeros/protocol/attachment-policy";
 import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
@@ -179,7 +180,7 @@ function bucketPorcelain(entries: PorcelainEntry[]): {
 
   for (const e of entries) {
     if (e.x === "?" && e.y === "?") {
-      untracked.push(e.path);
+      if (!isContextFolderPath(e.path)) untracked.push(e.path);
       continue;
     }
     if (isConflictEntry(e)) {
@@ -214,7 +215,7 @@ function bucketPorcelain(entries: PorcelainEntry[]): {
 /** Filter the legacy in-tree `.zeros/` seed (pre-relocation worktrees only;
  *  the crash-recovery seed now lives in app-data) from the untracked list —
  *  it's an implementation detail, not user content. */
-function isInternal(p: string): boolean {
+export function isInternal(p: string): boolean {
   return p === ".zeros" || p.startsWith(".zeros/");
 }
 
@@ -977,6 +978,8 @@ export interface DiffOptions {
   rawPatch?: boolean;
   /** Complete context for a visible file's native hunk expansion controls. */
   fullContext?: boolean;
+  /** Changes' Hide whitespace: the patch only, never the file list or line totals. */
+  ignoreWhitespace?: boolean;
   /** Return a bounded metadata-only result once the comparison contains more
    *  than this many tracked files. A whole-tree patch can be tens or hundreds
    *  of megabytes for generated/vendor trees; the Changes list needs paths and
@@ -1099,7 +1102,7 @@ function parseNumstatFiles(out: string): NumstatFile[] {
   return files;
 }
 
-async function diffFileSummary(
+export async function diffFileSummary(
   worktreePath: string,
   rangeArgs: readonly string[],
   filePaths: string[] = [],
@@ -1361,6 +1364,14 @@ async function forkPoint(
   return floor && floor !== head ? floor : null;
 }
 
+/** What the Changes view's All comparison diffs the working tree against:
+ * the fork point, or HEAD (or the empty tree) when the branch added nothing. */
+export async function allChangesFloor(ws: Workspace): Promise<string> {
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
+  return (await worktreeFloor(ws.path, await workspaceForkPoint(ws, ws.baseBranch, remote))) ??
+    (await headOrEmptyTree(ws.path));
+}
+
 function workspaceForkPoint(workspace: Workspace, base: string, remote: string, observed?: Pick<LocalStatus, "head" | "branch">): Promise<string | null | undefined> {
   if (workspace.placement === "cloud") return forkPoint(workspace.path, base, remote);
   return readLocalGitGraph({ ...workspace, baseBranch: base }, remote,
@@ -1547,6 +1558,7 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
     "diff",
     "--no-color",
     opts.fullContext ? "-U2147483647" : "-U3",
+    ...(opts.ignoreWhitespace ? ["--ignore-all-space"] : []),
   ];
   args.push(...rangeArgs);
   if (filePaths.length) args.push("--", ...filePaths);

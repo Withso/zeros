@@ -4,7 +4,7 @@
 // An organization project picks only through the organization's connections; a
 // project only for the caller may also use their own.
 import { useMemo, useState } from "react";
-import { Input } from "../../shared/ui";
+import { Button, GithubIcon, Input } from "../../shared/ui";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
@@ -12,7 +12,10 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import {
   getCloudGithubConnectionRepositories, type CloudGithubConnectionRepositories, type CloudGithubLevelConnections,
 } from "../../platform/cloud-github-levels";
+import { useWorkspaceDispatch } from "../../state/store";
 import { message } from "./cloud-computer-store";
+import { AddGithubConnectionSheet } from "./cloud-github-levels";
+import { requestUserSettingsSection } from "./settings-navigation";
 
 type Row = CloudGithubConnectionRepositories["repositories"][number];
 /** A connection's readable repositories, up to ten pages of a hundred. */
@@ -43,33 +46,65 @@ function useConnectionRows(userKey: string, organizationId: string, connectionId
   return useRecoveringRead(readableRepositoriesCache, key, () => readAll(organizationId, connectionId), { enabled: active, maxAgeMs: 60_000 });
 }
 
-export function ProjectRepositoryPicker({ id, userKey, organizationId, connections, level, chosen, onToggle, exclude, limit, active }: {
+export function ProjectRepositoryPicker({ id, userKey, organizationId, organizationName, canManage, connections, level, chosen, onToggle, exclude, limit, active }: {
   /** A Field's label names the search input. */
   id?: string; "aria-describedby"?: string;
-  userKey: string; organizationId: string; connections: CloudGithubLevelConnections | null | undefined; level: "organization" | "personal";
+  /** `githubLevelsKey(userId, organizationId)`. */
+  userKey: string; organizationId: string; organizationName: string;
+  /** Owners and admins add the organization's connections; anyone adds their own. */
+  canManage: boolean;
+  connections: CloudGithubLevelConnections | null | undefined; level: "organization" | "personal";
   /** Lowercased `owner/name`. */
   chosen: ReadonlySet<string>; onToggle(repository: string): void;
   /** Already in the project: not offered again. */
   exclude?: ReadonlySet<string>; limit: number; active: boolean;
 }) {
   const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState(false);
+  const dispatch = useWorkspaceDispatch();
   const list = pickableConnections(connections, level);
+  const canConnect = level === "personal" || canManage;
+  const openSettings = (section: "org-github" | "integrations") => {
+    requestUserSettingsSection(section);
+    dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  };
+  const connectionActions = (connect: "secondary" | "ghost") => (
+    <div className="flex items-center gap-1">
+      {canConnect && (
+        <Button variant={connect} size="compact" onClick={() => setAdding(true)}>
+          <GithubIcon className="size-3.5 shrink-0" aria-hidden />
+          {connect === "secondary" ? "Connect GitHub" : "Connect organization"}
+        </Button>
+      )}
+      <Button variant="ghost" size="compact" className="text-fg2" onClick={() => openSettings("org-github")}>Manage connections</Button>
+    </div>
+  );
   return (
     <div className="flex min-h-0 flex-col gap-2">
       <Input id={id} aria-label="Search repositories" placeholder="Search repositories" value={query} onChange={event => setQuery(event.target.value)} />
       <div className="border-border1 flex max-h-80 min-h-40 flex-col gap-3 overflow-y-auto rounded-lg border p-2" role="group" aria-label="Repositories">
         {list.length === 0 && (
-          <p className="text-fg3 m-0 p-2 text-xs">
-            {level === "organization" ? "Connect a GitHub organization in Settings → GitHub first." : "Connect GitHub in Settings → GitHub first."}
-          </p>
+          <div className="flex flex-col items-start gap-2 p-2">
+            <p className="text-fg3 m-0 text-xs">
+              {canConnect ? "Connect a GitHub account or organization to choose its repositories."
+                : "An owner or admin connects this organization's GitHub accounts."}
+            </p>
+            {connectionActions("secondary")}
+          </div>
         )}
         {list.map(connection => (
           <ConnectionRepositories key={connection.id} userKey={userKey} organizationId={organizationId} connectionId={connection.id}
             account={connection.accountLogin} query={query} chosen={chosen} onToggle={onToggle} exclude={exclude}
             full={chosen.size >= limit} active={active} />
         ))}
+        {list.length > 0 && <div className="border-border1 mt-auto border-t pt-1">{connectionActions("ghost")}</div>}
       </div>
       <p className="text-fg3 m-0 text-xs">Every repository your GitHub connections can read. A project holds up to {limit}.</p>
+      {adding && (
+        <AddGithubConnectionSheet userId={(JSON.parse(userKey) as [string, string])[0]} organizationId={organizationId} organizationName={organizationName}
+          canManage={canManage} level={level} active={active} onClose={() => setAdding(false)}
+          onConfigureIdentity={() => openSettings("integrations")} />
+      )}
     </div>
   );
 }

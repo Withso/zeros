@@ -143,18 +143,19 @@ function InputGroupInput({
   )
 }
 
-function InputGroupTextarea({
-  className,
-  ...props
-}: React.ComponentProps<"textarea">) {
-  return (
-    <textarea
-      data-slot="input-group-control"
-      className={cn(CONTROL, "resize-none py-3", className)}
-      {...props}
-    />
-  )
-}
+// Composers focus and measure the textarea itself, so the ref must reach it.
+const InputGroupTextarea = React.forwardRef<HTMLTextAreaElement, React.ComponentProps<"textarea">>(
+  function InputGroupTextarea({ className, ...props }, ref) {
+    return (
+      <textarea
+        ref={ref}
+        data-slot="input-group-control"
+        className={cn(CONTROL, "resize-none py-3", className)}
+        {...props}
+      />
+    )
+  },
+)
 
 export {
   InputGroup,

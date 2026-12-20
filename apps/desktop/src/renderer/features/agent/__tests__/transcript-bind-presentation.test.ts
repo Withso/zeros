@@ -11,6 +11,7 @@ import { resolveBridgeWorkspaceIdForCwd } from "../../../platform/bridge/workspa
 import { classifyRpcError } from "../../../platform/bridge/failure";
 import { shouldCancelStalledSessionAdmission } from "../session-admission-policy";
 import { canSwitchPristineChat } from "../pristine-chat";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -42,6 +43,7 @@ describe("transcript presentation during session reattachment", () => {
       getStore: useSessionsStore.getState, bridge, ensureInFlightRef: { current: new Map() },
       loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: new Map() },
       resolveSpawnCwd: () => cwd, resolveSpawnWorkspaceId: async () => "workspace", evictUnretainedTranscripts: vi.fn(), drainOrDropQueue: vi.fn() };
+    Object.assign(context, remoteGuardGlobals(context));
     vm.runInNewContext(code, context);
     const adopted = await (context.loadIntoChat as (...args: unknown[]) => Promise<boolean>)(chatId, agentId, null, { cwd });
     expect(adopted).toBe(!typed);
@@ -70,6 +72,7 @@ describe("transcript presentation during session reattachment", () => {
       loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: new Map() },
       resolveSpawnCwd: () => cwd, getProviderBinaryOverride: () => undefined,
       resolveSpawnWorkspaceId: resolveBridgeWorkspaceIdForCwd, evictUnretainedTranscripts: vi.fn(), drainOrDropQueue: vi.fn() };
+    Object.assign(context, remoteGuardGlobals(context));
     vm.runInNewContext(code, context);
     try {
       const loading = (context.loadIntoChat as (...args: unknown[]) => Promise<unknown>)(chatId, agentId, providerBinding, { cwd });
@@ -101,6 +104,7 @@ describe("transcript presentation during session reattachment", () => {
         loadIntoChatRef: { current: null }, ENSURE_SESSION_ATTEMPTS: 1, ENSURE_SESSION_BACKOFF_MS: [0],
         resolveSpawnCwd: () => cwd, getProviderBinaryOverride: () => undefined,
         resolveSpawnWorkspaceId: () => workspace, evictUnretainedTranscripts: vi.fn() };
+      Object.assign(context, remoteGuardGlobals(context));
       vm.runInNewContext(code, context);
       const load = context[action] as (...args: unknown[]) => Promise<unknown>;
       const loading = action === "loadIntoChat" ? load(chatId, agentId, null, { cwd }) : load(chatId, agentId, { cwd, force: true });

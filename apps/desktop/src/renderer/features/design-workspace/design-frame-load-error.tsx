@@ -1,6 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import type { CSSProperties } from "react";
 import { Button } from "../../shared/ui/primitives/button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { cn } from "../../shared/ui/cn";
 import { DESIGN_CANVAS_INVERSE_ZOOM, designCanvasScreenPixels } from "./design-canvas-camera";
 
@@ -12,23 +13,26 @@ export type DesignFrameProblemKind = "load-error" | "missing-component" | "optio
 
 /** A screen-size red mark for a frame that could not be shown, or whose
  * options could not be applied. */
-export function DesignFrameProblemMark({ kind = "load-error", message, className }: {
+export function DesignFrameProblemMark({ kind = "load-error", message, className, tooltip = false }: {
   kind?: DesignFrameProblemKind;
   message?: string;
   className?: string;
+  /** A mark on its own offers its message; inside a frame label, the label's
+   * tooltip already does. */
+  tooltip?: boolean;
 }) {
   const fallback = kind === "load-error" ? LOAD_ERROR : undefined;
-  return (
+  const mark = (
     <span
       data-design-frame-problem={kind}
       role="img"
       aria-label={kind === "load-error" && message ? `${LOAD_ERROR} ${message}` : message ?? fallback}
-      title={message ?? fallback}
       className={cn("text-red-text inline-flex size-[11px] shrink-0", className)}
     >
       <TriangleAlert className="size-[11px]" aria-hidden="true" />
     </span>
   );
+  return tooltip ? <Tooltip label={message ?? fallback}>{mark}</Tooltip> : mark;
 }
 
 /** The name above a frame that was never shown, carrying its problem mark so
@@ -49,13 +53,15 @@ export function DesignFrameProblemLabel({ title, message, width }: {
         transform: `translateY(${designCanvasScreenPixels(-4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
       }}
     >
-      <span
-        title={`${title}: ${message ?? LOAD_ERROR}`}
-        className="text-3xxs text-fg3 flex max-w-full min-w-0 items-center gap-1 overflow-hidden leading-4 font-medium whitespace-nowrap"
-      >
-        <DesignFrameProblemMark message={message} />
-        <span className="block min-w-0 overflow-hidden text-ellipsis">{title}</span>
-      </span>
+      <Tooltip label={`${title}: ${message ?? LOAD_ERROR}`} align="start">
+        <span
+          data-design-frame-problem-label=""
+          className="text-3xxs text-fg3 flex max-w-full min-w-0 items-center gap-1 overflow-hidden leading-4 font-medium whitespace-nowrap"
+        >
+          <DesignFrameProblemMark message={message} />
+          <span className="block min-w-0 overflow-hidden text-ellipsis">{title}</span>
+        </span>
+      </Tooltip>
     </div>
   );
 }
@@ -81,7 +87,6 @@ export function DesignFrameLoadError({
     <div
       data-design-frame-load-error=""
       data-design-frame-problem-surface=""
-      title={message}
       className={cn("bg-bg1 absolute inset-0 z-[2] overflow-hidden", className)}
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -95,7 +100,9 @@ export function DesignFrameLoadError({
         } as CSSProperties}
       >
         <div data-design-frame-problem-message="" className="text-fg3 h-full flex-col items-center justify-center gap-2 text-xs">
-          <span>{LOAD_ERROR}</span>
+          <Tooltip label={message}>
+            <span data-design-frame-problem-text="">{LOAD_ERROR}</span>
+          </Tooltip>
           <Button
             variant="secondary"
             data-design-frame-retry=""
@@ -107,7 +114,7 @@ export function DesignFrameLoadError({
             Retry frame
           </Button>
         </div>
-        {labelled ? null : <DesignFrameProblemMark message={message} className="absolute inset-0 m-auto" />}
+        {labelled ? null : <DesignFrameProblemMark tooltip message={message} className="absolute inset-0 m-auto" />}
       </div>
     </div>
   );

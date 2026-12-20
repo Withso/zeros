@@ -75,3 +75,22 @@ it("never lets a failing report change the setup, and stops retrying on a refusa
   await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(2));
   expect(JSON.parse(await readFile(f.statusPath, "utf8"))).toMatchObject({ state: "succeeded", exitCode: 0 });
 });
+
+it("answers the Setup tab with the saved, redacted log and the outcome", async () => {
+  const f = await fixture({ script: "pnpm install", runner: async (_file, _args, { output }) => {
+    output(Buffer.from("Progress: 1\nERR_PNPM_FETCH_401\n"));
+    return 1;
+  } });
+  expect(await f.setup.info()).toEqual({ hasCommand: true, command: "pnpm install", state: null, log: "", truncated: false });
+  f.setup.start(true);
+  await f.settled;
+  const info = await f.setup.info();
+  expect(info).toMatchObject({ hasCommand: true, command: "pnpm install", state: "failed", truncated: false });
+  // CRLF for the tab's terminal, which does not convert line ends.
+  expect(info.log).toContain("Progress: 1\r\nERR_PNPM_FETCH_401\r\n");
+  expect(info.log).not.toMatch(/[^\r]\n/);
+  expect(await f.setup.info({ statusOnly: true })).toMatchObject({ state: "failed", log: "" });
+  // A run a hard stop left running has no result.
+  await writeFile(f.statusPath, JSON.stringify({ workspaceId: config.workspace.id, state: "running", startedAt: "2026-11-10T10:00:00.000Z" }));
+  expect((await f.setup.info()).state).toBe("stopped");
+});

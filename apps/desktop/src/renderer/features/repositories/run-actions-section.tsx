@@ -16,7 +16,7 @@
 // upgrades the repo to the actions model without hand-editing TOML.
 // ──────────────────────────────────────────────────────────
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Plus, Trash2 } from "lucide-react";
 import { parseRunActions, type RunAction } from "@zeros/protocol/run-actions";
@@ -35,7 +35,7 @@ import type { Project } from "../../state/projects-store";
 import type { EditableRepoLayer } from "./repositories-panel";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 
-interface ActionDraft {
+export interface ActionDraft {
   id: string;
   name: string;
   command: string;
@@ -44,11 +44,11 @@ interface ActionDraft {
   isDefault: boolean;
 }
 
-function mintActionId(): string {
+export function mintActionId(): string {
   return `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function toDraft(a: RunAction): ActionDraft {
+export function toDraft(a: RunAction): ActionDraft {
   return {
     id: a.id,
     name: a.name,
@@ -60,7 +60,7 @@ function toDraft(a: RunAction): ActionDraft {
 }
 
 /** The snake_case TOML table one draft persists as. */
-function toTomlTable(d: ActionDraft): Record<string, unknown> {
+export function toTomlTable(d: ActionDraft): Record<string, unknown> {
   return {
     id: d.id,
     name: d.name.trim(),
@@ -83,7 +83,7 @@ function sameDraft(a: ActionDraft | undefined, b: ActionDraft): boolean {
 }
 
 /** Names are user-facing identifiers, unique after trimming and case-folding. */
-function findDuplicateActionName(drafts: ActionDraft[]): string | null {
+export function findDuplicateActionName(drafts: ActionDraft[]): string | null {
   const seen = new Set<string>();
   for (const draft of drafts) {
     const name = draft.name.trim();
@@ -128,7 +128,7 @@ function mergeSeedChange(
   return merged;
 }
 
-function withSingleDefault(
+export function withSingleDefault(
   drafts: ActionDraft[],
   preferredId?: string,
 ): ActionDraft[] {
@@ -148,11 +148,14 @@ export function RunActionsSection({
   layer,
   root,
   mainRepoRoot,
+  children,
 }: {
   project: Project;
   layer: EditableRepoLayer;
   root: string;
   mainRepoRoot?: string;
+  /** Rows that govern every run action (auto-run, run mode), after the list. */
+  children?: ReactNode;
 }) {
   const resolved = useResolvedSettings(root, mainRepoRoot);
   const repo = useSettingsLayer(layer, root);
@@ -186,6 +189,50 @@ export function RunActionsSection({
     return parseRunActions({ run: effective?.run }).map(toDraft);
   }, [savedRaw, resolved.resolved]);
 
+  return (
+    <RunActionsEditor
+      projectId={project.id}
+      seed={seed}
+      loading={repo.loading}
+      write={(runActions) =>
+        repo.write({
+          scripts: {
+            // ALWAYS an array — an explicit [] means "none configured", which
+            // keeps the legacy `run` string (any layer) from resurrecting a
+            // deleted action at read time.
+            run_actions: runActions,
+            // This section supersedes the legacy single `run` string; clear it
+            // from the edited layer so the two can't drift apart.
+            run: null,
+          },
+        })
+      }
+    >
+      {children}
+    </RunActionsEditor>
+  );
+}
+
+/** The card list over one saved run-action array; `write` replaces the whole array. */
+export function RunActionsEditor({
+  projectId,
+  seed,
+  loading,
+  write,
+  description = "Shortcuts for quick actions",
+  extraAction,
+  children,
+}: {
+  projectId: string;
+  /** The saved actions as drafts (or the legacy migration seed). */
+  seed: ActionDraft[];
+  loading: boolean;
+  write: (runActions: Record<string, unknown>[]) => Promise<unknown>;
+  description?: ReactNode;
+  /** Shown beside Add, such as Copy from this Mac. */
+  extraAction?: ReactNode;
+  children?: ReactNode;
+}) {
   const [drafts, setDrafts] = useState<ActionDraft[]>(seed);
   // Re-sync clean cards when the saved doc changes under us, without dropping
   // an edit in another card while one action is being saved.
@@ -224,17 +271,7 @@ export function RunActionsSection({
     ]);
 
   const writeActions = async (next: ActionDraft[]) => {
-    await repo.write({
-      scripts: {
-        // ALWAYS an array — an explicit [] means "none configured", which
-        // keeps the legacy `run` string (any layer) from resurrecting a
-        // deleted action at read time.
-        run_actions: next.map(toTomlTable),
-        // This section supersedes the legacy single `run` string; clear it
-        // from the edited layer so the two can't drift apart.
-        run: null,
-      },
-    });
+    await write(next.map(toTomlTable));
   };
 
   const handleSave = async (id: string) => {
@@ -308,21 +345,26 @@ export function RunActionsSection({
   return (
     <SettingsSection
       title="Run actions"
-      description="Shortcuts for quick actions"
+      description={description}
       action={
-        drafts.length > 0 ? (
-          <Button
-            variant="primary"
-            onClick={add}
-            disabled={repo.loading || mutatingId !== null}
-          >
-            <Plus className="size-3.5" strokeWidth={1} aria-hidden="true" />
-            Add action
-          </Button>
+        drafts.length > 0 || extraAction ? (
+          <Inline gap={2} align="center">
+            {extraAction}
+            {drafts.length > 0 && (
+              <Button
+                variant="primary"
+                onClick={add}
+                disabled={loading || mutatingId !== null}
+              >
+                <Plus className="size-3.5" strokeWidth={1} aria-hidden="true" />
+                Add action
+              </Button>
+            )}
+          </Inline>
         ) : undefined
       }
     >
-      {drafts.length === 0 && !repo.loading && (
+      {drafts.length === 0 && !loading && (
         <SettingsEmptyCard
           title="No run actions yet"
           action={
@@ -342,10 +384,10 @@ export function RunActionsSection({
           {drafts.map((draft) => (
             <ActionCard
               key={draft.id}
-              projectId={project.id}
+              projectId={projectId}
               draft={draft}
               savedDraft={savedById.get(draft.id)}
-              busy={repo.loading || mutatingId !== null}
+              busy={loading || mutatingId !== null}
               onChange={(patch) => update(draft.id, patch)}
               onMakeDefault={() => setDefault(draft.id)}
               onDelete={() => void handleDelete(draft.id)}
@@ -354,11 +396,12 @@ export function RunActionsSection({
           ))}
         </div>
       )}
+      {children}
     </SettingsSection>
   );
 }
 
-function ActionCard({
+export function ActionCard({
   projectId,
   draft,
   savedDraft,
@@ -374,7 +417,8 @@ function ActionCard({
   busy: boolean;
   onChange: (patch: Partial<ActionDraft>) => void;
   onMakeDefault: () => void;
-  onDelete: () => void;
+  /** Absent for a card that is not saved anywhere yet. */
+  onDelete?: () => void;
   onSave: () => void;
 }) {
   const dirty = !savedDraft || !sameDraft(savedDraft, draft);
@@ -424,15 +468,17 @@ function ActionCard({
             </label>
           </div>
           <Inline gap={1} align="center" className="shrink-0">
-            <IconButton
-              size="standard"
-              label={`Delete ${draft.name || "action"}`}
-              onClick={onDelete}
-              disabled={busy}
-              className="text-fg2 hover:text-red-text"
-            >
-              <Trash2 strokeWidth={1} />
-            </IconButton>
+            {onDelete && (
+              <IconButton
+                size="standard"
+                label={`Delete ${draft.name || "action"}`}
+                onClick={onDelete}
+                disabled={busy}
+                className="text-fg2 hover:text-red-text"
+              >
+                <Trash2 strokeWidth={1} />
+              </IconButton>
+            )}
             <Button
               variant="secondary"
               onClick={onSave}

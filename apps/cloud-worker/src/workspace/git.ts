@@ -8,7 +8,7 @@ import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
 import { changesHistorySchema } from "@zeros/protocol/changes-history";
-import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
+import { hasIndependentHeadRoots, configuredPullStrategy, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
@@ -27,6 +27,8 @@ const WRITE_OPS = new Set(["git.prepareGithub", "git.stage", "git.unstage", "git
 export const isGitMutation = (op: string, params: Record<string, unknown> = {}): boolean => WRITE_OPS.has(op) || op === "git.reset" || op === "git.restore" || op === "git.repoBranchCatalog" && params.fetch === true;
 export const DEFERRED_GIT_OPS = ["git.stageHunk", "git.unstageHunk", "git.discardHunk", "git.initInPlace"] as const;
 const invalid = (message: string) => new WorkspaceError("VALIDATION_FAILED", message);
+/** Changes' Hide whitespace: the patch only, never the file list or line totals. */
+const whitespace = (params: Record<string, unknown>) => (params.ignoreWhitespace === true ? ["--ignore-all-space"] : []);
 
 /** One checkout-scoped writer queue. Ordinary reads never wait behind a
  * fetch, push or editor operation; every comparison has its own Git baseline. */
@@ -181,7 +183,7 @@ export class GitService {
     return null;
   }
 
-  private async status(params: Record<string, unknown> = {}) {
+  private async status(params: Record<string, unknown> = {}, { keepContext = false } = {}) {
     const paths = params.paths === undefined ? [] : this.literal(this.paths(params.paths, 256));
     const [raw, conflictState, tracking, shallow, trackedUrl] = await Promise.all([
       this.git(["status", "--porcelain=v1", "-z", "-uall", ...(paths.length ? ["--", ...paths] : [])], { readOnly: true }),
@@ -197,7 +199,7 @@ export class GitService {
     const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
-    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw, { keepContext }), conflictState, ...tracking, shallow: shallow === "true",
       ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
       ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }
@@ -375,7 +377,7 @@ export class GitService {
           if (files.length > limit) return { hunks: [], files, summary: true };
         }
         try {
-          const patch = await this.git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", params.fullContext === true ? "-U2147483647" : "-U3", ...range, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: 6 * 1024 * 1024 });
+          const patch = await this.git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", params.fullContext === true ? "-U2147483647" : "-U3", ...whitespace(params), ...range, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: 6 * 1024 * 1024 });
           return { hunks: parseUnifiedDiff(patch), ...(params.rawPatch === true ? { patch } : {}) };
         } catch (error) {
           if (files && error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE") return { hunks: [], files, summary: true };
@@ -568,7 +570,7 @@ export class GitService {
         if (op === "git.stage") await this.git(["add", "-A", "--", ...literal]);
         else if (op === "git.unstage") await this.git(await this.head() ? ["reset", "HEAD", "--", ...literal] : ["rm", "--cached", "--ignore-unmatch", "--", ...literal]);
         else {
-          const status = await this.status({ paths, includeTracking: false }), untracked = new Set(status.untracked);
+          const status = await this.status({ paths, includeTracking: false }, { keepContext: true }), untracked = new Set(status.untracked);
           const tracked = paths.filter(path => !untracked.has(path));
           if (tracked.length) await this.git(["restore", "--worktree", "--", ...this.literal(tracked)]);
           if (untracked.size) await this.git(["clean", "-f", "--", ...this.literal([...untracked])]);
@@ -652,7 +654,8 @@ export class GitService {
       case "git.pull": {
         const remote = await this.remote(params.remote), branch = await this.requireBranch();
         if (params.strategy !== undefined && params.strategy !== "merge" && params.strategy !== "rebase") throw new WorkspaceError("VALIDATION_FAILED", "Invalid pull strategy.");
-        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
+        const strategy = params.strategy ?? await configuredPullStrategy(branch, args => this.git(args, { readOnly: true }));
+        return this.integration(["pull", strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
       }
       case "git.rebase": return this.integration(["rebase", ...(params.autoStash === true ? ["--autostash"] : []), safeRef(params.ontoBranch)]);
       case "git.merge": return this.integration(["merge", "--no-edit", ...(params.noFF === true ? ["--no-ff"] : []), safeRef(params.branch)]);
@@ -678,7 +681,17 @@ export class GitService {
         }
         const slug = prefix && input.startsWith(prefix) ? input.slice(prefix.length) : input;
         if (!/^[a-zA-Z][a-zA-Z0-9-]{2,48}$/.test(slug)) throw new WorkspaceError("VALIDATION_FAILED", "Use 3–49 letters, numbers or hyphens, starting with a letter.");
-        const branch = await this.validBranch(prefix + slug); if (branch !== current) await this.git(["branch", "-m", "--", current, branch]);
+        const branch = await this.validBranch(prefix + slug);
+        // Naming a branch after its task never moves a branch GitHub, a pull request or another workspace already knows.
+        if (params.unpublishedOnly === true && branch !== current) {
+          const remotes = (await this.probe(["remote"]))?.split("\n").filter(Boolean) ?? [];
+          const known = async (name: string) => (await Promise.all(remotes.map(remote => this.probe(["show-ref", "--verify", `refs/remotes/${remote}/${name}`])))).some(Boolean);
+          if (await this.probe(["config", "--get", `branch.${current}.remote`]) || await known(current))
+            throw new WorkspaceError("VALIDATION_FAILED", "The branch is already pushed.");
+          if (await this.probe(["show-ref", "--verify", `refs/heads/${branch}`]) || await known(branch))
+            throw new WorkspaceError("VALIDATION_FAILED", "A branch with that name already exists.");
+        }
+        if (branch !== current) await this.git(["branch", "-m", "--", current, branch]);
         return { ok: true, branch };
       }
       case "git.changeTarget": {

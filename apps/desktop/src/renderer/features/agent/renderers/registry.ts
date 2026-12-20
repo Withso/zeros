@@ -16,13 +16,15 @@ import type {
 } from "../use-agent-session";
 import type { RendererRegistry } from "./types";
 import { TextMessage } from "./text-message";
+import { isHtmlArtifact, isVisualization } from "./visualization-result";
+import { HtmlArtifactCard, VisualizationCard } from "./visualization-card";
 import { UnknownMessage } from "./unknown-message";
 import { matchSubagent } from "./subagent";
 import { CompactionRecordCard } from "./compaction-card";
 import { ModelSwitchRecordCard } from "./model-switch-card";
 import { BudgetStopRecordCard } from "./budget-stop-card";
 import { BackgroundTaskRecord } from "./background-task-record";
-import { isAcpTaskList, TaskToolRecord } from "./task-tool-record";
+import { isAcpTaskList, isClaudeTodoList, TaskToolRecord } from "./task-tool-record";
 import { QuestionRecordCard } from "./question-card";
 import { SubagentCard } from "./tool-subagent";
 import { CursorTaskCard } from "./tool-cursor-task";
@@ -57,7 +59,10 @@ export const defaultRegistry: RendererRegistry = {
   },
   textFallback: TextMessage,
   toolMatchers: [
+    { match: isVisualization, render: VisualizationCard },
+    { match: isHtmlArtifact, render: HtmlArtifactCard },
     { match: isAcpTaskList, render: TaskToolRecord },
+    { match: isClaudeTodoList, render: TaskToolRecord },
     // Subagent custom matcher catches agents whose translator hasn't
     // taught itself to emit kind="subagent" yet. Routes to the
     // dedicated SubagentCard (which uses EventRow for its header and

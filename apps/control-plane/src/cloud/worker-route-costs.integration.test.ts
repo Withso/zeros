@@ -253,6 +253,43 @@ suite("worker GitHub credential (legacy workspace)", () => {
     expect(JSON.stringify(await response.json())).not.toContain("synthetic-");
   });
 
+  describe("once the stored verification is past its grace", () => {
+    // The request verifies the source itself, then reads its authority again through the worker's session.
+    const expire = async () => {
+      await pool.query("UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-interval '2 hours' WHERE owner_user_id=$1", [f.creator.id]);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 60 * 60_000 });
+    };
+
+    it("verifies the source and grants through the session's own reads", async () => {
+      await expire();
+      const { response } = await cost();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ token: `synthetic-${f.creator.id}` });
+      expect((await pool.query("SELECT verified_at > clock_timestamp()-interval '1 minute' AS fresh FROM cloud_github_source_verifications WHERE owner_user_id=$1",
+        [f.creator.id])).rows).toEqual([{ fresh: true }]);
+    });
+
+    it("refuses the worker when its access changed while the source was verified", async () => {
+      await expire();
+      during(() => pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [f.workspace.id]));
+      const { response } = await cost();
+      await changed;
+      expect(response.status).toBe(401);
+      expect(JSON.stringify(await response.json())).not.toContain("synthetic-");
+    });
+
+    it("records no positive for a GitHub connection that changed while the source was verified", async () => {
+      await expire();
+      during(() => pool.query("UPDATE cloud_github_credentials SET generation=gen_random_uuid() WHERE owner_user_id=$1", [f.creator.id]));
+      const { response } = await cost();
+      await changed;
+      expect(response.status).toBe(409);
+      expect(JSON.stringify(await response.json())).not.toContain("synthetic-");
+      expect((await pool.query("SELECT verified_at > clock_timestamp()-interval '1 minute' AS fresh FROM cloud_github_source_verifications WHERE owner_user_id=$1",
+        [f.creator.id])).rows).not.toContainEqual({ fresh: true });
+    });
+  });
+
   it("renews a source verification that is due through the source lease and still grants", async () => {
     await pool.query("UPDATE cloud_github_source_verifications SET verified_at=verified_at-interval '9 minutes' WHERE owner_user_id=$1", [f.creator.id]);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 9 * 60_000 });
@@ -390,7 +427,8 @@ suite("worker boot transaction costs", () => {
   };
 
   it.each([
-    { mode: "legacy", hello: 11, config: 8 },
+    // Legacy: the configuration also records the MCP servers it delivers (D87, recordWorkspaceMcpDelivery), one write the read-only read cannot hold.
+    { mode: "legacy", hello: 12, config: 9 },
     { mode: "active", hello: 7, config: 3 },
   ])("registers a $mode boot without reading its session twice", async ({ mode, hello, config }) => {
     const fixture = f = await executionFixture(pool, { teamOwnership: true });

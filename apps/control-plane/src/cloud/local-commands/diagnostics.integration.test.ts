@@ -115,6 +115,20 @@ database("local-command diagnostics through the router and PostgreSQL", () => {
     expect(records("request_created")).toEqual([expect.objectContaining({ outcome: reason === "sender_invalid" ? "no_target" : "mac_not_connected", reason })]);
   });
 
+  it("never resolves a named target to a CLI mirror of the same name", async () => {
+    await f.call(`/v1/cloud-v2/workspaces/${f.workspaceId}/macs/${mac.device.deviceId}/disconnect`, "POST", undefined, mac.headers);
+    // A passive CLI mirror of this workspace, connected for sync, named like the Mac.
+    const mirror = randomUUID(), registration = randomUUID();
+    await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,
+      registration_hash,name,cli_mirror_workspace_id) VALUES($1,$2,$3,$4,gen_random_uuid(),gen_random_uuid(),decode(repeat('ab',32),'hex'),$5,$6)`,
+    [f.owner.id, mirror, f.owner.authentication.sessionId, registration, privateName, f.workspaceId]);
+    await pool.query("INSERT INTO cloud_v2_connected_macs(workspace_id,user_id,device_id,registration_id,syncing,sync_wanted) VALUES($1,$2,$3,$4,true,true)",
+      [f.workspaceId, f.owner.id, mirror, registration]);
+    const call = input();
+    expect((await worker("", "POST", { ...call, input: { ...call.input, mac: privateName } })).status).toBe(201);
+    expect(records("request_created")).toEqual([expect.objectContaining({ outcome: "mac_not_connected", reason: "not_connected" })]);
+  });
+
   it("reports registration_changed when a new registration wins the target-device lock", async () => {
     const holder = await pool.connect();
     let pending: Promise<Response> | undefined;

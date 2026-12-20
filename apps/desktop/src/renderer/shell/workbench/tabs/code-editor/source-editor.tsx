@@ -43,6 +43,7 @@ import { gitBlameGutter } from "./git-blame-gutter";
 import { EditableDiffEditor } from "./editable-diff-editor";
 import type { FileEditorControls } from "./file-editor-options";
 import { goToConflict, mergeConflictBlocks, type EditorConflictStatus } from "./merge-conflict-blocks";
+import type { LineReveal } from "./line-reveal";
 
 /** A rejected write never reached a verdict (engine or cloud VM unreachable,
  * stopped, reconnecting); it is retried. A write the engine refused is final. */
@@ -77,12 +78,16 @@ interface SourceEditorProps {
   /** File options: annotate the source editor with each line's last commit. */
   gitBlameQuery?: WorkspaceFileBlameQuery;
   editableDiffQuery?: WorkspaceFileDiffQuery;
+  /** Diff view follows the shared unified/split preference. */
+  diffStyle?: "unified" | "split";
   refreshKey?: number;
   isNewFile?: boolean;
   onControlsChange?: (controls: FileEditorControls | null) => void;
   review: CodeReviewController;
   /** Git lists the file as unmerged: mark its conflict blocks in place. */
   isGitConflict?: boolean;
+  /** A cited line to scroll to in source view. */
+  reveal?: LineReveal;
 }
 
 export function SourceEditor({
@@ -98,11 +103,13 @@ export function SourceEditor({
   keybindings = "default",
   gitBlameQuery,
   editableDiffQuery,
+  diffStyle,
   refreshKey = 0,
   isNewFile = false,
   onControlsChange,
   review,
   isGitConflict = false,
+  reveal,
 }: SourceEditorProps) {
   const guardEnvironmentFile = isCloudWorkspace(cwd) && isCloudEnvironmentPath(fileName(path));
   const [draft, setDraft] = useState(content);
@@ -481,6 +488,7 @@ export function SourceEditor({
             revision={editRevision} refreshKey={refreshKey} isNewFile={isNewFile}
             active={!offscreen} onChange={changeDraft} onSave={save}
             lineNumbers={lineNumbers} wordWrap={wordWrap}
+            diffStyle={diffStyle} review={review}
             scrollMemoryKey={JSON.stringify(["editable-diff", cwd, editorId, path])} />
         ) : <>
         <CodeEditor
@@ -496,6 +504,7 @@ export function SourceEditor({
           keybindings={keybindings}
           additionalExtensions={editorExtensions}
           onCreateView={createView}
+          reveal={reveal}
           ariaLabel={review.commentsAvailable === false ? `Source editor for ${path}` : `Source editor for ${path}. Press Command or Control Shift M to comment.`}
           scrollMemoryKey={JSON.stringify(["editor", cwd, editorId, path])}
         />

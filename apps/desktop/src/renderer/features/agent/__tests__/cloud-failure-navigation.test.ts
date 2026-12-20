@@ -9,7 +9,7 @@ import type { RendererContext } from "../renderers/types";
 import { TurnFailureCard } from "../turn-failure-card";
 import { turnFailureForCard } from "../turn-failure";
 import { useCloudFailureRecovery } from "../use-cloud-failure-recovery";
-import { cloudMcpRecoverySnapshot } from "../cloud-failure-navigation";
+import { captureOrganizationMcpOwner, cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, requestOrganizationMcpConnect } from "../cloud-failure-navigation";
 import { activeSettingsOwner, subscribeProviderSettingsTab, subscribeUserSettingsSection } from "../../settings/settings-navigation";
 import { readScopedSettingsSelection } from "../../settings/settings-scope";
 
@@ -193,4 +193,17 @@ it.each(["/local/personal", "/local/organization"])("does not route Local %s to 
   expect(button("Retry")).toBeUndefined();
   actions.openProvider("claude");
   expect(navigate).not.toHaveBeenCalled(); expect(fixture.provider).not.toHaveBeenCalled();
+});
+
+it("opens a server from the sign-in toast only for the organization that showed it", () => {
+  const owner = captureOrganizationMcpOwner(organization);
+  expect(owner).not.toBeNull();
+  expect(requestOrganizationMcpConnect(organization, "not-a-server", owner)).toBe(false);
+  expect(requestOrganizationMcpConnect(organization, mcp.serverId, owner)).toBe(true);
+  const request = cloudMcpRecoverySnapshot(organization);
+  expect(request).toMatchObject({ folder: null, organizationId: organization, serverId: mcp.serverId });
+  consumeCloudMcpRecovery(request!);
+  fixture.organization = "44444444-4444-4444-8444-444444444444";
+  expect(requestOrganizationMcpConnect(organization, mcp.serverId, owner)).toBe(false);
+  expect(captureOrganizationMcpOwner(organization)).toBeNull();
 });

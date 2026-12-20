@@ -20,12 +20,13 @@ vi.mock("../state", async (original) => ({
 vi.mock("../../settings/repo-git", () => ({ resolveRepoGit: () => ({ remote: "origin" }) }));
 
 import {
-  commitChecksFromRollup, getPrChecks, getPrCommits, rerunFailedPrChecks, setOctokitFactoryForTesting, setTokenStoreForTesting,
+  commitChecksFromRollup, getCheckRunAnnotations, getCheckRunLog, getPrChecks, getPrCommits, rerunFailedPrChecks, setOctokitFactoryForTesting,
+  setTokenStoreForTesting,
 } from "../github";
 
 const head = "a".repeat(40);
 const run = (name: string, conclusion: string | null, slug = "github-actions") => ({
-  name, status: conclusion ? "completed" : "in_progress", conclusion,
+  id: 100 + name.length, name, status: conclusion ? "completed" : "in_progress", conclusion,
   details_url: `https://github.com/fixture/repository/actions/runs/1/job/${name.length}`,
   started_at: "2026-01-01T00:00:00Z", completed_at: conclusion ? "2026-01-01T00:01:00Z" : null,
   app: { slug },
@@ -51,6 +52,10 @@ function client() {
       listForRef: vi.fn(async () => ({
         data: { check_runs: [run("test", "failure"), run("lint", "success"), run("CodeRabbit", "failure", "coderabbitai")] },
       })),
+      listAnnotations: vi.fn(async (_args: { check_run_id: number; per_page: number }) => ({ data: [
+        { annotation_level: "warning", title: "", message: "Node.js 16 actions are deprecated." },
+        { annotation_level: "failure", title: "", message: "Process completed with exit code 1." },
+      ] })),
     },
     repos: {
       listCommitStatusesForRef: vi.fn(async () => ({ data: [] })),
@@ -117,6 +122,37 @@ describe("Local pull request checks", () => {
     expect(result.checks.find((check) => check.name === "lint")).not.toHaveProperty("reason");
   });
 
+  it("names each check run so its annotations can be read, and no commit status", async () => {
+    oct.repos.listCommitStatusesForRef.mockResolvedValue({ data: [
+      { context: "ci/legacy", state: "failure", target_url: null, description: "Failed" },
+    ] } as never);
+    const result = await getPrChecks({ workspaceId: "ws-ids", prNumber: 7 });
+    expect(result.checks.map(({ name, checkRunId }) => [name, checkRunId])).toEqual([
+      ["test", 104], ["lint", 104], ["CodeRabbit", 110], ["ci/legacy", undefined],
+    ]);
+  });
+
+  it("reads a check run's first page of annotations as one failure reason", async () => {
+    await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 104 })).resolves.toEqual({
+      reason: "Process completed with exit code 1.\nNode.js 16 actions are deprecated.",
+    });
+    expect(oct.checks.listAnnotations).toHaveBeenCalledWith({ owner: "fixture", repo: "repository", check_run_id: 104, per_page: 50 });
+    oct.checks.listAnnotations.mockResolvedValue({ data: [] });
+    await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 105 })).resolves.toEqual({ reason: null });
+  });
+
+  it("reads a GitHub Actions job's log as it streams, keeping its end", async () => {
+    oct.request.mockImplementation((async (route: string) => route.endsWith("/logs")
+      ? { status: 200, data: new Response("2026-01-01T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n").body }
+      : { data: [] }) as never);
+    await expect(getCheckRunLog({ workspaceId: "ws-log", checkRunId: 9001 })).resolves.toEqual({
+      log: "2026-01-01T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n", truncated: false,
+    });
+    expect(oct.request).toHaveBeenCalledWith("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", {
+      owner: "fixture", repo: "repository", job_id: 9001, request: { parseSuccessResponseBody: false },
+    });
+  });
+
   it("keeps the checks when branch protection and rules cannot be read", async () => {
     oct.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
     oct.request.mockRejectedValue(Object.assign(new Error("Forbidden"), { status: 403 }));
@@ -124,6 +160,43 @@ describe("Local pull request checks", () => {
     expect(result.checks).toHaveLength(3);
     expect(result.checks.every((check) => check.required === undefined)).toBe(true);
     expect(result).not.toHaveProperty("expected");
+  });
+
+  it("adds the head commit's GitHub deployments to the deployment cards without repeating a commit status", async () => {
+    oct.pulls.get.mockResolvedValue({ data: { number: 7, node_id: "PR_7", base: { ref: "main" }, head: { ref: "topic", sha: head } } } as never);
+    oct.repos.listCommitStatusesForRef.mockResolvedValue({ data: [
+      { context: "Vercel Preview", state: "success", description: "Ready", target_url: "https://preview.example.test/" },
+    ] } as never);
+    oct.graphql.mockResolvedValue({ node: { commits: { nodes: [{ commit: { oid: head, deployments: { nodes: [
+      { environment: "staging", state: "ACTIVE", description: null,
+        latestStatus: { state: "SUCCESS", environmentUrl: "https://staging.example.test", description: "Deployed" } },
+      { environment: "staging", state: "INACTIVE", description: null, latestStatus: { state: "INACTIVE", environmentUrl: "https://old.example.test", description: null } },
+      { environment: "Preview", state: "ACTIVE", description: null, latestStatus: { state: "SUCCESS", environmentUrl: "https://preview.example.test", description: null } },
+      { environment: "docs", state: "IN_PROGRESS", description: "Building", latestStatus: null },
+    ] } } }] } } } as never);
+    const result = await getPrChecks({ workspaceId: "ws-deployments", prNumber: 7 });
+    expect(oct.graphql).toHaveBeenCalledWith(expect.stringContaining("deployments(first:20,orderBy:{field:CREATED_AT,direction:DESC})"), { id: "PR_7" });
+    expect(result.deployments).toEqual([
+      { environment: "Vercel Preview", state: "success", description: "Ready", url: "https://preview.example.test/" },
+      { environment: "staging", state: "success", description: "Deployed", url: "https://staging.example.test" },
+      { environment: "docs", state: "in_progress", description: "Building", url: null },
+    ]);
+  });
+
+  it("keeps the checks and status deployments when GitHub deployments cannot be read or belong to another head", async () => {
+    oct.pulls.get.mockResolvedValue({ data: { number: 7, node_id: "PR_7", base: { ref: "main" }, head: { ref: "topic", sha: head } } } as never);
+    oct.repos.listCommitStatusesForRef.mockResolvedValue({ data: [
+      { context: "netlify/deploy-preview", state: "pending", description: null, target_url: null },
+    ] } as never);
+    oct.graphql.mockRejectedValue(Object.assign(new Error("Resource not accessible by integration"), { status: 200 }));
+    const denied = await getPrChecks({ workspaceId: "ws-deployments-denied", prNumber: 7 });
+    expect(denied.checks).toHaveLength(3);
+    expect(denied.deployments.map((d) => d.environment)).toEqual(["netlify/deploy-preview"]);
+    oct.graphql.mockResolvedValue({ node: { commits: { nodes: [{ commit: { oid: "b".repeat(40), deployments: { nodes: [
+      { environment: "staging", state: "ACTIVE", latestStatus: { state: "SUCCESS", environmentUrl: "https://staging.example.test" } },
+    ] } } }] } } } as never);
+    const moved = await getPrChecks({ workspaceId: "ws-deployments-moved", prNumber: 7 });
+    expect(moved.deployments.map((d) => d.environment)).toEqual(["netlify/deploy-preview"]);
   });
 
   it("re-runs the failed workflow runs of the head it was asked about", async () => {

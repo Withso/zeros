@@ -104,6 +104,16 @@ describe("cloud PR status read on the Mac", () => {
     expect(projectCloudPrStatus(data).checks.checks[0]!.reason).toBe("Tests failed");
   });
 
+  it("names each check run by its GitHub ID so its annotations can be read", () => {
+    const node = { __typename: "CheckRun", id: "CR_x", name: "x", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: null,
+      startedAt: null, completedAt: null, isRequired: false, checkSuite: null };
+    const data = (nodes: unknown[]) => graph({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: {
+      totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes } } } }] } });
+    const ids = projectCloudPrStatus(data([{ ...node, databaseId: 9001 }, { ...node, name: "y", databaseId: "9002" }]))
+      .checks.checks.map((check) => check.checkRunId);
+    expect(ids).toEqual([9001, undefined]);
+  });
+
   it("asks the rollup for titles only and reads summaries just for the runs whose reason shows", async () => {
     const { reader, githubFetch } = harness();
     // A passed run's report summary near GitHub's 64 KiB limit, on every one of a full page of runs, would pass the
@@ -129,7 +139,7 @@ describe("cloud PR status read on the Mac", () => {
     expect(read.checks?.checks.filter((check) => check.reason !== undefined)).toHaveLength(1);
     const bodies = githubFetch.mock.calls.map(([, init]) => JSON.parse(String(init!.body)) as { query: string; variables: { ids?: string[] } });
     expect(bodies).toHaveLength(2);
-    expect(bodies[0]!.query).toMatch(/\.\.\. on CheckRun\{id name status conclusion title /);
+    expect(bodies[0]!.query).toMatch(/\.\.\. on CheckRun\{id databaseId name status conclusion title /);
     expect(bodies[0]!.query).not.toMatch(/\bsummary\b/);
     expect(bodies[1]!.variables.ids).toEqual(["CR_fail"]);
   });
@@ -219,6 +229,39 @@ describe("cloud PR status read on the Mac", () => {
     expect(new Headers(githubFetch.mock.calls[1]![1]!.headers).get("authorization")).toBe("Bearer ghu_synthetic_token_1_padding");
   });
 
+  it("reads the review decision and merge queue entry with the PR, and a refused one as neither", async () => {
+    expect(projectCloudPrStatus(graph({ reviewDecision: "REVIEW_REQUIRED", mergeQueueEntry: { position: 3 } })).pr)
+      .toMatchObject({ reviewDecision: "review_required", mergeQueue: { position: 3 } });
+    expect(projectCloudPrStatus(graph({ reviewDecision: null, mergeQueueEntry: null })).pr)
+      .toMatchObject({ reviewDecision: null, mergeQueue: null });
+    expect(projectCloudPrStatus(graph({ state: "MERGED", reviewDecision: "APPROVED" })).pr).not.toHaveProperty("reviewDecision");
+    const { reader, githubFetch } = harness();
+    // A token without merge queue access: GitHub nulls the field and reports an error beside it.
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ reviewDecision: "APPROVED", mergeQueueEntry: null }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "mergeQueueEntry"] }] }));
+    const read = await reader.read(request);
+    expect(read.pr).toMatchObject({ reviewDecision: "approved", mergeQueue: null });
+    expect(read.declined).toEqual([]);
+  });
+
+  it("reads the armed auto-merge and whether it may be turned on or off, and a refused one as off", async () => {
+    expect(projectCloudPrStatus(graph({ autoMergeRequest: { mergeMethod: "SQUASH", enabledAt: "2026-12-02T15:00:00Z" },
+      viewerCanEnableAutoMerge: false, viewerCanDisableAutoMerge: true })).pr).toMatchObject({
+      autoMerge: { method: "squash", enabledAt: Date.parse("2026-12-02T15:00:00Z") }, canEnableAutoMerge: false, canDisableAutoMerge: true,
+    });
+    expect(projectCloudPrStatus(graph({ autoMergeRequest: null, viewerCanEnableAutoMerge: true })).pr)
+      .toMatchObject({ autoMerge: null, canEnableAutoMerge: true });
+    // Fields GitHub did not report stay unknown rather than "off".
+    expect(projectCloudPrStatus(graph()).pr).not.toHaveProperty("autoMerge");
+    expect(projectCloudPrStatus(graph()).pr).not.toHaveProperty("canEnableAutoMerge");
+    const { reader, githubFetch } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ autoMergeRequest: null }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "autoMergeRequest"] }] }));
+    const read = await reader.read(request);
+    expect(read.pr).toMatchObject({ autoMerge: null });
+    expect(String(githubFetch.mock.calls[0]![1]!.body)).toContain("viewerCanEnableAutoMerge");
+  });
+
   it("never shows incomplete checks as complete", async () => {
     const contexts = (value: object) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: value } } }] } });
     const { reader, githubFetch } = harness();
@@ -235,6 +278,27 @@ describe("cloud PR status read on the Mac", () => {
     const read = await reader.read(request);
     expect(read.checks?.expected).toBeUndefined();
     expect(read.checks?.total).toBe(2);
+  });
+
+  it("adds the head commit's GitHub deployments, and keeps the checks when they cannot be read", async () => {
+    const deployed = (oid: string) => ({ headDeployments: { nodes: [{ commit: { oid, deployments: { nodes: [
+      { environment: "staging", state: "ACTIVE", description: null,
+        latestStatus: { state: "SUCCESS", environmentUrl: "https://staging.example.test", description: "Deployed" } },
+      { environment: "Preview", state: "ACTIVE", description: null, latestStatus: { state: "SUCCESS", environmentUrl: "https://example.test/", description: null } },
+    ] } } }] } });
+    expect(projectCloudPrStatus(graph(deployed(head))).checks.deployments).toEqual([
+      { environment: "vercel preview", state: "success", description: null, url: "https://example.test" },
+      { environment: "staging", state: "success", description: "Deployed", url: "https://staging.example.test" },
+    ]);
+    expect(projectCloudPrStatus(graph(deployed("c".repeat(40)))).checks.deployments.map((d) => d.environment)).toEqual(["vercel preview"]);
+    const { reader, githubFetch } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ headDeployments: { nodes: [{ commit: { oid: head, deployments: null } }] } }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "headDeployments", "nodes", 0, "commit", "deployments"] }] }));
+    const read = await reader.read(request);
+    expect(read.checks?.total).toBe(2);
+    expect(read.checks?.deployments.map((d) => d.environment)).toEqual(["vercel preview"]);
+    const query = (JSON.parse(String(githubFetch.mock.calls[0]![1]!.body)) as { query: string }).query;
+    expect(query).toContain("headDeployments: commits(last:1){nodes{commit{oid deployments(first:20,orderBy:{field:CREATED_AT,direction:DESC})");
   });
 
   it("honors GitHub's backoff across every view, and treats other refusals as the control plane's to explain", async () => {
@@ -865,5 +929,117 @@ describe("hop timings for the census", () => {
     githubFetch.mockImplementationOnce(async () => { now += 15_000; throw new DOMException("timeout", "TimeoutError"); });
     await expect(reader.read({ ...request, prNumber: 57 })).rejects.toMatchObject({ code: "GITHUB_API_ERROR" });
     expect(timing.mock.calls.slice(2)).toEqual([["github", 15_000]]);
+  });
+});
+
+describe("a cloud PR's check annotations read on the Mac", () => {
+  const ask = { ...request, checkRunId: 9001 };
+  const annotations = [
+    { annotation_level: "warning", title: "", message: "Node.js 16 actions are deprecated.", path: ".github" },
+    { annotation_level: "failure", title: "", message: "The job was not started because recent account payments have failed." },
+  ];
+  function annotated(reply: () => Response = () => Response.json(annotations)) {
+    const h = harness();
+    h.githubFetch.mockImplementation(async (url) => String(url).includes("/check-runs/") ? reply() : Response.json({ data: graph() }));
+    return h;
+  }
+
+  it("checks the PR is the pinned branch's own, then reads the run's first page as one reason", async () => {
+    const { reader, githubFetch } = annotated();
+    await expect(reader.annotations(ask)).resolves.toEqual({
+      reason: "The job was not started because recent account payments have failed.\nNode.js 16 actions are deprecated.",
+    });
+    const urls = githubFetch.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual(["https://api.github.com/graphql",
+      "https://api.github.com/repos/withso/zeros-dev-fixture/check-runs/9001/annotations?per_page=50", "https://api.github.com/graphql"]);
+    const init = githubFetch.mock.calls[1]![1]!;
+    expect(init).toMatchObject({ method: "GET", redirect: "error" });
+    expect((init.headers as Record<string, string>).accept).toBe("application/vnd.github+json");
+  });
+
+  it("leaves the read to the control plane when the PR moved while its annotations were read", async () => {
+    const { reader, githubFetch } = annotated();
+    let revisions = 0;
+    githubFetch.mockImplementation(async (url) => String(url).includes("/check-runs/") ? Response.json(annotations)
+      : Response.json({ data: graph(++revisions > 1 ? { headRefOid: "c".repeat(40) } : {}) }));
+    expect(await code(reader.annotations(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(githubFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("answers no reason for a run without annotations", async () => {
+    const { reader } = annotated(() => Response.json([]));
+    await expect(reader.annotations(ask)).resolves.toEqual({ reason: null });
+  });
+
+  it("leaves another branch's PR, another account's token and an odd reply to the control plane", async () => {
+    const other = harness();
+    other.githubFetch.mockImplementation(async () => Response.json({ data: graph({ headRefName: "other" }) }));
+    expect(await code(other.reader.annotations(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(other.githubFetch).toHaveBeenCalledTimes(1);
+    expect(await code(annotated(() => Response.json({ message: "x" })).reader.annotations(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(harness({ credential: { accessToken: "ghu_synthetic_other_padding", githubUserId: "78" } }).reader.annotations(ask)))
+      .toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(harness().reader.annotations({ ...ask, checkRunId: 0 }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("names GitHub's failure and rate limit by their fixed codes", async () => {
+    const failed = annotated(() => new Response(null, { status: 404 }));
+    const error = await failed.reader.annotations(ask).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "GITHUB_API_ERROR", failure: { lookup: "annotations", cause: "status", status: 404 } });
+    expect(describeCloudPrFailure("cloud_pr_check_annotations", ask, error))
+      .toBe("github_failed command=cloud_pr_check_annotations reads=gh.prCheckAnnotations step=annotations cause=status status=404");
+    const limited = annotated(() => new Response(null, { status: 429, headers: { "retry-after": "30" } }));
+    expect(await code(limited.reader.annotations(ask))).toBe("GITHUB_RATE_LIMITED");
+  });
+});
+
+describe("a cloud PR's job log read on the Mac", () => {
+  const ask = { ...request, checkRunId: 9001 };
+  const storage = "https://logs.example.test/job/9001?sig=synthetic";
+  function logged(reply: () => Response = () => new Response("line one\nline two\n"), location = storage) {
+    const h = harness();
+    h.githubFetch.mockImplementation(async (url) => String(url).startsWith("https://logs.example.test/") ? reply()
+      : String(url).includes("/actions/jobs/") ? new Response(null, { status: 302, headers: { location } })
+      : Response.json({ data: graph() }));
+    return h;
+  }
+
+  it("checks the PR is the pinned branch's own, then reads the log from its storage without the token", async () => {
+    const { reader, githubFetch } = logged();
+    await expect(reader.log(ask)).resolves.toEqual({ log: "line one\nline two\n", truncated: false });
+    const urls = githubFetch.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual(["https://api.github.com/graphql", "https://api.github.com/repos/withso/zeros-dev-fixture/actions/jobs/9001/logs",
+      storage, "https://api.github.com/graphql"]);
+    expect(githubFetch.mock.calls[1]![1]).toMatchObject({ method: "GET", redirect: "manual" });
+    const stored = githubFetch.mock.calls[2]![1]!;
+    expect(stored).toMatchObject({ method: "GET", redirect: "error" });
+    expect(new Headers(stored.headers).has("authorization")).toBe(false);
+  });
+
+  it("leaves the read to the control plane for another branch's PR, a moved PR or an odd storage address", async () => {
+    const other = harness();
+    other.githubFetch.mockImplementation(async () => Response.json({ data: graph({ headRefName: "other" }) }));
+    expect(await code(other.reader.log(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(other.githubFetch).toHaveBeenCalledTimes(1);
+    const moved = logged();
+    let revisions = 0;
+    moved.githubFetch.mockImplementation(async (url) => String(url).startsWith("https://logs.example.test/") ? new Response("x\n")
+      : String(url).includes("/actions/jobs/") ? new Response(null, { status: 302, headers: { location: storage } })
+      : Response.json({ data: graph(++revisions > 1 ? { headRefOid: "c".repeat(40) } : {}) }));
+    expect(await code(moved.reader.log(ask))).toBe("MAC_READ_UNAVAILABLE");
+    const plain = logged(undefined, "http://logs.example.test/job/9001");
+    expect(await code(plain.reader.log(ask))).toBe("GITHUB_API_ERROR");
+    expect(plain.githubFetch.mock.calls.map(([url]) => String(url))).not.toContain("http://logs.example.test/job/9001");
+    expect(await code(harness().reader.log({ ...ask, checkRunId: 0 }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("names a failed log read by its fixed codes", async () => {
+    const h = harness();
+    h.githubFetch.mockImplementation(async (url) => String(url).includes("/actions/jobs/") ? new Response(null, { status: 410 })
+      : Response.json({ data: graph() }));
+    const error = await h.reader.log(ask).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "GITHUB_API_ERROR", failure: { lookup: "log", cause: "status", status: 410 } });
+    expect(describeCloudPrFailure("cloud_pr_check_log", ask, error))
+      .toBe("github_failed command=cloud_pr_check_log reads=gh.prCheckLog step=log cause=status status=410");
   });
 });

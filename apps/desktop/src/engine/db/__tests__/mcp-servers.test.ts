@@ -18,6 +18,7 @@ import {
   McpStoreError,
   mcpServerIdsExcludedInRepo,
   listMcpServerExclusions,
+  moveMcpRepository,
   recordMcpChatNotice,
   removeMcpAccount,
   restoreMcpServer,
@@ -25,6 +26,9 @@ import {
   setMcpAccountForRepo,
   setMcpAccountRepos,
   setMcpServerUsedInRepo,
+  setMcpServerNewReposUsed,
+  mcpServerIdsWithNewReposOff,
+  mcpServerIdsOffInRepo,
   softDeleteMcpServer,
   updateMcpServer,
   type McpServerInput,
@@ -142,6 +146,15 @@ describe("This computer MCP servers", () => {
 });
 
 describe("MCP secret guard", () => {
+  it("accepts values that only refer to variables, except under a brokered header name", () => {
+    freshDb();
+    insertMcpServer(http("refs", { headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }, env: { TOKEN: "${TOKEN}" } }));
+    expect(errorCode(() => insertMcpServer(http("mixed", { env: { TOKEN: "x${TOKEN}" } })))).toBe("SECRET_VALUE");
+    expect(
+      errorCode(() => insertMcpServer(http("brokered", { headerNames: ["Authorization"], headers: { Authorization: "Bearer ${TOKEN}" } }))),
+    ).toBe("SECRET_VALUE");
+  });
+
   it("rejects literal values for secret-looking env and header names", () => {
     freshDb();
     expect(errorCode(() => insertMcpServer(http("a", { headers: { Authorization: "Bearer abc" } })))).toBe("SECRET_VALUE");
@@ -278,18 +291,121 @@ describe("MCP Used in exclusions", () => {
   });
 });
 
+describe("MCP Used in: new repositories", () => {
+  it("keeps a server in the repositories named when new repositories go off, and out of ones added later", () => {
+    freshDb();
+    const linear = insertMcpServer(http("Linear"));
+    setMcpServerUsedInRepo(linear.id, "proj_bbbbbbbbbbbb", false);
+    setMcpServerNewReposUsed(linear.id, false, ["proj_aaaaaaaaaaaa", "proj_bbbbbbbbbbbb"]);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([]);
+    // An excluded repository stays out; one added later starts without it.
+    expect(mcpServerIdsOffInRepo("proj_bbbbbbbbbbbb")).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_cccccccccccc")).toEqual([linear.id]);
+    // A repeated choice keeps the first names.
+    setMcpServerNewReposUsed(linear.id, false, ["proj_dddddddddddd"]);
+    expect(mcpServerIdsOffInRepo("proj_dddddddddddd")).toEqual([linear.id]);
+    // Turning a repository on names it; off again leaves it out after new repositories go on.
+    setMcpServerUsedInRepo(linear.id, "proj_cccccccccccc", true);
+    expect(mcpServerIdsOffInRepo("proj_cccccccccccc")).toEqual([]);
+    setMcpServerUsedInRepo(linear.id, "proj_aaaaaaaaaaaa", false);
+    setMcpServerNewReposUsed(linear.id, true);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_eeeeeeeeeeee")).toEqual([]);
+    expect(errorCode(() => setMcpServerNewReposUsed("00000000-0000-4000-8000-000000000000", false))).toBe("NOT_FOUND");
+  });
+
+  it("survives a soft delete, so Undo brings it back", () => {
+    freshDb();
+    const server = insertMcpServer(http("Linear"));
+    setMcpServerNewReposUsed(server.id, false, ["proj_aaaaaaaaaaaa"]);
+    softDeleteMcpServer(server.id);
+    restoreMcpServer(server.id);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([server.id]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([]);
+  });
+});
+
+describe("MCP rows of a moved repository", () => {
+  it("move to the new repository id, keeping what the new id already has", () => {
+    freshDb();
+    const docs = insertMcpServer(http("docs", { repoId: "proj_old" }));
+    const clash = insertMcpServer(http("search", { repoId: "proj_old" }));
+    const kept = insertMcpServer(http("search", { repoId: "proj_new" }));
+    const shared = insertMcpServer(http("tracker"));
+    const account = addMcpAccount(shared.id, {});
+    setMcpAccountForRepo(account.id, "proj_old");
+    setMcpServerUsedInRepo(shared.id, "proj_old", false);
+
+    expect(moveMcpRepository("proj_old", "proj_new")).toEqual({ removed: [{ id: clash.id, name: "search" }] });
+    expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
+    expect(getMcpServer(kept.id)?.repoId).toBe("proj_new");
+    expect(listMcpAccountRepos(shared.id).map((row) => row.repoId)).toEqual(["proj_new"]);
+    expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
+    // The clashing server is not left on the old id, which nothing lists: it is removed under the new id, as a
+    // remove is, so a restore brings it back there under another name.
+    expect(getMcpServer(clash.id)).toBeNull();
+    const removed = getMcpServer(clash.id, { includeDeleted: true });
+    // Removed, then moved: each is a change of its own.
+    expect(removed).toMatchObject({ repoId: "proj_new", version: clash.version + 2 });
+    expect(removed?.deletedAt).not.toBeNull();
+    expect(listMcpServers({ repoId: "proj_old", includeDeleted: true }).filter((row) => row.repoId === "proj_old")).toEqual([]);
+    expect(errorCode(() => restoreMcpServer(clash.id))).toBe("NAME_TAKEN");
+    expect(restoreMcpServer(clash.id, { name: "search (moved)" })).toMatchObject({ repoId: "proj_new", deletedAt: null });
+  });
+
+  it("drops the old id's choices the new id already has, so a checkout later at the old path starts clean", () => {
+    freshDb();
+    const shared = insertMcpServer(http("tracker"));
+    const work = addMcpAccount(shared.id, {});
+    const personal = addMcpAccount(shared.id, {});
+    setMcpAccountForRepo(work.id, "proj_old");
+    setMcpAccountForRepo(personal.id, "proj_new");
+    setMcpServerUsedInRepo(shared.id, "proj_old", false);
+    setMcpServerUsedInRepo(shared.id, "proj_new", false);
+
+    moveMcpRepository("proj_old", "proj_new");
+    expect(listMcpAccountRepos(shared.id)).toEqual([{ serverId: shared.id, repoId: "proj_new", accountId: personal.id }]);
+    expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
+    // A new checkout at the vacated path is given proj_old again: it inherits neither choice.
+    expect(mcpAccountForRepo(shared.id, "proj_old")?.id).toBe(mcpAccountForRepo(shared.id, "proj_other")?.id);
+    expect(mcpServerIdsExcludedInRepo("proj_old")).toEqual([]);
+  });
+
+  it("gives a moved server a new version, so a save read before the move is refused", () => {
+    freshDb();
+    const docs = insertMcpServer(http("docs", { repoId: "proj_old" }));
+    moveMcpRepository("proj_old", "proj_new");
+    expect(getMcpServer(docs.id)).toMatchObject({ repoId: "proj_new", version: docs.version + 1 });
+    expect(errorCode(() => updateMcpServer(docs.id, docs.version, { repoId: "proj_old" }))).toBe("STALE_VERSION");
+    expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
+  });
+
+  it("moves an already removed server without touching the new id's live one", () => {
+    freshDb();
+    const gone = insertMcpServer(http("search", { repoId: "proj_old" }));
+    softDeleteMcpServer(gone.id);
+    const kept = insertMcpServer(http("search", { repoId: "proj_new" }));
+    expect(moveMcpRepository("proj_old", "proj_new")).toEqual({ removed: [] });
+    expect(getMcpServer(gone.id, { includeDeleted: true })?.repoId).toBe("proj_new");
+    expect(getMcpServer(kept.id)).toMatchObject({ repoId: "proj_new", deletedAt: null });
+  });
+});
+
 describe("MCP chat notices", () => {
-  it("records each (chat, server, reason) once and keeps it after it is shown", () => {
+  it("records one notice per server per chat and keeps it after it is shown", () => {
     freshDb();
     const notice = { chatId: "chat-1", serverKey: "srv-1", reason: "sign-in-needed" as const };
     expect(recordMcpChatNotice({ ...notice, payload: { serverName: "Linear" } })).toBe(true);
     expect(recordMcpChatNotice(notice)).toBe(false);
-    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(true);
+    // At most once per server per chat, whatever the reason.
+    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(false);
+    expect(recordMcpChatNotice({ ...notice, serverKey: "srv-2", reason: "failed" })).toBe(true);
     expect(recordMcpChatNotice({ ...notice, chatId: "chat-2" })).toBe(true);
     // The two notices may straddle a second boundary, so compare without order.
-    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.reason.localeCompare(b.reason));
+    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.serverKey.localeCompare(b.serverKey));
     expect(pending).toEqual([
-      { chatId: "chat-1", serverKey: "srv-1", reason: "failed", payload: null, createdAt: expect.any(String) },
       {
         chatId: "chat-1",
         serverKey: "srv-1",
@@ -297,13 +413,14 @@ describe("MCP chat notices", () => {
         payload: { serverName: "Linear" },
         createdAt: expect.any(String),
       },
+      { chatId: "chat-1", serverKey: "srv-2", reason: "failed", payload: null, createdAt: expect.any(String) },
     ]);
-    expect(ackMcpChatNotices("chat-1", [{ serverKey: "srv-1", reason: "failed" }])).toBe(1);
-    expect(listPendingMcpChatNotices("chat-1").map((n) => n.reason)).toEqual(["sign-in-needed"]);
+    expect(ackMcpChatNotices("chat-1", [{ serverKey: "srv-2", reason: "failed" }])).toBe(1);
+    expect(listPendingMcpChatNotices("chat-1").map((n) => n.serverKey)).toEqual(["srv-1"]);
     expect(ackMcpChatNotices("chat-1")).toBe(1);
     expect(listPendingMcpChatNotices("chat-1")).toEqual([]);
     // Shown stays shown: the same failure later in the chat makes no second toast.
-    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(false);
+    expect(recordMcpChatNotice({ ...notice, serverKey: "srv-2", reason: "failed" })).toBe(false);
     expect(listPendingMcpChatNotices("chat-2")).toHaveLength(1);
   });
 

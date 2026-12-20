@@ -1,0 +1,123 @@
+import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
+import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
+import { z } from "zod";
+import {
+  RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
+  RemoteAgentsListParamsSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
+} from "@zeros/protocol/remote-agents";
+
+/**
+ * The parameters the remote host accepts for each operation and read it
+ * serves. The host's adapter admits requests with these schemas, and the
+ * controller checks its own sends against the same ones before anything
+ * crosses the connection. Pure schemas only: the controller loads this
+ * without the host's database.
+ */
+
+/**
+ * The most one transcript entry's text may take, in UTF-8 bytes: what
+ * host.db's CHECK on host_transcript.body enforces, and what a prompt is
+ * admitted under, so an accepted prompt always fits its transcript entry.
+ */
+export const TRANSCRIPT_ENTRY_MAX_BYTES = 100_000;
+
+/**
+ * The longest permission title and question prompt a host offers a remote
+ * controller, in UTF-16 code units. The host cuts a longer one to fit before
+ * it records or publishes the prompt, and the controller admits exactly
+ * these, so every prompt the host offers can be shown and answered.
+ */
+export const REMOTE_PROMPT_LIMITS = { title: 4096, prompt: 16_384 } as const;
+
+/** Text cut to at most `max` code units, ending in an ellipsis when cut, never in half a surrogate pair. */
+export function boundRemoteText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}\u2026`;
+}
+
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
+const text = (max: number) => z.string().max(max);
+const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
+
+/** Providers whose own sessions a host runs. Antigravity and Cursor follow once their host posture lands. */
+export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode"] as const satisfies readonly RemoteAgentProvider[];
+
+/**
+ * The permission modes a person may choose for a provider's sessions on a
+ * host, ask-before-acting first, named as its Local adapter reads them. Each
+ * still asks before edits and commands, or makes none: a mode that acts
+ * without asking is never offered, since a person on another device answers
+ * for this one. OpenCode's sessions ask through the permission defaults its
+ * Local adapter installs, and offer no choice here.
+ */
+export const HOST_SESSION_MODES = {
+  claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+  codex: [{ id: "ask", name: "Ask First" }, { id: "read-only", name: "Read-Only" }],
+  opencode: [],
+} as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
+const HOST_MODE_IDS = [...new Set(Object.values(HOST_SESSION_MODES).flatMap(modes => modes.map(mode => mode.id)))] as [string, ...string[]];
+/** A provider's own model id, as its list names it. */
+const modelId = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
+
+/** Agents a chat or workspace may name: the offline fixture, or a provider whose sessions the host runs. */
+const HostAgentSchema = z.enum(["fixture", ...HOST_SESSION_PROVIDERS]);
+/** The providers a controller can sign in to on a host, through the provider's own login in a host terminal. */
+export const HostSignInProviderSchema = z.enum(["claude", "codex", "opencode"]);
+export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
+/** The providers a controller can sign in to through a link and code their own login gives, with no terminal. */
+export type HostLinkSignInProvider = RemoteAgentLinkProvider;
+
+const EmptyParams = z.object({}).strict();
+
+export const HOST_OPERATION_PARAMS = {
+  ...checkoutWrites,
+  ...terminalChanges,
+  "workspace.create": z.object({
+    baseBranch: branchName.optional(),
+    prompt: text(32_000).optional(),
+    agentId: HostAgentSchema.optional(),
+  }).strict(),
+  "chats.upsert": z.object({
+    chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
+  }).strict(),
+  // Bounded in UTF-8 bytes, as its transcript entry is stored: a prompt the
+  // host accepts is always recorded whole, in any script.
+  AGENT_PROMPT: z.object({
+    chatId: uuid,
+    prompt: z.string().min(1).max(TRANSCRIPT_ENTRY_MAX_BYTES)
+      .refine(prompt => Buffer.byteLength(prompt, "utf8") <= TRANSCRIPT_ENTRY_MAX_BYTES, "too-large"),
+  }).strict(),
+  AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
+  /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
+  AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
+  /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
+  AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: modelId.nullable() }).strict(),
+  /** Opens a terminal running the provider's own login on the host; it is then read and written as a terminal. */
+  AGENT_SIGN_IN: terminalChanges.PTY_CREATE.extend({ provider: HostSignInProviderSchema }),
+  /** Starts the provider's own login on the host for a link and code; `agents.signIn` reads them. */
+  AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
+  AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
+} as const;
+
+export const HOST_READ_PARAMS = {
+  ...checkoutReads,
+  PTY_LIST: terminalQuery,
+  "workspace.get": EmptyParams,
+  "workspace.list": EmptyParams,
+  /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
+  "agents.list": RemoteAgentsListParamsSchema,
+  /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
+  "agents.signIn": RemoteAgentSignInReadParamsSchema,
+  "chats.list": EmptyParams,
+  /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
+  "git.diff": EmptyParams,
+  /** The host-owned transcript of one chat in the workspace, newest last. */
+  "messages.window": z.object({
+    chatId: uuid,
+    before: z.number().int().positive().safe().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }).strict(),
+} as const;
+
+export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
+export type HostReadName = keyof typeof HOST_READ_PARAMS;

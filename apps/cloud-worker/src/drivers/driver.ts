@@ -1,4 +1,6 @@
+import type { BotMode } from "./bot-parent";
 import type { ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import type { ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
@@ -8,16 +10,23 @@ import type { DriverTimingStage } from "../agent-timings";
 import type { DriverMcpServers } from "../mcp/gateway";
 import type { ApplicationEnvironment } from "../credentials/application-environment";
 
-export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
+export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages. " +
+  "If the person syncs this workspace to their Mac, that folder is a read-only mirror of this checkout: edit files here, never in the synced folder.";
 export const BACKGROUND_WORK_POLL_MS = 5_000;
 
 export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
 
 interface DriverSession {
+  botParent?: BotMode;
   sessionId: string;
   cwd: string;
+  /** The workspace's first-turn instructions (shared builder), after the machine line. */
+  instructions?: string;
   model?: string;
   reviewModel?: string;
+  /** The repository's effort and Fast for a review with reviewModel; absent, the chat's. */
+  reviewEffort?: string;
+  reviewFast?: boolean;
   /** Persisted chat selection. Each driver maps only its supported native values. */
   effort?: string;
   fast?: boolean;
@@ -26,6 +35,8 @@ interface DriverSession {
   context?: string;
   /** Claude's output style, applied when its process starts; absent = the user's own config. */
   outputStyle?: ClaudeOutputStyle;
+  /** Claude's auto-compact window in tokens; absent = Claude's own rule. */
+  autoCompactWindow?: ClaudeAutoCompactWindow;
   /** Cursor's commit and PR credit, as this person's Mac last confirmed it. */
   commitCredit?: boolean;
   nativeSessionId?: string;
@@ -56,6 +67,12 @@ function redactCredentials(message: string, input?: DriverOpen): string {
     .filter((value): value is string => !!value).flatMap(value => /^Bearer /i.test(value) ? [value, value.slice(7)] : [value])
     .sort((a,b) => b.length - a.length);
   return secrets.reduce((text, secret) => text.split(secret).join("[redacted]").split(JSON.stringify(secret).slice(1,-1)).join("[redacted]"), message);
+}
+
+/** Native instruction channels (Claude's system prompt, Codex developer instructions). */
+export function cloudAgentInstructions(input: Pick<DriverSession, "instructions">): string {
+  const workspace = input.instructions?.trim();
+  return workspace ? `${CLOUD_MACHINE_INSTRUCTIONS}\n\n${workspace}` : CLOUD_MACHINE_INSTRUCTIONS;
 }
 
 export function redactDriverMessage(message: string, input?: DriverOpen): string {
@@ -92,8 +109,16 @@ export interface Driver {
    *  this one is asked for (the mode itself, or a stricter allowed one), or
    *  null when policy allows neither. */
   effectiveMode?(modeId: string): string | null;
+  /** Optional provider compaction outside a turn, as Local's Compact now. Resolves
+   *  once the provider accepted it; `settled` resolves when it ends, fails, is
+   *  stopped or the driver is disposed. Its compaction row is ordinary events. */
+  compact?(): Promise<{ settled: Promise<void> }>;
+  /** Optional: stop one task from the latest background_tasks_update snapshot. */
+  stopBackgroundTask?(taskId: string): Promise<void>;
+  /** Optional: the read-only tail of one background task's output. */
+  readBackgroundTaskOutput?(taskId: string): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   /** Optional native live settings; credentials never enter this courier. */
-  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean }): Promise<void>;
+  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean; autoCompactWindow?: ClaudeAutoCompactWindow }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
   readonly promptRequiresRestart?: boolean;
   readonly closed?: boolean;

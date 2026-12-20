@@ -28,3 +28,22 @@ export function designClipboardFollowedFrame<T extends { file: string }>(
   if (!pasted || !copied.nodeId || copied.cut || destination !== copied.frame) return null;
   return frames.find((frame) => frame.file === copied.frame) ?? null;
 }
+
+const selectionMime = "application/x-zeros-design-selection";
+
+export function writeDesignClipboardToken(data: DataTransfer, token: string) {
+  data.setData(selectionMime, token);
+  data.setData("text/plain", `Zeros Design selection: ${token}`);
+}
+
+export function matchesDesignClipboardToken(data: DataTransfer | null, token: string) {
+  return data?.getData(selectionMime) === token || data?.getData("text/plain") === `Zeros Design selection: ${token}`;
+}
+
+export function designPasteParent(
+  target: { oid: string; layout?: { parentId: string | null } },
+  same: boolean,
+  acceptsChildren: boolean,
+) {
+  return same || !acceptsChildren ? target.layout?.parentId : target.oid;
+}

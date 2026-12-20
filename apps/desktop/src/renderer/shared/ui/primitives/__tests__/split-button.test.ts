@@ -94,4 +94,15 @@ describe("splitButtonClasses", () => {
     expect(classSet(action)).toContain("py-0.5");
     expect(classSet(action)).toContain("leading-4.5");
   });
+
+  it("fills the accent variant and focuses it with a white edge", () => {
+    const [action, chevron] = halves(render({ variant: "accent" }));
+    for (const half of [action, chevron]) {
+      expect(half).toContain("bg-accent-button-bg");
+      expect(half).toContain("text-accent-fg");
+      expect(half).toContain("enabled:hover:bg-accent-button-hover");
+      expect(half).toContain("focus-visible:border-accent-fg");
+    }
+    expect(classSet(splitButtonClasses("accent").action)).not.toContain("focus-visible:border-accent");
+  });
 });

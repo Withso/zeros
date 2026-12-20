@@ -21,6 +21,21 @@ describe("buildWorkspacePreamble", () => {
     expect(out).not.toMatch(/\.context\/(local|shared)/);
     expect(out).not.toContain("gitignored");
   });
+  it("tells agents to embed workspace images and to confirm misdirected messages", () => {
+    const out = buildWorkspacePreamble({ workspaceDir: "/ws" });
+    expect(out).toContain("Markdown image syntax");
+    expect(out).toContain("![description](.context/<task>/image.png)");
+    expect(out).toContain("Images outside the workspace do not display");
+    expect(out).toContain("If a message clearly concerns a different repository, branch or task");
+    expect(out).toContain("ask the user to confirm before changing anything");
+  });
+  it("separates inline kit visuals from standalone HTML artifacts", () => {
+    const out = buildWorkspacePreamble({ workspaceDir: "/ws" });
+    expect(out).toContain("without an explicit /visualize command");
+    expect(out).toMatch(/visualize_present.*Zeros visualization kit.*matching the user's Zeros appearance.*several between paragraphs/);
+    expect(out).toMatch(/their own or the repository's design system.*self-contained offline \.html file.*artifact_present.*its path.*keeps its own design/);
+    expect(out).toContain("Do not force the Zeros kit onto an artifact");
+  });
   it("fills workspace dir + target branch", () => {
     const out = buildWorkspacePreamble({
       workspaceDir: "/ws/foo",
@@ -40,6 +55,30 @@ describe("buildWorkspacePreamble", () => {
     expect(
       buildWorkspacePreamble({ workspaceDir: "/ws", targetBranch: "  " }),
     ).toContain("origin/main");
+  });
+  it("names each repository's target in a workspace of several repositories", () => {
+    const out = buildWorkspacePreamble({
+      workspaceDir: "/home/user/acme/app",
+      targetBranch: "origin/main",
+      repositories: [
+        { folder: "web", targetBranch: "origin/main" },
+        { folder: "api", targetBranch: "origin/develop" },
+      ],
+    });
+    expect(out).toContain("/home/user/acme/app directory");
+    expect(out).toContain("`web/` targets origin/main, `api/` targets origin/develop");
+    expect(out).toContain("Run Git inside the repository you are changing");
+    expect(out).not.toContain("The target branch for this workspace is");
+    expect(out).not.toMatch(/\{[A-Z_]+\}/);
+  });
+  it("keeps the single target line for one repository", () => {
+    const out = buildWorkspacePreamble({
+      workspaceDir: "/ws",
+      targetBranch: "origin/dev",
+      repositories: [{ folder: "ws", targetBranch: "origin/other" }],
+    });
+    expect(out).toContain("The target branch for this workspace is origin/dev.");
+    expect(out).not.toContain("several Git repositories");
   });
 });
 

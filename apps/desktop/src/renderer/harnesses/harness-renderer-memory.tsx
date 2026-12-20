@@ -209,7 +209,7 @@ const actions = {
   holdQueue: noop,
   releaseQueue: noop,
   cancel: noop,
-  stopBackgroundTask: noop,
+  stopBackgroundTask: async () => {},
   setRetainedChatIds: (ids: readonly string[]) => {
     // All fixture work is settled; production store eviction keeps the shell.
     for (const id of Object.keys(useSessionsStore.getState().sessions))

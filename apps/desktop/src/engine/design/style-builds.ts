@@ -2,9 +2,9 @@ import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { watch as watchPaths, type FSWatcher } from "chokidar";
 import type { RepoTaskBoundaryFactory } from "../agents/containment/types";
-import { repositoryScriptEnv, runContainedInlineScript } from "../git/setup-hooks";
-import { opSettingsResolve } from "../settings/ops";
-import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
+import { repositoryScriptEnv, runContainedInlineScript } from "./host/git-setup-hooks";
+import { opSettingsResolve } from "./host/settings-ops";
+import { ensureLocalSettingsIgnored } from "./host/settings-personal-repo";
 import { DESIGN_STYLE_BUILD_DIRECTORY } from "./style-source-path";
 
 // Live build-command style sources. A Design source of kind "build" names the

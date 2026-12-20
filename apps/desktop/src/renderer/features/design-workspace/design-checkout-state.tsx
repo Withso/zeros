@@ -16,7 +16,6 @@ import { openFilePill, warmFilePill } from "../../shell/workbench/file-pill-navi
 import {
   Dialog,
   DialogContent,
-  DialogBody,
   DialogHeader,
   DialogTitle,
   DialogDescription,
@@ -51,12 +50,14 @@ export function DesignCheckoutPause({
   workspaceId,
   path,
   status,
+  repository,
   active,
   retry,
 }: {
   workspaceId: string;
   path: string;
   status: DesignCheckoutStatus;
+  repository?: string;
   active: boolean;
   retry: () => void;
 }) {
@@ -64,7 +65,7 @@ export function DesignCheckoutPause({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abort = async () => {
-    if (!active || busy) return;
+    if (!active || busy || !status.operation) return;
     const bridge = getActiveBridge();
     if (!bridge) return;
     setBusy(true);
@@ -95,11 +96,13 @@ export function DesignCheckoutPause({
         >
           {status.conflicts.map((file) => (
             <li key={file} className="border-border1 [&+&]:border-t">
-              <ConflictFileRow
+              {repository ? (
+                <div className="text-fg2 truncate px-3 py-2 text-xs" title={file}>{repository} / {file}</div>
+              ) : <ConflictFileRow
                 file={file}
                 path={path}
                 active={active}
-              />
+              />}
             </li>
           ))}
         </ul>
@@ -128,16 +131,14 @@ export function DesignCheckoutPause({
         : "Resolve these files, then retry."}
     </EmptyState>
       <Dialog open={active && confirm} onOpenChange={setConfirm}>
-        <DialogContent className="max-w-md">
+        <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>Cancel {status.operation}?</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
             <DialogDescription>
-              Git will return to the state before this operation. Conflict
-              resolutions made during it may be discarded.
+              Git returns to the state before the {status.operation}. Conflict
+              fixes made during it may be lost.
             </DialogDescription>
-          </DialogBody>
+          </DialogHeader>
           <DialogFooter>
             <Button
               variant="ghost"
@@ -146,8 +147,8 @@ export function DesignCheckoutPause({
             >
               Keep working
             </Button>
-            <Button disabled={busy} onClick={() => void abort()}>
-              Cancel operation
+            <Button variant="destructive" disabled={busy} onClick={() => void abort()}>
+              Cancel {status.operation}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,0 +1,778 @@
+import { duration as stagingDuration } from "./staging-proof";
+import { advance, address, flow, type Flow } from "./flow";
+import {
+  buckets,
+  initialLedger,
+  charge,
+  openMeter,
+  settle,
+  spend,
+  untilReset,
+  type Progress,
+  type Ledger,
+} from "./meter";
+import { DurableObject } from "cloudflare:workers";
+import {
+  day,
+  directory,
+  empty,
+  exact,
+  validPass,
+  type Pass,
+  type Policy,
+} from "./access";
+import type { Bindings } from "./index";
+import { encode, validId, decode, type Reservation } from "./ticket";
+
+type Binding = Reservation & {
+  epoch: number;
+  lastUse: number;
+  retiring: boolean;
+  deadline?: number;
+};
+type PassState = {
+  scope: Pass["scope"];
+  exp: number;
+  revoked: boolean;
+  opens: number;
+  attempts: number[];
+  replacements?: number[];
+  upgrades?: number[];
+  verifiedUntil?: number;
+  /** A recovery pass's own epoch: it may come from before the room was registered again. */
+  epoch?: number;
+};
+/** Whether a presented pass is the one stored: other scopes belong to this registration's epoch, a recovery pass to its own. */
+const current = (p: PassState, pass: { epoch: number }, r: { epoch: number }) =>
+  p.scope === "recovery" ? p.epoch === pass.epoch : pass.epoch === r.epoch;
+/** Recovery and re-entry passes only introduce a device: an hourly budget, never an admitted session. */
+const introduces = (scope: Pass["scope"]) => scope === "reentry" || scope === "recovery";
+type Base = { slot: string; policy: number; epoch: number };
+type Host = Base & {
+  role: "host";
+  nonce: string;
+  published: number;
+  since: number;
+  progress: Progress;
+  rates: ReturnType<typeof buckets>;
+  /** Asked for `split-rates`: it may pace to its own buckets. */
+  split?: true;
+  /** The host asked for recovery passes, so it can restore them and accept their streams. */
+  recovery?: true;
+};
+type Client = Base & {
+  role: "client";
+  hostNonce: string;
+  ended?: boolean;
+  flow: Flow;
+  passId: string;
+  scope: Pass["scope"];
+  stream: string;
+  generation: number;
+  until: number;
+  stage: "pending" | "pairing" | "admitted";
+  /** This socket's own buckets. Attachments from before they existed have none until their next record. */
+  rates?: ReturnType<typeof buckets>;
+  /** Asked for `split-rates`: it may pace to its own buckets and is told `quota-daily`. */
+  split?: true;
+};
+type Attachment = Host | Client;
+type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
+const minute = 60_000;
+/** Passes a room holds at once. Revoked recovery passes, kept until they expire, have their own limit. */
+const passLimit = 256;
+const revokedLimit = 256;
+const recent = (times: number[], now: number, span = minute) =>
+  times.filter((t) => t > now - span);
+const send = (ws: WebSocket, value: unknown) => ws.send(JSON.stringify(value));
+function meta(ws: WebSocket): Attachment {
+  return ws.deserializeAttachment();
+}
+function end(ws: WebSocket, code: string, detail: Record<string, number> = {}) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    send(ws, { kind: "relay-notice", code, ...detail });
+  } finally {
+    ws.close(4000, code);
+  }
+}
+export class Room extends DurableObject<Bindings> {
+  constructor(ctx: DurableObjectState, env: Bindings) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair("ping", "pong"),
+    );
+  }
+  private stale(ws: WebSocket) {
+    const last =
+      this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ??
+      (meta(ws) as Host).since;
+    return !Number.isFinite(last) || Date.now() - last > 90000;
+  }
+  protected now() {
+    return Date.now();
+  }
+  private get kv() {
+    return this.ctx.storage.kv;
+  }
+  private binding() {
+    return this.kv.get<Binding>("binding");
+  }
+  private pass(id: string) {
+    return this.kv.get<PassState>("pass:" + id);
+  }
+  private sockets(tag?: string) {
+    return this.ctx
+      .getWebSockets(tag)
+      .filter((ws) => ws.readyState === WebSocket.OPEN);
+  }
+  private host() {
+    return this.sockets("host")[0];
+  }
+  private clients() {
+    return this.sockets("client");
+  }
+  private allPasses() {
+    return Array.from(this.kv.list<PassState>({ prefix: "pass:" }));
+  }
+  /**
+   * Drops expired passes and revoked ones of other scopes, and counts the rest. A revoked recovery pass
+   * stays until it expires, so its host cannot restore it again; those are kept apart, earliest expiry first.
+   */
+  private sweep(now: number) {
+    let live = 0;
+    const revoked: [string, number][] = [];
+    for (const [id, p] of this.allPasses()) {
+      if (p.exp <= now || (p.revoked && p.scope !== "recovery")) this.kv.delete(id);
+      else if (p.revoked) revoked.push([id, p.exp]);
+      else live++;
+    }
+    return { live, revoked: revoked.sort((a, b) => a[1] - b[1]) };
+  }
+  private lease?: Policy & { until: number };
+  private async policy() {
+    const now = this.now();
+    if (this.lease && now < this.lease.until) return this.lease;
+    const current = await directory(this.env).policy();
+    this.lease = { ...current, until: now + minute };
+    if (
+      !current.enabled ||
+      !current.budgetAvailable ||
+      this.now() >= this.lease.until
+    )
+      throw new Error("paused");
+    return current;
+  }
+
+  bindRoom(r: Reservation) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (!this.ctx.id.equals(this.env.ROOMS.idFromName(r.roomId)))
+        return "conflict" as const;
+      const existing = this.binding();
+      if (
+        existing &&
+        (existing.owner !== r.owner ||
+          existing.slot !== r.slot ||
+          existing.roomKey !== r.roomKey ||
+          existing.retiring)
+      )
+        return "conflict" as const;
+      if (!existing) {
+        // Persist the deadline so a later deploy cannot extend an old run.
+        const deadline = this.env.ENVIRONMENT === "staging"
+          ? Number(this.env.RUN_UNTIL) : undefined;
+        if (deadline !== undefined &&
+            (!Number.isSafeInteger(deadline) || deadline <= this.now() ||
+             deadline > this.now() + stagingDuration))
+          throw new Error("invalid run window");
+        const epoch = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+        this.kv.put("usage", initialLedger(this.now()));
+        this.kv.put("binding", {
+          ...r,
+          epoch,
+          lastUse: this.now(),
+          retiring: false,
+          deadline,
+        });
+      }
+      await this.schedule();
+      const publication = await directory(this.env).add(r.roomId, {
+        roomKey: r.roomKey,
+        slot: r.slot,
+      });
+      if (publication === "conflict") {
+        // Another room key held this ID before it was removed.
+        if (existing) throw new Error("route conflict");
+        await this.ctx.storage.deleteAll();
+        return "conflict" as const;
+      }
+      if (publication === "unpublished") {
+        // No route was published. Undo only this attempt's fresh binding
+        // and alarm. Never erase existing state on a retry or RPC error.
+        if (existing) throw new Error("paused");
+        await this.ctx.storage.deleteAll();
+        return "unpublished" as const;
+      }
+      return "bound" as const;
+    });
+  }
+
+  removeIfOwned(owner: string, slot: string) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const r = this.binding();
+      if (!r || r.owner !== owner || r.slot !== slot) return "absent" as const;
+      this.kv.put("binding", { ...r, retiring: true });
+      this.closeAll("pass-revoked");
+      // Keep a short retry scheduled through both remote route removal and
+      // local erasure. At our compatibility date SQLite deleteAll atomically
+      // removes the alarm too. A failed erase leaves the room recoverable.
+      await this.ctx.storage.setAlarm(this.now() + minute);
+      await directory(this.env).remove(r.roomId, slot);
+      await this.ctx.storage.deleteAll();
+      return "removed" as const;
+    });
+  }
+  private usage() {
+    const ledger = this.kv.get<Ledger>("usage");
+    if (!ledger) throw Error("missing ledger");
+    return ledger;
+  }
+  private settleHost(ws: WebSocket) {
+    try {
+      const a = meta(ws) as Host;
+      if (this.kv.get("live") !== a.nonce) return;
+      settle(this.usage(), a.progress, (next) => this.kv.put("usage", next));
+      this.kv.put("rates", a.rates);
+      this.kv.delete("live");
+    } catch {
+      // Preserve the outstanding reservation. A new host accounts for its
+      // full value, even when the closing socket lost its progress.
+    }
+  }
+  protected closeAll(reason: string) {
+    const host = this.host();
+    if (host) this.settleHost(host);
+    for (const socket of this.sockets()) end(socket, reason);
+  }
+  private retention(r: Binding) {
+    let deadline = r.lastUse + 30 * day;
+    for (const [, p] of this.allPasses())
+      if (p.scope === "reentry" && !p.revoked)
+        deadline = Math.max(deadline, p.exp);
+    return Math.min(deadline, r.deadline ?? Infinity);
+  }
+  private async schedule() {
+    const r = this.binding();
+    if (!r || r.retiring) return;
+    let next = this.retention(r);
+    for (const ws of this.clients())
+      next = Math.min(next, (meta(ws) as Client).until);
+    if ((await this.ctx.storage.getAlarm()) !== next)
+      await this.ctx.storage.setAlarm(next);
+  }
+  async alarm() {
+    const r = this.binding();
+    if (!r) return;
+    const now = this.now();
+    for (const ws of this.clients())
+      if ((meta(ws) as Client).until <= now) end(ws, "pass-expired");
+    if (!r.retiring && now < (r.deadline ?? Infinity) && now >= this.retention(r) && this.host()) {
+      this.kv.put("binding", { ...r, lastUse: now });
+      return this.schedule();
+    }
+    if (!r.retiring && now < this.retention(r)) return this.schedule();
+    // Do not hold the event gate across the callback into removeIfOwned.
+    this.kv.put("binding", { ...r, retiring: true });
+    await this.ctx.storage.setAlarm(now + minute);
+    await this.env.OWNERS.getByName(r.owner).remove(r.owner, r.roomId, r.slot);
+  }
+
+  fetch(req: Request) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const r = this.binding();
+      if (!r || r.retiring || this.now() >= (r.deadline ?? Infinity) || r.slot !== req.headers.get("X-Slot"))
+        return empty(401);
+      let policy: Policy;
+      try {
+        policy = await this.policy();
+      } catch {
+        this.closeAll("paused");
+        return empty(503);
+      }
+      if (!policy.enabled || !policy.budgetAvailable) return empty(503);
+      for (const ws of this.sockets())
+        if (meta(ws).policy !== policy.epoch) end(ws, "paused");
+      const path = new URL(req.url).pathname;
+      const proof = JSON.parse(req.headers.get("X-Proof")!);
+      // Only a peer that asks gets the extra field and close code: older peers parse room messages strictly.
+      // The Worker forwards only the features this path honours, already parsed.
+      const asked = new Set(req.headers.get("X-Relay-Features")?.split(",") ?? []);
+      const split = asked.has("split-rates") ? { split: true as const } : {};
+      const now = this.now();
+      const base = { slot: r.slot, policy: policy.epoch, epoch: r.epoch };
+      if (path === "/certificate") {
+        const p = this.pass(proof.passId);
+        if (
+          !p ||
+          p.revoked ||
+          !current(p, proof, r) ||
+          p.exp <= now ||
+          proof.exp !== p.exp ||
+          proof.scope !== p.scope
+        )
+          return empty(403);
+        const cert = this.kv.get<Certificate>("certificate");
+        return cert && cert.notAfter > now
+          ? Response.json(cert, { headers: { "Cache-Control": "no-store" } })
+          : empty(404);
+      }
+      const times = recent(this.kv.get<number[]>("attempts") ?? [], now);
+      if (times.length >= 30) return empty(429);
+      this.kv.put("attempts", [...times, now]);
+      let attachment: Attachment;
+      if (path === "/host") {
+        const seen = (
+          this.kv.get<{ at: number; nonce: string }[]>("seen") ?? []
+        ).filter((x) => x.at > now - 30_000);
+        if (
+          proof.at <= now - 30000 ||
+          seen.some((x) => x.nonce === proof.nonce)
+        )
+          return empty(401);
+        this.kv.put("seen", [...seen, { at: proof.at, nonce: proof.nonce }]);
+        this.closeAll("replaced");
+        const progress = openMeter(this.usage(), now, (next) =>
+          this.kv.put("usage", next),
+        );
+        const rates = this.kv.get("live")
+          ? buckets(now, true)
+          : (this.kv.get<Host["rates"]>("rates") ?? buckets(now));
+        const nonce = crypto.randomUUID();
+        this.kv.put("live", nonce);
+        attachment = {
+          ...base,
+          role: "host",
+          nonce,
+          published: 0,
+          since: Date.now(),
+          progress,
+          rates,
+          ...split,
+          ...(asked.has("recovery") ? { recovery: true as const } : {}),
+        };
+      } else {
+        const pass = proof as Pass;
+        const p = this.pass(pass.passId);
+        if (
+          !p ||
+          p.revoked ||
+          !current(p, pass, r) ||
+          p.exp <= now ||
+          p.exp !== pass.exp ||
+          p.scope !== pass.scope
+        )
+          return empty(403);
+        const window = recent(p.upgrades ?? [], now);
+        if (window.length >= 10) return empty(429);
+        p.upgrades = [...window, now];
+        this.kv.put("pass:" + pass.passId, p);
+        const currentHost = this.host();
+        if (!currentHost || this.stale(currentHost)) {
+          const code = currentHost ? "host-stale" : "host-offline";
+          if (currentHost) this.closeAll(code);
+          return new Response(null, {
+            status: 503,
+            headers: { "X-Relay-Notice": code },
+          });
+        }
+        // A host that did not ask for recovery passes could not read such a stream.
+        if (p.scope === "recovery" && !(meta(currentHost) as Host).recovery) return empty(403);
+        const clients = this.clients();
+        const duplicate = clients.find(
+          (ws) => (meta(ws) as Client).passId === pass.passId,
+        );
+        const attempts = recent(
+          p.attempts,
+          now,
+          introduces(p.scope) ? 60 * minute : minute,
+        );
+        if (attempts.length >= (introduces(p.scope) ? 6 : 10))
+          return empty(429);
+        if (p.scope === "pairing" && p.opens >= 4) return empty(403);
+        if (duplicate && p.scope !== "session") return empty(409);
+        if (
+          clients.filter(
+            (ws) =>
+              ws !== duplicate && (meta(ws) as Client).stage === "pending",
+          ).length >= 4
+        )
+          return empty(429);
+        if (duplicate) {
+          p.replacements = [
+            ...recent(p.replacements ?? [], now, 10 * minute),
+            now,
+          ];
+          if (p.replacements.length > 3) {
+            this.kv.delete("pass:" + pass.passId);
+            this.closeStream(duplicate, "pass-revoked");
+            return empty(403);
+          }
+          this.closeStream(duplicate, "replaced");
+        }
+        this.kv.put("pass:" + pass.passId, {
+          ...p,
+          opens: p.opens + 1,
+          attempts: [...attempts, now],
+        });
+        attachment = {
+          ...base,
+          role: "client",
+          hostNonce: (meta(this.host()) as Host).nonce,
+          flow: flow(),
+          passId: pass.passId,
+          scope: p.scope,
+          stream: encode(crypto.getRandomValues(new Uint8Array(8))),
+          generation: p.opens + 1,
+          stage: "pending",
+          until: Math.min(p.exp, now + 15000),
+          // Full, unlike a replaced host's: a client's first record is its handshake.
+          rates: buckets(now),
+          ...split,
+        };
+      }
+      const [peer, ws] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(ws, [attachment.role]);
+      ws.serializeAttachment(attachment);
+      this.kv.put("binding", { ...r, lastUse: now });
+      const rates = attachment.split ? { rates: "split" } : {};
+      if (attachment.role === "host")
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates,
+          ...(attachment.recovery ? { features: ["recovery"] } : {}) });
+      else {
+        const { stream, generation, passId, scope } = attachment;
+        send(this.host()!, {
+          kind: "stream",
+          stream,
+          generation,
+          passId,
+          scope,
+        });
+        send(ws, { kind: "stream", stream, generation, ...rates });
+      }
+      await this.schedule();
+      return new Response(null, { status: 101, webSocket: peer });
+    });
+  }
+
+  /** `clientCode` replaces `code` for the client only, as for one that cannot read a newer code. */
+  private closeStream(ws: WebSocket, code: string, clientCode = code) {
+    const state = meta(ws) as Client;
+    const { stream, generation } = state;
+    ws.serializeAttachment({ ...state, ended: true });
+    end(ws, clientCode, clientCode === "quota-daily" ? { resetIn: untilReset(this.now()) } : {});
+    const host = this.host();
+    if (host && state.hostNonce === (meta(host) as Host).nonce)
+      send(host, { kind: "ended", stream, generation, code });
+  }
+  private async command(ws: WebSocket, r: Binding, data: string, host: Host) {
+    if (data.length > 1024) throw new Error("invalid");
+    const input = JSON.parse(data);
+    const now = this.now();
+    if (
+      (input.kind === "admitted" ||
+        input.kind === "pairing-verified" ||
+        input.kind === "ended") &&
+      exact(input, ["kind", "stream", "generation"])
+    ) {
+      const clients = this.clients();
+      const client = clients.find((w) => {
+        const c = meta(w) as Client;
+        return c.stream === input.stream && c.generation === input.generation;
+      });
+      if (!client) return;
+      const a = meta(client) as Client;
+      if (input.kind === "ended") {
+        end(client, "ended");
+        return;
+      }
+      const p = this.pass(a.passId);
+      if (
+        !p ||
+        p.revoked ||
+        !Number.isSafeInteger(a.until) ||
+        a.epoch !== r.epoch ||
+        p.scope !== a.scope ||
+        p.opens !== a.generation ||
+        a.hostNonce !== this.kv.get("live") ||
+        a.until <= now ||
+        p.exp <= now ||
+        a.stage !== "pending" ||
+        a.flow.handshakes !== 2
+      )
+        return this.closeStream(client, "paused");
+      const pairing = input.kind === "pairing-verified";
+      const stage = pairing ? "pairing" : "admitted";
+      if (
+        a.scope !== (pairing ? "pairing" : "session") ||
+        clients.filter((w) => (meta(w) as Client).stage === stage).length >=
+          (pairing ? 1 : 4)
+      )
+        return this.closeStream(client, "quota");
+      if (pairing) {
+        p.verifiedUntil ??= Math.min(now + 6 * minute, p.exp);
+        if (p.verifiedUntil <= now)
+          return this.closeStream(client, "pass-expired");
+        this.kv.put("pass:" + a.passId, p);
+        a.flow.client.bytes = 0;
+        a.flow.host.bytes = 0;
+      }
+      a.stage = stage;
+      a.until = p.verifiedUntil ?? Math.min(p.exp, now + day);
+      client.serializeAttachment(a);
+      send(ws, input);
+    } else if (input.kind === "publish" && exact(input, ["kind", "sequence", "salt", "pass"])) {
+      const pass = input.pass;
+      if (!validPass(pass, r.roomId, r.roomKey, now) || pass.epoch !== r.epoch)
+        throw new Error("invalid");
+      // A signed pass alone cannot be published again after deletion. Bind
+      // its id to this host socket and a strictly increasing publication.
+      if (!Number.isSafeInteger(host.published) || host.published < 0 ||
+          !Number.isSafeInteger(input.sequence) || Number(input.sequence) <= host.published ||
+          typeof input.salt !== "string" || !validId(input.salt, 16)) throw new Error("stale publication");
+      const message = ["zeros.relay.v1/publish", host.nonce, input.sequence, input.salt].join("\0");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+      if (pass.passId !== encode(new Uint8Array(digest, 0, 16)) || this.pass(pass.passId))
+        throw new Error("invalid publication");
+      if (this.sweep(now).live >= passLimit) throw new Error("limit");
+      host.published = Number(input.sequence);
+      ws.serializeAttachment(host);
+      this.kv.put("pass:" + pass.passId, {
+        exp: pass.exp, scope: pass.scope, opens: 0, attempts: [], revoked: false,
+        ...(pass.scope === "recovery" ? { epoch: pass.epoch } : {}),
+      });
+      send(ws, { kind: "published", passId: pass.passId });
+    } else if (input.kind === "restore" && exact(input, ["kind", "pass"]) && host.recovery) {
+      // After the room was registered again, its host brings back each recovery pass it still honours. Only
+      // recovery passes cross registrations, and only this way; every other scope stays bound to its publication.
+      // A well-formed pass the room won't take is refused by name and the host stays connected, so one stale
+      // pass doesn't end its other streams.
+      const pass = input.pass;
+      if (!exact(pass, ["roomId", "passId", "exp", "scope", "epoch", "signature"]) ||
+          typeof pass.passId !== "string" || !validId(pass.passId, 16))
+        throw new Error("invalid");
+      const refuse = (reason: "expired" | "invalid" | "conflict" | "revoked" | "limit") =>
+        send(ws, { kind: "restore-refused", passId: pass.passId, reason });
+      if (typeof pass.exp === "number" && Number.isSafeInteger(pass.exp) && pass.exp <= now) return refuse("expired");
+      if (!validPass(pass, r.roomId, r.roomKey, now) || pass.scope !== "recovery" || pass.epoch === r.epoch)
+        return refuse("invalid");
+      const stored = this.pass(pass.passId);
+      if (stored) {
+        // A host that reconnects restores again; the same pass is acknowledged once more.
+        if (stored.scope !== "recovery" || stored.epoch !== pass.epoch || stored.exp !== pass.exp)
+          return refuse("conflict");
+        if (stored.revoked) return refuse("revoked");
+      } else {
+        if (this.sweep(now).live >= passLimit) return refuse("limit");
+        this.kv.put("pass:" + pass.passId, {
+          exp: pass.exp, scope: "recovery", epoch: pass.epoch, opens: 0, attempts: [], revoked: false,
+        });
+      }
+      send(ws, { kind: "restored", passId: pass.passId });
+    } else if (
+      input.kind === "revoke" &&
+      exact(input, ["kind", "passId"]) &&
+      typeof input.passId === "string" &&
+      validId(input.passId, 16)
+    ) {
+      const p = this.pass(input.passId);
+      if (p?.scope === "recovery" && !p.revoked && p.exp > now) {
+        // Kept until it expires, so a host restoring from an older list can't bring it back.
+        const { revoked } = this.sweep(now);
+        for (const [id] of revoked.slice(0, Math.max(0, revoked.length - revokedLimit + 1))) this.kv.delete(id);
+        this.kv.put("pass:" + input.passId, { scope: p.scope, epoch: p.epoch, exp: p.exp, opens: p.opens, attempts: [], revoked: true });
+      } else this.kv.delete("pass:" + input.passId);
+      for (const client of this.clients())
+        if ((meta(client) as Client).passId === input.passId)
+          end(client, "pass-revoked");
+      send(ws, { kind: "revoked", passId: input.passId });
+    } else if (
+      input.kind === "certificate" &&
+      exact(input, ["kind", "certificate"])
+    ) {
+      const c = input.certificate as Record<string, unknown>;
+      if (
+        !exact(c, [
+          "roomId",
+          "environment",
+          "relayKey",
+          "generation",
+          "notBefore",
+          "notAfter",
+          "signature",
+        ]) ||
+        c.roomId !== r.roomId ||
+        c.environment !== this.env.ENVIRONMENT ||
+        !validId(c.relayKey as string, 32) ||
+        typeof c.signature !== "string" ||
+        decode(c.signature, 64).length !== 64
+      )
+        throw new Error("invalid");
+      const { generation, notBefore, notAfter } = c as Record<string, number>;
+      const previous = this.kv.get<Certificate>("certificate");
+      if (
+        !Number.isSafeInteger(generation) ||
+        generation < 0 ||
+        generation > 0xffffffff ||
+        !Number.isSafeInteger(notBefore) ||
+        !Number.isSafeInteger(notAfter) ||
+        notBefore > now ||
+        notAfter <= now ||
+        notAfter - notBefore > 120 * day ||
+        (previous && generation < previous.generation)
+      )
+        throw new Error("invalid");
+      // A restarted connector may have missed the original acknowledgement.
+      // Accept the exact same signed fields without another write.
+      if (previous && previous.generation === generation) {
+        if (Object.keys(c).some((key) => c[key] !== previous[key]))
+          throw new Error("conflicting certificate");
+      } else this.kv.put("certificate", c);
+      send(ws, { kind: "stored", generation });
+    } else throw new Error("invalid");
+  }
+  private forward(
+    ws: WebSocket,
+    a: Attachment,
+    packet: ArrayBuffer,
+    now: number,
+  ) {
+    const host = this.host();
+    if (!host) return end(ws, "host-offline");
+    if (this.stale(host)) return this.closeAll("host-stale");
+    const route = address(packet);
+    const client =
+      a.role === "client"
+        ? ws
+        : this.clients().find((w) => {
+            const c = meta(w) as Client;
+            return (
+              c.stream === route?.stream && c.generation === route.generation
+            );
+          });
+    if (!route && a.role === "host") return this.closeAll("paused");
+    if (!client) return;
+    const c = meta(client) as Client;
+    const h = meta(host) as Host;
+    if (
+      c.hostNonce !== h.nonce ||
+      c.epoch !== h.epoch ||
+      h.nonce !== this.kv.get("live") ||
+      !route ||
+      c.stream !== route.stream ||
+      c.generation !== route.generation ||
+      c.policy !== h.policy ||
+      c.slot !== h.slot
+    )
+      return this.closeStream(client, "paused");
+    const p = this.pass(c.passId);
+    if (!p || p.revoked) return this.closeStream(client, "pass-revoked");
+    if (
+      !Number.isSafeInteger(c.until) ||
+      c.until > p.exp ||
+      p.scope !== c.scope ||
+      p.opens !== c.generation ||
+      (c.stage !== "pending" &&
+        !(c.stage === "admitted" && p.scope === "session") &&
+        !(
+          c.stage === "pairing" &&
+          p.scope === "pairing" &&
+          p.verifiedUntil === c.until
+        ))
+    )
+      throw Error("invalid attachment");
+    if (now >= p.exp || now >= c.until)
+      return this.closeStream(client, "pass-expired");
+    const lane = advance(c.flow, a.role, c.stage, packet);
+    // Each socket spends its own buckets: a client's records never use up the host's, nor another client's.
+    const rates = a.role === "client" ? (c.rates ??= buckets(now)) : h.rates;
+    if (!lane || !spend(rates[lane], lane, now, packet.byteLength))
+      return this.closeStream(client, "quota");
+    // The room's daily allowance, shared by every socket. It returns at 00:00 UTC.
+    if (
+      !charge(this.usage(), h.progress, now, packet.byteLength, (next) =>
+        this.kv.put("usage", next),
+      )
+    )
+      return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
+    host.serializeAttachment(h);
+    client.serializeAttachment(c);
+    (a.role === "client" ? host : client).send(packet);
+  }
+  webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        const policy = await this.policy();
+        const a = meta(ws),
+          r = this.binding();
+        if (
+          !r ||
+          r.retiring ||
+          this.now() >= (r.deadline ?? Infinity) ||
+          !policy.enabled ||
+          !policy.budgetAvailable ||
+          a.policy !== policy.epoch ||
+          a.epoch !== r.epoch ||
+          a.slot !== r.slot
+        )
+          throw new Error("paused");
+        if (a.role === "host" && a.nonce !== this.kv.get("live"))
+          return end(ws, "replaced");
+        if (typeof data !== "string")
+          return this.forward(ws, a, data, this.now());
+        if (a.role !== "host") return this.closeStream(ws, "paused");
+        if (
+          data.length > 1024 ||
+          !spend(
+            a.rates.control,
+            "control",
+            this.now(),
+            new TextEncoder().encode(data).length,
+          )
+        )
+          return this.closeAll("quota");
+        ws.serializeAttachment(a);
+        await this.command(ws, r, data, a);
+        await this.schedule();
+      } catch {
+        this.closeAll("paused");
+      }
+    });
+  }
+  webSocketClose(ws: WebSocket) {
+    const a = meta(ws);
+    if (a?.role === "host" && this.kv.get("live") === a.nonce) {
+      this.settleHost(ws);
+      for (const client of this.clients()) end(client, "host-offline");
+      const r = this.binding();
+      if (r && !r.retiring)
+        this.kv.put("binding", { ...r, lastUse: this.now() });
+    }
+    if (
+      a?.role === "client" &&
+      !a.ended &&
+      this.host() &&
+      a.hostNonce === this.kv.get("live") &&
+      a.slot === this.binding()?.slot
+    )
+      send(this.host()!, {
+        kind: "ended",
+        stream: a.stream,
+        generation: a.generation,
+      });
+    return this.schedule();
+  }
+  webSocketError(ws: WebSocket) {
+    return this.webSocketClose(ws);
+  }
+}

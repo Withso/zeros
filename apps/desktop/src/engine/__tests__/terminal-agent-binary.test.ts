@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZerosEngine } from "../index";
 import type { TransportClient } from "../transport/types";
 import { createMessage, type ResolveAgentBinaryMessage } from "../types";
+import { opSettingsWrite } from "../settings/ops";
+import { setupFreshSettingsDb } from "../settings/__tests__/helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 const { handleResolveAgentBinary } = ZerosEngine.prototype as unknown as {
   handleResolveAgentBinary(
@@ -26,7 +30,7 @@ afterEach(() => {
 });
 
 function saveExecutable(agentId: string, path: string) {
-  writeFileSync(join(root, "settings.toml"), `[providers.${agentId}]\nexecutable_path = ${JSON.stringify(path)}\n`);
+  opSettingsWrite("user", { providers: { [agentId]: { executable_path: path } } });
 }
 
 async function resolve(agentId: string, kind: "local" | "cloud" = "local", configuredOnly = true) {

@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DESIGN_CAPTURE_PNG_BYTES } from "@zeros/protocol/design-capture";
-import { zerosDataDir } from "../db/paths";
+import { zerosDataDir } from "./host/db-paths";
 import { resolveDesignCaptureConfig } from "./capture-client";
 import { DESIGN_DIRECTORY_ID_PATTERN } from "./directory-path";
 import { designPrivateStorageDirectory } from "./metadata-storage";
@@ -16,7 +16,7 @@ import { designPrivateStorageDirectory } from "./metadata-storage";
 // The pixels are disposable: anything unreadable is simply missing.
 
 /** Bump whenever composing a thumbnail changes its pixels for the same frame. */
-export const DESIGN_THUMBNAIL_COMPOSER = "thumbnails-1";
+export const DESIGN_THUMBNAIL_COMPOSER = "thumbnails-2";
 export const designThumbnailPipeline = (renderer: string) => `${DESIGN_THUMBNAIL_COMPOSER}:${renderer}`;
 
 const WORKSPACE_BYTES = 256 * 1024 * 1024;

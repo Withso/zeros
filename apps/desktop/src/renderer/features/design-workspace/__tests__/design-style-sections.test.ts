@@ -6,14 +6,14 @@ describe("Style panel section order", () => {
   it("puts Typography before Fill on a text layer, as drawn", () => {
     expect(designStyleSectionOrder("text")).toEqual([
       "position", "layout", "appearance", "typography", "fill", "stroke",
-      "shadow", "blur", "transform", "transition", "motion", "more-styles", "export",
+      "shadow", "blur", "transform", "transition", "more-styles", "export",
     ]);
   });
 
   it("puts Fill before Typography on any other layer", () => {
     expect(designStyleSectionOrder("other")).toEqual([
       "position", "layout", "appearance", "fill", "typography", "stroke",
-      "shadow", "blur", "transform", "transition", "motion", "more-styles", "export",
+      "shadow", "blur", "transform", "transition", "more-styles", "export",
     ]);
   });
 

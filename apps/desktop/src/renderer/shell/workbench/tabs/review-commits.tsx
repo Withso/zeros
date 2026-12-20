@@ -27,7 +27,7 @@ import {
   ErrorCallout,
   ReviewTextLink,
 } from "./review-shared-components";
-import { copyWithToast } from "./review-overview";
+import { copyWithToast } from "../../pr/copy-with-toast";
 import type { ReviewCommitChat } from "./review-commit-chats";
 
 export function ReviewCommitsSection({

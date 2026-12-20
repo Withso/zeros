@@ -81,4 +81,25 @@ describe("Create from… request", () => {
       resolveCreateFromSourceRequest({ ...base, sourceAvailable: false }),
     ).toBe("drop");
   });
+
+  it("follows Create's own repository when the request names none", () => {
+    requestCreateFromSource(null);
+    const request = peekCreateFromSourceRequest()!;
+    expect(request.projectId).toBeNull();
+    const base = { request, routedProjectId: null, projectIds: ["project-a"], sourceAvailable: true };
+
+    expect(resolveCreateFromSourceRequest({ ...base, selectedProjectId: undefined })).toBe("wait");
+    expect(resolveCreateFromSourceRequest({ ...base, selectedProjectId: "project-a" })).toBe("open");
+    expect(resolveCreateFromSourceRequest({ ...base, selectedProjectId: null })).toBe("choose-repository");
+    expect(resolveCreateFromSourceRequest({ ...base, routedProjectId: "project-a", selectedProjectId: "project-a" })).toBe("drop");
+  });
+
+  it("waits while a cloud repository is still resolving", () => {
+    requestCreateFromSource("cloud-repository");
+    const request = peekCreateFromSourceRequest()!;
+    const base = { request, routedProjectId: "cloud-repository", projectIds: ["cloud-repository"], sourceAvailable: true };
+
+    expect(resolveCreateFromSourceRequest({ ...base, selectedProjectId: undefined })).toBe("wait");
+    expect(resolveCreateFromSourceRequest({ ...base, selectedProjectId: "cloud-repository" })).toBe("open");
+  });
 });

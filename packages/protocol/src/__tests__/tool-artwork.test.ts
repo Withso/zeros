@@ -42,4 +42,31 @@ describe("tool artwork image boundary", () => {
       ).toBeUndefined();
     }
   });
+  it("accepts fragment url() references and refuses any other url() value", () => {
+    const data = (svg: string) => `data:image/svg+xml;base64,${btoa(svg)}`;
+    for (const reference of ["url(#a)", "url( '#a' )", 'URL ( " #a")', "url()", 'url("")']) {
+      const icon = data(`<svg><style>p{fill:${reference}}</style></svg>`);
+      expect(safeToolImageSource(icon)).toBe(icon);
+    }
+    for (const reference of [
+      "url(https://example.com/a.png)",
+      "url( 'https://example.com/a.png' )",
+      'url("//example.com/a")',
+      "url( )",
+      "url(' ')",
+      "curl(x)",
+      "url(https://example.com/unclosed",
+    ]) {
+      expect(safeToolImageSource(data(`<svg><style>p{fill:${reference}}</style></svg>`))).toBeUndefined();
+    }
+  });
+  it("checks url() values in time linear in the SVG size", () => {
+    const data = (svg: string) => `data:image/svg+xml;base64,${btoa(svg)}`;
+    for (const filler of [`url(${" ".repeat(60_000)}`, "url(".repeat(15_000), `url( '${" ".repeat(60_000)}`]) {
+      const icon = data(`<svg><style>${filler}</style></svg>`);
+      const started = performance.now();
+      safeToolImageSource(icon);
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
 });

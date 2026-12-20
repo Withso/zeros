@@ -4,6 +4,14 @@ import type {
   GithubCredentialSummary,
 } from "@zeros/protocol/github-auth";
 
+/** The code Electron main gives a GitHub read when this Mac's GitHub settings file cannot be read. */
+export const GITHUB_SETTINGS_UNREADABLE = "github_settings_unreadable";
+
+/** Settings → Git & GitHub offers Reset for this failure instead of Try again. */
+export function githubSettingsUnreadable(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === GITHUB_SETTINGS_UNREADABLE;
+}
+
 export function githubMethodLabel(method: GithubAuthMethod): string {
   if (method === "gh-cli") return "gh CLI auth";
   if (method === "github-app") return "GitHub App";

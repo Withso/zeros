@@ -1,0 +1,237 @@
+// A Bot's private conversation: the owner's messages, the Bot's deliberate
+// replies with their files, sessions and Git references, and one live line
+// while a turn runs. Past portraits stay still; only the live line moves.
+
+import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { FileText, GitBranch, RotateCw, SquareTerminal } from "lucide-react";
+
+import type { BotMessage, BotResult } from "../../platform/cloud-bots";
+import { cn } from "../../shared/ui/cn";
+import { Button } from "../../shared/ui/primitives/button";
+import { PROMPT_SURFACE_RADIUS } from "../agent/composer-shell";
+import { LocalLinkHtml } from "../agent/local-links/text";
+import { renderMarkdown } from "../agent/markdown";
+import { BotAvatar, type BotAvatarConfig, type LooseBotAvatar } from "./avatar";
+import { threadEntries, turnOutcome } from "./bots-model";
+import type { PendingSend } from "./bot-send";
+
+export interface BotThreadProps {
+  name: string;
+  avatar: BotAvatarConfig | LooseBotAvatar;
+  messages: readonly BotMessage[];
+  /** The owner's message still on its way, shown as a bubble at once. */
+  pending: PendingSend | null;
+  live: { phase: "waking" | "working"; label: string } | null;
+  /** Shown before anything ran. */
+  emptyHint?: string;
+  onOpenFile: (message: BotMessage) => void;
+  onOpenResult: (result: BotResult) => void;
+  /** Results whose open is in flight. */
+  opening: ReadonlySet<string>;
+  /** The newest turn ended without an answer: its note offers Retry. */
+  retry?: { messageId: string; onRetry: () => void } | null;
+}
+
+export function BotThread(props: BotThreadProps) {
+  const { messages, pending, live } = props;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const entries = useMemo(() => threadEntries(messages), [messages]);
+  const showPending = pending && pending.state !== "blocked";
+
+  // Stay at the newest message unless the owner scrolled up to read.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [entries, showPending, live?.label]);
+
+  const empty = entries.length === 0 && !showPending && !live;
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      }}
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      data-bot-thread=""
+    >
+      <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-1 flex-col px-6 pb-4">
+        {empty ? (
+          props.emptyHint ? (
+            <p className="text-fg3 m-auto text-xs leading-4.5" data-bot-empty-hint="">{props.emptyHint}</p>
+          ) : null
+        ) : (
+          <div className="mt-auto flex flex-col gap-3 pt-6" role="log" aria-label={`Conversation with ${props.name}`}>
+            {entries.map((entry) =>
+              entry.kind === "stamp" ? (
+                <p key={entry.key} className="text-fg3 m-0 mt-3 text-center text-3xxs leading-4">{entry.label}</p>
+              ) : entry.message.role === "user" ? (
+                <UserBubble
+                  key={entry.key}
+                  text={entry.message.text}
+                  outcome={turnOutcome(entry.message)}
+                  onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
+                />
+              ) : (
+                <BotReply
+                  key={entry.key}
+                  message={entry.message}
+                  name={props.name}
+                  avatar={props.avatar}
+                  portrait={entry.lastOfRun && !(live && entry.key === entries[entries.length - 1]?.key)}
+                  onOpenFile={props.onOpenFile}
+                  onOpenResult={props.onOpenResult}
+                  opening={props.opening}
+                  onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
+                />
+              ),
+            )}
+            {showPending && <UserBubble text={pending.text} pending={pending.state === "sending"} />}
+            {live && <LiveLine name={props.name} avatar={props.avatar} live={live} />}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function UserBubble({ text, pending = false, outcome = null, onRetry }: {
+  text: string;
+  pending?: boolean;
+  outcome?: string | null;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="flex w-full min-w-0 flex-col items-end gap-1" data-bot-user-message="">
+      <div
+        aria-busy={pending || undefined}
+        className={cn("bg-bg2 text-fg1 w-fit max-w-7/8 min-w-0 px-3 py-2 text-reading whitespace-pre-wrap select-text", PROMPT_SURFACE_RADIUS)}
+      >
+        {text}
+      </div>
+      {outcome && <TurnOutcome outcome={outcome} onRetry={onRetry} />}
+    </div>
+  );
+}
+
+function TurnOutcome({ outcome, onRetry }: { outcome: string; onRetry?: () => void }) {
+  return (
+    <span className="text-fg3 flex items-center gap-1 text-3xxs leading-4" data-bot-turn-outcome="">
+      {outcome}
+      {onRetry && (
+        <Button type="button" variant="ghost" size="inline" onClick={onRetry} data-bot-turn-retry="">
+          <RotateCw strokeWidth={1.5} />
+          Retry
+        </Button>
+      )}
+    </span>
+  );
+}
+
+const BotReply = memo(function BotReply({
+  message,
+  name,
+  avatar,
+  portrait,
+  onOpenFile,
+  onOpenResult,
+  opening,
+  onRetry,
+}: {
+  message: BotMessage;
+  name: string;
+  avatar: BotAvatarConfig | LooseBotAvatar;
+  portrait: boolean;
+  onOpenFile: (message: BotMessage) => void;
+  onOpenResult: (result: BotResult) => void;
+  opening: ReadonlySet<string>;
+  onRetry?: () => void;
+}) {
+  const html = useMemo(
+    () => (message.text.trim() ? renderMarkdown(message.text, { breaks: true, images: false }) : ""),
+    [message.text],
+  );
+  const outcome = turnOutcome(message);
+  return (
+    <div className="flex w-full min-w-0 items-end gap-2" data-bot-reply={message.id}>
+      <span className="inline-flex size-6 shrink-0" aria-hidden="true">
+        {portrait && <BotAvatar avatar={avatar} size={24} motion="still" />}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+        <span className="text-fg3 text-3xxs leading-4">{name}</span>
+        {message.results?.map((result) => (
+          <ResultCard key={`${result.kind}:${result.id}`} result={result} busy={opening.has(result.id)} onOpen={onOpenResult} />
+        ))}
+        {html && (
+          <div className={cn("bg-bg2 text-fg1 max-w-7/8 min-w-0 px-3 py-2", PROMPT_SURFACE_RADIUS)}>
+            <LocalLinkHtml className="zeros-agent-md text-reading" html={html} />
+          </div>
+        )}
+        {message.file && (
+          <ReferenceCard
+            icon={<FileText strokeWidth={1.5} />}
+            title={message.file.name}
+            detail="Markdown"
+            busy={opening.has(message.file.id)}
+            onOpen={() => onOpenFile(message)}
+            data={{ "data-bot-file": message.file.id }}
+          />
+        )}
+        {outcome && <TurnOutcome outcome={outcome} onRetry={onRetry} />}
+      </div>
+    </div>
+  );
+});
+
+function ResultCard({ result, busy, onOpen }: { result: BotResult; busy: boolean; onOpen: (result: BotResult) => void }) {
+  return (
+    <ReferenceCard
+      icon={result.kind === "git" ? <GitBranch strokeWidth={1.5} /> : <SquareTerminal strokeWidth={1.5} />}
+      title={result.title}
+      detail={result.repository}
+      busy={busy}
+      onOpen={() => onOpen(result)}
+      data={{ [result.kind === "git" ? "data-bot-git" : "data-bot-session-ref"]: result.id }}
+    />
+  );
+}
+
+function ReferenceCard({ icon, title, detail, busy, onOpen, data }: {
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  busy: boolean;
+  onOpen: () => void;
+  data: Record<string, string>;
+}) {
+  return (
+    <div
+      {...data}
+      className="border-border1 bg-bg1-raised flex w-full max-w-md min-w-0 items-center gap-3 rounded-xl border px-3 py-2"
+    >
+      <span className="bg-bg2 text-fg2 inline-flex size-8 shrink-0 items-center justify-center rounded-lg [&_svg]:size-4" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{title}</span>
+        {detail && <span className="text-fg3 truncate text-3xxs leading-4">{detail}</span>}
+      </span>
+      <Button type="button" variant="ghost" loading={busy} onClick={onOpen} aria-label={`Open ${title}`}>
+        Open
+      </Button>
+    </div>
+  );
+}
+
+/** The one live line: the moving portrait and a short public status. */
+function LiveLine({ name, avatar, live }: { name: string; avatar: BotAvatarConfig | LooseBotAvatar; live: { phase: "waking" | "working"; label: string } }) {
+  return (
+    <div className="flex min-h-8 items-center gap-2" data-bot-activity={live.phase}>
+      <BotAvatar avatar={avatar} size={24} motion={live.phase} />
+      <span role="status" aria-label={`${name}: ${live.label}`} className="zeros-working-shimmer text-xs leading-4.5" data-bot-activity-label="">
+        {live.label}
+      </span>
+    </div>
+  );
+}

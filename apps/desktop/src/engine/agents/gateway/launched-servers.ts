@@ -4,6 +4,7 @@ import type { RepoTaskBoundaryFactory } from "../containment/types";
 import { McpServerStartError, materializeMcpServerRegistration, unavailableMcpServer, type UnavailableMcpServer } from "../mcp-registration";
 import { mcpServerEnvironment } from "../mcp-process-env";
 import { McpHttpLauncher } from "./http-launcher";
+import type { McpServerLogs } from "./server-logs";
 
 /** Explicit session admission owns these processes; form reads and HTTP
  * probes never launch a command. Retain only live configurations, with no
@@ -14,7 +15,8 @@ export class LaunchedMcpServers {
   private readonly flights = new Map<string, Promise<unknown>>();
   private readonly admissions = new Set<{ cwd: string; owner: string; organization: boolean; retired: boolean }>();
   private closed = false;
-  constructor(private readonly boundaryFactory: RepoTaskBoundaryFactory) {}
+  /** `logs` keeps each server's masked output for Customize on this Mac. */
+  constructor(private readonly boundaryFactory: RepoTaskBoundaryFactory, private readonly logs?: McpServerLogs) {}
   resolve(servers: McpServerRegistration[], cwd: string, env: Record<string, string>, owner: string, repoRoot: string, organization: boolean, signal?: AbortSignal): Promise<{ servers: McpServerRegistration[]; unavailable: UnavailableMcpServer[] }> {
     const admission = { cwd, owner, organization, retired: false };
     this.admissions.add(admission);
@@ -32,8 +34,12 @@ export class LaunchedMcpServers {
       assertCurrent();
       if (!entry) {
         if (this.entries.size >= 64) throw new McpServerStartError("Too many MCP servers are running. Close other chats and try again.");
+        // Its saved values are masked in its log wherever it prints them.
+        const secrets = Object.values(server.envFromEnv ?? {}).map((reference) => env[reference]).filter((value): value is string => !!value);
+        const logs = this.logs;
         entry = { signature, cwd, owner, organization, launcher: new McpHttpLauncher({ command: server.command,
-          args: server.args, cwd: server.cwd, env: processEnv, listenUrl: server.listenUrl, workspaceRoot: cwd, repoRoot, boundaryFactory: this.boundaryFactory }) };
+          args: server.args, cwd: server.cwd, env: processEnv, listenUrl: server.listenUrl, workspaceRoot: cwd, repoRoot, boundaryFactory: this.boundaryFactory,
+          ...(logs ? { output: (streams: Parameters<McpServerLogs["capture"]>[1]) => logs.capture(server.name, streams, secrets) } : {}) }) };
         this.entries.set(key, entry);
       }
       try {

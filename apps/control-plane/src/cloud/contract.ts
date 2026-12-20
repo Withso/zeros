@@ -6,13 +6,46 @@ import { CloudWorkspaceEnvironmentSchema } from "./environment-contract.js";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./prompt-contract.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
 
+/** One run action as the Run actions editor saves it (a `[[scripts.run_actions]]` table). */
+export const RepositoryRunActionSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(200),
+  command: z.string().trim().min(1).max(16 * 1024),
+  icon: z.string().max(64).optional(),
+  run_on_create: z.boolean().optional(),
+  default: z.boolean().optional(),
+}).strict();
 export const RepositoryBehaviorSchema = z.object({
   archive_on_merge: z.boolean().optional(),
   delete_branch_on_archive: z.boolean().optional(),
   auto_run_after_setup: z.boolean().optional(),
   review: z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/).optional(),
+  /** review-effort-v1: effort and Fast for reviews with the review model; absent, the chat's. */
+  review_effort: z.string().regex(/^[a-z]{1,16}$/).optional(),
+  review_fast: z.boolean().optional(),
+  /** repository-run-actions-v1: the person's run actions for this repository, under the checkout's own files. */
+  run_actions: z.array(RepositoryRunActionSchema).max(64).optional(),
 }).strict();
 export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
+/** Workers and desktops without it parse behavior strictly, so they never receive review_effort or review_fast. */
+export const REVIEW_EFFORT_FEATURE = "review-effort-v1";
+export function withoutReviewEffort<T extends RepositoryBehavior>(behavior: T): T {
+  const { review_effort: _effort, review_fast: _fast, ...rest } = behavior;
+  return rest as T;
+}
+/** A worker that layers behavior.run_actions under its checkout's run actions; older workers and desktops never receive them. */
+export const REPOSITORY_RUN_ACTIONS_FEATURE = "repository-run-actions-v1";
+export function withoutRunActions<T extends RepositoryBehavior>(behavior: T): T {
+  const { run_actions: _runActions, ...rest } = behavior;
+  return rest as T;
+}
+/** The behavior a worker may parse (its config schema is strict): none before repository-behavior-v1, and each newer
+ * field only with its own feature. */
+export function workerBehavior(behavior: RepositoryBehavior | undefined, supports: { behavior: boolean; reviewEffort: boolean; runActions: boolean }) {
+  if (!behavior || !supports.behavior) return undefined;
+  const effort = supports.reviewEffort ? behavior : withoutReviewEffort(behavior);
+  return supports.runActions ? effort : withoutRunActions(effort);
+}
 
 export const CLOUD_V2_RELAY_PROTOCOL = 2;
 export const CLOUD_V2_WORKER_PORT = 41783;
@@ -200,7 +233,14 @@ export const McpToolPermissionsSchema = z.object({
     .refine(value => Object.keys(value).length <= 1024, TOO_MANY_MCP_TOOLS).optional(),
 }).strict();
 export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
-const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };
+/** `member_tool_permissions` (U9): the delivering person's own stricter rules for an organization server, sent beside the
+ * admin's `tool_permissions` only to a consumer that applies both (mcp-member-tool-rules-v1, or member-tool-rules-v1 on a
+ * desktop's resolve): each tool takes the stricter of its two modes, Off over Ask over Allow. */
+/** `account` (mcp-tool-account-v1 only): the delivering person's account on the server, by its address or label, for the
+ * chat's Ask card. Display only: never a token. Added to a lease or configuration as it is sent, never sealed in material. */
+export const McpAccountNameSchema = z.string().min(1).max(128).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
+const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional(),
+  member_tool_permissions: McpToolPermissionsSchema.optional(), account: McpAccountNameSchema.optional() };
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),
     args: z.array(z.string().max(8192)).max(128).optional(), cwd: z.string().max(4096).optional(),
@@ -231,6 +271,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
    * owns proxy token refresh. */
   z.object({
     t: z.literal("config"),
+    botParent: z.object({ chatId: z.uuid(), fast: z.boolean(), projectless: z.literal(true).optional() }).strict().optional(),
     api: z.object({
       url: z.string().url().max(2048).refine(value => new URL(value).protocol === "https:"),
       token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),
@@ -245,6 +286,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     liveWaiting: z.literal(1).optional(),
     localCommands: z.literal(1).optional(),
     localCommandReason: z.literal(1).optional(),
+    deviceCommands: z.literal(1).optional(),
     notifyUser: z.literal(1).optional(),
     actingUser: z.literal(1).optional(),
     agentLogins: cloudV2AgentRecord(z.literal(true)).optional(),
@@ -276,6 +318,13 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     githubUserTokens: z.literal(1).optional(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
     mcpServers: z.array(RuntimeMcpServerSchema).max(128).optional(),
+    /** mcp-keep-running-v1 (D87): servers this configuration leaves out only because of a member's choice (turn-off, Used
+     * in). A turn already running may keep calling one it started with until it ends; a turn that starts later never gets
+     * it. Any other server the configuration leaves out (admin off, delete, scope) goes at once. */
+    mcpKeepRunning: z.array(McpUuidSchema).max(128).optional(),
+    /** mcp-off-here-v1 (U6): servers the person's Used in leaves out of the workspace's repositories, by name, for the
+     * chat's Tools list ("Off for this repository"). Names only: the worker never starts them. */
+    mcpOffHere: z.array(z.string().min(1).max(256)).max(128).optional(),
     workspace: z.object({
       id: z.string().uuid(),
       organizationId: z.string().uuid(),
@@ -319,7 +368,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       behavior: RepositoryBehaviorSchema.optional(),
         /** Creator path: this repository's own pinned environment, seeded into its checkout. */
         environment: CloudWorkspaceEnvironmentSchema.optional(),
-      }).strict()).min(2).max(10).optional(),
+      }).strict()).max(10).optional(),
       /** workspace-submodules-v1: the submodules to bring each repository's checkout to (position 0 is the first). The
        * worker checks every field again; a submodule's token is read-only, so pushing from one is refused. */
       submodules: z.array(z.object({
@@ -336,7 +385,15 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   }).strict(),
   z.object({ t: z.literal("reply"), id: z.string().uuid(), token: z.string().min(1).max(8192), expiresAt: z.number().int() }).strict(),
   z.object({ t: z.literal("refusal"), id: z.string().uuid(), code: z.string().min(1).max(64) }).strict(),
-]);
+]).refine(frame => {
+  if (frame.t !== "config") return true;
+  const { botParent, workspace, ...config } = frame;
+  if (!botParent?.projectless) return workspace.repositories === undefined || workspace.repositories.length >= 2;
+  return workspace.repositories?.length === 0 && workspace.repository === "bot" && workspace.branch === "bot"
+    && workspace.baseBranch === "bot" && workspace.checkoutPath === "/home/user/bot"
+    && Object.keys(workspace).every(key => ["id", "organizationId", "repository", "branch", "baseBranch", "checkoutPath", "repositories"].includes(key))
+    && !config.environment && !config.actingUser && !config.api && !config.mcpServers && !config.githubUserTokens && !config.githubPullRequests;
+});
 export type CloudV2ControlFrame = z.infer<typeof CloudV2ControlFrameSchema>;
 
 /** Worker-only HTTPS inputs. Bearer tokens scope them to one workspace; the
@@ -358,6 +415,25 @@ export const TURN_EVENTS_FEATURE = "turn-events-v1";
 /** live-waiting-v1 (config.liveWaiting): an activity report may carry `waiting`, the complete set of chats whose running
  * turn waits for a person. Absent means no information; an empty set clears. */
 export const LIVE_WAITING_FEATURE = "live-waiting-v1";
+/** mcp-keep-running-v1: the worker parses config.mcpKeepRunning and keeps those servers only for turns already running. */
+export const MCP_KEEP_RUNNING_FEATURE = "mcp-keep-running-v1";
+/** mcp-off-here-v1: the worker parses config.mcpOffHere and lists those servers as off for this repository. */
+export const MCP_OFF_HERE_FEATURE = "mcp-off-here-v1";
+/** mcp-tool-permissions-v1: the worker enforces each server's `tool_permissions` (Off, Ask through the chat, Allow, with
+ * Read-only and Can make changes defaults) for every transport. Without it a worker gets no `tool_permissions`, Ask as Off in
+ * `disabled_tools`, and no server whose rules `disabled_tools` cannot carry (non-Allow defaults, stdio tool rules). */
+export const MCP_TOOL_PERMISSIONS_WORKER_FEATURE = "mcp-tool-permissions-v1";
+/** mcp-member-tool-rules-v1 (U9): the worker applies each server's `member_tool_permissions` beside its `tool_permissions`,
+ * the stricter mode winning for each tool. Without it the control plane folds them into `tool_permissions` and
+ * `disabled_tools`, never looser. */
+export const MCP_MEMBER_TOOL_RULES_WORKER_FEATURE = "mcp-member-tool-rules-v1";
+/** mcp-always-allow-v1: the worker reads a turn lease's `mcpEditable` and, for those servers only, offers Always allow on the
+ * chat's Ask card, saved through the worker's `mcp/:id/always-allow` as the turn's person. Without it the control plane
+ * leaves `mcpEditable` out, and the card offers Allow once and Deny. */
+export const MCP_ALWAYS_ALLOW_WORKER_FEATURE = "mcp-always-allow-v1";
+/** mcp-tool-account-v1: the worker parses each server's `account` and names it on the chat's Ask card. Without it the
+ * control plane leaves `account` out. */
+export const MCP_TOOL_ACCOUNT_WORKER_FEATURE = "mcp-tool-account-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
@@ -438,6 +514,9 @@ export const CloudV2TurnLeaseSchema = z.object({
   personName: CloudV2GitIdentitySchema.shape.name.optional(),
   gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional(),
   mcpServers: z.array(RuntimeMcpServerSchema).max(128).optional(), api: contextApi.optional(),
+  /** mcp-always-allow-v1: the IDs of `mcpServers` whose tool rules the turn's person may change (their own; the
+   * organization's while they are an admin), so its Ask card offers Always allow for those alone. */
+  mcpEditable: z.array(McpUuidSchema).max(128).optional(),
 }).strict();
 export type CloudV2TurnLease = z.infer<typeof CloudV2TurnLeaseSchema>;
 export const CloudV2TerminalLeaseRequestSchema = z.object({ clientId: z.uuid(), terminalId: CloudV2PromptIdSchema, requestId: CloudV2PromptIdSchema }).strict();
@@ -451,7 +530,7 @@ export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "g
   "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
   "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",
   "git.repoBranchCatalog", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset",
-  "messages.truncateFrom"] as const;
+  "messages.truncateFrom", "codeReview.editComment"] as const;
 export const CloudV2ClientOperationSchema = z.enum(CLOUD_V2_CLIENT_OPERATIONS);
 export const CloudV2ClientLeaseRequestSchema = z.object({ clientId: z.uuid(), requestId: CloudV2PromptIdSchema, operation: CloudV2ClientOperationSchema }).strict();
 export const CloudV2ClientLeaseSchema = z.object({ contextId: z.uuid(), userId: z.uuid(), expiresAt: epochMs,

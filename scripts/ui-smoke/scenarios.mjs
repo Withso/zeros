@@ -94,6 +94,7 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
+  fresh("cloud-create-agent", "create-composer", "runCloudCreateAgentSmoke", 1100, 780),
   fresh("create-shortcut-typing", "create-drafts", "runCreateShortcutTypingSmoke", 1280, 800),
   fresh(
     "create-source-tooltip-escape",
@@ -117,6 +118,8 @@ export const scenarioRegistry = [
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
   fresh("cloud-create-first-turn", "cloud-create-first-turn", "runCloudCreateFirstTurnSmoke", 1100, 760),
+  fresh("parked-first-turn", "parked-first-turn", "runParkedFirstTurnSmoke", 1100, 760),
+  fresh("parked-first-turn-send", "parked-first-turn", "runParkedFirstTurnSendSmoke", 1100, 760),
   fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
   fresh("permission-hints", "permission-hints", "runPermissionHintsSmoke"),
   fresh(
@@ -131,6 +134,7 @@ export const scenarioRegistry = [
   ),
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
+  fresh("bots", "bots", "runBotsSmoke", 1280, 800),
   fresh("chat-titles", "chat-titles", "runChatTitlesSmoke"),
   shared(
     "composer-editor",
@@ -270,9 +274,24 @@ export const scenarioRegistry = [
     "runDesignCanvasRefinementsSmoke",
   ),
   shared(
-    "design-motion-refinements",
-    "design-motion-refinements",
-    "runDesignMotionRefinementsSmoke",
+    "design-playback",
+    "design-playback",
+    "runDesignFramePlaybackSmoke",
+  ),
+  shared(
+    "design-system",
+    "design-system",
+    "runDesignSystemSmoke",
+  ),
+  shared(
+    "design-live-page",
+    "design-live-page",
+    "runDesignLivePageSmoke",
+  ),
+  shared(
+    "design-ask-agent",
+    "design-ask-agent",
+    "runDesignAskAgentSmoke",
   ),
   shared(
     "design-style-refinements",

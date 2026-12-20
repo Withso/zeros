@@ -31,6 +31,16 @@ const copy: Record<string, string> = {
   github_authorization_expired: "Reconnect your GitHub account to continue.",
 };
 
+/** GitHub could not confirm this person's access: no GitHub connection for
+ * this account, or GitHub refused. Its message is the person's next step.
+ * MCP's repository admission names it in the chat (B11). */
+export class GithubAccessError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GithubAccessError";
+  }
+}
+
 /** Native-only credential courier. Its return value is a positive projection;
  * neither successful responses nor upstream error text can release credentials. */
 export async function requestCloudGithub(
@@ -56,7 +66,7 @@ export async function requestCloudGithub(
     request.action !== "disconnect" && !reference &&
     (!credential || credential.ownerSub !== (session.accountId ?? session.sub))
   )
-    throw new Error(
+    throw new GithubAccessError(
       "Connect your GitHub account to choose cloud repositories.",
     );
   const assertSession = async () => {
@@ -115,9 +125,9 @@ export async function requestCloudGithub(
       "code" in body.error
         ? body.error.code
         : null;
-    throw new Error(
+    throw new GithubAccessError(
       typeof code === "string" && Object.hasOwn(copy, code)
-        ? copy[code]
+        ? copy[code]!
         : "GitHub access could not be verified. Reconnect GitHub or try again shortly.",
     );
   }

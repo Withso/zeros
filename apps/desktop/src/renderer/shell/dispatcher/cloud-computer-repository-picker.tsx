@@ -1,16 +1,22 @@
 import { ChevronDown, Plus, Settings } from "lucide-react";
 import type { CloudComputerRepository } from "../../features/settings/cloud-computer-v2-create-gate";
 import { Button, GithubIcon } from "../../shared/ui";
+import { Tooltip } from "../../shared/ui/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuEmpty,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSearch,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { useWorkspaceDispatch } from "../../state/store";
+import { CREATE_PICKER_SEARCH_MIN, nameMatches, sortByName, useCreatePickerQuery } from "./create-picker-search";
+
+const fullName = (repository: CloudComputerRepository) => `${repository.owner}/${repository.name}`;
 
 export function CloudComputerRepositoryPicker({
   repositories,
@@ -42,11 +48,15 @@ export function CloudComputerRepositoryPicker({
   manageSection?: "cloud-computer" | "org-github" | "integrations";
 }) {
   const dispatch = useWorkspaceDispatch();
+  const menuOpen = active && !disabled && open;
+  const [query, setQuery] = useCreatePickerQuery(menuOpen);
+  const searchable = repositories.length >= CREATE_PICKER_SEARCH_MIN;
+  const shown = sortByName(searchable ? repositories.filter(repository => nameMatches(fullName(repository), query)) : repositories, fullName);
   const leveled = repositories.some(repository => repository.level);
   const groups = leveled
-    ? [{ label: organizationName ?? "Organization", rows: repositories.filter(repository => repository.level !== "private") },
-      { label: "Only you", rows: repositories.filter(repository => repository.level === "private") }].filter(group => group.rows.length)
-    : [{ label: null, rows: repositories }];
+    ? [{ label: organizationName ?? "Organization", rows: shown.filter(repository => repository.level !== "private") },
+      { label: "Only you", rows: shown.filter(repository => repository.level === "private") }].filter(group => group.rows.length)
+    : [{ label: null, rows: shown }];
   const item = (repository: CloudComputerRepository) => (
     <DropdownMenuItem
       key={repository.id}
@@ -56,16 +66,15 @@ export function CloudComputerRepositoryPicker({
       onSelect={() => onSelect(repository.id)}
     >
       <GithubIcon className="text-fg2 size-3.5" aria-hidden="true" />
-      <span className="truncate">
-        {repository.owner}/{repository.name}
-      </span>
+      <span className="truncate">{fullName(repository)}</span>
     </DropdownMenuItem>
   );
   return (
     <DropdownMenu
-      open={active && !disabled && open}
+      open={menuOpen}
       onOpenChange={onOpenChange}
     >
+      <Tooltip label={selected ? fullName(selected) : undefined} disabled={menuOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -82,17 +91,17 @@ export function CloudComputerRepositoryPicker({
         >
           <GithubIcon className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="max-w-[180px] truncate">
-            {selected
-              ? `${selected.owner}/${selected.name}`
-              : rememberedId ?? "Choose repository"}
+            {selected ? fullName(selected) : rememberedId ?? "Choose repository"}
           </span>
           <ChevronDown size={12} className="text-fg2 opacity-70" />
         </Button>
       </DropdownMenuTrigger>
+      </Tooltip>
       <DropdownMenuContent
         align="start"
         sideOffset={4}
         className="min-w-[220px]"
+        header={searchable ? <DropdownMenuSearch value={query} onValueChange={setQuery} placeholder="Search repositories" aria-label="Search repositories" /> : undefined}
         footer={
           <DropdownMenuItem
             onSelect={() => {
@@ -112,6 +121,7 @@ export function CloudComputerRepositoryPicker({
             {group.rows.map(item)}
           </div>
         ))}
+        {searchable && shown.length === 0 && <DropdownMenuEmpty>No repositories match</DropdownMenuEmpty>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

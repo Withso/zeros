@@ -32,7 +32,7 @@ export interface BrowserWindowAvailabilityInput {
 }
 
 export const BROWSER_WINDOW_PREVIEW_UNSUPPORTED =
-  "Not available for workspace previews yet";
+  "Not available for workspace previews";
 
 /** Tooltip text when the tab cannot open in its own window, or null when it can.
  * Workspace previews load an origin admitted only for the tab's iframe; the
@@ -121,6 +121,17 @@ const INSPECT_FAILURE: InspectBrowserFrameResult = {
  * qualifies once a web page is showing. */
 export function browserDevToolsUnavailableReason(url: string): string | null {
   return /^https?:\/\//i.test(url) ? null : "Open a web page first";
+}
+
+/** Tooltip text when the device toolbar can't show, or null when it can. It
+ * sizes the docked page, so it needs a page and the tab docked. */
+export function browserDeviceToolbarUnavailableReason(input: {
+  hasPage: boolean;
+  floating: boolean;
+}): string | null {
+  if (!input.hasPage) return "Open a web page first";
+  if (input.floating) return "Dock the page to use the device toolbar";
+  return null;
 }
 
 /** The centre of the frame's on-screen part in viewport CSS px, or null when

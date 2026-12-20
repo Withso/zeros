@@ -6,6 +6,7 @@ import {
   closedChats,
   finishedChats,
   forgetChatUnread,
+  markChatUnread,
   newestUnreadChatInFolder,
   noteChatsFinished,
   registerChatInView,
@@ -210,5 +211,38 @@ describe("newestUnreadChatInFolder", () => {
     setChatsInView(["new"]);
     expect(newestUnreadChatInFolder(chats, "/w")).toBe("old");
     expect(newestUnreadChatInFolder(chats, null)).toBeNull();
+  });
+});
+
+describe("markChatUnread", () => {
+  it("keeps a chat marked on screen unread until it is shown again", () => {
+    setChatsInView(["a", "b"]);
+    markChatUnread("a");
+    expect(chatUnread("a")).toBe(true);
+    // The deck republishes while the chat stays on screen: still unread.
+    setChatsInView(["a", "b", "c"]);
+    expect(chatUnread("a")).toBe(true);
+    setChatsInView(["b"]);
+    expect(chatUnread("a")).toBe(true);
+    setChatsInView(["a"]);
+    expect(chatUnread("a")).toBe(false);
+  });
+
+  it("reads a chat marked off screen when it is shown, and persists the mark", () => {
+    setChatsInView(["b"]);
+    markChatUnread("a");
+    expect(stored()).toEqual(["a"]);
+    setChatsInView(["a"]);
+    expect(chatUnread("a")).toBe(false);
+  });
+
+  it("does not spare other on-screen chats from being read", () => {
+    setChatsInView(["b"]);
+    noteChatsFinished(["a"]);
+    setChatsInView(["a", "b"]);
+    markChatUnread("b");
+    setChatsInView(["a", "b", "c"]);
+    expect(chatUnread("a")).toBe(false);
+    expect(chatUnread("b")).toBe(true);
   });
 });

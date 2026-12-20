@@ -29,6 +29,13 @@ export const CloudV2CapabilitiesSchema = z.object({
   agents: z.array(CloudAgentProviderSchema),
   promptOutbox: z.literal(1).optional(),
   githubPullRequests: z.literal(1).optional(),
+  /** gh.prMerge accepts `deleteBranch`; older control planes refuse it. */
+  githubDeleteBranch: z.literal(1).optional(),
+  /** gh.prAutoMerge is available. */
+  githubAutoMerge: z.literal(1).optional(),
+  designPreview: z.literal(1).optional(),
+  /** sync-repositories-v1: this Mac may sync each repository of a workspace of several into its own subfolder. */
+  syncRepositories: z.literal(1).optional(),
 });
 export type CloudV2Capabilities = z.infer<typeof CloudV2CapabilitiesSchema>;
 
@@ -55,7 +62,8 @@ export const CloudV2WorkspaceSchema = z.object({
   capabilities: CloudV2CapabilitiesSchema,
   githubUnavailableReason: CloudGithubUnavailableReasonSchema.optional(),
   github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]*$/), branch: z.string().nullable(), baseBranch: z.string(), headSha: z.string().nullable(),
-    prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable() }).optional(),
+    prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable(),
+    prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   checkoutPath: z.string().optional(),
   /** Keep chat-edit opt-in at the top level for older strict capability decoders. */
   chatEdits: z.literal(1).optional().catch(undefined),
@@ -68,7 +76,8 @@ export const CloudV2WorkspaceSchema = z.object({
   repositories: z.array(z.object({
     repository: z.string().regex(/^[^/]+\/[^/]+$/), checkoutPath: z.string(), branch: z.string().min(1).max(255), baseBranch: z.string().min(1).max(255),
     github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]*$/), branch: z.string().nullable(), baseBranch: z.string(), headSha: z.string().nullable(),
-      prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable() }).optional(),
+      prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable(),
+    prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   })).min(2).max(10).optional().catch(undefined),
 }).passthrough()
   // A missing Creator is never accepted without well-formed team ownership and a known creator of record.
@@ -102,6 +111,7 @@ const ERRORS: Record<string, string> = {
   cloud_environment_seed_uncertain: "The saved environment could not be prepared safely. Existing files were retained. Check your environment defaults, then create a new workspace.",
   cloud_environment_pin_changed: "This workspace's saved environment could not be verified. Check your environment defaults, then create a new workspace.",
   cloud_environment_runtime_required: "This workspace needs a newer cloud runtime to prepare its environment. Update the runtime, then create a new workspace.",
+  cloud_create_refused: "The workspace computer could not be created. Delete this workspace and create a new one.",
   worker_boot_timeout: "The workspace computer did not start in time. Delete it and create a new one.",
   sandbox_missing: "This workspace's computer no longer exists. Delete it and create a new one.",
   checkpoint_restore_failed: "This workspace could not be restored from its last checkpoint. Start it to try again.",
@@ -152,6 +162,10 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     capabilities: {
       ...(workspace.capabilities.promptOutbox === 1 ? { promptOutbox: 1 as const } : {}),
       ...(workspace.capabilities.githubPullRequests === 1 ? { githubPullRequests: 1 as const } : {}),
+      ...(workspace.capabilities.githubDeleteBranch === 1 ? { githubDeleteBranch: 1 as const } : {}),
+      ...(workspace.capabilities.designPreview === 1 ? { designPreview: 1 as const } : {}),
+      ...(workspace.capabilities.githubAutoMerge === 1 ? { githubAutoMerge: 1 as const } : {}),
+      ...(workspace.capabilities.syncRepositories === 1 ? { syncRepositories: 1 as const } : {}),
       ...(workspace.chatEdits === 1 ? { chatEdits: 1 as const } : {}),
       canWrite: !readOnly, canEdit: !readOnly || canManage, canManage,
       canStart: !readOnly && startable(workspace),
@@ -273,6 +287,8 @@ export async function createCloudV2Workspace(input: {
   sourceBranch?: string;
   /** Projects: the project to create from (`repository` is its first), and a base branch for any of its other repositories. */
   projectId?: string; repositories?: readonly { repository: string; baseBranch: string }[];
+  /** Settings › Git's namespace for a new branch (null: none); omitted, the server's own. */
+  branchPrefix?: string | null;
 }, idempotencyKey: string = key()): Promise<CloudV2Workspace> {
   return (await createCloudV2WorkspaceReply(input, idempotencyKey)).workspace;
 }
@@ -292,18 +308,27 @@ export async function createCloudV2WorkspaceReply(input: Parameters<typeof creat
     ...(input.sourceBranch !== undefined ? { sourceBranch: input.sourceBranch } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories.map(entry => ({ repository: entry.repository, baseBranch: entry.baseBranch })) } : {}),
     ...(input.name ? { name: input.name } : {}),
+    ...(input.branchPrefix !== undefined ? { branchPrefix: input.branchPrefix ?? "" } : {}),
+  };
+  const send = (sent: Record<string, unknown>, sentKey: string) =>
+    cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body: sent, idempotencyKey: sentKey }, workspaceTitleFeatures);
+  const refused = (error: unknown) => error instanceof ControlPlaneError && error.status === 400 && error.code === "invalid_request";
+  // A control plane that predates a field rejects it before creating anything, so each retry asks the previous way
+  // under a distinct key that cannot match the refused request. Without branchPrefix, that server names the branch.
+  const { branchPrefix: _branchPrefix, ...unprefixed } = body;
+  const previous = (error: unknown, sent: Record<string, unknown>, sentKey: string) => {
+    // Without sourceBranch: a new branch from the source, which is that server's behaviour.
+    if (input.sourceBranch === undefined || !refused(error)) throw error;
+    const { sourceBranch: _sourceBranch, ...rest } = sent;
+    return send({ ...rest, baseBranch: input.sourceBranch }, `${sentKey}:previous`);
   };
   try {
-    return await cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
+    return await send(body, idempotencyKey);
   } catch (error) {
-    // A control plane that predates sourceBranch rejects the unknown field before creating anything. Ask it the
-    // previous way: a new branch from the source, which is that server's behaviour. A distinct key keeps the
-    // retry from matching the refused request.
-    if (input.sourceBranch === undefined || !(error instanceof ControlPlaneError) || error.status !== 400 || error.code !== "invalid_request")
-      throw error;
-    const { sourceBranch: _sourceBranch, ...previous } = body;
-    return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema,
-      { body: { ...previous, baseBranch: input.sourceBranch }, idempotencyKey: `${idempotencyKey}:previous` }, workspaceTitleFeatures);
+    if (input.branchPrefix === undefined) return previous(error, body, idempotencyKey);
+    if (!refused(error)) throw error;
+    const unprefixedKey = `${idempotencyKey}:unprefixed`;
+    return send(unprefixed, unprefixedKey).catch(retried => previous(retried, unprefixed, unprefixedKey));
   }
 }
 
@@ -523,6 +548,12 @@ export async function getCloudV2InstallScript(organizationId: string) {
 export async function saveCloudV2InstallScript(organizationId: string, installScript: string | null, revision: number) {
   return cloudAccountRequest(`/v1/cloud-v2/organizations/${uuid.parse(organizationId)}/computer/install-script`,
     InstallScriptSchema, { body: { installScript, revision }, idempotencyKey: key(), method: "PUT" });
+}
+
+/** Owners and admins: a build's log as the control plane saved it, kept to its newest part. */
+export async function getCloudV2BuildLog(organizationId: string, buildId: string) {
+  return cloudAccountRequest(`/v1/cloud-v2/organizations/${uuid.parse(organizationId)}/computer/builds/${uuid.parse(buildId)}/log`,
+    z.string(), undefined, { text: true });
 }
 
 export async function activateCloudV2Build(organizationId: string, buildId: string) {

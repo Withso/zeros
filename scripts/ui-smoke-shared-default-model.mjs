@@ -23,6 +23,7 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   await runModelSpeedSmoke(page, harness);
   await runModelContextSmoke({ page, harness, check });
   await runUnavailableModelSmoke({ page, harnessBase, check });
+  await runLongModelNameSmoke({ page, harnessBase, check });
   for (const placement of ["local", "cloud"]) for (const theme of ["dark", "light"]) for (const state of states) {
     const query = `defaults=${state.id}&placement=${placement}&theme=${theme}`;
     await page.goto(`${harness}?${query}`);
@@ -96,6 +97,26 @@ export async function runUnavailableModelSmoke({ page, harnessBase, check }) {
       await expect(availabilityFilter).toHaveCount(0);
       check(`${scope}/${theme} unavailable models stay explained and eligible models are selectable without a filter`, true);
     }
+  }
+}
+
+export async function runLongModelNameSmoke({ page, harnessBase, check }) {
+  const harness = `${harnessBase}/harness-model-menu.html`;
+  const full = "Fireworks Llama 4 Maverick Instruct Basic 17B 128E Turbo Preview Long Context Edition";
+  for (const theme of ["dark", "light"]) {
+    await page.goto(`${harness}?defaults=cursor&connections=cursor,opencode&longModel&placement=local&theme=${theme}`);
+    await page.getByRole("button", { name: /^Model:/ }).click();
+    const search = page.getByPlaceholder("Search models");
+    await search.fill("maverick");
+    const name = page.getByRole("option", { name: /Maverick/ }).locator("[data-model-name]");
+    await expect.poll(() => name.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+    await name.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: full })).toBeVisible();
+    await search.fill("composer");
+    await page.getByRole("option", { name: /Composer/ }).locator("[data-model-name]").hover();
+    await page.waitForTimeout(1300);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    check(`${theme} a cut-off model name shows its full name on hover; a whole one shows none`, true);
   }
 }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -14,7 +15,8 @@ import { ensureWorkosWebhook, enableWorkosWebhook, pauseWorkosWebhook, deleteWor
 import { startPostgres, pickServicePorts, migratePostgres, databaseCommand } from "./postgres.mjs";
 import { DevelopmentProcesses, run, waitForHttp, waitForDevSignIn, withDevPortRetry } from "./processes.mjs";
 import { ensureDevAuthEnvironment } from "../dev-auth-profile.mjs";
-import { fetchPreviewAuthEnvironment, parsePreviewTarget, previewInstanceSlugs } from "../dev-preview-profile.mjs";
+import { fetchPreviewAuthEnvironment, parsePreviewFixtures, parsePreviewTarget, previewInstanceSlugs,
+  previewSessionRegistrations, writePreviewSessionAssignments } from "../dev-preview-profile.mjs";
 import { acquireCheckoutLauncherLock } from "../exclusive-file-lock.mjs";
 import { cloudSeedMessage, cloudSeedNeeded, readLocalSeed, recordCloudSeed, saveLocalSeed } from "./cloud-local-seed-state.mjs";
 import { REBOOT_RECOVERED, currentBoot, recoverLaunchAfterReboot } from "./reboot-recovery.mjs";
@@ -236,7 +238,7 @@ async function start(workspace, profile) {
   }
 }
 
-/** `pnpm electron:dev --env <slot>/<lease> [--instances N]`: N Dev desktops,
+/** `pnpm electron:dev --env <slot>/<lease> [--instances N] [--fixture a,b]`: N Dev desktops,
  * each its own isolated instance, against one hosted preview. Only the
  * preview's validated public values reach them; the shared Alpha profile and
  * its lock are not involved. The checkout lock covers the build and every copy
@@ -244,11 +246,21 @@ async function start(workspace, profile) {
 async function launchPreviewDesktops(acceptance) {
   const target = parsePreviewTarget(process.argv[3]);
   const slugs = previewInstanceSlugs(target, process.argv[4] === "--instances" ? Number(process.argv[5]) : 1);
+  const fixtures = process.argv[6] === "--fixture" ? parsePreviewFixtures(process.argv[7], slugs.length, target) : null;
   const release = acquireCheckoutLauncherLock(root, { launcher: "electron:dev --env" });
   const controller = new AbortController();
   const stop = () => controller.abort(new Error("Development shutdown requested"));
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, stop);
+  // Private per-copy proofs; removed when the launcher exits.
+  const sessionDirectory = fixtures ? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-dev-sessions-")) : null;
   try {
+    const assignments = sessionDirectory ? writePreviewSessionAssignments(target, slugs, fixtures, sessionDirectory) : [];
+    if (assignments.length) {
+      // Printed before the build so the agent can register while it runs.
+      console.log(`[zeros-dev] Copies open signed in once these challenges are registered (within 15 minutes). Call workos_dev_desktop_session_prepare with:`);
+      for (const registration of previewSessionRegistrations(target, assignments))
+        console.log(`[zeros-dev]   ${JSON.stringify(registration)}`);
+    }
     const auth = await fetchPreviewAuthEnvironment(target);
     const env = { ...systemEnvironment(), ...auth, ZEROS_DEV: "1", ZEROS_CLOUD_WORKSPACES_ENABLED: "true" };
     await run("pnpm", ["electron:dev:prep"], { cwd: root, env, inherit: true, timeout: 300_000, signal: controller.signal });
@@ -258,6 +270,7 @@ async function launchPreviewDesktops(acceptance) {
       [path.join(root, "scripts/dev-instance.mjs"), "--run-only", "--preview", target.value], {
         cwd: root, inherit: true, timeout: 12 * 3600_000, signal: controller.signal,
         env: { ...env, ZEROS_INSTANCE: slug, ZEROS_ISOLATE: "1",
+          ...(assignments.length ? { ZEROS_DEV_SESSION_ASSIGNMENT: assignments.find(entry => entry.slug === slug).file } : {}),
           ...(acceptance ? { ZEROS_DEV_ACCEPTANCE_DIR: acceptance } : {}),
           ...(attempt ? { ZEROS_DEV_PORT_ATTEMPT: String(attempt) } : {}) },
       }), { signal: controller.signal }).catch(error => { controller.abort(error); throw error; }));
@@ -265,6 +278,7 @@ async function launchPreviewDesktops(acceptance) {
     if (failed) throw failed.reason;
   } finally {
     for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, stop);
+    if (sessionDirectory) fs.rmSync(sessionDirectory, { recursive: true, force: true });
     release();
   }
 }

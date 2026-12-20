@@ -1,6 +1,7 @@
 import {
   BaseWindow,
   nativeImage,
+  shell,
   session,
   WebContentsView,
   type DownloadItem,
@@ -9,8 +10,13 @@ import {
 } from "electron";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { browserError, browserErrorMessage } from "./errors";
+import {
+  CapturePageTimeoutError,
+  CapturePageUnavailableError,
+  capturePageWithin,
+} from "../capture-page-timeout";
 import { realpath, unlink } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import {
   createServer,
   type IncomingMessage,
@@ -20,7 +26,6 @@ import {
 import {
   BROWSER_SERVICE_VERSION,
   agentControlName,
-  browserControlDetail,
   isAgentControlFamily,
   isBrowserElementRef,
   isBrowserProductId,
@@ -33,6 +38,9 @@ import {
   type BrowserJsonValue,
   type BrowserRiskCategory,
   type BrowserSessionAcquireRequest,
+  type BrowserSessionCloseReason,
+  type BrowserSessionNotice,
+  type BrowserSessionNoticeEvent,
   type BrowserSessionAcquireResponse,
   type BrowserSessionOwner,
   type BrowserSessionReleaseRequest,
@@ -42,10 +50,22 @@ import {
   type BrowserToolInvokeRequest,
   type BrowserToolName,
   type BrowserToolResult,
+  browserControlBarCopy,
 } from "@zeros/protocol/browser-tools";
 
 import type { AgentControlPresenter } from "../agent-control/overlay";
 import { rendererProcessOwners } from "../renderer-process-owners";
+import {
+  LocalCertificateAllowance,
+  NoticeThrottle,
+  SignInGate,
+  downloadNoticeId,
+  httpOrigin,
+  pageDialogReportScript,
+  pageDialogToken,
+  parsePageDialogReport,
+  popupNoticeUrl,
+} from "./page-notices";
 import { parseBrowserAnnotations, type BrowserAnnotation } from "./annotations";
 import {
   createBrowserAppearanceController,
@@ -68,6 +88,8 @@ import {
   clearStagedBrowserUploads,
   discardStagedBrowserUpload,
   pruneBrowserDownloads,
+  browserDownloadDisplayName,
+  saveBrowserDownloadCopy,
   stageBrowserUpload,
   type StagedBrowserUpload,
 } from "./files";
@@ -81,7 +103,11 @@ import {
   browserControlBarDisposition,
   browserInputStopsAgent,
   browserSurfaceIsPictureInPicture,
+  browserAgentGlowPhase,
   commitBrowserTitleCandidate,
+  DEFAULT_BROWSER_AGENT_COLORS,
+  type BrowserAgentColors,
+  type BrowserAgentGlowPhase,
   browserElementActionLabel,
   browserFaviconNavigationDisposition,
   browserFaviconFallbackNeeded,
@@ -95,6 +121,8 @@ import {
   browserSessionShouldRemainAlive,
   browserSurfaceShouldBeVisible,
   captureBrowserSurface,
+  restoreBrowserPageMarks,
+  runBrowserPageMarksScript,
   browserSurfaceHoverAfterAttach,
   browserSurfaceDetachAllowed,
   browserViewportAfterExplicitResize,
@@ -112,6 +140,12 @@ import {
   usableBrowserDocument,
   type BrowserViewBounds,
 } from "./surface";
+import {
+  BROWSER_STILL_PAUSED_MESSAGE,
+  BROWSER_TAKEN_OVER_MESSAGE,
+  BrowserPauseGate,
+  browserTakeOverAllowed,
+} from "./take-over";
 const MAX_REQUEST_BYTES = 512 * 1024;
 const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const MAX_SESSIONS = 8;
@@ -136,6 +170,7 @@ function executeBrowserDomScript(webContents: WebContents, code: string): Promis
 const BROWSER_TITLE_SETTLE_MS = 300;
 const MAX_FAVICON_BYTES = 192 * 1024;
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const DOWNLOAD_PROGRESS_MS = 1_000;
 const MAX_STAGED_UPLOADS = 10;
 const BROWSER_USE_CDP_TIMEOUT_MS = 30_000;
 const MIN_VIEWPORT = { width: 320, height: 320 };
@@ -200,7 +235,17 @@ interface BrowserLease {
   pointerOverlayId: string;
   annotationOverlayId: string;
   workingOverlayId: string;
-  workingOverlayVisible: boolean;
+  glowPhase: BrowserAgentGlowPhase;
+  /** The last surface the page was attached to was picture in picture. A
+   * parked page keeps it, so a hidden PiP card's snapshot stays plain. */
+  pictureInPicture: boolean;
+  /** Shared with every page: the renderer's token colours. */
+  presentation: BrowserPresentation;
+  /** The agent named on the page's cursor. */
+  agentName: string;
+  /** Raised each time the person clicks or types into a page the agent owns,
+   * so the control bar lights Take over. */
+  takeOverAttention: number;
   /** Native guest hover cannot bubble into the renderer DOM. Publish it so
    * PiP chrome can reveal while the pointer is anywhere over the live page. */
   surfaceHovered: boolean;
@@ -222,6 +267,22 @@ interface BrowserLease {
   disposePermissionHandlers: () => void;
   disposeDownloadHandler: () => void;
   appearance: BrowserAppearanceController;
+  /** HTTP sign-in typed into the tab's card, for this page only. */
+  signIn: SignInGate;
+  /** The person's "Continue anyway" for local HTTPS certificates. */
+  certificates: LocalCertificateAllowance;
+  /** Console prefix the page's dialog wrapper reports under. */
+  dialogToken: string;
+  popupNotices: NoticeThrottle;
+  dialogNotices: NoticeThrottle;
+  signInNotices: NoticeThrottle;
+  /** Last main-frame document the page started loading. */
+  documentUrl: string;
+}
+
+/** Page decoration settings every page shares. */
+interface BrowserPresentation {
+  colors: BrowserAgentColors;
 }
 
 interface BrowserSessionRecord {
@@ -238,11 +299,19 @@ interface BrowserSessionRecord {
   activeOperations: number;
   /** Stop invalidates both the current action and calls queued behind it. */
   interruptionGeneration: number;
+  /** Why the last interruption happened, so an interrupted agent action
+   * tells the agent whether the user stopped it or took the page over. */
+  interruption: "stop" | "take-over";
+  /** Take over pauses the agent's browser actions until Resume. */
+  pause: BrowserPauseGate;
   /** The Browser tab's page color scheme, kept here so a page reopened after
    * a close gets it too. `null` follows the Zeros appearance. */
   appearance: BrowserAppearance | null;
   /** The agent that last drove the page, named on its control bar. */
   agent: AgentControlFamily | null;
+  /** Set just before main closes the page on its own; cleared when a new
+   * page opens. */
+  closeReason: BrowserSessionCloseReason | null;
 }
 
 export interface ZerosBrowserServiceOptions {
@@ -250,6 +319,11 @@ export interface ZerosBrowserServiceOptions {
   onSessionState?: (state: BrowserSessionState) => void;
   onConfirmationRequest?: (request: BrowserConfirmationRequest) => void;
   onConfirmationSettled?: (confirmationId: string) => void;
+  /** Downloads, popups, dialogs, sign-in and approval timeouts the page's
+   * Browser tab tells the person about. */
+  onSessionNotice?: (event: BrowserSessionNoticeEvent) => void;
+  /** Where finished downloads are saved for the person. */
+  downloadsDir?: () => string;
   /** Prevent all browser work when no trusted product surface is available. */
   isTrustedSurfaceAvailable?: () => boolean;
   /** Shows which agent controls an attached page, with Stop. */
@@ -314,12 +388,18 @@ export interface ZerosBrowserServiceHandle {
     browserEnabled: boolean;
     /** "Show agent cursor" in Settings > General. */
     showAgentCursor: boolean;
+    /** The theme's token colours for the page glow and agent cursor. */
+    colors?: BrowserAgentColors;
   }): void;
   /** Re-reads `zerosBrowserAvailable` for every open page's control bar. */
   refreshAgentControl(): void;
   stopBrowserAction(browserSessionId: string): boolean;
   /** Stop from the page's control bar; also reports `onUserStoppedAgent`. */
   stopFromControlBar(browserSessionId: string): boolean;
+  /** Pause the agent and give the page to the person, keeping the turn. */
+  takeOver(browserSessionId: string): boolean;
+  /** Hand a taken-over page back to the agent. */
+  resume(browserSessionId: string): boolean;
   close(browserSessionId: string): boolean;
   sessionStates(): BrowserSessionState[];
   confirmationRequests(): BrowserConfirmationRequest[];
@@ -328,6 +408,19 @@ export interface ZerosBrowserServiceHandle {
     decision: BrowserConfirmationDecision,
   ): boolean;
   revokeConfirmationSurface(): Promise<number>;
+  /** Shows a download the tab reported as saved; ids only, never paths. */
+  revealDownload(downloadId: string): boolean;
+  /** Arms the person's credentials for the origin that just asked, then
+   * reloads the page so it can use them. */
+  signIn(
+    browserSessionId: string,
+    origin: string,
+    username: unknown,
+    password: unknown,
+  ): boolean;
+  /** "Continue anyway" for a local HTTPS page whose certificate just
+   * failed; reloads it. */
+  continueLocalCertificate(browserSessionId: string, url: string): boolean;
   stop(): Promise<void>;
 }
 
@@ -461,6 +554,9 @@ export async function startZerosBrowserService(
   let browserUiEnabled = true;
   let browserPolicyGeneration = 0;
   let showAgentCursor = true;
+  const presentation: BrowserPresentation = {
+    colors: { ...DEFAULT_BROWSER_AGENT_COLORS },
+  };
   // Agents open websites without asking. Sign-in, payment, publishing,
   // destructive actions, external submits, uploads, downloads and browser
   // permission requests still confirm through their own risk categories.
@@ -481,8 +577,23 @@ export async function startZerosBrowserService(
       }
       options.onConfirmationRequest?.(request);
     },
-    onSettled: options.onConfirmationSettled,
+    onOverflow: (browserSessionId) => {
+      const record = records.get(browserSessionId);
+      if (record) emitSessionNotice(options, record, { kind: "approvals-denied" });
+    },
+    onSettled: (confirmationId, settled) => {
+      options.onConfirmationSettled?.(confirmationId);
+      if (settled.reason !== "timeout") return;
+      const record = records.get(settled.request.browserSessionId);
+      if (record) {
+        emitSessionNotice(options, record, {
+          kind: "approval-timed-out",
+          confirmationId,
+        });
+      }
+    },
   });
+  const savedDownloads = savedDownloadIndex(options);
 
   const scheduleLeaseCleanup = (lease: BrowserLease): Promise<void> => {
     const cleanup = destroyLease(lease).catch(() => undefined);
@@ -491,8 +602,13 @@ export async function startZerosBrowserService(
     return cleanup;
   };
 
-  const destroyRecord = (record: BrowserSessionRecord): void => {
+  const destroyRecord = (
+    record: BrowserSessionRecord,
+    reason: BrowserSessionCloseReason | null = null,
+  ): void => {
+    record.closeReason = reason;
     clearTimeout(record.expires);
+    record.pause.release();
     confirmations.clearSession(record.id);
     if (record.lease) void scheduleLeaseCleanup(record.lease);
     record.lease = null;
@@ -520,7 +636,7 @@ export async function startZerosBrowserService(
         touchRecord(record);
         return;
       }
-      destroyRecord(record);
+      destroyRecord(record, "idle");
     }, idleSessionMs);
     record.expires.unref?.();
   };
@@ -564,7 +680,7 @@ export async function startZerosBrowserService(
           "Every isolated browser session is currently busy or visible.",
         );
       }
-      destroyRecord(oldest);
+      destroyRecord(oldest, "evicted");
     }
     const id = `browser_${randomBytes(18).toString("base64url")}`;
     const expires = setTimeout(() => undefined, idleSessionMs);
@@ -580,8 +696,11 @@ export async function startZerosBrowserService(
       operationTail: Promise.resolve(),
       activeOperations: 0,
       interruptionGeneration: 0,
+      interruption: "stop",
+      pause: new BrowserPauseGate(),
       appearance: null,
       agent: null,
+      closeReason: null,
     };
     records.set(id, record);
     ownerSessions.set(key, id);
@@ -602,7 +721,7 @@ export async function startZerosBrowserService(
     const id = ownerSessions.get(ownerIdentityKey(workspaceId, conversationId));
     const record = id ? records.get(id) : undefined;
     if (!record) return false;
-    destroyRecord(record);
+    destroyRecord(record, "chat-deleted");
     return true;
   };
 
@@ -628,6 +747,27 @@ export async function startZerosBrowserService(
     }
     const record = records.get(request.browserSessionId);
     if (!record) return failure("The Zeros browser session is unavailable.");
+    // The turn's handoff (`close`) never waits: it ends the pause itself.
+    // Nor does a page that is gone: no one holds it, and no Resume shows.
+    if (
+      actor === "agent" &&
+      request.tool !== "close" &&
+      record.pause.paused &&
+      (!record.lease || record.lease.view.webContents.isDestroyed())
+    ) {
+      record.pause.release();
+    }
+    if (actor === "agent" && request.tool !== "close" && record.pause.paused) {
+      const pausedGeneration = record.interruptionGeneration;
+      const outcome = await record.pause.wait();
+      if (outcome === "timeout") return failure(BROWSER_STILL_PAUSED_MESSAGE);
+      if (records.get(record.id) !== record) {
+        return failure("The Zeros browser session is unavailable.");
+      }
+      if (pausedGeneration !== record.interruptionGeneration) {
+        return failure(interruptedMessage(record));
+      }
+    }
     const interruptionGeneration = record.interruptionGeneration;
     touchRecord(record);
     const previous = record.operationTail;
@@ -652,11 +792,22 @@ export async function startZerosBrowserService(
         return failure("The Zeros browser session is unavailable.");
       }
       if (interruptionGeneration !== record.interruptionGeneration) {
-        return failure("Browser work was stopped by the user.");
+        return failure(interruptedMessage(record));
+      }
+      if (actor === "agent" && request.tool !== "close" && record.pause.paused) {
+        // Taken over while this call waited behind another one.
+        return failure(BROWSER_TAKEN_OVER_MESSAGE);
       }
       if (record.lease) record.lease.actor = actor;
       // An unnamed caller must not inherit the previous agent's name.
-      if (actor === "agent") record.agent = request.agent ?? null;
+      if (actor === "agent") {
+        record.agent = request.agent ?? null;
+        if (record.lease) {
+          record.lease.agentName = record.agent
+            ? agentControlName(record.agent)
+            : "Agent";
+        }
+      }
       const result = await executeTool(
         record,
         request.tool,
@@ -670,6 +821,8 @@ export async function startZerosBrowserService(
           interrupted: () =>
             interruptionGeneration !== record.interruptionGeneration,
           stopFromPage: stopFromControlBar,
+          presentation,
+          onTakeOverAttention,
         },
       );
       if (
@@ -685,10 +838,23 @@ export async function startZerosBrowserService(
       ) {
         publishState(options, record, "ready", request.tool);
       }
+      if (
+        !result.success &&
+        interruptionGeneration !== record.interruptionGeneration &&
+        record.interruption === "take-over"
+      ) {
+        return failure(BROWSER_TAKEN_OVER_MESSAGE);
+      }
       return result;
     } catch (error) {
       if (record.lease && !record.lease.view.webContents.isDestroyed()) {
         publishState(options, record, "ready", request.tool);
+      }
+      if (
+        interruptionGeneration !== record.interruptionGeneration &&
+        record.interruption === "take-over"
+      ) {
+        return failure(BROWSER_TAKEN_OVER_MESSAGE);
       }
       return failure(browserErrorMessage(error));
     } finally {
@@ -706,6 +872,8 @@ export async function startZerosBrowserService(
     const record = records.get(browserSessionId);
     if (!record) return false;
     record.interruptionGeneration += 1;
+    record.interruption = "stop";
+    record.pause.release();
     confirmations.clearSession(record.id);
     const lease = record.lease;
     if (!lease || lease.view.webContents.isDestroyed()) return false;
@@ -715,11 +883,11 @@ export async function startZerosBrowserService(
     lease.pointer = null;
     lease.action = null;
     lease.agentActivityUntil = 0;
-    lease.workingOverlayVisible = false;
+    lease.glowPhase = "off";
     lease.userInputGeneration += 1;
     void lease.view.webContents
       .executeJavaScript(
-        `${agentPointerCleanupScript(lease.pointerOverlayId)};${agentWorkingOverlayScript(lease.workingOverlayId, false)}`,
+        `${agentPointerCleanupScript(lease.pointerOverlayId)};${agentWorkingOverlayScript(lease.workingOverlayId, "off")}`,
         true,
       )
       .catch(() => undefined);
@@ -737,6 +905,68 @@ export async function startZerosBrowserService(
       browserSessionId,
       conversationId: record.owner.conversationId,
     });
+    return true;
+  };
+
+  // A click into a page the agent owns lights Take over on its control bar.
+  const onTakeOverAttention = (browserSessionId: string): void => {
+    const record = records.get(browserSessionId);
+    if (!record?.lease) return;
+    record.lease.takeOverAttention += 1;
+    syncAgentControlBar(options, record, sessionState(record));
+  };
+
+  // Take over interrupts the agent's current action like Stop, but keeps its
+  // turn: the agent's next browser action waits until Resume. The page's load
+  // and downloads keep going; the person now drives them.
+  const takeOver = (browserSessionId: string): boolean => {
+    if (!isBrowserProductId(browserSessionId)) return false;
+    const record = records.get(browserSessionId);
+    const lease = record?.lease;
+    if (!record || !lease || lease.view.webContents.isDestroyed()) return false;
+    if (
+      !browserTakeOverAllowed({
+        actor: lease.actor,
+        status: lease.confirmationDepth > 0 ? "awaiting-confirmation" : lease.status,
+        paused: record.pause.paused,
+      })
+    ) {
+      return false;
+    }
+    record.interruptionGeneration += 1;
+    record.interruption = "take-over";
+    record.pause.pause();
+    lease.actor = "user";
+    lease.pointer = null;
+    lease.action = null;
+    lease.agentActivityUntil = 0;
+    lease.userInputGeneration += 1;
+    void lease.view.webContents
+      .executeJavaScript(agentPointerCleanupScript(lease.pointerOverlayId), true)
+      .catch(() => undefined);
+    touchRecord(record);
+    publishState(options, record, "ready");
+    // Clicking the bar focused it; the person now types into the page.
+    if (lease.attachedTo !== lease.parkingWindow) lease.view.webContents.focus();
+    return true;
+  };
+
+  const resume = (browserSessionId: string): boolean => {
+    if (!isBrowserProductId(browserSessionId)) return false;
+    const record = records.get(browserSessionId);
+    const lease = record?.lease;
+    if (!record || !record.pause.paused) return false;
+    if (!lease || lease.view.webContents.isDestroyed()) {
+      record.pause.release();
+      return false;
+    }
+    // The page is the agent's again before its waiting action runs, so the
+    // person's next click can't land between Resume and that action.
+    lease.actor = "agent";
+    lease.userInputGeneration += 1;
+    record.pause.resume();
+    touchRecord(record);
+    publishState(options, record, lease.status === "closed" ? "closed" : "ready");
     return true;
   };
 
@@ -855,6 +1085,8 @@ export async function startZerosBrowserService(
           navigationApproval,
           interrupted: () => false,
           stopFromPage: stopFromControlBar,
+          presentation,
+          onTakeOverAttention,
         }),
     });
   };
@@ -951,7 +1183,8 @@ export async function startZerosBrowserService(
       ) {
         const browserSessionId = decodeURIComponent(match[1]!);
         const record = records.get(browserSessionId);
-        if (record) destroyRecord(record);
+        // The engine releases a conversation's page when its chat is deleted.
+        if (record) destroyRecord(record, "chat-deleted");
         response.statusCode = 204;
         response.end();
         return;
@@ -1019,6 +1252,8 @@ export async function startZerosBrowserService(
         lease.surfaceHovered,
       );
       const pictureInPicture = browserSurfaceIsPictureInPicture(surfaceId);
+      lease.pictureInPicture = pictureInPicture;
+      syncAgentGlow(lease);
       const presentation = browserViewportPresentation(
         safeBounds,
         lease.sourceViewport,
@@ -1110,6 +1345,8 @@ export async function startZerosBrowserService(
       let cleared = 0;
       for (const record of records.values()) {
         record.interruptionGeneration += 1;
+        record.interruption = "stop";
+        record.pause.release();
         const lease = record.lease;
         if (!lease) continue;
         record.lease = null;
@@ -1121,6 +1358,32 @@ export async function startZerosBrowserService(
       return cleared;
     },
     setUiPreferences(preferences) {
+      if (preferences.colors) {
+        const changed =
+          presentation.colors.accent !== preferences.colors.accent ||
+          presentation.colors.waiting !== preferences.colors.waiting;
+        presentation.colors = { ...preferences.colors };
+        if (changed) {
+          for (const record of records.values()) {
+            const lease = record.lease;
+            if (!lease) continue;
+            syncAgentGlow(lease, true);
+            if (lease.pointer && !lease.view.webContents.isDestroyed()) {
+              void lease.view.webContents
+                .executeJavaScript(
+                  agentPointerOverlayScript(
+                    lease.pointerOverlayId,
+                    lease.pointer,
+                    lease.agentName,
+                    presentation.colors,
+                  ),
+                  true,
+                )
+                .catch(() => undefined);
+            }
+          }
+        }
+      }
       const wasEnabled = browserUiEnabled;
       if (browserUiEnabled !== preferences.browserEnabled) {
         browserPolicyGeneration += 1;
@@ -1130,6 +1393,8 @@ export async function startZerosBrowserService(
       if (wasEnabled && !browserUiEnabled) {
         for (const record of records.values()) {
           record.interruptionGeneration += 1;
+          record.interruption = "stop";
+          record.pause.release();
           const lease = record.lease;
           confirmations.clearSession(record.id);
           if (!lease) continue;
@@ -1158,10 +1423,44 @@ export async function startZerosBrowserService(
     },
     stopBrowserAction,
     stopFromControlBar,
+    takeOver,
+    resume,
     close(browserSessionId) {
       const record = records.get(browserSessionId);
       if (!record) return false;
       destroyRecord(record);
+      return true;
+    },
+    revealDownload(downloadId) {
+      const path = savedDownloads.get(downloadId);
+      if (!path) return false;
+      shell.showItemInFolder(path);
+      return true;
+    },
+    signIn(browserSessionId, origin, username, password) {
+      const lease = records.get(browserSessionId)?.lease;
+      if (
+        !lease ||
+        lease.view.webContents.isDestroyed() ||
+        httpOrigin(origin) !== origin ||
+        !lease.signIn.provide(origin, username, password)
+      ) {
+        return false;
+      }
+      lease.view.webContents.reload();
+      return true;
+    },
+    continueLocalCertificate(browserSessionId, url) {
+      const lease = records.get(browserSessionId)?.lease;
+      if (
+        !lease ||
+        lease.view.webContents.isDestroyed() ||
+        !lease.certificates.allow(url)
+      ) {
+        return false;
+      }
+      lease.loadError = null;
+      void lease.view.webContents.loadURL(url).catch(() => undefined);
       return true;
     },
     sessionStates() {
@@ -1180,6 +1479,8 @@ export async function startZerosBrowserService(
       const cleanup: Promise<void>[] = [];
       for (const record of records.values()) {
         record.interruptionGeneration += 1;
+        record.interruption = "stop";
+        record.pause.release();
         const lease = record.lease;
         if (!lease) continue;
         record.lease = null;
@@ -1322,9 +1623,14 @@ async function executeTool(
     navigationApproval: "always-ask" | "always-allow";
     interrupted: () => boolean;
     stopFromPage: (browserSessionId: string) => void;
+    presentation: BrowserPresentation;
+    onTakeOverAttention: (browserSessionId: string) => void;
   },
 ): Promise<BrowserToolResult> {
   const args = asRecord(rawArguments);
+  // The turn's handoff ends a Take over on every path, including a page that
+  // is already gone, so the next turn's first action never waits on it.
+  if (tool === "close") record.pause.release();
   let lease = record.lease;
   if (!lease) {
     if (tool === "close") {
@@ -1352,10 +1658,10 @@ async function executeTool(
     lease.pointer = null;
     lease.action = null;
     lease.agentActivityUntil = 0;
-    lease.workingOverlayVisible = false;
+    lease.glowPhase = "off";
     await lease.view.webContents
       .executeJavaScript(
-        `${agentPointerCleanupScript(lease.pointerOverlayId)};${agentWorkingOverlayScript(lease.workingOverlayId, false)}`,
+        `${agentPointerCleanupScript(lease.pointerOverlayId)};${agentWorkingOverlayScript(lease.workingOverlayId, "off")}`,
         true,
       )
       .catch(() => undefined);
@@ -2062,6 +2368,12 @@ async function executeTool(
   }
 }
 
+function interruptedMessage(record: BrowserSessionRecord): string {
+  return record.interruption === "take-over"
+    ? BROWSER_TAKEN_OVER_MESSAGE
+    : "Browser work was stopped by the user.";
+}
+
 function assertBrowserActionNotInterrupted(context: {
   interrupted: () => boolean;
 }): void {
@@ -2079,9 +2391,12 @@ function createLease(
     navigationApproval: "always-ask" | "always-allow";
     interrupted: () => boolean;
     stopFromPage: (browserSessionId: string) => void;
+    presentation: BrowserPresentation;
+    onTakeOverAttention: (browserSessionId: string) => void;
   },
 ): BrowserLease {
   const domMarkers = browserDomMarkers(randomBytes(12).toString("hex"));
+  record.closeReason = null;
   const partition = `zeros-browser-${createHash("sha256")
     .update(record.id)
     .digest("hex")
@@ -2114,7 +2429,6 @@ function createLease(
   // no background of their own, so a dark color left them black-on-black.
   view.setBounds({ x: 0, y: 0, width: 1_440, height: 1_000 });
   view.webContents.setAudioMuted(true);
-  view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const lease: BrowserLease = {
     view,
     parkingWindow,
@@ -2149,7 +2463,11 @@ function createLease(
     pointerOverlayId: domMarkers.pointerId,
     annotationOverlayId: domMarkers.annotationId,
     workingOverlayId: `${domMarkers.pointerId}-working`,
-    workingOverlayVisible: false,
+    glowPhase: "off",
+    pictureInPicture: false,
+    presentation: context.presentation,
+    agentName: record.agent ? agentControlName(record.agent) : "Agent",
+    takeOverAttention: 0,
     surfaceHovered: false,
     loadError: null,
     surfaceId: null,
@@ -2168,8 +2486,16 @@ function createLease(
       debugger: view.webContents.debugger,
       isAlive: () => !view.webContents.isDestroyed(),
     }),
+    signIn: new SignInGate(),
+    certificates: new LocalCertificateAllowance(),
+    dialogToken: pageDialogToken(),
+    popupNotices: new NoticeThrottle(),
+    dialogNotices: new NoticeThrottle(),
+    signInNotices: new NoticeThrottle(),
+    documentUrl: "",
   };
   if (record.appearance) void lease.appearance.set(record.appearance);
+  installPageNoticeHandlers(record, lease, context.options);
 
   const navigationDetail = (
     event: Electron.Event & {
@@ -2359,8 +2685,9 @@ function createLease(
       .executeJavaScript(
         `${agentWorkingOverlayScript(
           lease.workingOverlayId,
-          true,
-        )};${lease.pointer ? agentPointerOverlayScript(lease.pointerOverlayId, lease.pointer) : ""}`,
+          lease.glowPhase,
+          lease.presentation.colors,
+        )};${lease.pointer ? agentPointerOverlayScript(lease.pointerOverlayId, lease.pointer, lease.agentName, lease.presentation.colors) : ""}`,
         true,
       )
       .catch(() => undefined);
@@ -2451,6 +2778,22 @@ function createLease(
     });
     if (disposition === "block") event.preventDefault();
   };
+  const noteBlockedPress = (
+    _event: Electron.Event,
+    mouse: Electron.MouseInputEvent,
+  ) => {
+    if (
+      mouse.type === "mouseDown" &&
+      record.lease === lease &&
+      lease.attachedTo !== lease.parkingWindow &&
+      browserInputDisposition({
+        actor: lease.actor,
+        agentDispatched: lease.agentInputDepth > 0,
+      }) === "block"
+    ) {
+      context.onTakeOverAttention(record.id);
+    }
+  };
   const guardDirectPageKeys = (event: Electron.Event, input: Electron.Input) => {
     if (
       record.lease === lease &&
@@ -2474,6 +2817,7 @@ function createLease(
   };
   view.webContents.on("before-input-event", guardDirectPageKeys);
   view.webContents.on("before-mouse-event", markSurfaceHover);
+  view.webContents.on("before-mouse-event", noteBlockedPress);
   view.webContents.on("before-mouse-event", guardDirectPageInput);
   view.webContents.on("render-process-gone", (_event, details) => {
     if (record.lease !== lease) return;
@@ -2483,7 +2827,11 @@ function createLease(
       `${details.reason}:${details.exitCode}`,
     );
     context.confirmations.clearSession(record.id);
+    // The page the person took over is gone; a paused agent action would
+    // otherwise wait with no Resume anywhere.
+    record.pause.release();
     record.lease = null;
+    record.closeReason = "crashed";
     publishState(context.options, record, "closed", "renderer-crash");
     void destroyLease(lease);
   });
@@ -2682,17 +3030,45 @@ async function handleBrowserDownload(
   });
   item.setSavePath(target.path);
   item.pause();
+  const downloadId = downloadNoticeId();
+  const fileName = browserDownloadDisplayName(item.getFilename());
+  const notify = (
+    state: "progress" | "done" | "failed" | "cancelled",
+    extra: { fileName?: string; failure?: "too-large" | "timed-out" | "interrupted" | "not-saved" } = {},
+  ) =>
+    emitSessionNotice(context.options, record, {
+      kind: "download",
+      downloadId,
+      state,
+      fileName: extra.fileName ?? fileName,
+      receivedBytes: Math.max(0, item.getReceivedBytes()),
+      totalBytes: Math.max(0, item.getTotalBytes()),
+      ...(extra.failure ? { failure: extra.failure } : {}),
+    });
   const advertisedBytes = item.getTotalBytes();
   if (advertisedBytes > MAX_DOWNLOAD_BYTES) {
     item.cancel();
     await unlink(target.path).catch(() => undefined);
+    notify("failed", { failure: "too-large" });
     return;
   }
   const origin = new URL(url).origin;
   let disposeCompletion = () => undefined;
+  let tooLarge = false;
+  let approved = false;
+  let progressAt = 0;
   const completed = new Promise<boolean>((resolve) => {
     const onUpdated = () => {
-      if (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES) item.cancel();
+      if (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES) {
+        tooLarge = true;
+        item.cancel();
+        return;
+      }
+      const now = Date.now();
+      if (approved && now - progressAt >= DOWNLOAD_PROGRESS_MS) {
+        progressAt = now;
+        notify("progress");
+      }
     };
     const onDone = (_event: Electron.Event, state: string) => {
       disposeCompletion();
@@ -2744,8 +3120,12 @@ async function handleBrowserDownload(
     disposeCompletion();
     return;
   }
+  approved = true;
+  progressAt = Date.now();
+  notify("progress");
   item.resume();
   let completedSuccessfully = false;
+  let timedOut = false;
   try {
     completedSuccessfully = await withTimeout(
       completed,
@@ -2753,6 +3133,7 @@ async function handleBrowserDownload(
       "Browser download timed out.",
     );
   } catch {
+    timedOut = true;
     item.cancel();
   } finally {
     disposeCompletion();
@@ -2764,6 +3145,18 @@ async function handleBrowserDownload(
   ) {
     item.cancel();
     await unlink(target.path).catch(() => undefined);
+    // Stop and a closed page cancel on purpose: the progress card just goes.
+    // Anything else is reported.
+    if (
+      record.lease === lease &&
+      record.interruptionGeneration === interruptionGeneration
+    ) {
+      notify("failed", {
+        failure: tooLarge ? "too-large" : timedOut ? "timed-out" : "interrupted",
+      });
+    } else {
+      notify("cancelled");
+    }
     publishState(context.options, record, "ready", "download");
     return;
   }
@@ -2783,6 +3176,20 @@ async function handleBrowserDownload(
   await pruneBrowserDownloads(context.options.artifactRoot, record.id).catch(
     () => undefined,
   );
+  // The progress card always ends: saved, or why not.
+  try {
+    const downloadsDir = context.options.downloadsDir?.();
+    if (!downloadsDir) throw new Error("No Downloads folder.");
+    const saved = await saveBrowserDownloadCopy({
+      source: target.path,
+      downloadsDir,
+      name: fileName,
+    });
+    rememberSavedDownload(context.options, downloadId, saved);
+    notify("done", { fileName: basename(saved) });
+  } catch {
+    notify("failed", { failure: "not-saved" });
+  }
   publishState(context.options, record, "ready", "download");
 }
 
@@ -3038,25 +3445,23 @@ async function screenshotResult(
   // Queue this after the working-state injection and restore it after capture,
   // so screenshots contain requested annotations but never the cyan tint or
   // Zeros cursor.
-  await lease.view.webContents
-    .executeJavaScript(
-      agentDecorationVisibilityScript(
-        [lease.workingOverlayId, lease.pointerOverlayId],
-        false,
-      ),
-      true,
-    )
-    .catch(() => undefined);
+  await runBrowserPageMarksScript(
+    lease.view.webContents,
+    agentDecorationVisibilityScript(
+      [lease.workingOverlayId, lease.pointerOverlayId],
+      false,
+    ),
+  );
   try {
     if (annotations.length > 0) {
       const result = asRecord(
-        await lease.view.webContents.executeJavaScript(
+        await runBrowserPageMarksScript(
+          lease.view.webContents,
           annotationOverlayScript(
             lease.refAttribute,
             lease.annotationOverlayId,
             annotations,
           ),
-          true,
         ),
       );
       if (result.ok !== true) {
@@ -3064,7 +3469,18 @@ async function screenshotResult(
       }
     }
     await waitForPageFrame(lease.view.webContents);
-    const image = await lease.view.webContents.capturePage();
+    const contents = lease.view.webContents;
+    const image = await capturePageWithin(contents, () => contents.capturePage()).catch(
+      (error: unknown) => {
+        if (
+          error instanceof CapturePageTimeoutError ||
+          error instanceof CapturePageUnavailableError
+        ) {
+          throw browserError("The page did not finish the screenshot. Try again.");
+        }
+        throw error;
+      },
+    );
     if (interrupted())
       throw browserError("Browser work was stopped by the user.");
     const jpeg = image.toJPEG(85);
@@ -3093,25 +3509,15 @@ async function screenshotResult(
       ],
     };
   } finally {
-    if (annotations.length > 0 && !lease.view.webContents.isDestroyed()) {
-      await lease.view.webContents
-        .executeJavaScript(
-          annotationCleanupScript(lease.annotationOverlayId),
-          true,
-        )
-        .catch(() => undefined);
-    }
-    if (!lease.view.webContents.isDestroyed()) {
-      await lease.view.webContents
-        .executeJavaScript(
-          agentDecorationVisibilityScript(
-            [lease.workingOverlayId, lease.pointerOverlayId],
-            true,
-          ),
-          true,
-        )
-        .catch(() => undefined);
-    }
+    await restoreBrowserPageMarks(lease.view.webContents, [
+      ...(annotations.length > 0
+        ? [annotationCleanupScript(lease.annotationOverlayId)]
+        : []),
+      agentDecorationVisibilityScript(
+        [lease.workingOverlayId, lease.pointerOverlayId],
+        true,
+      ),
+    ]);
   }
 }
 
@@ -3209,7 +3615,12 @@ async function updateAgentPointer(
   try {
     await withTimeout(
       lease.view.webContents.executeJavaScript(
-        agentPointerOverlayScript(lease.pointerOverlayId, lease.pointer),
+        agentPointerOverlayScript(
+          lease.pointerOverlayId,
+          lease.pointer,
+          lease.agentName,
+          lease.presentation.colors,
+        ),
         true,
       ),
       1_000,
@@ -3675,6 +4086,30 @@ function ownerIdentityKey(workspaceId: string, conversationId: string): string {
   return `${workspaceId}\u0000${conversationId}`;
 }
 
+/** Bring the page's glow in line with its owner and status. `force` re-sends
+ * the same phase, for new token colours. */
+function syncAgentGlow(lease: BrowserLease, force = false): void {
+  if (lease.view.webContents.isDestroyed()) return;
+  const phase = browserAgentGlowPhase({
+    actor: lease.actor,
+    status: lease.status,
+    pictureInPicture: lease.pictureInPicture,
+  });
+  if (!force && lease.glowPhase === phase) return;
+  if (force && phase === "off" && lease.glowPhase === "off") return;
+  lease.glowPhase = phase;
+  void lease.view.webContents
+    .executeJavaScript(
+      agentWorkingOverlayScript(
+        lease.workingOverlayId,
+        phase,
+        lease.presentation.colors,
+      ),
+      true,
+    )
+    .catch(() => undefined);
+}
+
 function publishState(
   options: ZerosBrowserServiceOptions,
   record: BrowserSessionRecord,
@@ -3702,20 +4137,7 @@ function publishState(
     ) {
       lease.agentActivityUntil = Date.now() + AGENT_ACTIVITY_LINGER_MS;
     }
-    const visuallyWorking =
-      lease.actor === "agent" && effectiveStatus !== "closed";
-    if (
-      lease.workingOverlayVisible !== visuallyWorking &&
-      !lease.view.webContents.isDestroyed()
-    ) {
-      lease.workingOverlayVisible = visuallyWorking;
-      void lease.view.webContents
-        .executeJavaScript(
-          agentWorkingOverlayScript(lease.workingOverlayId, visuallyWorking),
-          true,
-        )
-        .catch(() => undefined);
-    }
+    syncAgentGlow(lease);
   }
   const state = sessionState(record, effectiveStatus, tool);
   options.onSessionState?.(state);
@@ -3744,18 +4166,23 @@ function syncAgentControlBar(
     attachedToTrustedWindow,
     surfaceId: lease.surfaceId,
     zerosBrowser: options.zerosBrowserAvailable?.() ?? true,
+    paused: record.pause.paused,
   });
   if (disposition !== "show") {
     presenter.hide(record.id, { immediate: disposition === "remove" });
     return;
   }
   presenter.show(record.id, {
-    title: record.agent ? agentControlName(record.agent) : "Agent",
-    detail: browserControlDetail(state),
+    ...browserControlBarCopy({
+      agentName: record.agent ? agentControlName(record.agent) : "Agent",
+      state,
+      paused: record.pause.paused,
+    }),
     window: lease.attachedTo,
     above: lease.view,
     bounds: lease.view.getBounds(),
     raise,
+    attention: lease.takeOverAttention,
   });
 }
 
@@ -3804,8 +4231,132 @@ function sessionState(
       : {}),
     ...(lease ? { surfaceHovered: lease.surfaceHovered } : {}),
     ...(lease?.loadError ? { loadError: lease.loadError } : {}),
+    ...(lease && record.pause.paused ? { paused: true } : {}),
+    ...(record.agent ? { agent: record.agent } : {}),
     ...(tool ? { tool } : {}),
+    ...(status === "closed" && record.closeReason
+      ? { closeReason: record.closeReason }
+      : {}),
   };
+}
+
+const savedDownloadIndexes = new WeakMap<
+  ZerosBrowserServiceOptions,
+  Map<string, string>
+>();
+const MAX_SAVED_DOWNLOADS = 40;
+
+/** Download id → the copy in Downloads, per service. The tab's Show in
+ * Finder sends the id; a path never crosses IPC. */
+function savedDownloadIndex(
+  options: ZerosBrowserServiceOptions,
+): Map<string, string> {
+  let index = savedDownloadIndexes.get(options);
+  if (!index) {
+    index = new Map();
+    savedDownloadIndexes.set(options, index);
+  }
+  return index;
+}
+
+function rememberSavedDownload(
+  options: ZerosBrowserServiceOptions,
+  downloadId: string,
+  path: string,
+): void {
+  const index = savedDownloadIndex(options);
+  index.set(downloadId, path);
+  while (index.size > MAX_SAVED_DOWNLOADS) {
+    const oldest = index.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    index.delete(oldest);
+  }
+}
+
+function emitSessionNotice(
+  options: ZerosBrowserServiceOptions,
+  record: BrowserSessionRecord,
+  notice: BrowserSessionNotice,
+): void {
+  try {
+    options.onSessionNotice?.({
+      browserSessionId: record.id,
+      workspaceId: record.owner.workspaceId,
+      conversationId: record.owner.conversationId,
+      notice,
+    });
+  } catch {
+    // A notice is information for the tab; it never changes the page.
+  }
+}
+
+/** Popups, page dialogs, HTTP sign-in and local certificates: what the page
+ * asked for, reported to its tab. Every default stays as it was (popups and
+ * dialogs suppressed, sign-in cancelled, certificate errors rejected) until
+ * the person answers in the tab. */
+function installPageNoticeHandlers(
+  record: BrowserSessionRecord,
+  lease: BrowserLease,
+  options: ZerosBrowserServiceOptions,
+): void {
+  const contents = lease.view.webContents;
+  const current = () => record.lease === lease && !contents.isDestroyed();
+  contents.setWindowOpenHandler((details) => {
+    const url = popupNoticeUrl(details.url);
+    if (url && current() && lease.popupNotices.take()) {
+      emitSessionNotice(options, record, { kind: "popup", url });
+    }
+    return { action: "deny" };
+  });
+  contents.on("dom-ready", () => {
+    if (!current()) return;
+    void contents
+      .executeJavaScript(pageDialogReportScript(lease.dialogToken))
+      .catch(() => undefined);
+  });
+  contents.on("console-message", (details) => {
+    const report = parsePageDialogReport(lease.dialogToken, details.message);
+    if (!report || !current() || !lease.dialogNotices.take()) return;
+    emitSessionNotice(options, record, { kind: "dialog", ...report });
+  });
+  contents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      lease.documentUrl = details.url;
+    }
+  });
+  contents.on("login", (event, details, authInfo, callback) => {
+    const origin = httpOrigin(details.url);
+    // Proxies and other sites' subresources keep Chromium's cancel: a card
+    // names the page's own site only.
+    if (
+      authInfo.isProxy ||
+      !origin ||
+      !current() ||
+      (origin !== httpOrigin(lease.documentUrl) &&
+        origin !== httpOrigin(contents.getURL()))
+    ) {
+      return;
+    }
+    const credentials = lease.signIn.challenge(origin);
+    if (credentials) {
+      event.preventDefault();
+      callback(credentials.username, credentials.password);
+      return;
+    }
+    // A page polling a protected address can't flood its tab.
+    if (!lease.signInNotices.take()) return;
+    emitSessionNotice(options, record, { kind: "sign-in", origin });
+  });
+  contents.on(
+    "certificate-error",
+    (event, url, _error, certificate, callback, isMainFrame) => {
+      if (!isMainFrame || !current()) return;
+      if (lease.certificates.check(url, certificate.fingerprint)) {
+        event.preventDefault();
+        callback(true);
+      }
+    },
+  );
 }
 
 function resizeLease(
@@ -3856,6 +4407,9 @@ async function destroyLease(lease: BrowserLease): Promise<void> {
   lease.disposeNetworkHandlers();
   lease.disposePermissionHandlers();
   lease.disposeDownloadHandler();
+  // Armed sign-in credentials and certificate choices end with the page.
+  lease.signIn.clear();
+  lease.certificates.clear();
   for (const item of lease.activeDownloads) item.cancel();
   lease.activeDownloads.clear();
   lease.view.setVisible(false);

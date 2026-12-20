@@ -125,6 +125,23 @@ async function show(target: Workspace, activeAt?: number) {
   await act(async () => root.render(renderCard(target, activeAt)));
 }
 
+describe("sidebar workspace hover PR title", () => {
+  it.each([
+    ["Local", workspace("local-pr", "/fixture/local-pr", "zeros/w-5", null)],
+    ["Cloud", workspace(cloudPath, cloudPath, "zeros/w-6", "org-1")],
+  ])("shows the %s pull request's title in its own row", async (_placement, target) => {
+    await show({ ...target, prNumber: 42, prState: "ready", prUrl: "https://github.com/example/fixture/pull/42", prTitle: "Fix login redirect loop" });
+    expect(host.querySelector("[data-workspace-preview-pr-title]")?.textContent).toBe("Fix login redirect loop");
+  });
+
+  it("shows no row while the title is unknown or there is no pull request", async () => {
+    await show({ ...workspace("local-pr", "/fixture/local-pr", "zeros/w-5", null), prNumber: 42, prState: "ready", prUrl: "https://github.com/example/fixture/pull/42" });
+    expect(host.querySelector("[data-workspace-preview-pr-title]")).toBeNull();
+    await show({ ...workspace("local-no-pr", "/fixture/local-no-pr", "zeros/w-7", null), prTitle: "Stale title" });
+    expect(host.querySelector("[data-workspace-preview-pr-title]")).toBeNull();
+  });
+});
+
 describe("sidebar workspace hover branch", () => {
   it.each([
     ["Personal Local", workspace("personal-w1", "/fixture/personal", "zeros/w-1", null)],

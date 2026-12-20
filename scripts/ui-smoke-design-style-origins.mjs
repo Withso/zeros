@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // design-style-card.tsx: how long the card waits after the pointer leaves.
 const CARD_CLOSE_DELAY = 300;
@@ -34,7 +34,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
     await card.waitFor({ state: "detached" });
   };
 
-  await layer("home-send").click();
+  await editLayer(page, layer("home-send"));
   await field("border-radius").waitFor();
   check(
     "the Styled-by line names the layer's classes, utilities and component",
@@ -180,7 +180,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   await expect(field("border-radius").locator("input")).toBeEnabled();
 
   // Use a token from the card opens the panel's one picker for that field.
-  await layer("home-drawn").click();
+  await editLayer(page, layer("home-drawn"));
   await expect(field("border-radius").locator("input")).toHaveValue("4");
   await expect(line).toHaveCount(0);
   check(
@@ -206,7 +206,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   await picker.waitFor({ state: "detached" });
 
   // A missing token and a forced value.
-  await layer("home-badge").click();
+  await editLayer(page, layer("home-badge"));
   await expect(field("border-radius").locator("[data-design-token-missing]")).toHaveCount(1);
   await field("border-radius").hover();
   await card.waitFor();
@@ -220,7 +220,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   await expect(field("border-radius").locator("[data-design-style-token]")).toHaveCount(0);
   check("the card's Detach writes the field's last value over the missing token", true);
   await page.mouse.move(1, 1);
-  await layer("home-retry").click();
+  await editLayer(page, layer("home-retry"));
   await expect(line).toHaveText("Styled by 2 classes");
   await field("border-color").hover();
   await card.waitFor();

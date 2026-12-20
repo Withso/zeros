@@ -249,6 +249,8 @@ struct TranscriptReducerTests {
             return .changes(fromRevision: 5, revision: 8, messageCount: 4, rows: [], historyState: nil)
         }
         #expect(effect == .invalidated)
+        await #expect(throws: ChatCacheError.workspacePurged) { try await cache.read(key) }
+        try await cache.activate(key.workspace)
         #expect(try await cache.read(key).snapshot == nil)
     }
 
@@ -340,6 +342,9 @@ struct TranscriptReducerTests {
         let before = try await cache.read(key)
         try await cache.purge(key.workspace)
         #expect(try await cache.replaceTail(tail, replacing: before, atLeast: 5) == .invalidated)
+        // Until access is confirmed again, not even a cold read reopens the workspace.
+        await #expect(throws: ChatCacheError.workspacePurged) { try await cache.read(key) }
+        try await cache.activate(key.workspace)
         let cold = try await cache.read(key)
         #expect(cold.snapshot == nil)
         try await cache.purge(key.workspace.account)

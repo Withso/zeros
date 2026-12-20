@@ -3,8 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   describePrAccessBlock,
   describePrCreateFailure,
+  failedOnGithubAccess,
+  githubSettingsToastAction,
   needsGithubSettings,
 } from "../pr-github-access";
+import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
 
 describe("describePrAccessBlock", () => {
   it("offers sign-in only when nothing is connected", () => {
@@ -143,5 +146,36 @@ describe("needsGithubSettings", () => {
     }
     expect(needsGithubSettings("VALIDATION_FAILED")).toBe(false);
     expect(needsGithubSettings(undefined)).toBe(false);
+  });
+});
+
+describe("githubSettingsToastAction", () => {
+  const open = () => {};
+
+  it("offers Open GitHub settings for a Local push refused on sign-in", () => {
+    const err = { name: "GitError", code: "NOT_AUTHENTICATED", message: "git push failed" };
+    expect(githubSettingsToastAction(err, open)).toEqual({ action: { label: "Open GitHub settings", onClick: open } });
+  });
+
+  it("covers every code Create PR sends to Settings", () => {
+    for (const code of ["GITHUB_SSO_REQUIRED", "GITHUB_FORBIDDEN_SCOPE", "GITHUB_REPO_NOT_INSTALLED", "GITHUB_INSTALLATION_SUSPENDED"])
+      expect(failedOnGithubAccess(Object.assign(new Error("x"), { code }))).toBe(true);
+  });
+
+  it("reads a cloud worker's refused Git transport from the error the bridge keeps", () => {
+    const err = new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "git.push", code: "GIT_COMMAND_FAILED", message: "GitHub refused", detail: "auth_rejected",
+    });
+    expect(err.detail).toBe("auth_rejected");
+    expect(failedOnGithubAccess(err)).toBe(true);
+    expect(failedOnGithubAccess({ code: "GIT_COMMAND_FAILED", detail: "credential_missing" })).toBe(true);
+  });
+
+  it("stays quiet for failures Settings can't fix", () => {
+    expect(githubSettingsToastAction({ code: "NETWORK_ERROR" }, open)).toEqual({});
+    expect(githubSettingsToastAction({ code: "GIT_COMMAND_FAILED", detail: "remote_rejected" }, open)).toEqual({});
+    expect(githubSettingsToastAction({ code: "GIT_COMMAND_FAILED" }, open)).toEqual({});
+    expect(githubSettingsToastAction(new Error("boom"), open)).toEqual({});
+    expect(githubSettingsToastAction(null, open)).toEqual({});
   });
 });

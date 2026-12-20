@@ -100,14 +100,14 @@
     90deg,
     var(--fg3) 0%,
     var(--fg3) 38%,
-    var(--accent-on-bg) 50%,
+    var(--fg1) 50%,
     var(--fg3) 62%,
     var(--fg3) 100%
   );
   background-size: 250% 100%;
   background-clip: text;
   -webkit-background-clip: text;
-  animation: zeros-browser-tab-shimmer 1.45s linear infinite;
+  animation: zeros-browser-tab-shimmer 2s linear infinite;
 }
 
 /* Gibberish agent thinking (Settings → Experimental; ActivityShimmer in
@@ -141,6 +141,50 @@
   animation: zeros-gibberish-thinking 3s linear infinite;
 }
 
+/* RefreshBar (apps/desktop/src/renderer/shared/ui/loading/refresh-bar.tsx) —
+ * a 2px indeterminate line under a toolbar while a surface that keeps its last
+ * snapshot refreshes. A soft accent gradient, 40% of the width, sweeps across
+ * it; translateX is relative to that 40%, so -100% → 250% runs edge to edge. */
+@keyframes zeros-refresh-bar-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@keyframes zeros-refresh-bar-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Positioning stays with the component's utilities (relative by default, or
+ * a caller's absolute), which unlayered rules here would override. */
+.zeros-refresh-bar {
+  animation: zeros-refresh-bar-in var(--duration-slow) ease-out both;
+}
+
+.zeros-refresh-bar::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 40%;
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent),
+    transparent
+  );
+  animation: zeros-refresh-bar-sweep 1400ms cubic-bezier(0.65, 0, 0.35, 1)
+    infinite;
+}
+
 /* Reduced motion: the loaders hold still. Their components also drop the
  * animation and pick a resting pose; this covers the frame before React
  * hears the media query flip. */
@@ -158,5 +202,10 @@
     animation: none !important;
     color: var(--fg2);
     background: none;
+  }
+  .zeros-refresh-bar::before {
+    animation: none !important;
+    width: 100%;
+    opacity: 0.6;
   }
 }

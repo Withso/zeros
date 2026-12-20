@@ -335,6 +335,17 @@ it("requires exact repository setup support before hello readiness or refreshed 
   }
   expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
 });
+it("sends repository run actions only to a worker that layers them, on hello and refresh", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const run_actions = [{ id: "dev", name: "Dev", command: "pnpm dev" }];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, behavior: { review: "model", run_actions } } });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const older = await f.request(path, input, { "x-zeros-worker-features": "repository-behavior-v1" });
+    expect((await older.json()).config.workspace.behavior).toEqual({ review: "model" });
+    const current = await f.request(path, input, { "x-zeros-worker-features": "repository-behavior-v1, repository-run-actions-v1" });
+    expect((await current.json()).config.workspace.behavior).toEqual({ review: "model", run_actions });
+  }
+});
 it("delivers a workspace of several repositories only to a worker that holds them all, each repository as it may parse it", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   const repositories = [
@@ -736,6 +747,77 @@ it("delivers MCP only to feature-advertising workers over both HTTP config carri
   for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
     expect((await (await f.request(path, body)).json()).config).not.toHaveProperty("mcpServers");
     expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config.mcpServers).toEqual(mcpServers);
+  }
+});
+
+it("delivers tool rules only to workers that enforce them, over both HTTP config carriers (B16)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const ask = { id: randomUUID(), name: "ask", transport: "http" as const, url: "https://ask.example.test", disabled_tools: ["write"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+  const defaults = { id: randomUUID(), name: "defaults", transport: "http" as const, url: "https://defaults.example.test", tool_permissions: { v: 1 as const, defaults: { changes: "ask" as const } } };
+  const process = { id: randomUUID(), name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers: [ask, defaults, process] });
+  const { tool_permissions: _permissions, ...legacy } = ask;
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config.mcpServers).toEqual([legacy]);
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1,mcp-tool-permissions-v1" })).json()).config.mcpServers)
+      .toEqual([ask, defaults, process]);
+  }
+});
+
+it("delivers a member's own tool rules only to workers that apply them, folded in, never looser, for the rest (U9)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const linear = { id: randomUUID(), name: "linear", transport: "http" as const, url: "https://linear.example.test", disabled_tools: ["write"],
+    tool_permissions: { v: 1 as const, tools: { write: "ask" as const } }, member_tool_permissions: { v: 1 as const, tools: { read: "off" as const } } };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers: [linear] });
+  const { member_tool_permissions: _member, ...admin } = linear;
+  const folded = { ...admin, disabled_tools: ["write", "read"], tool_permissions: { v: 1, tools: { write: "ask", read: "off" } } };
+  const { tool_permissions: _permissions, ...legacy } = folded;
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const servers = async (features: string) =>
+      (await (await f.request(path, body, { "x-zeros-worker-features": `prompt-outbox-v1,mcp-v1${features}` })).json()).config.mcpServers;
+    expect(await servers(",mcp-tool-permissions-v1,mcp-member-tool-rules-v1")).toEqual([linear]);
+    expect(await servers(",mcp-tool-permissions-v1")).toEqual([folded]);
+    expect(await servers("")).toEqual([legacy]);
+  }
+});
+
+it("names each server's account only to workers that read it, over both HTTP config carriers (mcp-tool-account-v1)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const linear = { id: randomUUID(), name: "linear", transport: "http" as const, url: "https://linear.example.test", auth: "oauth" as const,
+    tool_permissions: { v: 1 as const, tools: { write: "ask" as const } }, account: "ada@acme.example" };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers: [linear] });
+  const { account: _account, ...unnamed } = linear;
+  const { tool_permissions: _permissions, ...legacy } = unnamed;
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const servers = async (features: string) =>
+      (await (await f.request(path, body, { "x-zeros-worker-features": `prompt-outbox-v1,mcp-v1${features}` })).json()).config.mcpServers;
+    expect(await servers(",mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-tool-account-v1")).toEqual([linear]);
+    expect(await servers(",mcp-tool-permissions-v1,mcp-tool-account-v1")).toEqual([linear]);
+    expect(await servers(",mcp-tool-permissions-v1,mcp-member-tool-rules-v1")).toEqual([unnamed]);
+    expect(await servers("")).toEqual([legacy]);
+  }
+});
+
+it("delivers the servers a running turn may keep only to workers that support it, over both HTTP config carriers (D87)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = [randomUUID()];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers, mcpKeepRunning });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    expect((await (await f.request(path, body)).json()).config).not.toHaveProperty("mcpKeepRunning");
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config).not.toHaveProperty("mcpKeepRunning");
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1,mcp-keep-running-v1" })).json()).config.mcpKeepRunning)
+      .toEqual(mcpKeepRunning);
+  }
+});
+
+it("names servers off for this repository only to workers that support it, over both HTTP config carriers (U6)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpOffHere = ["Notion"];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers, mcpOffHere });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config).not.toHaveProperty("mcpOffHere");
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1,mcp-off-here-v1" })).json()).config.mcpOffHere)
+      .toEqual(mcpOffHere);
   }
 });
 

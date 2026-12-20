@@ -4,9 +4,10 @@ import { FILE_MEDIA_CHUNK_BYTES, MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fil
 import { isInside, isSensitiveRepoPath } from "./read-file";
 import { openBoundedFileSync } from "./bounded-read-sync";
 
-/** Reauthorize every range; metadata is not a grant, and range reads must keep one descriptor through both version checks. */
+/** Reauthorize every range; metadata is not a grant, and range reads must keep one descriptor through both version checks.
+ *  Any regular workspace file may stream: files without a preview stream for download. */
 function openMedia(cwd: string, relativePath: string, remote: boolean, canonicalRoot?: string) {
-  if (!cwd || !relativePath || relativePath.includes("\0") || !fileMediaType(relativePath)) throw new Error("Invalid media path");
+  if (!cwd || !relativePath || relativePath.includes("\0")) throw new Error("Invalid media path");
   const root = canonicalRoot ?? fs.realpathSync(cwd), lexicalRoot = path.resolve(cwd), lexical = path.resolve(cwd, relativePath);
   if (!isInside(lexical, lexicalRoot) || (remote && isSensitiveRepoPath(path.relative(lexicalRoot, lexical)))) throw new Error("Media path is outside the workspace");
   const target = fs.realpathSync(lexical);
@@ -25,7 +26,8 @@ export function readWorkspaceMediaMetadata(cwd: string, relativePath: string, re
   const { fd, info } = openMedia(cwd, relativePath, remote, canonicalRoot);
   try {
     if (info.size > MAX_FILE_MEDIA_BYTES) return { kind: "too-large" as const, path: relativePath, bytes: info.size };
-    const type = fileMediaType(relativePath)!;
+    const type = fileMediaType(relativePath);
+    if (!type) throw new Error("Invalid media path");
     // Keep the binary document kind for older renderers; MIME metadata opts newer ones into a viewer.
     return { kind: type.kind === "document" ? "binary" as const : type.kind, path: relativePath, bytes: info.size, media: { mimeType: type.mimeType, version: fileMediaVersion(info) } };
   } finally { fs.closeSync(fd); }

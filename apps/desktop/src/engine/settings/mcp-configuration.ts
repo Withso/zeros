@@ -29,11 +29,24 @@ export function withMcpSettingsLock<T>(vault: () => OAuthVault, run: () => T): T
 
 const valueChanges = z.record(z.string().min(1).max(256), z.string().max(16384).nullable())
   .refine(value => Object.keys(value).length <= 128);
+const toolMode = z.enum(["off", "ask", "allow"]);
+const mcpToolPermissionsInputSchema = z.object({
+  v: z.literal(1),
+  defaults: z.object({ read_only: toolMode.optional(), changes: toolMode.optional() }).strict().optional(),
+  tools: z.record(z.string().min(1).max(256).refine((name) => name !== "__proto__"), toolMode)
+    .refine((tools) => Object.keys(tools).length <= 1024, "Too many MCP tools").optional(),
+}).strict();
 export const mcpSaveInputSchema = z.object({
   layer: z.enum(["user", "repo-local"]), repoRoot: z.string().min(1).max(4096).optional(),
   previous: z.record(z.string(), z.unknown()).nullable(),
   server: z.record(z.string(), z.unknown()),
   secrets: z.object({ env: valueChanges.optional(), headers: valueChanges.optional(), oauthClientSecret: z.string().max(16384).nullable().optional() }).strict().optional(),
+  /** Off, Ask and Allow in the control plane's form; replaces the stored rules
+   * and `disabled_tools`. Only the local MCP store keeps them. */
+  toolPermissions: mcpToolPermissionsInputSchema.optional(),
+  /** A new server imported from another tool, by its name ("Cursor"): the
+   * drawer's Source reads "Imported from Cursor". Only the local MCP store keeps it. */
+  importedFrom: z.string().trim().min(1).max(64).optional(),
 }).strict();
 export type McpSaveInput = z.infer<typeof mcpSaveInputSchema>;
 export type McpGatewaySecretChanges = NonNullable<McpSaveInput["secrets"]>;

@@ -24,6 +24,16 @@ describe("requests on a workspace of several repositories", () => {
       expect(() => cloudRepositoryRoute("file.read", { workspaceId: key, path }, several)).toThrow();
   });
 
+  it("reads the project folder's own .context folder there, and never writes it", () => {
+    for (const op of ["file.read", "file.readRange"])
+      expect(cloudRepositoryRoute(op, { workspaceId: key, path: ".context/demo/map.html" }, several))
+        .toEqual({ kind: "one", params: { workspaceId: key, path: ".context/demo/map.html", project: true } });
+    for (const path of [".context", ".context/../web/a.ts", ".contextual/a.html"])
+      expect(() => cloudRepositoryRoute("file.read", { workspaceId: key, path }, several)).toThrow(/inside one of the workspace's repositories/);
+    expect(() => cloudRepositoryRoute("file.write", { workspaceId: key, path: ".context/a.html", content: "x" }, several)).toThrow(/inside one of the workspace's repositories/);
+    expect(cloudRepositoryRoute("file.read", { workspaceId: key, path: ".context/a.html" }, one)).toEqual({ kind: "same" });
+  });
+
   it("lists the project folder from every repository, each under its folder", () => {
     const route = cloudRepositoryRoute("file.tree", { workspaceId: key, limit: 3, includeDesignDirectories: true }, several);
     if (route.kind !== "each") throw new Error("expected a fan-out");

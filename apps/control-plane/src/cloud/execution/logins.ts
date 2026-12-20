@@ -22,7 +22,7 @@ export async function selectedAgentLoginAvailability(tx: Tx, organizationId: str
   return (await selectedAgentPresentation(tx, organizationId, userId)).agentLogins;
 }
 
-async function selectedAgentPresentation(tx: Tx, organizationId: string, userId: string): Promise<AgentPresentation> {
+export async function selectedAgentPresentation(tx: Tx, organizationId: string, userId: string): Promise<AgentPresentation> {
   const rows = (await tx.query<PresentedConnection>(`SELECT c.provider,c.models,c.all_models FROM cloud_agent_organization_connections c
     JOIN cloud_agent_credentials k ON k.id=c.credential_id AND k.owner_user_id=c.owner_user_id
     JOIN cloud_agent_credential_versions v ON v.credential_id=k.id AND v.version=k.current_version

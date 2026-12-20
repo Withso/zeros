@@ -19,13 +19,22 @@ import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-acc
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
 import {
+  AppWindow,
+  Check,
   ChevronLeft,
   ChevronRight,
+  CloudOff,
+  Code,
+  Cookie,
+  Database,
   MoreHorizontal,
-  MousePointer2,
   Palette,
   PictureInPicture2,
   RotateCw,
+  RotateCwSquare,
+  ServerOff,
+  ShieldAlert,
+  Smartphone,
   Globe,
   GitFork,
   X,
@@ -53,6 +62,7 @@ import {
   useBrowserTabFloating,
 } from "../../../features/browser/browser-float-store";
 import {
+  browserDeviceToolbarUnavailableReason,
   browserDevToolsUnavailableReason,
   browserWindowUnavailableReason,
   inspectBrowserFrame,
@@ -80,11 +90,60 @@ import {
 import { applyForkManifestFields } from "../../../features/browser/variant-artifact";
 import { BrowserAppearanceMenu } from "../../../features/browser/browser-appearance-menu";
 import {
+  BrowserAddressAtRest,
+  browserAddressParts,
+} from "../../../features/browser/browser-address-display";
+import { cn } from "@/renderer/shared/ui/cn";
+import {
+  BrowserClearDataDialog,
+  type BrowserClearDataKind,
+} from "../../../features/browser/browser-clear-data-dialog";
+import { describeBrowserLoadFailure } from "../../../features/browser/browser-load-failure";
+import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
+import {
+  browserElementCardName,
+  showElementAddedToChat,
+  showElementWithoutChat,
+} from "../../../features/browser/browser-element-chat-notice";
+import { useBrowserNoticeLayout } from "../../../features/browser/browser-notice-store";
+import {
+  describeNativeBrowserLoadFailure,
+  useBrowserOfflineNotice,
+  useBrowserTabFeedback,
+  useIframeBrowserTabNotices,
+  useNativeBrowserTabNotices,
+} from "../../../features/browser/browser-tab-notices";
+import {
+  browserFramePermissionPolicy,
+  useIframeFrameAsks,
+} from "../../../features/browser/browser-frame-asks";
+import {
+  browserEscapeExitsDesignMode,
+  browserShortcutAllowed,
+} from "../../../features/browser/browser-shortcuts";
+import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
+import {
+  AnnotateFrameLayer,
+  AnnotateToggleButton,
+  AnnotateToolbar,
+  useAnnotateCardNotice,
+} from "../../../features/browser/annotate-ui";
+import {
+  useAnnotateSession,
+  type AnnotateRegionHandlers,
+} from "../../../features/browser/use-annotate-session";
+import type { AnnotatePinEvent } from "../../../features/browser/use-iframe-webview";
+import { EmptyState } from "../../../shared/ui/layout/empty-state";
+import {
   useWorkspaceStore,
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
-import { nativeInvoke, useNativeRuntime } from "../../../platform/runtime";
+import {
+  isExpectedElectron,
+  nativeInvoke,
+  useNativeRuntime,
+} from "../../../platform/runtime";
 import { useAgentSessions } from "../../../features/agent/sessions-hooks";
 import {
   BROWSER_DEFAULT_HEIGHT,
@@ -103,17 +162,15 @@ import {
 } from "./localhost-url";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Tooltip,
 } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { BrowserStartPage } from "./browser-start-page";
+import { AgentBrowserStartPage, BrowserStartPage, type BrowserStartPageNav } from "./browser-start-page";
 import { requestWorkbenchCollapse } from "../workbench-visibility-controller";
 import {
   clearPreviewRuntimeForTab,
@@ -137,7 +194,14 @@ import {
   restoreConversationBrowser,
 } from "@/renderer/features/browser/browser-session-restore";
 import {
-  hasOpenNativeBrowserBlockingOverlay,
+  AgentBrowserReopenPrompt,
+  AgentBrowserTabCards,
+  AgentBrowserUnavailableChat,
+  agentBrowserChatUnavailable,
+} from "@/renderer/features/browser/agent-browser-tab-chrome";
+import { cloudFolderForChatId } from "@/renderer/state/boot-active-chat";
+import {
+  nativeBrowserOverlayCoversSurface,
   nativeBrowserOverlayShouldParkSurface,
   NativeBrowserSurfaceCommandQueue,
   requestImmediateNativeBrowserSurfacePark,
@@ -145,7 +209,6 @@ import {
 import { listenForNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 import {
-  WorkbenchEmptyState,
   WorkbenchTabToolbar,
   useWorkbenchStatusSource,
 } from "../tab-status";
@@ -191,17 +254,17 @@ export function BrowserTab(props: BrowserTabProps) {
   );
 }
 
+/** A local page or preview in a cloud workspace: nothing to retry, so a
+ * plain state, not an error. Public sites still open in cloud tabs. */
+const CLOUD_PREVIEW_UNAVAILABLE = "Previews aren’t available in cloud workspaces yet";
+
 function UnavailableBrowser() {
-  const message = "Cloud preview URLs are not configured for this build.";
-  const managed = useWorkbenchStatusSource({
-    error: message,
-    pending: false,
-    primary: true,
-  });
-  return managed ? (
-    <WorkbenchEmptyState type="browser" />
-  ) : (
-    <p className="text-fg2 p-4 text-sm">{message}</p>
+  return (
+    <div className="bg-bg1 flex min-h-0 flex-1 flex-col">
+      <EmptyState icon={CloudOff} title={CLOUD_PREVIEW_UNAVAILABLE}>
+        Local pages open in a Local workspace.
+      </EmptyState>
+    </div>
   );
 }
 
@@ -246,6 +309,9 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const tabClosedRef = useRef(false);
   const [address, setAddress] = useState(tab.url ?? "");
   const [editingAddress, setEditingAddress] = useState(false);
+  const agentAddressAtRest = editingAddress
+    ? null
+    : browserAddressParts(address);
   const [restoring, setRestoring] = useState(false);
   const [restorePending, setRestorePending] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -317,35 +383,54 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       : activity?.status === "closed"
         ? activity.browserSessionId
         : "";
+  // A failed load leaves Electron's page blank; the tab shows the failure
+  // over the parked page instead.
+  const loadFailure = useMemo(
+    () => describeNativeBrowserLoadFailure(browserSessionId ? activity : null),
+    [activity, browserSessionId],
+  );
+  // A page main closed in the background (idle, room for another chat, a
+  // crash) says why on a card and waits for Reopen instead of coming back
+  // on its own.
+  const { closedInBackground } = useNativeBrowserTabNotices({
+    activity,
+    conversationId,
+    browserSessionId,
+    loadFailure,
+    reopen: restoreUrl ? () => void restorePage(restoreUrl) : null,
+  });
+  const feedback = useBrowserTabFeedback();
+  const noticeLayout = useBrowserNoticeLayout(useBrowserTabNoticeHost() ?? "");
   // Layout timing replaces the placeholder before the first paint. Each
-  // missing page reopens once per visible interval; Reload and Retry repeat it.
+  // page this run lost reopens once per visible interval; Reload and Retry
+  // repeat it. With no page at all since launch, the tab asks first (10A).
+  const askBeforeReopen = !activity && !browserSessionId && !!restoreUrl;
   useLayoutEffect(() => {
     if (!active) {
       autoRestoreKeyRef.current = null;
       return;
     }
     if (browserSessionId || !conversationId || !restoreUrl) return;
+    // 10A asks first; a background close waits for its card's Reopen.
+    if (askBeforeReopen || closedInBackground) return;
     const key = `${conversationId}\u0000${restoreUrl}\u0000${missingSessionId}`;
     if (autoRestoreKeyRef.current === key) return;
     autoRestoreKeyRef.current = key;
     void restorePage(restoreUrl);
   }, [
     active,
+    askBeforeReopen,
     browserSessionId,
+    closedInBackground,
     conversationId,
     missingSessionId,
     restorePage,
     restoreUrl,
   ]);
 
-  // A failed load leaves Electron's page blank; the tab names the error.
-  const loadError =
-    browserSessionId && activity?.loadError && !activity.loading
-      ? `This page couldn’t load (${activity.loadError}).`
-      : null;
-  // Reopen and load failures name a condition the user can act on, so their
-  // copy is the banner; attach failures keep the tab's generic copy.
-  const conditionError = (browserSessionId ? null : restoreError) ?? loadError;
+  // A reopen failure names a condition the user can act on, so its copy is
+  // the status; attach failures keep the tab's generic copy.
+  const conditionError = browserSessionId ? null : restoreError;
   const statusError = useMemo(
     () =>
       surfaceError ??
@@ -363,9 +448,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         !active
           ? undefined
           : browserSessionId
-            ? loadError && !surfaceError
-              ? control("reload").then(() => undefined)
-              : retryAttach.current?.()
+            ? retryAttach.current?.()
             : restoreUrl
               ? restorePage(restoreUrl).then(() => undefined)
               : undefined,
@@ -404,18 +487,31 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       setBlockingOverlayOpen(false);
       return;
     }
+    // 14A: the page freezes only while an overlay crosses its rectangle.
+    const covered = () => {
+      const host = hostRef.current;
+      return host
+        ? nativeBrowserOverlayCoversSurface(
+            document,
+            () => host.getBoundingClientRect(),
+            { width: window.innerWidth, height: window.innerHeight },
+          )
+        : false;
+    };
     const refresh = () => {
-      const next = hasOpenNativeBrowserBlockingOverlay(document);
+      const next = covered();
       setBlockingOverlayOpen((current) => (current === next ? current : next));
     };
     refresh();
     const observer = new MutationObserver(refresh);
+    // `style`: a popper places its menu after mounting it.
     observer.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state", "role"],
+      attributeFilter: ["data-state", "role", "style"],
     });
+    window.addEventListener("resize", refresh);
     const unlistenIntent = listenForNativeSurfaceOverlayIntent((open) => {
       requestImmediateNativeBrowserSurfacePark(
         {
@@ -433,12 +529,11 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           return true;
         },
       );
-      setBlockingOverlayOpen(
-        open || hasOpenNativeBrowserBlockingOverlay(document),
-      );
+      setBlockingOverlayOpen(open || covered());
     });
     return () => {
       observer.disconnect();
+      window.removeEventListener("resize", refresh);
       unlistenIntent();
     };
   }, [active, browserSessionId]);
@@ -490,9 +585,15 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     };
   }, [activity?.url, blockingOverlayOpen, browserSessionId, tab.url]);
 
+  // An approval's card sits in the card band below the page (3A), so only
+  // overlays park it.
   const parkForOverlay = nativeBrowserOverlayShouldParkSurface({
     overlayOpen: blockingOverlayOpen,
   });
+  // The page sits above every DOM layer: a spread card stack shows over its
+  // snapshot, and a failed load over nothing.
+  const parkSurface = parkForOverlay || noticeLayout.spread;
+  const parkForFailure = loadFailure !== null;
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -508,7 +609,13 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         .catch(() => undefined);
       if (attachedSessionRef.current === id) attachedSessionRef.current = null;
     };
-    if (!active || parkForOverlay || !host || !browserSessionId) {
+    if (
+      !active ||
+      parkSurface ||
+      parkForFailure ||
+      !host ||
+      !browserSessionId
+    ) {
       detach(attachedSessionRef.current);
       setRestoring(false);
       return;
@@ -601,7 +708,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       window.removeEventListener("scroll", attach, true);
       detach(browserSessionId);
     };
-  }, [active, browserSessionId, parkForOverlay, surfaceCommands]);
+  }, [active, browserSessionId, parkForFailure, parkSurface, surfaceCommands]);
 
   const control = useCallback(
     async (
@@ -609,7 +716,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       argumentsValue: Record<string, unknown> = {},
     ) => {
       if (!browserSessionId) {
-        toast.error("The live browser session is unavailable.");
+        feedback.error("The live browser session is unavailable");
         return false;
       }
       try {
@@ -630,19 +737,20 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         setSurfaceError(null);
         return true;
       } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : "Browser action failed.",
+        feedback.error(
+          "Browser action failed",
+          error instanceof Error ? error.message : undefined,
         );
         return false;
       }
     },
-    [browserSessionId],
+    [browserSessionId, feedback],
   );
 
   const navigate = useCallback(() => {
     const url = resolveBrowserAddressInput(address);
     if (!url) {
-      toast.error("Enter a search or valid http(s) URL");
+      feedback.error("Enter a web address or search");
       return;
     }
     const sequence = ++navigationSequenceRef.current;
@@ -659,7 +767,15 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         setAddress(confirmedAddress);
       }
     });
-  }, [activity?.url, address, browserSessionId, control, restorePage, tab.url]);
+  }, [
+    activity?.url,
+    address,
+    browserSessionId,
+    control,
+    feedback,
+    restorePage,
+    tab.url,
+  ]);
 
   const changeAppearance = useCallback(
     (appearance: BrowserAppearance | undefined) => {
@@ -691,12 +807,35 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     : !restoreUrl || restorePending;
   const reload = () =>
     void (browserSessionId ? control("reload") : restorePage(restoreUrl));
+  const retryOffline = useCallback(() => {
+    if (browserSessionId) void control("reload");
+  }, [browserSessionId, control]);
+  useBrowserOfflineNotice({
+    active,
+    remotePage: Boolean(
+      browserSessionId &&
+        activity?.url &&
+        !loadFailure &&
+        !isLoopbackUrl(activity.url),
+    ),
+    failedOffline: loadFailure?.kind === "offline",
+    retry: retryOffline,
+  });
+  // Stop takes Reload's place while the person's own load runs; the agent's
+  // loads stop with the agent. Main's stop also cancels the page's downloads.
+  const stoppable = Boolean(browserSessionId && activity?.loading && !browserLocked);
+  const stop = () => {
+    if (!browserSessionId) return;
+    void nativeInvoke("browser_session_stop", { browserSessionId }).catch(
+      () => undefined,
+    );
+  };
   const visibleError = surfaceError ?? conditionError;
   const placeholder = blockingOverlayOpen
     ? null
     : visibleError
-      ? // In a tab the failure is the one row under the toolbar, with its
-        // Retry; the page area doesn't repeat it.
+      ? // In a tab the failure is its card or empty state, with its Retry;
+        // the page area doesn't repeat it.
         managed
         ? null
         : visibleError
@@ -706,54 +845,93 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           : null
         : restorePending
           ? "Reopening the page…"
-          : restoreUrl
-            ? "Reload to open this page again."
-            : closed
-              ? "This browser session has closed. The agent can open it again."
-              : lostSessionId
-                ? "The live browser session is no longer available."
-                : "The agent’s browser will appear here when it opens a page.";
+          : closedInBackground
+            ? null
+            : restoreUrl
+              ? askBeforeReopen
+                ? null
+                : "Reload to open this page again."
+              : closed
+                ? "This browser session has closed. The agent can open it again."
+                : lostSessionId
+                  ? "The live browser session is no longer available."
+                  : null;
+  // D11 A: archived chats keep their browser; a chat that can't be found
+  // says so instead of offering servers it can't use.
+  const unavailableChat = agentBrowserChatUnavailable({
+    hasPage: Boolean(browserSessionId) || !conversationId,
+    chatFound: conversationFolder !== undefined,
+    cloudChat:
+      cloudFolderForChatId(conversationId ?? null) !== null ||
+      isCloudWorkspace(scope ?? ""),
+  });
+  const showReopenPrompt =
+    askBeforeReopen && !restorePending && !visibleError && !unavailableChat;
+  // Before the agent opens a page, the tab shows the workspace's servers.
+  // A page closed in the background also comes back to them; its card says
+  // why and offers Reopen.
+  const showServers =
+    !unavailableChat &&
+    !blockingOverlayOpen &&
+    !visibleError &&
+    !browserSessionId &&
+    !restorePending &&
+    (closedInBackground || (!restoreUrl && !closed && !lostSessionId));
+  // While the page is attached the cards get a band of their own below it.
+  // It stays while the stack spreads over the parked snapshot, so the page
+  // doesn't jump.
+  const cardBand = browserSessionId && !parkForFailure ? noticeLayout.height : 0;
 
   return (
-    <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="bg-bg1 relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorkbenchTabToolbar>
         <PanelHeader size="window" className="px-1.5">
-          <IconButton
-            size="standard"
-            disabled={
-              !browserSessionId ||
-              browserLocked ||
-              activity?.canGoBack === false
-            }
-            onClick={() => void control("back")}
-            label="Back"
-          >
-            <ChevronLeft size={14} />
-          </IconButton>
-          <IconButton
-            size="standard"
-            disabled={
-              !browserSessionId ||
-              browserLocked ||
-              activity?.canGoForward === false
-            }
-            onClick={() => void control("forward")}
-            label="Forward"
-          >
-            <ChevronRight size={14} />
-          </IconButton>
-          <IconButton
-            size="standard"
-            disabled={reloadDisabled}
-            onClick={reload}
-            label="Reload"
-          >
-            {activity?.loading ? (
-              <ZerosSpinner size={16} />
-            ) : (
-              <RotateCw size={14} />
-            )}
-          </IconButton>
+          <Tooltip label="Back">
+            <IconButton
+              size="standard"
+              disabled={
+                !browserSessionId ||
+                browserLocked ||
+                activity?.canGoBack === false
+              }
+              onClick={() => void control("back")}
+              label="Back"
+            >
+              <ChevronLeft size={14} />
+            </IconButton>
+          </Tooltip>
+          <Tooltip label="Forward">
+            <IconButton
+              size="standard"
+              disabled={
+                !browserSessionId ||
+                browserLocked ||
+                activity?.canGoForward === false
+              }
+              onClick={() => void control("forward")}
+              label="Forward"
+            >
+              <ChevronRight size={14} />
+            </IconButton>
+          </Tooltip>
+          {stoppable ? (
+            <Tooltip label="Stop">
+              <IconButton size="standard" onClick={stop} label="Stop">
+                <X size={14} />
+              </IconButton>
+            </Tooltip>
+          ) : (
+            <Tooltip label="Reload">
+              <IconButton
+                size="standard"
+                disabled={reloadDisabled}
+                onClick={reload}
+                label="Reload"
+              >
+                <RotateCw size={14} />
+              </IconButton>
+            </Tooltip>
+          )}
           <form
             className="min-w-0 flex-1"
             onSubmit={(event) => {
@@ -774,38 +952,49 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   aria-hidden="true"
                 />
               )}
-              <input
-                ref={addressInputRef}
-                aria-label="Browser URL"
-                value={address}
-                onChange={(event) => setAddress(event.target.value)}
-                onFocus={(event) => {
-                  setEditingAddress(true);
-                  event.currentTarget.select();
-                }}
-                onBlur={() => setEditingAddress(false)}
-                disabled={addressDisabled}
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                placeholder="Search or enter URL"
-                className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
-              />
+              <span className="relative flex min-w-0 flex-1">
+  <input
+                  ref={addressInputRef}
+                  aria-label="Browser URL"
+                  value={address}
+                  onChange={(event) => setAddress(event.target.value)}
+                  onFocus={(event) => {
+                    setEditingAddress(true);
+                    event.currentTarget.select();
+                  }}
+                  onBlur={() => setEditingAddress(false)}
+                  disabled={addressDisabled}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  placeholder="Search or enter URL"
+                  className={cn(
+                    "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+                    agentAddressAtRest && "text-transparent",
+                  )}
+                />
+                {agentAddressAtRest && (
+                  <BrowserAddressAtRest parts={agentAddressAtRest} />
+                )}
+              </span>
             </div>
           </form>
           {/* Appearance is a tab preference, so the menu stays available while
               the agent drives or before it opens a page. */}
           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton
-                size="standard"
-                label="More browser actions"
-              >
-                <MoreHorizontal size={14} />
-              </IconButton>
-            </DropdownMenuTrigger>
+            <Tooltip label="More">
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  size="standard"
+                  label="More browser actions"
+                >
+                  <MoreHorizontal size={14} />
+                </IconButton>
+              </DropdownMenuTrigger>
+            </Tooltip>
             <DropdownMenuContent align="end" className="min-w-[180px]">
               <DropdownMenuItem onClick={reload} disabled={reloadDisabled}>
+                <RotateCw aria-hidden="true" />
                 Reload
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -828,7 +1017,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           if (blockingOverlayOpen) dismissNativeBrowserOverlay();
         }}
       >
-        {parkForOverlay && overlayCapture ? (
+        {parkSurface && overlayCapture && !loadFailure ? (
           <img
             src={overlayCapture}
             alt="Current browser page"
@@ -836,12 +1025,59 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
             draggable={false}
           />
         ) : null}
-        {placeholder ? (
+        {unavailableChat ? (
+          <div className="absolute inset-0 flex">
+            <AgentBrowserUnavailableChat
+              onClose={() =>
+                dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope })
+              }
+            />
+          </div>
+        ) : showReopenPrompt ? (
+          <div className="absolute inset-0 flex">
+            <AgentBrowserReopenPrompt
+              url={restoreUrl}
+              pending={restorePending}
+              onReopen={() => void restorePage(restoreUrl)}
+            />
+          </div>
+        ) : placeholder ? (
           <div className="text-fg2 absolute inset-0 flex items-center justify-center p-8 text-center text-sm">
             {placeholder}
           </div>
         ) : null}
+        {showServers && conversationId ? (
+          <AgentBrowserStartPage
+            conversationId={conversationId}
+            scope={scope}
+            active={active}
+            addressAvailable={restoreAvailable}
+          />
+        ) : null}
+        {loadFailure && !blockingOverlayOpen ? (
+          <BrowserLoadFailureState
+            copy={loadFailure}
+            retrying={false}
+            onRetry={reload}
+          />
+        ) : null}
       </div>
+      {cardBand > 0 ? (
+        <div
+          aria-hidden="true"
+          data-browser-card-band=""
+          className="bg-bg1 shrink-0"
+          style={{ height: cardBand }}
+        />
+      ) : null}
+      {/* The pill keeps the tab's bottom edge, under the card stack. */}
+      {active && conversationId && browserSessionId ? (
+        <AgentBrowserTabCards
+          conversationId={conversationId}
+          activity={activity}
+          parked={parkForOverlay}
+        />
+      ) : null}
     </div>
   );
 }
@@ -942,11 +1178,24 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   )?.viewport;
   const live = active || floating;
   const frameName = `zeros-browser-${tab.id}`;
+  // Annotate (features/browser/use-annotate-session.ts) is set up below, once
+  // Canvas mode is known; these refs hand it the page's pin messages.
+  const annotateLiveRef = useRef(false);
+  const annotatePinRef = useRef<(event: AnnotatePinEvent) => void>(() => {});
+  const annotatePinsStatusRef = useRef<(pins: Array<{ id: string; found: boolean }>) => void>(() => {});
+  const annotateRegionRef = useRef<AnnotateRegionHandlers | null>(null);
   const webview = useIframeWebview({
     initialUrl: initialFrameUrl,
     active: live,
     frameName,
     trustedPreviewOrigin: previewRuntime?.origin,
+    livePicks: annotateLiveRef.current,
+    onPinEvent: (event) => annotatePinRef.current(event),
+    onPinsStatus: (pins) => annotatePinsStatusRef.current(pins),
+    onRegionDrag: (drag) => annotateRegionRef.current?.onRegionDrag(drag),
+    onPageScroll: (scroll) => annotateRegionRef.current?.onPageScroll(scroll),
+    onRegionsEscape: () => annotateRegionRef.current?.onRegionsEscape(),
+    onRegionKey: (key) => annotateRegionRef.current?.onRegionKey(key),
     onNavigation: (url) => {
       if (!cloudBrowser) return;
       const current = logicalHistory.current.entries[logicalHistory.current.index];
@@ -967,9 +1216,45 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
         updateTab({ url, previewSource: undefined });
     },
   });
+  // A local server that is down or slow, or a site that can't be found, gets
+  // the tab's own state over the page instead of Chromium's error page; the
+  // banner then has nothing to repeat. Anything else keeps today's banner.
+  const loadFailure = webview.state.loadFailure;
+  const failureCopy =
+    electron && loadFailure && loadFailure.url === webview.state.currentUrl
+      ? describeBrowserLoadFailure(loadFailure)
+      : null;
+  // Certificate, sign-in and offline cards for this frame.
+  useIframeBrowserTabNotices({
+    active,
+    electron,
+    pageUrl: webview.state.currentUrl,
+    loadFailure: failureCopy,
+    failedUrl: failureCopy && loadFailure ? loadFailure.url : null,
+    reload: webview.reload,
+  });
+  // Camera, microphone, location, popup and crash cards for this frame.
+  useIframeFrameAsks({
+    electron,
+    frameName,
+    scope,
+    pageUrl: webview.state.currentUrl,
+    reload: webview.reload,
+  });
+  const loadedUrl = webview.state.loadedUrl;
+  useBrowserOfflineNotice({
+    active,
+    remotePage: Boolean(
+      electron && loadedUrl && !failureCopy && !isLoopbackUrl(loadedUrl),
+    ),
+    failedOffline: failureCopy?.kind === "offline",
+    retry: webview.reload,
+  });
+  const feedback = useBrowserTabFeedback();
+  const noticeHost = useBrowserTabNoticeHost();
   useWorkbenchStatusSource(
     {
-      error: webview.state.loadError,
+      error: failureCopy ? null : webview.state.loadError,
       pending: webview.state.isLoading,
       primary: true,
       hasContent:
@@ -990,6 +1275,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     },
     "preview-renewal",
   );
+  // The tab pill shows this frame's spinner; a closed tab stops loading.
+  const pageLoading = webview.state.isLoading;
+  useEffect(() => {
+    publishBrowserTabLoading(frameName, pageLoading);
+  }, [frameName, pageLoading]);
+  useEffect(() => () => publishBrowserTabLoading(frameName, false), [frameName]);
+  const tabRootRef = useRef<HTMLDivElement | null>(null);
+  const [clearRequest, setClearRequest] = useState<BrowserClearDataKind | null>(null);
   const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
   const attachWebviewFrame = webview.ref;
   const attachPreviewFrame = useCallback((node: HTMLIFrameElement | null) => {
@@ -1206,7 +1499,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // ⌥+click lands in a one-shot slot (`altClickedElement`), never the chip.
   // Format it as one compact block and append it to the active chat's composer
-  // via pendingComposerAppend. No active chat → toast; never spawn one.
+  // via pendingComposerAppend; a card confirms it (D15). No active chat → a
+  // card; never spawn one.
   useEffect(() => {
     if (!active) return;
     const el = webview.altClickedElement;
@@ -1217,9 +1511,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     }
     const activeChatId = useWorkspaceStore.getState().activeChatId;
     if (!activeChatId) {
-      toast.error("No active chat to append this element to.", {
-        description: "Open or create a chat first.",
-      });
+      showElementWithoutChat(noticeHost);
       webview.clearAltClickedElement();
       return;
     }
@@ -1230,6 +1522,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
       source: "element-picker",
     };
     dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append });
+    showElementAddedToChat(noticeHost, {
+      chatId: activeChatId,
+      elementName: browserElementCardName(el),
+      dispatch,
+    });
     webview.clearAltClickedElement();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, webview.altClickedElement]);
@@ -1299,6 +1596,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     if (!active || !designModeEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && matchesShortcutLetter(e, "d")) {
+        // Text fields keep the chord.
+        if (!browserShortcutAllowed(e)) return;
         e.preventDefault();
         webview.setDesignMode(!webview.designModeActive);
       }
@@ -1307,17 +1606,23 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     return () => window.removeEventListener("keydown", handler);
   }, [active, designModeEnabled, webview]);
 
+  const annotateEscapeRef = useRef<() => void>(() => {});
   // The first Escape dismisses the chip (ElementChip stops propagation); the next
   // exits Design Mode. The picker handles Escape inside the iframe; this covers
-  // focus left in the React shell.
+  // focus left in the React shell, but only on this tab: Esc in a text field,
+  // another pane, or one that closed a menu leaves Design Mode on.
   useEffect(() => {
     if (!active || !designModeEnabled || !webview.designModeActive) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      const root = tabRootRef.current;
+      const tabFrame = root?.closest("[data-workbench-frame]") ?? root;
+      if (browserEscapeExitsDesignMode(e, tabFrame ?? null)) {
         // ElementChip stops propagation on its own Escape, so if
         // this fires the chip is already gone (or was never up).
         e.preventDefault();
-        webview.setDesignMode(false);
+        // Annotate steps back one layer at a time: note, picks, mode.
+        if (annotateLiveRef.current) annotateEscapeRef.current();
+        else webview.setDesignMode(false);
       }
     };
     window.addEventListener("keydown", handler);
@@ -1325,6 +1630,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   }, [active, designModeEnabled, webview.designModeActive, webview]);
 
   const hasUrl = Boolean(webview.state.currentUrl || safeTabUrl);
+  const frameSrc = hasUrl
+    ? nativeCloudPreview && (!webview.frameSrc || isLoopbackUrl(webview.frameSrc))
+      ? "about:blank"
+      : webview.frameSrc || safeTabUrl || ""
+    : "about:blank";
 
   // Canvas (⌘\) turns the iframe into a centered, resizable frame. The iframe
   // must stay mounted across modes, so it keeps one JSX position and only wrapper
@@ -1729,6 +2039,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     if (!active || !localToolsEnabled || floating) return;
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        // Text fields keep the chord.
+        if (!browserShortcutAllowed(e)) return;
         e.preventDefault();
         setCanvasMode(!canvasMode);
       }
@@ -1985,19 +2297,21 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const windowUnavailable = browserWindowUnavailableReason(windowInput);
   const openWindow = () => {
     void openBrowserWindow(windowInput).then((result) => {
-      if (!result.ok) toast.error(result.message);
+      if (!result.ok) feedback.error(result.message);
     });
   };
   const devToolsUnavailable = browserDevToolsUnavailableReason(effectiveUrl);
   const openDevTools = () => {
     void inspectBrowserFrame({ frameName, frame: previewFrameRef.current }).then(
       (result) => {
-        if (!result.ok) toast.error(result.message);
+        if (!result.ok) feedback.error(result.message);
       },
     );
   };
 
-  const showStartPage = electron && !hasUrl;
+  // In the app, the start page draws its own skeleton until the bridge is ready.
+  const showStartPage = !hasUrl && (electron || isExpectedElectron());
+  const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
   const viewportLayout = floating
     ? "float"
     : canvasMode
@@ -2010,23 +2324,84 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     height: BROWSER_DEFAULT_HEIGHT,
   };
 
+  // Annotate is Design mode outside Canvas: the page keeps its picks live and
+  // notes go to the chat. Canvas keeps today's chip and Fork (D8).
+  const annotating = designModeEnabled && webview.designModeActive && !canvasMode;
+  annotateLiveRef.current = !canvasMode;
+  const annotate = useAnnotateSession({
+    scope: scope ?? "",
+    active,
+    annotating,
+    pageUrl: effectiveUrl,
+    webview,
+    tabFrame: () => {
+      const root = tabRootRef.current;
+      return root?.closest("[data-workbench-frame]") ?? root;
+    },
+    dispatch,
+    onNavigate: navigateAddress,
+  });
+  annotatePinRef.current = annotate.onPinEvent;
+  annotatePinsStatusRef.current = annotate.onPinsStatus;
+  annotateRegionRef.current = annotate;
+  annotateEscapeRef.current = annotate.escape;
+  useAnnotateCardNotice(annotate);
+  // Turning Canvas on or off leaves picking; Annotate's notes stay.
+  const wasCanvasRef = useRef(canvasMode);
+  useEffect(() => {
+    if (wasCanvasRef.current === canvasMode) return;
+    wasCanvasRef.current = canvasMode;
+    if (webview.designModeActive) webview.setDesignMode(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasMode]);
+
   return (
-    <div className="bg-bg1 flex h-full min-h-0 flex-col">
+    <div ref={tabRootRef} className="bg-bg1 flex h-full min-h-0 flex-col">
+      <BrowserClearDataDialog
+        kind={clearRequest}
+        onOpenChange={(open) => {
+          if (!open) setClearRequest(null);
+        }}
+        clear={(kind) =>
+          kind === "cookies" ? webview.clearCookies() : webview.clearCache()
+        }
+      />
       <WorkbenchTabToolbar>
+        {annotating ? (
+          <AnnotateToolbar
+            session={annotate}
+            pageUrl={effectiveUrl}
+            electron={electron}
+            onLeave={() => webview.setDesignMode(false)}
+            canvasUnavailable={localToolsEnabled ? null : "Canvas works on local pages"}
+            onCanvas={() => setCanvasMode(true)}
+            canFloat={electron && hasUrl}
+            floating={floatRequested}
+            onFloat={toggleFloat}
+            onReload={webview.reload}
+            deviceToolbar={tab.deviceToolbar === true}
+            deviceToolbarUnavailable={browserDeviceToolbarUnavailableReason({
+              hasPage: hasUrl,
+              floating: floatRequested,
+            })}
+            onToggleDeviceToolbar={setDeviceToolbar}
+            appearance={tab.appearance}
+            onAppearanceChange={(appearance) => updateTab({ appearance })}
+          />
+        ) : (
         <BrowserChrome
           webview={chromeWebview}
           displayUrl={effectiveUrl}
           onNavigate={(url) => {
             if (!previewAvailable && isLoopbackUrl(url)) {
-              toast.error(
-                "Cloud preview URLs are not configured for this build.",
-              );
+              feedback.error(CLOUD_PREVIEW_UNAVAILABLE);
               return;
             }
             navigateAddress(url);
           }}
           electron={electron}
           designModeAvailable={designModeAvailable}
+          annotateNoteCount={annotate.notes.length}
           localToolsEnabled={localToolsEnabled}
           canvasMode={canvasMode}
           onToggleCanvasMode={() => setCanvasMode(!canvasMode)}
@@ -2034,7 +2409,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           canFloat={electron && hasUrl}
           onToggleFloat={toggleFloat}
           deviceToolbar={tab.deviceToolbar === true && !canvasMode}
-          canShowDeviceToolbar={electron && hasUrl && !floatRequested}
+          deviceToolbarUnavailable={browserDeviceToolbarUnavailableReason({
+            hasPage: hasUrl,
+            floating: floatRequested,
+          })}
           onToggleDeviceToolbar={setDeviceToolbar}
           windowUnavailable={windowUnavailable}
           onOpenWindow={openWindow}
@@ -2042,7 +2420,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           onOpenDevTools={openDevTools}
           appearance={tab.appearance}
           onAppearanceChange={(appearance) => updateTab({ appearance })}
+          startPageNav={showStartPage ? startPageNavRef : undefined}
+          onRequestClear={setClearRequest}
         />
+        )}
         {deviceMode && (
           <BrowserDeviceToolbar
             presetId={browserDevicePresetForSize(
@@ -2090,6 +2471,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
             scope={scope ?? ""}
             active={active}
             onOpen={navigateAddress}
+            navRef={startPageNavRef}
           />
         )}
         {floating && (
@@ -2163,13 +2545,12 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   key={webview.frameNavigationKey}
                   ref={attachPreviewFrame}
                   name={frameName}
-                  src={
-                    hasUrl
-                      ? nativeCloudPreview && (!webview.frameSrc || isLoopbackUrl(webview.frameSrc))
-                        ? "about:blank"
-                        : webview.frameSrc || safeTabUrl || ""
-                      : "about:blank"
-                  }
+                  // Never clipboard-read. A web page may ask for the camera
+                  // and microphone, which main holds for the tab's card, and
+                  // for location, which main blocks with a card. Set before
+                  // src so a new address navigates under its policy.
+                  allow={browserFramePermissionPolicy(frameSrc)}
+                  src={frameSrc}
                   // The accessible name. Not a Tooltip: the iframe swallows pointerleave, so a
                   // tooltip could stick open.
                   title={tab.title}
@@ -2182,16 +2563,23 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   // colorScheme is the page's live prefers-color-scheme; unset, it follows Zeros.
                   style={{
                     pointerEvents:
-                      isResizing || chipVisible || spaceHeld ? "none" : "auto",
+                      isResizing || (chipVisible && canvasMode) || spaceHeld ? "none" : "auto",
                     colorScheme: tab.appearance,
                   }}
                   sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-presentation allow-storage-access-by-user-activation allow-downloads"
-                  // Do not advertise clipboard-read, geolocation, camera, or
-                  // microphone to visited sites; the main-process permission
-                  // handler denies them anyway. Keep only low-risk features.
-                  allow="clipboard-write; fullscreen"
+                  // Under the failure state, Chromium's error page stays out
+                  // of Tab order and the accessibility tree.
+                  {...(failureCopy ? { inert: "" } : {})}
                 />
-                {chipVisible && (
+                {failureCopy && (
+                  <BrowserLoadFailureState
+                    copy={failureCopy}
+                    retrying={loadFailure?.retrying === true}
+                    onRetry={webview.reload}
+                  />
+                )}
+                {annotating && <AnnotateFrameLayer session={annotate} />}
+                {chipVisible && canvasMode && (
                   <ElementChip
                     elements={webview.selectedElements}
                     onDismiss={webview.clearSelectedElements}
@@ -2312,13 +2700,60 @@ function FloatingPreviewPlaceholder({ onDock }: { onDock: () => void }) {
   );
 }
 
+const BROWSER_LOAD_FAILURE_ICONS: Record<
+  NonNullable<ReturnType<typeof describeBrowserLoadFailure>>["kind"],
+  typeof Globe
+> = {
+  "not-found": Globe,
+  "not-responding": ServerOff,
+  "timed-out": ServerOff,
+  certificate: ShieldAlert,
+  offline: CloudOff,
+  failed: Globe,
+};
+
+/** Covers Chromium's error page (an agent tab's blank page) for a server that
+ * is down or slow, a site that can't be found, an untrusted certificate or
+ * no network, with one way forward. It sits over the frame in
+ * every layout, so a floating or Canvas page shows it too. */
+function BrowserLoadFailureState({
+  copy,
+  retrying,
+  onRetry,
+}: {
+  copy: NonNullable<ReturnType<typeof describeBrowserLoadFailure>>;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      data-browser-load-failure={copy.kind}
+      className="bg-bg1 absolute inset-0 flex flex-col"
+    >
+      <EmptyState
+        icon={BROWSER_LOAD_FAILURE_ICONS[copy.kind]}
+        title={copy.title}
+        action={
+          <Button variant="secondary" loading={retrying} onClick={onRetry}>
+            Try again
+          </Button>
+        }
+      >
+        {copy.detail}
+      </EmptyState>
+    </div>
+  );
+}
+
 interface BrowserChromeProps {
   webview: ReturnType<typeof useIframeWebview>;
   displayUrl: string;
   onNavigate: (url: string) => void;
   electron: boolean;
-  /** Any http(s) page can host Design Mode. */
+  /** Any http(s) page can host Annotate (Design) mode. */
   designModeAvailable: boolean;
+  /** Saved Annotate notes in this workspace; the button shows the count. */
+  annotateNoteCount: number;
   /** Loopback pages also get Canvas. */
   localToolsEnabled: boolean;
   canvasMode: boolean;
@@ -2327,7 +2762,8 @@ interface BrowserChromeProps {
   canFloat: boolean;
   onToggleFloat: () => void;
   deviceToolbar: boolean;
-  canShowDeviceToolbar: boolean;
+  /** Why the device toolbar can't show, or null when it can. */
+  deviceToolbarUnavailable: string | null;
   onToggleDeviceToolbar: (next: boolean) => void;
   /** Why the page cannot open in its own window, or null when it can. */
   windowUnavailable: string | null;
@@ -2339,6 +2775,11 @@ interface BrowserChromeProps {
   /** The page's color scheme; undefined follows Zeros. */
   appearance: BrowserAppearance | undefined;
   onAppearanceChange: (appearance: BrowserAppearance | undefined) => void;
+  /** Ask before clearing the shared session's cookies or cache. */
+  onRequestClear: (kind: BrowserClearDataKind) => void;
+  /** While the start page shows, the empty address field's ↑ ↓ ↵ drive its
+   * server list (frame 02). */
+  startPageNav?: React.MutableRefObject<BrowserStartPageNav | null>;
 }
 
 function BrowserChrome({
@@ -2347,6 +2788,7 @@ function BrowserChrome({
   onNavigate,
   electron,
   designModeAvailable,
+  annotateNoteCount,
   localToolsEnabled,
   canvasMode,
   onToggleCanvasMode,
@@ -2354,7 +2796,7 @@ function BrowserChrome({
   canFloat,
   onToggleFloat,
   deviceToolbar,
-  canShowDeviceToolbar,
+  deviceToolbarUnavailable,
   onToggleDeviceToolbar,
   windowUnavailable,
   onOpenWindow,
@@ -2362,21 +2804,25 @@ function BrowserChrome({
   onOpenDevTools,
   appearance,
   onAppearanceChange,
+  onRequestClear,
+  startPageNav,
 }: BrowserChromeProps) {
   const {
     state,
     back,
     forward,
     reload,
+    stop,
     hardReload,
-    clearCache,
-    clearCookies,
     designModeActive,
     setDesignMode,
   } = webview;
   const inputRef = useRef<HTMLInputElement>(null);
+  const feedback = useBrowserTabFeedback();
   const [address, setAddress] = useState(() => displayUrl);
   const [focused, setFocused] = useState(false);
+  const addressAtRest =
+    !focused && address === displayUrl ? browserAddressParts(address) : null;
 
   // Sync the address to the webview's canonical URL when the user isn't editing.
   // Without this guard, an internal navigation would yank the cursor
@@ -2388,48 +2834,60 @@ function BrowserChrome({
   const handleSubmit = useCallback(
     (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      const url = resolveBrowserAddressInput(address);
-      if (!url) {
-        toast.error("Enter a search or valid http(s) URL");
-        return;
+      // ↵ in the empty field opens the start page's highlighted server.
+      const openedServer = !address.trim() && startPageNav?.current?.openHighlighted() === true;
+      if (!openedServer) {
+        const url = resolveBrowserAddressInput(address);
+        if (!url) {
+          feedback.error("Enter a web address or search");
+          return;
+        }
+        setAddress(url);
+        if (url === displayUrl && state.currentUrl !== displayUrl) reload();
+        else onNavigate(url);
       }
-      setAddress(url);
-      if (url === displayUrl && state.currentUrl !== displayUrl) reload();
-      else onNavigate(url);
       inputRef.current?.blur();
     },
-    [address, displayUrl, onNavigate, reload, state.currentUrl],
+    [address, displayUrl, feedback, onNavigate, reload, startPageNav, state.currentUrl],
   );
 
   return (
     <PanelHeader size="window" className="px-1.5">
-      <IconButton
-        size="standard"
-        disabled={!state.canGoBack}
-        onClick={back}
-        label="Back"
-      >
-        <ChevronLeft size={14} />
-      </IconButton>
-      <IconButton
-        size="standard"
-        disabled={!state.canGoForward}
-        onClick={forward}
-        label="Forward"
-      >
-        <ChevronRight size={14} />
-      </IconButton>
-      <IconButton
-        size="standard"
-        onClick={reload}
-        label="Reload"
-      >
-        {state.isLoading ? (
-          <ZerosSpinner size={16} />
-        ) : (
-          <RotateCw size={14} />
-        )}
-      </IconButton>
+      <Tooltip label="Back">
+        <IconButton
+          size="standard"
+          disabled={!state.canGoBack}
+          onClick={back}
+          label="Back"
+        >
+          <ChevronLeft size={14} />
+        </IconButton>
+      </Tooltip>
+      <Tooltip label="Forward">
+        <IconButton
+          size="standard"
+          disabled={!state.canGoForward}
+          onClick={forward}
+          label="Forward"
+        >
+          <ChevronRight size={14} />
+        </IconButton>
+      </Tooltip>
+      {/* Stop takes Reload's place while the page loads; the tab pill shows
+          the spinner, so the toolbar has no progress of its own. */}
+      {state.isLoading && electron ? (
+        <Tooltip label="Stop">
+          <IconButton size="standard" onClick={stop} label="Stop">
+            <X size={14} />
+          </IconButton>
+        </Tooltip>
+      ) : (
+        <Tooltip label="Reload">
+          <IconButton size="standard" onClick={reload} label="Reload">
+            <RotateCw size={14} />
+          </IconButton>
+        </Tooltip>
+      )}
 
       {/* URL omnibox — accepts canonical or scheme-less http(s) addresses. */}
       <form onSubmit={handleSubmit} className="min-w-0 flex-1">
@@ -2458,48 +2916,52 @@ function BrowserChrome({
               aria-hidden="true"
             />
           )}
-          <input
-            ref={inputRef}
-            type="text"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            onFocus={(e) => {
-              setFocused(true);
-              e.currentTarget.select();
-            }}
-            onBlur={() => {
-              setFocused(false);
-            }}
-            placeholder={electron ? "Search or enter URL" : "Mac app only"}
-            disabled={!electron}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            aria-label="Browser URL"
-            className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
-          />
+          <span className="relative flex min-w-0 flex-1">
+  <input
+              ref={inputRef}
+              type="text"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              onFocus={(e) => {
+                setFocused(true);
+                e.currentTarget.select();
+              }}
+              onBlur={() => {
+                setFocused(false);
+              }}
+              onKeyDown={(e) => {
+                // ↑ ↓ move the start page's highlighted server (frame 02).
+                if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+                if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
+              }}
+              placeholder={electron ? "Search or enter URL" : "Mac app only"}
+              disabled={!electron}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              aria-label="Browser URL"
+              className={cn(
+                "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+                addressAtRest && "text-transparent",
+              )}
+            />
+            {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
+          </span>
         </div>
       </form>
 
       {/* Both toggles stay in place (disabled) while the page floats, so the float
           button does not shift. */}
-      {designModeAvailable && (
-        <Tooltip label="Design mode" shortcut="⌘⇧D">
-          <IconButton
-            size="standard"
-            // Design/Canvas are plain toggles over the live iframe (pressed is
-            // the shared toggle look). Avoid a focus-visible carry-over when
-            // focus bounces through the page.
-            className="focus-visible:border-transparent focus-visible:ring-0"
-            onClick={() => setDesignMode(!designModeActive)}
-            disabled={!electron || floating}
-            aria-pressed={designModeActive}
-            label="Toggle Design Mode"
-          >
-            <MousePointer2 size={14} />
-          </IconButton>
-        </Tooltip>
-      )}
+      {/* Annotate (Design mode outside Canvas): unavailable without a web page,
+          with the reason as its tooltip. */}
+      <AnnotateToggleButton
+        active={designModeActive}
+        available={designModeAvailable}
+        disabled={!electron || floating}
+        noteCount={annotateNoteCount}
+        onToggle={() => setDesignMode(!designModeActive)}
+      />
       {localToolsEnabled && (
         <Tooltip label="Canvas mode" shortcut={"⌘\\"}>
           <IconButton
@@ -2526,60 +2988,72 @@ function BrowserChrome({
         </IconButton>
       </Tooltip>
 
+      {/* The whole menu needs the Mac app, so outside it the trigger is
+          disabled instead of every row. Unavailable rows stay in place, dimmed,
+          and give their reason only as a tooltip. */}
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <IconButton
-            size="standard"
-            disabled={!electron}
-            label="More browser actions"
-          >
-            <MoreHorizontal size={14} />
-          </IconButton>
-        </DropdownMenuTrigger>
+        <Tooltip label="More">
+          <DropdownMenuTrigger asChild>
+            <IconButton
+              size="standard"
+              disabled={!electron}
+              label="More browser actions"
+            >
+              <MoreHorizontal size={14} />
+            </IconButton>
+          </DropdownMenuTrigger>
+        </Tooltip>
         <DropdownMenuContent align="end" className="min-w-[220px]">
-          <DropdownMenuItem onClick={hardReload} disabled={!electron}>
+          <DropdownMenuItem onClick={reload}>
+            <RotateCw aria-hidden="true" />
+            Reload
+          </DropdownMenuItem>
+          {/* Clears the cache every Browser tab shares, then reloads this
+              tab: a frame can't bypass the cache on its own. */}
+          <DropdownMenuItem onClick={hardReload}>
+            <RotateCwSquare aria-hidden="true" />
             Hard reload
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={onOpenDevTools}
-            disabled={!electron || devToolsUnavailable !== null}
+            disabledReason={devToolsUnavailable}
           >
+            <Code aria-hidden="true" />
             Open DevTools
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={onOpenWindow}
-            disabled={!electron || windowUnavailable !== null}
+            disabledReason={windowUnavailable}
           >
-            Open separate preview window
+            <AppWindow aria-hidden="true" />
+            Open in a separate window
           </DropdownMenuItem>
-          {electron && windowUnavailable !== null && (
-            <DropdownMenuLabel className="text-fg3 text-3xxs pt-0 font-normal">
-              {windowUnavailable}
-            </DropdownMenuLabel>
-          )}
-          <DropdownMenuCheckboxItem
-            checked={deviceToolbar}
-            disabled={!canShowDeviceToolbar}
-            onCheckedChange={(checked) => onToggleDeviceToolbar(checked === true)}
+          <DropdownMenuSeparator />
+          {/* A toggle among icon rows: its icon keeps the icon column and the
+              check sits at the end, the row's one thing on the right. */}
+          <DropdownMenuItem
+            role="menuitemcheckbox"
+            aria-checked={deviceToolbar}
+            disabledReason={deviceToolbarUnavailable}
+            onSelect={() => onToggleDeviceToolbar(!deviceToolbar)}
           >
-            Show device toolbar
-          </DropdownMenuCheckboxItem>
+            <Smartphone aria-hidden="true" />
+            <span className="flex-1">Device toolbar</span>
+            {deviceToolbar ? <Check className="text-fg1" aria-hidden="true" /> : null}
+          </DropdownMenuItem>
           <BrowserAppearanceMenu
             appearance={appearance}
             onAppearanceChange={onAppearanceChange}
           />
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={() => void clearCookies()}
-            disabled={!electron}
-          >
-            Clear cookies
+          <DropdownMenuItem onSelect={() => onRequestClear("cookies")}>
+            <Cookie aria-hidden="true" />
+            Clear cookies…
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => void clearCache()}
-            disabled={!electron}
-          >
-            Clear cache
+          <DropdownMenuItem onSelect={() => onRequestClear("cache")}>
+            <Database aria-hidden="true" />
+            Clear cache…
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

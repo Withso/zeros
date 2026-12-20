@@ -11,7 +11,7 @@ export async function downscaleDesignPreview(picture: Blob, width: number, heigh
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Design preview downscaling is unavailable.");
     context.drawImage(bitmap, 0, 0);
-    return encodeDesignPreview(await canvas.convertToBlob({ type: "image/png" }), level);
+    return smallerEncoding(canvas, await canvas.convertToBlob({ type: "image/png" }), level);
   } finally {
     bitmap.close();
   }
@@ -27,11 +27,15 @@ export async function encodeDesignPreview(png: Blob, level: DesignPreviewLevel):
     const context = canvas.getContext("2d");
     if (!context) return png;
     context.drawImage(bitmap, 0, 0);
-    const webp = await canvas.convertToBlob({ type: "image/webp", quality: level === "detail" ? 0.95 : 0.9 });
-    return webp.type === "image/webp" && webp.size < png.size ? webp : png;
+    return smallerEncoding(canvas, png, level);
   } finally {
     bitmap.close();
   }
+}
+
+async function smallerEncoding(canvas: OffscreenCanvas, png: Blob, level: DesignPreviewLevel) {
+  const webp = await canvas.convertToBlob({ type: "image/webp", quality: level === "detail" ? 0.95 : 0.9 });
+  return webp.type === "image/webp" && webp.size < png.size ? webp : png;
 }
 
 export type DesignPreviewEncodeRequest =

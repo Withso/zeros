@@ -50,6 +50,9 @@ beforeAll(async () => {
         import { EditableDiffEditor } from "./code-editor/editable-diff-editor";
         import { CodeEditor } from "./code-editor/code-editor";
         import { AddToChatPopup } from "./add-to-chat-popup";
+        import { ReviewDraftStore } from "../../../features/code-review/review-draft-store";
+        const review = { ownerKey: "popup", commentsAvailable: false, threads: [], drafts: new ReviewDraftStore(),
+          loading: false, error: null, refresh: () => {}, operations: {} };
         import { zerosCodeViewOptions } from "../../../shared/theme/diff-theme";
         window.appends = [];
         function Host({ kind, cwd }) {
@@ -57,7 +60,7 @@ beforeAll(async () => {
           const query = { workspaceId: "workspace", cwd, path: "file.ts", filter: "all" };
           return <div ref={setRoot} style={{ height: 400, width: 760, marginTop: kind === "source" ? 200 : 0, position: "relative", overflow: "hidden" }}>
             {kind === "editable" ? <EditableDiffEditor query={query} value={${JSON.stringify(editable)}}
-              savedContent={${JSON.stringify(editable)}} isNewFile={false} active revision={0} refreshKey={0}
+              savedContent={${JSON.stringify(editable)}} isNewFile={false} active revision={0} refreshKey={0} review={review}
               onChange={() => {}} onSave={() => {}} scrollMemoryKey="fixture" />
             : kind === "wide" ? <CodeEditor compact value={"start " + "x".repeat(600) + "\\nsecond line"} filePath="file.ts" onChange={() => {}} />
             : kind === "source" ? <CodeEditor value={${JSON.stringify(draft + "\n".repeat(80))}} filePath="file.ts" onChange={() => {}} />
@@ -80,6 +83,9 @@ beforeAll(async () => {
     plugins: [{
       name: "boundaries",
       setup(builder) {
+        // Vite asset imports (agent icons reached through the review composer).
+        builder.onResolve({ filter: /\?(?:raw|url)$/ }, (args) => ({ path: args.path, namespace: "asset" }));
+        builder.onLoad({ filter: /.*/, namespace: "asset" }, () => ({ contents: 'export default "";' }));
         builder.onResolve({ filter: /(?:workspace-file-data-cache|tab-status|scroll-memory|use-code-theme|state\/store|primitives\/elements|shiki-highlight|^\.\/language|use-code-theme-fg)$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
         builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({
           contents: args.path.endsWith("workspace-file-data-cache")

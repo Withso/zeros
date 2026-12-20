@@ -4,6 +4,7 @@ import {
   NativeBrowserSurfaceCommandQueue,
   NATIVE_BROWSER_BLOCKING_OVERLAY_SELECTOR,
   hasOpenNativeBrowserBlockingOverlay,
+  nativeBrowserOverlayCoversSurface,
   nativeBrowserOverlayShouldParkSurface,
   requestImmediateNativeBrowserSurfacePark,
 } from "../native-browser-overlay";
@@ -119,5 +120,82 @@ describe("native browser overlay suppression", () => {
     finishAttach();
     await Promise.all([attached, detached, reattached]);
     expect(order).toEqual(["attach:start", "attach:end", "detach", "reattach"]);
+  });
+});
+
+describe("native browser overlay coverage (14A)", () => {
+  const rect = (left: number, top: number, width: number, height: number) => ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+  });
+  const page = rect(400, 80, 600, 700);
+  const viewport = { width: 1200, height: 800 };
+  const root = (...rects: ReturnType<typeof rect>[]) => ({
+    querySelectorAll: () =>
+      rects.map((value) => ({ getBoundingClientRect: () => value })),
+  });
+
+  it("keeps the page live while overlays sit elsewhere in the window", () => {
+    expect(nativeBrowserOverlayCoversSurface(root(), page, viewport)).toBe(
+      false,
+    );
+    // A sidebar menu and a toast in the chat column.
+    expect(
+      nativeBrowserOverlayCoversSurface(
+        root(rect(20, 100, 200, 160), rect(100, 700, 280, 60)),
+        page,
+        viewport,
+      ),
+    ).toBe(false);
+  });
+
+  it("freezes the page when an overlay crosses it or sits within the margin", () => {
+    expect(
+      nativeBrowserOverlayCoversSurface(
+        root(rect(300, 100, 200, 160)),
+        page,
+        viewport,
+      ),
+    ).toBe(true);
+    expect(
+      nativeBrowserOverlayCoversSurface(
+        root(rect(200, 100, 196, 160)),
+        page,
+        viewport,
+      ),
+    ).toBe(true);
+  });
+
+  it("treats an unmeasured or off-screen overlay as covering until it settles", () => {
+    expect(
+      nativeBrowserOverlayCoversSurface(root(rect(0, 0, 0, 0)), page, viewport),
+    ).toBe(true);
+    expect(
+      nativeBrowserOverlayCoversSurface(
+        root(rect(0, -400, 200, 160)),
+        page,
+        viewport,
+      ),
+    ).toBe(true);
+  });
+
+  it("measures the page only once an overlay is open", () => {
+    const measure = vi.fn(() => page);
+    expect(nativeBrowserOverlayCoversSurface(root(), measure, viewport)).toBe(
+      false,
+    );
+    expect(measure).not.toHaveBeenCalled();
+    expect(
+      nativeBrowserOverlayCoversSurface(
+        root(rect(300, 100, 200, 160)),
+        measure,
+        viewport,
+      ),
+    ).toBe(true);
+    expect(measure).toHaveBeenCalledTimes(1);
   });
 });

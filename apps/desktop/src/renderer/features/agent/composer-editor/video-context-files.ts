@@ -26,6 +26,8 @@ const READ_BUDGET_MS = 5_000;
 const SAMPLE_EDGE_PX = 32;
 const KEY_FRAME_EDGE_PX = 1280;
 const KEY_FRAME_QUALITY = 0.85;
+/** A pill poster is drawn at 16px; this covers a 2x display with room. */
+const POSTER_EDGE_PX = 64;
 
 /** Resolves true when `event` fires, false on an error, abort or timeout. */
 function waitFor(
@@ -147,6 +149,16 @@ class VideoReader {
     return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", KEY_FRAME_QUALITY));
   }
 
+  /** The picture now showing as a small JPEG data URL. */
+  poster(): string | null {
+    const canvas = this.canvas(POSTER_EDGE_PX);
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(this.video, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL("image/jpeg", KEY_FRAME_QUALITY);
+    return url.startsWith("data:image/jpeg") ? url : null;
+  }
+
   close(): void {
     release(this.video, this.url, this.ownsUrl);
   }
@@ -227,4 +239,21 @@ export function videoContextFiles(
   );
   reading = read.catch(() => undefined);
   return read.catch(() => []);
+}
+
+/** A video's first frame as a small JPEG data URL, or null when it can't be
+ * read. Shares the one-video-at-a-time queue with key frame reads. */
+export function videoPosterFrame(url: string, signal?: AbortSignal): Promise<string | null> {
+  const read = reading.then(async () => {
+    if (signal?.aborted) return null;
+    const reader = await VideoReader.open(url, signal);
+    if (!reader) return null;
+    try {
+      return reader.poster();
+    } finally {
+      reader.close();
+    }
+  });
+  reading = read.catch(() => undefined);
+  return read.catch(() => null);
 }

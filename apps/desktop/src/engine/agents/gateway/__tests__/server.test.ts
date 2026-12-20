@@ -50,16 +50,19 @@ function rawPost(
 interface FakeBackend {
   url: string;
   authHeaders: (string | undefined)[];
+  /** Request targets as received, query included. */
+  requestUrls: string[];
   close: () => Promise<void>;
 }
 
 /** A minimal real MCP backend over Streamable-HTTP (mirrors the gateway's own
  *  agent-facing server) that records the Authorization header it received. */
-async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }): Promise<FakeBackend> {
+async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }, icons?: { src: string }[], port = 0): Promise<FakeBackend> {
   const authHeaders: (string | undefined)[] = [];
+  const requestUrls: string[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const mkServer = () => {
-    const s = new Server({ name: "fake-backend", version: "1.0.0" }, { capabilities: { tools: {} } });
+    const s = new Server({ name: "fake-backend", version: "1.0.0", ...(icons ? { icons } : {}) }, { capabilities: { tools: {} } });
     s.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: toolNames.map((n) => ({ name: n, description: n, inputSchema })),
     }));
@@ -71,6 +74,7 @@ async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, 
   const server = http.createServer((req, res) => {
     void (async () => {
       authHeaders.push(req.headers["authorization"] as string | undefined);
+      requestUrls.push(req.url ?? "");
       const sid = req.headers["mcp-session-id"];
       let transport = typeof sid === "string" ? sessions.get(sid) : undefined;
       if (!transport) {
@@ -86,12 +90,13 @@ async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, 
       await transport.handleRequest(req, res);
     })();
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
+  const bound = (server.address() as AddressInfo).port;
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
+    url: `http://127.0.0.1:${bound}/mcp`,
     authHeaders,
-    close: () => new Promise<void>((r) => server.close(() => r())),
+    requestUrls,
+    close: () => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections(); }),
   };
 }
 
@@ -158,6 +163,35 @@ describe("McpGateway (networking)", () => {
       content: { text: string }[];
     };
     expect(result.content[0]!.text).toBe("called search"); // routed back to the original name
+  });
+
+  it("adds a query parameter kept in the vault only on the way to the backend", async () => {
+    const backend = await makeFakeBackend(["search"]);
+    cleanups.push(backend.close);
+    const vault = new OAuthVault();
+    const credentialKey = '["mcp-account","00000000-0000-4000-8000-000000000001"]';
+    vault.replaceEntry(credentialKey, { query: { api_key: "fake-value-9" } });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    const sealedUrl = `${backend.url}?api_key=\${zeros.secret}&mode=fast`;
+    await gw.start([{ name: "search", url: sealedUrl, auth: "header", headerNames: [], credentialKey, source: "user" }]);
+    const status = gw.getStatuses().find((s) => s.name === "search")!;
+    expect(status).toMatchObject({ state: "connected", url: sealedUrl });
+    expect(backend.requestUrls.length).toBeGreaterThan(0);
+    expect(backend.requestUrls.every((url) => url === "/mcp?api_key=fake-value-9&mode=fast")).toBe(true);
+    const agent = await connectAgentClient(gw);
+    cleanups.push(() => agent.close());
+    expect((await agent.listTools()).tools.map((t) => t.name)).toEqual(["search__search"]);
+  });
+
+  it("does not connect a backend whose vault lacks a query value", async () => {
+    const backend = await makeFakeBackend(["search"]);
+    cleanups.push(backend.close);
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault: new OAuthVault(), allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "search", url: `${backend.url}?api_key=\${zeros.secret}`, auth: "header", headerNames: [], credentialKey: "missing", source: "user" }]);
+    expect(gw.getStatuses().find((s) => s.name === "search")?.state).toBe("error");
+    expect(backend.requestUrls).toEqual([]);
   });
 
   it("serves RE2 clients widened schema patterns and every other client the backend's schema", async () => {
@@ -241,6 +275,17 @@ describe("McpGateway (networking)", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(["be__a", "be__c"]); // b not exposed
   });
 
+  it("reports the safe icons a connected backend advertises", async () => {
+    const backend = await makeFakeBackend(["a"], { type: "object" }, [{ src: "https://cdn.example.com/a.png" }, { src: "http://cdn.example.com/b.png" }]);
+    cleanups.push(backend.close);
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(backend.url), { name: "Authorization", value: "x" });
+    const gw = new McpGateway({ port: await freePort(), callbackPort: await freePort(), vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "be", url: backend.url, auth: "header", headerName: "Authorization", source: "user" }]);
+    expect(gw.getStatuses().find((s) => s.name === "be")?.icons).toEqual([{ src: "https://cdn.example.com/a.png" }]);
+  });
+
   it("reaches a loopback backend only when that backend allows it", async () => {
     const backend = await makeFakeBackend(["t"]);
     cleanups.push(backend.close);
@@ -260,6 +305,33 @@ describe("McpGateway (networking)", () => {
     const agent = await connectAgentClient(gw);
     cleanups.push(() => agent.close());
     expect((await agent.listTools()).tools.map((t) => t.name)).toEqual(["local__t"]);
+  });
+
+  it("opens a new session when an HTTP backend restarted, and the same chat's call works", async () => {
+    let backend = await makeFakeBackend(["whoami"]);
+    const port = Number(new URL(backend.url).port);
+    cleanups.push(() => backend.close());
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(backend.url), { name: "Authorization", value: "x" });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "fixture", url: backend.url, auth: "header", headerName: "Authorization", source: "user" }]);
+    const agent = await connectAgentClient(gw);
+    cleanups.push(() => agent.close());
+    expect(await agent.callTool({ name: "fixture__whoami", arguments: {} })).toMatchObject({ content: [{ text: "called whoami" }] });
+
+    // The server restarts on the same port and forgets every session.
+    await backend.close();
+    backend = await makeFakeBackend(["whoami"], undefined, undefined, port);
+    expect(await agent.callTool({ name: "fixture__whoami", arguments: {} })).toMatchObject({ content: [{ text: "called whoami" }] });
+    expect(gw.getStatuses().find((s) => s.name === "fixture")?.state).toBe("connected");
+    expect((await agent.listTools()).tools.map((t) => t.name)).toEqual(["fixture__whoami"]);
+
+    // While it is down the call fails, and once it's back the next one works.
+    await backend.close();
+    await expect(agent.callTool({ name: "fixture__whoami", arguments: {} })).rejects.toThrow();
+    backend = await makeFakeBackend(["whoami"], undefined, undefined, port);
+    expect(await agent.callTool({ name: "fixture__whoami", arguments: {} })).toMatchObject({ content: [{ text: "called whoami" }] });
   });
 
   it("isolates a failing backend — the healthy one still serves", async () => {
@@ -283,6 +355,39 @@ describe("McpGateway (networking)", () => {
     cleanups.push(() => agent.close());
     const { tools } = await agent.listTools();
     expect(tools.map((t) => t.name)).toEqual(["good__ok"]); // only the healthy backend's tool
+  });
+
+  it("names the server when a tool call can't reach it, so the chat can tell sign-in from a removed server", async () => {
+    const good = await makeFakeBackend(["ok"]);
+    cleanups.push(good.close);
+    const deadPort = await freePort();
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(good.url), { name: "Authorization", value: "x" });
+    vault.setHeader(canonicalResourceUri(`http://127.0.0.1:${deadPort}/mcp`), { name: "Authorization", value: "x" });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([
+      { name: "good", url: good.url, auth: "header", headerName: "Authorization", source: "user" },
+      { name: "bad", url: `http://127.0.0.1:${deadPort}/mcp`, auth: "header", headerName: "Authorization", source: "user" },
+    ]);
+    const agent = await connectAgentClient(gw);
+    cleanups.push(() => agent.close());
+    const text = async (name: string) => {
+      try {
+        const result = (await agent.callTool({ name, arguments: {} })) as { content?: { text?: string }[] };
+        return result.content?.map((part) => part.text).join("\n") ?? "";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    expect(await text("bad__ok")).toMatch(/bad is unavailable/);
+    expect(await text("bad__ok")).not.toMatch(/unknown tool/);
+    expect(await text("gone__ok")).toMatch(/unknown tool: gone__ok/);
+    // A server that left with the account or organization says so (D91),
+    // until a backend of its name runs here again.
+    gw.withdrawForAccountChange(["gone", "good"]);
+    expect(await text("gone__ok")).toMatch(/^.*gone stopped because your account or organization changed\. Start a new chat to use it\.$/);
+    expect(await text("good__nope")).toMatch(/good doesn't offer nope/);
   });
 
   it("supports ephemeral ports (port 0) — url reports the OS-assigned port (#3 per-repo gateways)", async () => {

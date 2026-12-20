@@ -7,6 +7,7 @@ import * as wire from "../../../platform/bridge/cloud-runtime-wire";
 import { readParkedCloudPlan } from "../cloud-plan-review";
 import { externalUrlsForQuestionResponse } from "../question-external-actions";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 // Run the production callbacks with transport/telemetry replaced. In particular,
 // do not manufacture a reply shape that the composer never actually sends.
@@ -42,6 +43,7 @@ function harness(cloud = true, receipts = true) {
     Date, setTimeout, clearTimeout, ANSWER_ACK_TIMEOUT_MS: 10_000, answerAcksRef: { current: new Map() }, retriedAnswersRef: { current: new Set() },
     promptActivityRef: { current: new Map() }, trackAgentPermissionDecided: vi.fn(), trackAgentQuestionAnswered, externalUrlsForQuestionResponse, shellOpenUrl,
     toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, questionFallbackPrompt: () => "answer", buildQuestionStamp: () => ({}) };
+  Object.assign(context, remoteGuardGlobals(context, (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id })));
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return { store, slot, send, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
     permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,
@@ -61,6 +63,22 @@ describe("production cloud decision replies", () => {
     expect(onAccepted).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledOnce());
     expect(f.store.settlePendingPermission).toHaveBeenCalledWith(chatId, "permission");
+  });
+  it("refuses remote permission and question answers before any dispatch or settlement", () => {
+    const f = harness(false);
+    f.slot.cwd = "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555";
+    const onAccepted = vi.fn();
+    f.permission(chatId, { outcome: { outcome: "selected", optionId: "approve-plan" } }, onAccepted);
+    f.question(chatId, signIn);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.requestAnswer).not.toHaveBeenCalled();
+    expect(f.store.settlePendingPermission).not.toHaveBeenCalled();
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(f.slot.pendingQuestions.map(item => item.questionId)).toEqual(["question"]);
+    expect(f.shellOpenUrl).not.toHaveBeenCalled();
+    expect(f.prompt).not.toHaveBeenCalled();
+    expect(f.error).toHaveBeenCalledTimes(2);
+    expect(f.error).toHaveBeenCalledWith(wire.REMOTE_UNAVAILABLE_MESSAGE, { id: chatId });
   });
   it("keeps Local replies unchanged", () => {
     const f = harness(false), response = { outcome: { outcome: "cancelled" } }; f.permission(chatId, response);

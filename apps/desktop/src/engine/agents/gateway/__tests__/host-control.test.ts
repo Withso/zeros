@@ -21,6 +21,14 @@ describe("private MCP host control", () => {
     await expect(auth).rejects.toThrow("MCP request could not complete.");
     control.close();
   });
+  it("passes on the servers the person's choices left out (U6)", async () => {
+    const { control, reply } = setup();
+    const omitted = [{ id: admission.runtimeId, name: "Notion", reason: "excluded" }];
+    const resolved = control.resolve(admission);
+    reply(0, { accountId: "one", servers: [], omitted });
+    await expect(resolved).resolves.toEqual({ accountId: "one", servers: [], omitted });
+    control.close();
+  });
   it("cancels all requests on account change and ignores late responses", async () => {
     const { control, reply } = setup();
     const old = control.resolve(admission);
@@ -50,6 +58,55 @@ describe("private MCP host control", () => {
     await expect(result).rejects.toThrow();
     reply(0, { accountId: "cancelled", servers: [] });
     expect(control.isCurrent(0, "cancelled")).toBe(false);
+    control.close();
+  });
+  it("passes on the servers the person may change, and saves Always allow only as the account that resolved them", async () => {
+    const { control, sent, reply } = setup();
+    const serverId = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
+    const resolved = control.resolve(admission);
+    reply(0, { accountId: "one", servers: [], editable: [serverId] });
+    await expect(resolved).resolves.toEqual({ accountId: "one", servers: [], editable: [serverId] });
+    await expect(control.allowTool({ organizationId: admission.organizationId, serverId, tool: "create" }, "two")).rejects.toThrow("MCP request could not complete.");
+    expect(sent).toHaveLength(1);
+    const allowed = control.allowTool({ organizationId: admission.organizationId, serverId, tool: "create", readOnly: false }, "one");
+    expect(sent[1]).toMatchObject({ action: "allow", accountId: "one", organizationId: admission.organizationId, serverId, tool: "create", readOnly: false });
+    reply(1, { accountId: "one", ok: true });
+    await expect(allowed).resolves.toBeUndefined();
+    const refused = control.allowTool({ organizationId: admission.organizationId, serverId, tool: "create" }, "one");
+    control.accept({ type: "host.mcp.response", requestId: sent[2]!.requestId, error: "MCP request could not complete." });
+    await expect(refused).rejects.toThrow("MCP request could not complete.");
+    control.close();
+  });
+  it("names a repository GitHub couldn't confirm access to by its code (B11)", async () => {
+    const { control, sent } = setup();
+    const pending = control.resolve(admission);
+    control.accept({ type: "host.mcp.response", requestId: sent[0]!.requestId, error: "MCP request could not complete.", code: "github_access" });
+    await expect(pending).rejects.toMatchObject({ code: "github_access", message: "GitHub couldn't confirm your access to this repository." });
+  });
+
+  it("creates and removes a Myself server, answering only refusals a person can act on", async () => {
+    const { control, sent, reply } = setup();
+    const serverId = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
+    const save = control.saveServer({ organizationId: admission.organizationId, serverId, config: { name: "docs" }, secrets: { env: { TOKEN: "fake" } } });
+    expect(sent[0]).toMatchObject({ action: "put", organizationId: admission.organizationId, serverId, config: { name: "docs" } });
+    reply(0, { accountId: "one", id: serverId, revision: 1 });
+    await expect(save).resolves.toEqual({ id: serverId, revision: 1 });
+
+    const other = control.saveServer({ organizationId: admission.organizationId, serverId, config: {}, secrets: {} });
+    reply(1, { accountId: "one", id: admission.runtimeId, revision: 1 });
+    await expect(other).rejects.toThrow("MCP request could not complete.");
+
+    const taken = control.saveServer({ organizationId: admission.organizationId, serverId, config: {}, secrets: {} });
+    control.accept({ type: "host.mcp.response", requestId: sent[2]!.requestId, error: "MCP request could not complete.", code: "mcp_name_conflict" });
+    await expect(taken).rejects.toThrow("You already have a server with this name in Zeros.");
+    const hidden = control.saveServer({ organizationId: admission.organizationId, serverId, config: {}, secrets: {} });
+    control.accept({ type: "host.mcp.response", requestId: sent[3]!.requestId, error: "x", code: "internal_detail" });
+    await expect(hidden).rejects.toThrow("MCP request could not complete.");
+
+    const removal = control.removeServer({ organizationId: admission.organizationId, serverId, expectedRevision: 1 });
+    expect(sent[4]).toMatchObject({ action: "delete", serverId, expectedRevision: 1 });
+    reply(4, { accountId: "one", ok: true });
+    await expect(removal).resolves.toBeUndefined();
     control.close();
   });
 });

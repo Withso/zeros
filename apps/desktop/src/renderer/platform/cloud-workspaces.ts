@@ -9,7 +9,7 @@ import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { controlPlaneFetch } from "../features/update/control-plane-fetch";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
-import { personalCloudOrganization } from "../features/team/personal-cloud";
+import { accountCloudOrganizations } from "../features/team/cloud-owner";
 import {
   CONTROL_PLANE_URL,
   ControlPlaneError,
@@ -24,7 +24,7 @@ import { changeCloudV2Workspace, cloudV2Document, createCloudV2WorkspaceReply, g
 import { getTeamStoreState } from "../features/team/team-store";
 import { CloudResponseBodyError, isFetchNetworkError, parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
 
-async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Promise<unknown> {
+async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024, raw = false): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Cloud returned an empty response");
   const decoder = new TextDecoder();
@@ -46,7 +46,8 @@ async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Pr
       }
       text += decoder.decode(chunk.value, { stream: true });
     }
-    return JSON.parse(text + decoder.decode());
+    text += decoder.decode();
+    return raw ? text : JSON.parse(text);
   } finally {
     reader.releaseLock();
   }
@@ -89,7 +90,9 @@ export async function cloudAccountRequest<T>(
     /** Renewal requires a bearer that outlives the previous one's expiry. */
     notExpiringBefore?: number;
     /** Report only expiry so a retry can request a newer bearer without seeing the token. */
-    presentedTokenExpiry?: (expiresAt: number | null) => void },
+    presentedTokenExpiry?: (expiresAt: number | null) => void;
+    /** A successful reply is plain text (a build log), given to the schema as a string. Errors stay JSON. */
+    text?: true },
 ): Promise<T> {
   if (!isFeatureEnabled("cloud-workspaces"))
     throw new Error("Cloud workspaces are not available in this release channel.");
@@ -144,7 +147,7 @@ export async function cloudAccountRequest<T>(
   }
   // Only prompt recovery needs the larger budget for bounded attachment pages.
   const body = await readCloudJson(response, options?.promptRecovery && /^\/v1\/cloud-v2\/workspaces\/[^/]+\/prompts\?/.test(path)
-    ? 16 * 1024 * 1024 : 4 * 1024 * 1024).catch(error => {
+    ? 16 * 1024 * 1024 : 4 * 1024 * 1024, !!options?.text && response.ok).catch(error => {
     // A gateway can return a retryable status with an empty or HTML body.
     if (!retryableCloudStatus(response.status) || options?.signal?.aborted) throw error;
     return null;
@@ -160,7 +163,9 @@ export async function cloudAccountRequest<T>(
     }
     const error = z
       .object({ error: z.object({ code: z.string(), message: z.string(), agent: CloudAgentProviderSchema.optional().catch(undefined),
-        loginRequiredFrom: z.enum(["self", "creator"]).optional().catch(undefined) }) })
+        loginRequiredFrom: z.enum(["self", "creator"]).optional().catch(undefined),
+        /** The server's bounded, non-secret recovery context (`HttpError.details`), such as why a diff is unavailable. */
+        details: z.record(z.string(), z.unknown()).optional().catch(undefined) }) })
       .safeParse(body);
     const failure = new ControlPlaneError(
       response.status,
@@ -171,7 +176,8 @@ export async function cloudAccountRequest<T>(
       error.success ? error.data.error.agent : undefined,
       error.success ? error.data.error.loginRequiredFrom : undefined,
     );
-    Object.assign(failure, { retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")) });
+    Object.assign(failure, { retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")),
+      ...(error.success && error.data.error.details ? { details: error.data.error.details } : {}) });
     throw failure;
   }
   return schema.parse(body);
@@ -195,10 +201,8 @@ export async function listCloudWorkspaceCatalogSnapshot(organizationId?: string)
   const me = getTeamStoreState().me;
   const generation = getOrganizationStoreGeneration();
   if (organizationId === undefined && !me) throw new Error("Cloud organization memberships have not loaded");
-  const personal = personalCloudOrganization(me);
   const organizations = organizationId !== undefined ? [organizationId]
-    : [...(me?.organizations ?? me?.teams ?? [])
-      .filter(org => !org.isPersonal && org.workspaceCapabilities.cloud).map(org => org.id), ...(personal ? [personal.id] : [])];
+    : accountCloudOrganizations(me).map(org => org.id);
   const workspaces: CloudWorkspaceDocument[] = [];
   let complete = true;
   for (const id of organizations) {
@@ -255,6 +259,8 @@ export async function createCloudWorkspaceDocument(input: {
   /** Projects: the project to create from, and a base branch for any of its other repositories. */
   projectId?: string;
   repositories?: readonly { repository: string; baseBranch: string }[];
+  /** Settings › Git's namespace for a new branch (null: none); omitted, the server's own. */
+  branchPrefix?: string | null;
   /** Client-only: the project holds several repositories, so its pending row is grouped under the project. Never sent. */
   severalRepositories?: boolean;
   idempotencyKey: string;
@@ -271,6 +277,7 @@ export async function createCloudWorkspaceDocument(input: {
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories } : {}),
     ...(input.name ? { name: input.name } : {}),
+    ...(input.branchPrefix !== undefined ? { branchPrefix: input.branchPrefix } : {}),
   }, input.idempotencyKey);
   if (epoch !== getOrganizationStoreGeneration())
     throw new Error("Your account changed while creating the cloud workspace");

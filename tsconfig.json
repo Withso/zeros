@@ -2,7 +2,9 @@
   "extends": "./tsconfig.build.json",
   "compilerOptions": {
     "paths": {
-      "@/*": ["./apps/desktop/src/*"]
+      "@/*": ["./apps/desktop/src/*"],
+      // The cloud worker's Design server (apps/cloud-worker/src/design-server) names the desktop Design engine by this alias.
+      "@zeros/design-engine/*": ["./apps/desktop/src/engine/design/*"]
     }
   }
 }

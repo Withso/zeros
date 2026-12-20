@@ -58,6 +58,8 @@ vi.mock("../organization-membership-history", () => ({
 vi.mock("../personal-organization", () => ({
   desktopOrganizationChoices: (me: { organizations: unknown[] }) =>
     me.organizations,
+  isDeviceOrganizationEntry: (organization: { id: string } | null | undefined) =>
+    organization?.id === "local-personal",
 }));
 
 import { requestTeamResync, useTeamEngineSync } from "../team-sync";
@@ -66,7 +68,8 @@ const INTERVAL = 15 * 60_000;
 const snapshot = (account = state.auth.userId) => ({
   user: { id: account },
   organizations: [
-    { id: "personal", isPersonal: true },
+    { id: "local-personal", isPersonal: true },
+    { id: "default-org", isPersonal: true, isDefault: true },
     { id: "org-a", isPersonal: false },
     { id: "org-b", isPersonal: false },
   ],
@@ -256,7 +259,7 @@ describe("organization engine sync observation", () => {
     await visibility(false);
     expect(state.me).toHaveBeenCalledTimes(2);
     expect(settingsWrites()).toEqual([
-      { teamId: "org-a", doc: { owner: "org-a", revision: "current" } },
+      { teamId: "org-a", doc: { owner: "org-a", revision: "current" }, mcpOrganizationId: "org-a" },
     ]);
   });
 
@@ -273,7 +276,7 @@ describe("organization engine sync observation", () => {
     await flush();
     expect(state.me).toHaveBeenCalledTimes(2);
     expect(settingsWrites()).toEqual([
-      { teamId: "org-a", doc: { owner: "org-a", revision: "current" } },
+      { teamId: "org-a", doc: { owner: "org-a", revision: "current" }, mcpOrganizationId: "org-a" },
     ]);
   });
 
@@ -307,9 +310,9 @@ describe("organization engine sync observation", () => {
     expect(state.me).toHaveBeenCalledOnce();
   });
 
-  it("uses its own normalized Personal selection without an extra account request", async () => {
+  it("uses its own normalized device selection without an extra account request", async () => {
     state.accept.mockImplementationOnce(() => {
-      select("personal");
+      select("local-personal");
       return true;
     });
     mount();
@@ -334,7 +337,7 @@ describe("organization engine sync observation", () => {
     retiredSettings.resolve({ doc: { revision: "retired-A" } });
     await flush();
     expect(settingsWrites()).toEqual([
-      { teamId: "org-a", doc: { owner: "org-a", revision: "current" } },
+      { teamId: "org-a", doc: { owner: "org-a", revision: "current" }, mcpOrganizationId: "org-a" },
     ]);
     const confirmed = writes();
     heldClear.resolve();
@@ -414,8 +417,8 @@ describe("organization engine sync observation", () => {
     expect(state.me).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps Personal device-local and does not start an organization settings read", async () => {
-    state.selected = "personal";
+  it("keeps the device entry device-local and does not start an organization settings read", async () => {
+    state.selected = "local-personal";
     mount();
     await flush();
     expect(state.me).toHaveBeenCalledOnce();
@@ -425,6 +428,20 @@ describe("organization engine sync observation", () => {
     await vi.advanceTimersByTimeAsync(2 * INTERVAL);
     expect(state.me).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("syncs a default organization's settings like any organization's (D74)", async () => {
+    state.selected = "default-org";
+    mount();
+    await flush();
+    expect(state.settings).toHaveBeenCalledExactlyOnceWith("default-org");
+    expect(settingsWrites()).toEqual([
+      { teamId: "default-org", doc: { owner: "default-org", revision: "current" }, mcpOrganizationId: null },
+    ]);
+    select("local-personal");
+    await flush();
+    expect(writes().at(-1)).toEqual({ teamId: null, doc: null });
+    expect(state.settings).toHaveBeenCalledOnce();
   });
 
   it.each(["nonnative", "disconnected", "local-development"] as const)(

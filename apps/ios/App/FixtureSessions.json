@@ -20,6 +20,28 @@
         "id": "chat-4",
         "title": "Output sample",
         "historyCache": {"revision": 1, "messageCount": 1}
+      },
+      {
+        "id": "chat-5",
+        "title": "List every MCP server and where it is declared",
+        "model": "claude-opus-5-5",
+        "agentId": "claude",
+        "agentName": "Claude Code",
+        "createdAt": 1796832720000,
+        "historyCache": {"revision": 1, "messageCount": 9}
+      },
+      {
+        "id": "chat-6",
+        "title": "Plan review",
+        "model": "claude-opus-5-5",
+        "historyCache": {"revision": 1, "messageCount": 3}
+      },
+      {
+        "id": "chat-7",
+        "title": "Needs you",
+        "model": "claude-opus-5-5",
+        "agentId": "claude",
+        "historyCache": {"revision": 1, "messageCount": 3}
       }
     ],
     "chatDeletions": []

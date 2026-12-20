@@ -5,6 +5,7 @@ type Connection = SessionToolsSnapshot["entries"][number];
 type CodexConnection = Omit<Connection, "status"> & {
   status: Connection["status"] | "deferred";
   environmentId?: string;
+  toolCount?: number;
 };
 type CodexConnections = Omit<SessionToolsSnapshot, "entries"> & {
   entries: CodexConnection[];
@@ -13,7 +14,7 @@ type CodexConnections = Omit<SessionToolsSnapshot, "entries"> & {
 export function legacyCodexConnections(
   entries: CodexConnection[],
 ): Connection[] {
-  return entries.map(({ environmentId: _scope, status, ...entry }) => ({
+  return entries.map(({ environmentId: _scope, toolCount: _count, status, ...entry }) => ({
     ...entry,
     status: status === "deferred" ? "connecting" : status,
   }));
@@ -25,6 +26,7 @@ type Status = {
   environmentId?: string | null;
   authStatus?: string;
   toolsError?: string | null;
+  tools?: Record<string, unknown> | null;
 };
 export type McpStatusPage = { data: Status[]; nextCursor?: string | null };
 
@@ -81,6 +83,9 @@ export async function readCodexConnections(
         ...(scope ? { environmentId: scope } : {}),
         name: server.name,
         status,
+        ...(status === "connected" && server.tools && typeof server.tools === "object"
+          ? { toolCount: Math.min(Object.keys(server.tools).length, 100_000) }
+          : {}),
         ...(status === "needs-auth" && server.authStatus === "notLoggedIn"
           ? { canAuthenticate: true }
           : {}),

@@ -27,6 +27,7 @@ import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
+import { remoteDecisionOption, type RemotePermissionOption } from "@zeros/protocol/remote-agents";
 import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
 
 const TMP_DATA = path.join(os.tmpdir(), `zeros-sdk-test-${process.pid}`);
@@ -417,6 +418,24 @@ describe("Claude user-turn accounting", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it("reports Claude's API time for the turn, and none when the result has none", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const send = (turnId: string) => adapter.prompt({ sessionId: session.sessionId, turnId, prompt: [{ type: "text", text: "Continue" }] });
+      const first = send("a");
+      await flushMicrotasks();
+      mock.push({ type: "result", uuid: "r1", subtype: "success", is_error: false, user_message_uuid: mock.inputsSeen[0]?.uuid,
+        duration_ms: 9000, duration_api_ms: 4200 });
+      expect((await first).response.apiDurationMs).toBe(4200);
+      const second = send("b");
+      await flushMicrotasks();
+      mock.push({ type: "result", uuid: "r2", subtype: "success", is_error: false, user_message_uuid: mock.inputsSeen[1]?.uuid, duration_api_ms: 0 });
+      expect((await second).response.apiDurationMs).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
   it("retains background deltas on their owner while a newer input is queued", async () => {
     const mock = makePushableQuery();
     const emitted: SessionNotification[] = [];
@@ -552,6 +571,26 @@ describe("Claude fallback model persistence", () => {
         await turn;
       }
       expect(mock.control.models).toEqual(["claude-opus-5", "claude-sonnet-5"]);
+    } finally { await adapter.dispose(); }
+  });
+  it("runs a repository Claude review at its review effort and Fast, then restores the chat's", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        ANTHROPIC_MODEL: "claude-sonnet-5", ZEROS_THINKING_EFFORT: "low",
+        ZEROS_REVIEW_MODEL: "claude-opus-5", ZEROS_REVIEW_EFFORT: "high", ZEROS_REVIEW_FAST: "1",
+      } });
+      for (const [index, text] of ["/review", "Continue"].entries()) {
+        const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock(text)] });
+        await vi.waitFor(() => expect(mock.inputsSeen).toHaveLength(index + 1));
+        mock.push({ type: "result", subtype: "success", result: "Done", uuid: "result-" + index });
+        await turn;
+      }
+      expect(mock.control.flags.map(({ effortLevel, fastMode }) => ({ effortLevel, fastMode }))).toEqual([
+        { effortLevel: "high", fastMode: true },
+        { effortLevel: "low", fastMode: false },
+      ]);
     } finally { await adapter.dispose(); }
   });
   it("ignores retired app fallback and budget settings, including legacy config updates", async () => {
@@ -1054,6 +1093,7 @@ function makeScriptedQuery(
     supportedCommandsImpl?: (
       queryNo: number,
     ) => Promise<import("@anthropic-ai/claude-agent-sdk").SlashCommand[]>;
+    agents?: import("@anthropic-ai/claude-agent-sdk").AgentInfo[];
     reloadSkillsImpl?: (
       queryNo: number,
     ) => Promise<{
@@ -1180,6 +1220,10 @@ function makeScriptedQuery(
       q.stopTask = async (taskId: string) => {
         control.stoppedTasks.push(taskId);
       };
+      (q as unknown as { getTaskOutput: (taskId: string) => Promise<unknown> }).getTaskOutput = async (taskId: string) => {
+        if (taskId === "gone") throw new Error("ENOENT: /private/tmp/claude/tasks/gone.output");
+        return { output: `${taskId} line\n`, total_bytes: 20_000, truncated: true };
+      };
     }
     q.setPermissionMode = async (m: string) => {
       if (opts?.rejectModes?.test(m)) {
@@ -1200,6 +1244,7 @@ function makeScriptedQuery(
     q.mcpServerStatus = async () => opts?.mcpServerStatuses ?? [];
     q.supportedModels = supportedModels;
     q.supportedCommands = async () => opts?.supportedCommandsImpl?.(queryNo) ?? opts?.commands ?? [];
+    if (opts?.agents) q.supportedAgents = async () => opts.agents!;
     if (opts?.reloadSkillsImpl) q.reloadSkills = () => opts.reloadSkillsImpl!(queryNo);
     if (opts?.contextUsageImpl || opts?.contextUsage) {
       q.getContextUsage = async (options?: ContextUsageOptions) =>
@@ -1227,7 +1272,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
   const inputsSeen: Msg[] = [];
   const output: Msg[] = [];
   const captured: Array<Record<string, unknown>> = [];
-  const control = { closes: 0, models: [] as string[], modes: [] as string[] };
+  const control = { closes: 0, models: [] as string[], modes: [] as string[], flags: [] as Array<Record<string, unknown>> };
   let wakeOutput: (() => void) | null = null;
   let open = true;
   let streamFailure: unknown;
@@ -1280,7 +1325,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
     query.stopTask = async () => {};
     query.setPermissionMode = async (mode: string) => { control.modes.push(mode); await opts?.setPermissionMode?.(mode); };
     query.setModel = async (model: string) => { control.models.push(model); await opts?.setModel?.(model); };
-    query.applyFlagSettings = async () => {};
+    query.applyFlagSettings = async (settings: Record<string, unknown>) => { control.flags.push(settings); };
     query.supportedModels = async () => [];
     query.supportedCommands = async () => [];
     if (opts?.getContextUsage) query.getContextUsage = opts.getContextUsage;
@@ -3142,6 +3187,77 @@ describe("ClaudeSdkAdapter", () => {
       } finally { await t.adapter.dispose(); }
     });
 
+    it("refreshes after top-level replies during a run, throttled, one read at a time, never for child agents", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const first = pendingUsage();
+      const read = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(snapshot(40));
+      const t = await setup(read);
+      let reply = 0;
+      const assistant = (fields: Record<string, unknown> = {}) => t.mock.push({ type: "assistant", uuid: `reply-${++reply}`,
+        message: { id: `reply-${reply}`, role: "assistant", content: [{ type: "text", text: "Reading" }] }, ...fields });
+      try {
+        const turn = t.send();
+        await flushMicrotasks();
+        t.mock.push(initMsg("sdk-context"));
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(4_000);
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        first.resolve(snapshot(30));
+        await flushMicrotasks();
+        expect(t.readings().map((u) => u.used)).toEqual([30]);
+        assistant({ parent_tool_use_id: "child-tool" });
+        assistant({ agent_id: "child-agent" });
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(t.readings().map((u) => u.used)).toEqual([30, 40]);
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        t.mock.push({ ...resultOk("sdk-context"), uuid: "mid-run-result" });
+        await turn;
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(3);
+      } finally {
+        await t.adapter.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["settles", "expires"])("queues a settled-run refresh behind a mid-run read that %s", async (outcome) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const mid = pendingUsage();
+      const read = vi.fn().mockReturnValueOnce(mid.promise).mockResolvedValue(snapshot(60));
+      const t = await setup(read);
+      try {
+        const turn = t.send();
+        await flushMicrotasks();
+        t.mock.push(initMsg("sdk-context"), { type: "assistant", uuid: "reply",
+          message: { id: "reply", role: "assistant", content: [{ type: "text", text: "Reading" }] } });
+        await flushMicrotasks();
+        t.mock.push({ ...resultOk("sdk-context"), uuid: "queued-result" });
+        await turn;
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        if (outcome === "settles") mid.resolve(snapshot(30));
+        else await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        mid.resolve(snapshot(30));
+        await flushMicrotasks();
+        expect(t.readings().map((u) => u.used)).toEqual([60]);
+      } finally {
+        await t.adapter.dispose();
+        vi.useRealTimers();
+      }
+    });
+
     it.each(["rejected", "expired"])("refreshes a turn that ends during a %s model change", async (outcome) => {
       vi.useFakeTimers();
       let reject!: (error: Error) => void;
@@ -3542,6 +3658,25 @@ describe("ClaudeSdkAdapter", () => {
     // argumentHint → input.hint only when non-empty (drives "takes input" tag).
     expect(cmds.find((c) => c.name === "compact")?.input?.hint).toBe("<focus>");
     expect(cmds.find((c) => c.name === "review")?.input).toBeUndefined();
+    await adapter.dispose();
+  });
+
+  it("emits the session's agents for the composer's @ menu", async () => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery(
+      [[initMsg("sdk-a"), assistantText("ok"), resultOk("sdk-a")]],
+      { agents: [{ name: "reviewer", description: "Reviews a diff" }, { name: "Explore", description: "Searches", model: "haiku" }] },
+    );
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const lists = emitted.flatMap((notification) => notification.update.sessionUpdate === "available_subagents_update"
+      ? [notification.update.availableSubagents] : []);
+    expect(lists.at(-1)).toEqual([
+      { name: "reviewer", description: "Reviews a diff" },
+      { name: "Explore", description: "Searches", model: "haiku" },
+    ]);
     await adapter.dispose();
   });
 
@@ -4232,6 +4367,44 @@ describe("ClaudeSdkAdapter", () => {
         destination: "localSettings",
       },
     ]);
+    await turn;
+    await adapter.dispose();
+  });
+
+  it("a remote host's allow writes no rule into the checkout and asks for no mode, for an edit or a plan", async () => {
+    const emitted: SessionNotification[] = [];
+    const perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), resultOk("sdk-1")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, perms), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: "plan" } });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const canUseTool = captured[0]?.canUseTool as (
+      t: string, i: Record<string, unknown>, o: { signal: AbortSignal; toolUseID?: string; suggestions?: unknown[] },
+    ) => Promise<{ behavior: string; updatedPermissions?: unknown[] }>;
+    const asks = [
+      // An edit, for which Claude would offer a project-wide rule in `.claude/settings.local.json`.
+      canUseTool("Edit", { file_path: "/tmp/README.md" }, {
+        signal: new AbortController().signal, toolUseID: "edit-1", suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }],
+      }),
+      // Leaving the plan, where Claude would suggest accepting edits.
+      canUseTool("ExitPlanMode", { plan: "1. Edit README" }, {
+        signal: new AbortController().signal, toolUseID: "exit-1", suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }],
+      }),
+    ];
+    await tick();
+    expect(perms).toHaveLength(2);
+    expect((perms[0]!.request as { options: Array<{ kind: string }> }).options.map(option => option.kind)).toContain("allow_always_project");
+    for (const perm of perms) {
+      // What a host selects for a person's allow.
+      const optionId = remoteDecisionOption((perm.request as { options: RemotePermissionOption[] }).options, "allow");
+      expect(optionId).toBe("allow_once");
+      adapter.respondToPermission({ permissionId: perm.id, response: { outcome: { outcome: "selected", optionId } } as never });
+    }
+    for (const decision of await Promise.all(asks)) {
+      expect(decision.behavior).toBe("allow");
+      expect(decision.updatedPermissions).toBeUndefined();
+    }
     await turn;
     await adapter.dispose();
   });
@@ -4931,6 +5104,24 @@ describe("ClaudeSdkAdapter", () => {
     });
     expect(control.stoppedTasks).toEqual(["shell-1"]);
     expect(control.interrupts).toBe(1);
+    await adapter.dispose();
+  });
+
+  it("reads a background task's output tail without sharing native error text", async () => {
+    const { queryFn } = makeScriptedQuery(
+      [[initMsg("sdk-1"), resultOk("sdk-1")]],
+      { keepAliveAfterResult: true },
+    );
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("start work")] as never });
+
+    await expect(adapter.readBackgroundTaskOutput({ sessionId: session.sessionId, taskId: "shell-1" }))
+      .resolves.toEqual({ taskId: "shell-1", output: "shell-1 line\n", totalBytes: 20_000, truncated: true });
+    const failure = await adapter.readBackgroundTaskOutput({ sessionId: session.sessionId, taskId: "gone" })
+      .then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentFailureError);
+    expect((failure as Error).message).toBe("Claude could not read that background task's output.");
     await adapter.dispose();
   });
 
@@ -5684,6 +5875,42 @@ describe("ClaudeSdkAdapter", () => {
       await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
       if (value === "1") expect(captured[0].settings).not.toHaveProperty("idleCompaction");
       else expect(captured[0].settings).toHaveProperty("idleCompaction", false);
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
+    [undefined, undefined],
+    ["50000", undefined],
+    ["abc", undefined],
+    ["150000", 150_000],
+  ])("passes an offered auto-compact window (%s) as Claude's autoCompactWindow and nothing for Default", async (value, expected) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("auto-compact"), resultOk("auto-compact")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: value === undefined ? undefined : { ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: value } });
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
+      if (expected === undefined) expect(captured[0].settings).not.toHaveProperty("autoCompactWindow");
+      else expect(captured[0].settings).toHaveProperty("autoCompactWindow", expected);
+    } finally { await adapter.dispose(); }
+  });
+
+  it("applies a changed auto-compact window live and clears it with null on Default", async () => {
+    const { queryFn, captured, control } = makeScriptedQuery([[initMsg("auto-compact-live")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "200000" } });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
+      await tick();
+      expect(captured[0].settings).toHaveProperty("autoCompactWindow", 200_000);
+      for (const [env, expected] of [
+        [{ ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "100000" }, 100_000],
+        [{}, null],
+        [{ ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "1000000" }, 1_000_000],
+      ] as const) {
+        await adapter.updateConfig({ sessionId: session.sessionId, env });
+        expect(control.flagSettings.at(-1)).toHaveProperty("autoCompactWindow", expected);
+      }
+      expect(captured).toHaveLength(1);
     } finally { await adapter.dispose(); }
   });
 
@@ -7935,6 +8162,39 @@ describe("Claude native MCP identity", () => {
         await decision;
       }
       live.push(resultOk("browser")); await turn;
+    } finally { await adapter.dispose(); }
+  });
+
+  // D52: Zeros asks for gateway tools set to Ask (gateway/tool-approvals.ts),
+  // so Claude's own card would ask a second time.
+  it.each([
+    { approve: true, source: "dynamic", mode: "default", allowed: true },
+    { approve: true, source: "dynamic", mode: "plan", allowed: false },
+    { approve: true, source: "project", mode: "default", allowed: false },
+    { approve: false, source: "dynamic", mode: "default", allowed: false },
+  ])("runs Zeros gateway tools without Claude's own card only when Zeros registered it to ask itself: %j", async ({ approve, source, mode, allowed }) => {
+    const perms: PermCapture[] = [];
+    const live = makePushableQuery();
+    const ctx = makeCtx([], perms);
+    ctx.mcpServers = [{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:9/mcp", ...(approve ? { defaultToolsApproval: "approve" as const } : {}) }];
+    const adapter = new ClaudeSdkAdapter(ctx, { queryFn: live.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: mode } });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("File it")] }).catch(() => null);
+      await tick();
+      if (mode === "plan") await adapter.setMode({ sessionId: session.sessionId, modeId: mode });
+      const callback = live.captured[0].canUseTool as (name: string, input: object, options: object) => Promise<unknown>;
+      const decision = callback("mcp__zeros-gateway__Linear__create_issue", { title: "Bug" }, { signal: new AbortController().signal, toolUseID: "gw",
+        mcpServer: { name: "zeros-gateway", source } });
+      if (allowed) {
+        await expect(decision).resolves.toEqual({ behavior: "allow", updatedInput: { title: "Bug" } });
+        expect(perms).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(perms).toHaveLength(1));
+        adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "reject_once" } } });
+        await decision;
+      }
+      live.push(resultOk("gw")); await turn;
     } finally { await adapter.dispose(); }
   });
 

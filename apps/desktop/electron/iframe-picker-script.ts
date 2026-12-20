@@ -1,27 +1,60 @@
 // ──────────────────────────────────────────────────────────
-// Iframe picker script — Design Mode element picker
+// Iframe picker script — Annotate mode element picker
 // ──────────────────────────────────────────────────────────
 //
-// This picker replaces the old WebContentsView preload script. It runs
-// inside the iframe's MAIN WORLD — same JS context as the page,
-// so React fibers / Vue instances / styled-component class
-// names are all visible directly (no main-world re-inject hop).
+// It runs inside the Browser iframe's MAIN WORLD — same JS context as the
+// page, so React fibers / Vue instances / styled-component class names are
+// all visible directly (no main-world re-inject hop).
 //
 // Injection: main process calls `WebFrameMain.executeJavaScript`
 // with this script. Cross-origin iframes are fine — the call is
 // a privileged Electron API that bypasses the same-origin policy.
 //
-// Communication:
+// Communication (both directions work cross-origin):
 //   - parent → picker:  iframe.contentWindow.postMessage({type, ...}, "*")
-//   - picker → parent:  window.parent.postMessage({type, payload}, "*")
+//   - picker → parent:  window.parent.postMessage({type, ...}, "*")
 //
-// Both directions work cross-origin (postMessage is the standard
-// cross-origin bridge). No ipcRenderer / Electron APIs needed at
-// runtime — the picker is plain web JS once injected.
+// Picker → parent, all typed "zeros:picker:<op>":
+//   ready, exited, toggle-request, fork-result      (unchanged)
+//   single-selected {payload}       plain click, ⌥ click or ↵ on the hover
+//   batch-selected {elements, click} Shift released after ⇧ adds/drops; the
+//                                   whole ordered pick list
+//   picks-changed {picks, reason, active}
+//                                   every pick-list change the page makes
+//                                   itself (coalesced); each pick carries
+//                                   colorIndex (0-7), text and missing
+//   space-held {held}               Space pauses / resumes picking
+//   pin-hover {id|null, rect?}, pin-click {id, rect?}  rect: the pin's
+//                                   viewport box
+//   pins-status {pins: [{id, found}]} when a pin's element appears or goes
+//   region-drag {phase: "move"|"end"|"cancel", rect, scroll}
+//                                   a press dragged 8px or more: the region
+//                                   box in viewport px, clamped to the
+//                                   viewport, and the page scroll then
+//   page-scroll {x, y}              the page's scroll, when it changes
+//   capture-ready {requestId, elements}
+//                                   overlays hidden for a region screenshot;
+//                                   the elements under that region
+//   regions-escape                  Escape with regions on the page
+//   region-key {key: "pen"|"ellipse"|"rect"|"arrow"|"undo"}
+//                                   P O R A or ⌘Z while regions are drawn
+// Parent → picker:
+//   activate, deactivate, clear-selections, remove-selection-at {index},
+//   flush-batch, fork-request        (unchanged; removals are not echoed)
+//   move-pick {direction: "up"|"down", add, index?}
+//   space-hold {held}               Space forwarded from the app chrome
+//   light-pick {index|null}         stronger fill while its pill is hovered
+//   set-pins {pins: [{id, number, targets: [{selector, tag, text}], rect?}]}
+//                                   rect is in page document CSS px
+//   highlight-pin {id|null}
+//   set-regions {live, colors}      how many regions the parent draws on
+//                                   this page, and the colours its note's
+//                                   regions take (picks skip them)
+//   capture-prepare {requestId, rect}, capture-done {requestId}
 //
 // Idempotency: the IIFE checks for a sentinel on `window` and
 // no-ops if a previous activation is already mounted. This makes
-// repeat install calls safe (e.g., the user toggles design mode
+// repeat install calls safe (e.g., the user toggles Annotate
 // twice).
 //
 // Arbitrary websites: the picker is injected into every http(s) Browser
@@ -35,16 +68,19 @@
 //
 // IMPORTANT: this is a STRING. Don't refactor inside via
 // template-literal interpolation (`${x}`) — write plain strings
-// with `+` concat. The only outer interpolation is the message
-// prefix constant, which keeps the rest of the script literal.
+// with `+` concat. The only outer interpolations are the message
+// prefix and the shared pick colours, which keep the rest literal.
+
+import { ANNOTATE_PICK_COLORS } from "../shared/annotate-colors";
 
 const MSG_PREFIX = "zeros:picker:";
 
 export const PICKER_SCRIPT = `
 (function() {
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
+  var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 11;
+  var PICKER_VERSION = 14;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -68,46 +104,77 @@ export const PICKER_SCRIPT = `
 
   // ── State ───────────────────────────────────────────────
   var active = false;
-  // frozen: picker is on but paused after a selection has been
-  // reported to the parent. Hover, scroll, click all do nothing
-  // until the parent dismisses the chip (clear-selections) or
-  // exits design mode (deactivate). Existing overlays stay so
-  // the user can see what they picked.
-  var frozen = false;
-  var lastHover = null;
-  var overlay = null;
-  // selectedSet: O(1) membership; markedList: ordered array
-  // mirroring insertion order, so the parent can ask for
-  // remove-by-index. The two stay in sync: every add updates both,
-  // every remove updates both. Map keeps the overlay DOM ref per
-  // element for cleanup.
-  var selectedSet = new Set();
-  var markedList = [];
-  var selectedOverlays = new Map();
-  // pendingShiftPicks accumulates payloads DURING shift-hold so
-  // we can flush them as a batch when Shift is released. After
-  // flush this is cleared, but markedList retains the overlays.
-  var pendingShiftPicks = [];
+  // Space held: the page takes clicks, scroll and keys; picking pauses.
+  var spaceHeld = false;
+  // Ordered picks. The order is the parent's selectedElements order, so
+  // remove-selection-at and fork indices address the same pick. Each pick is
+  // { el, click, colorIndex, payload, selector, tag, text, missing, lastTry, misses, box }.
+  var picks = [];
+  // The pick ↑/↓ act on: the last one added or moved.
+  var activePick = -1;
+  var litPick = -1;
+  var hoverEl = null;
+  // ↑/↓ moved the hover: a click or ↵ picks the hovered element until the
+  // pointer really moves.
+  var hoverFromKeys = false;
+  var hoverFrame = null;
+  var pointerStart = null;
   var lastMousePos = { x: 0, y: 0 };
+  // A ⇧ add/drop the legacy batch-selected message still owes the parent.
+  var shiftDirty = false;
+  var pins = [];
+  var pinHighlightId = null;
+  var lastPinStatus = "";
+  var MAX_PICKS = 200;
+  // Under this many px between press and release, a drag counts as a click.
+  var DRAG_THRESHOLD = 8;
+  // A drag at or past the threshold draws a region (the parent captures it);
+  // { x0, y0, x1, y1 } in viewport px while the press lasts.
+  var regionDrag = null;
+  var regionDragPostQueued = false;
+  // Regions the parent draws on this page, and the colours its note's regions
+  // use, so a new pick takes another colour.
+  var regionsLive = 0;
+  var regionColors = [];
+  var REGION_COLORS_MAX = 50;
+  // Elements reported under a region: the outermost ones inside it.
+  var REGION_ELEMENTS_MAX = 12;
+  var REGION_SCAN_MAX = 20000;
+  // Overlays stay hidden this long at most when the parent never says the
+  // region screenshot is done.
+  var CAPTURE_HIDE_MAX_MS = 1500;
+  var captureHideTimer = null;
+  var captureRequestId = "";
+  var lastScrollX = NaN;
+  var lastScrollY = NaN;
+  // Gone elements are looked up again at most this often.
+  var RESOLVE_RETRY_MS = 500;
+  // A target that stays gone is looked up less and less often, up to this.
+  var RESOLVE_RETRY_MAX_MS = 8000;
+  var TEXT_SCAN_MAX = 2000;
+  // Text comparisons shared by every pick and pin per retry window, so many
+  // gone targets on a large page cannot stall it.
+  var TEXT_SCAN_BUDGET = 2000;
+  var FINGERPRINT_MAX = 120;
+  var FRAME_SHIELD_MAX = 32;
+  var PIN_MAX = 200;
+  var PIN_TARGET_MAX = 20;
+  var PICKS_POST_MS = 60;
+  var FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  var SKIP_CHILD_TAGS = {
+    script: true, style: true, link: true, meta: true, template: true,
+    noscript: true, head: true, title: true, base: true
+  };
+  var NON_TEXT_INPUTS = {
+    button: true, checkbox: true, radio: true, submit: true, reset: true,
+    file: true, range: true, color: true, image: true, hidden: true
+  };
 
   // ── Overlay paint ───────────────────────────────────────
   // position:absolute in DOCUMENT coords — \`fixed\` breaks on
-  // pages with transformed ancestors. Document
-  // coords + absolute keep the overlay glued to its element
-  // across scroll. The offset must remain stable while the page scrolls.
-  var OVERLAY_ID = "__zeros_designmode_overlay__";
-  var OVERLAY_STYLE = {
-    "position": "absolute",
-    "pointer-events": "none",
-    "z-index": "2",
-    "border": "2px solid #3b82f6",
-    "background": "rgba(59,130,246,0.15)",
-    "border-radius": "2px",
-    "display": "none",
-    "box-shadow": "0 0 0 1px rgba(59,130,246,0.5)",
-    "box-sizing": "border-box",
-    "transition": "left 60ms ease-out, top 60ms ease-out, width 60ms ease-out, height 60ms ease-out"
-  };
+  // pages with transformed ancestors. Document coords keep overlays glued
+  // to their element across page scroll; render() re-measures on nested
+  // scroll, resize and DOM changes.
 
   // CSSOM writes are not governed by a page's style-src CSP; style attributes are.
   function applyStyles(el, styles) {
@@ -124,6 +191,16 @@ export const PICKER_SCRIPT = `
   var HOST_TAG = "zeros-design-mode";
   var hostEl = null;
   var hostRoot = null;
+  // A page that removes unknown nodes would otherwise trade removals with
+  // the re-render its own mutation triggers, every frame.
+  var REATTACH_MAX = 10;
+  var reattachTimes = [];
+  var HOST_PRESS_EVENTS = [
+    "pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu"
+  ];
+  function stopAtHost(e) {
+    e.stopPropagation();
+  }
   function ensureRoot() {
     var docEl = document.documentElement;
     if (!docEl) return null;
@@ -145,9 +222,21 @@ export const PICKER_SCRIPT = `
           "pointer-events": "none"
         });
         hostRoot = host.attachShadow({ mode: "closed" });
+        // Presses on pins and frame shields are Zeros' own: the page's
+        // document and window listeners ("click outside" closers among them)
+        // must not see them, or a menu opened with Space would close.
+        for (var h = 0; h < HOST_PRESS_EVENTS.length; h++) {
+          host.addEventListener(HOST_PRESS_EVENTS[h], stopAtHost);
+        }
         hostEl = host;
       }
-      if (hostEl.parentNode !== docEl) docEl.appendChild(hostEl);
+      if (hostEl.parentNode !== docEl) {
+        var now = Date.now();
+        reattachTimes = reattachTimes.filter(function(t) { return now - t < 1000; });
+        if (reattachTimes.length >= REATTACH_MAX) return null;
+        reattachTimes.push(now);
+        docEl.appendChild(hostEl);
+      }
       return hostRoot;
     } catch (e) {
       return null;
@@ -157,137 +246,132 @@ export const PICKER_SCRIPT = `
   function removeRoot() {
     try {
       if (hostEl && hostEl.parentNode) hostEl.parentNode.removeChild(hostEl);
+      if (hostRoot) {
+        while (hostRoot.firstChild) hostRoot.removeChild(hostRoot.firstChild);
+      }
     } catch (e) { /* */ }
   }
 
-  function ensureOverlay() {
+  function tint(hex, alpha) {
+    var n = parseInt(hex.slice(1), 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
+  }
+
+  function pickColor(index) {
+    var count = PICK_COLORS.length;
+    return PICK_COLORS[((index % count) + count) % count];
+  }
+
+  function ownLayer(el) {
+    return Boolean(el && hostRoot && el.parentNode === hostRoot);
+  }
+
+  function makeLayer(styles) {
     var root = ensureRoot();
     if (!root) return null;
-    if (overlay && overlay.parentNode === root) return overlay;
     var el = document.createElement("div");
-    el.id = OVERLAY_ID;
-    applyStyles(el, OVERLAY_STYLE);
+    applyStyles(el, {
+      "position": "absolute",
+      "pointer-events": "none",
+      "box-sizing": "border-box",
+      "margin": "0",
+      "display": "none"
+    });
+    applyStyles(el, styles);
     root.appendChild(el);
-    overlay = el;
     return el;
   }
 
-  function paintOverlay(el) {
-    var box = ensureOverlay();
-    if (!box) return;
-    var r = el.getBoundingClientRect();
-    var docLeft = r.left + window.scrollX;
-    var docTop = r.top + window.scrollY;
-    applyStyles(box, {
+  function removeLayer(el) {
+    try { if (el && el.parentNode) el.parentNode.removeChild(el); } catch (e) { /* */ }
+  }
+
+  function hideLayer(el) {
+    if (el) el.style.setProperty("display", "none", "important");
+  }
+
+  // Place a layer over a viewport rect, grown by \`grow\` px on every side.
+  function placeLayer(el, r, grow) {
+    applyStyles(el, {
       "display": "block",
-      "left": docLeft + "px",
-      "top": docTop + "px",
-      "width": r.width + "px",
-      "height": r.height + "px"
+      "left": (r.left + window.scrollX - grow) + "px",
+      "top": (r.top + window.scrollY - grow) + "px",
+      "width": (r.width + grow * 2) + "px",
+      "height": (r.height + grow * 2) + "px"
     });
   }
 
-  function hideOverlay() {
-    if (overlay) overlay.style.setProperty("display", "none", "important");
-    lastHover = null;
+  // Null for detached or display:none elements.
+  function visibleRect(el) {
+    try {
+      if (!el || !el.isConnected || el.getClientRects().length === 0) return null;
+      return el.getBoundingClientRect();
+    } catch (e) {
+      return null;
+    }
   }
 
-  function paintSelectedOverlay(el) {
-    var root = ensureRoot();
-    if (!root) return null;
-    var r = el.getBoundingClientRect();
-    var docLeft = r.left + window.scrollX;
-    var docTop = r.top + window.scrollY;
-    var box = document.createElement("div");
-    applyStyles(box, {
-      "position": "absolute",
-      "pointer-events": "none",
-      "z-index": "1",
-      "border": "3px solid #3b82f6",
-      "background": "rgba(59,130,246,0.18)",
-      "border-radius": "2px",
-      "box-shadow": "0 0 0 1px rgba(59,130,246,0.6)",
-      "box-sizing": "border-box",
-      "left": docLeft + "px",
-      "top": docTop + "px",
-      "width": r.width + "px",
-      "height": r.height + "px"
-    });
-    root.appendChild(box);
-    return box;
-  }
-
-  function removeSelected(el) {
-    selectedSet.delete(el);
-    var idx = markedList.indexOf(el);
-    if (idx !== -1) markedList.splice(idx, 1);
-    var ov = selectedOverlays.get(el);
-    if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
-    selectedOverlays.delete(el);
-    pendingShiftPicks = pendingShiftPicks.filter(function(p) {
-      return p.__el !== el;
+  function stylePick(p, lit) {
+    var c = pickColor(p.colorIndex);
+    applyStyles(p.box, {
+      "z-index": "2",
+      "border": (lit ? "3px" : "2px") + " solid " + c,
+      "border-radius": "0",
+      "background": tint(c, lit ? 0.24 : 0.14)
     });
   }
 
-  function clearAllSelections() {
-    selectedSet.forEach(function(el) {
-      var ov = selectedOverlays.get(el);
-      if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
-    });
-    selectedSet.clear();
-    markedList = [];
-    selectedOverlays.clear();
-    pendingShiftPicks = [];
+  var hoverBox = null;
+  var hoverTab = null;
+  function ensureHoverLayers() {
+    if (!ownLayer(hoverBox)) {
+      hoverBox = makeLayer({
+        "z-index": "4",
+        "border": "1.5px solid " + PICK_COLORS[0],
+        "border-radius": "0",
+        "background": tint(PICK_COLORS[0], 0.1)
+      });
+    }
+    if (!ownLayer(hoverTab)) {
+      hoverTab = makeLayer({
+        "z-index": "5",
+        "height": "18px",
+        "max-width": "320px",
+        "padding": "0 6px",
+        "border-radius": "0",
+        "background": PICK_COLORS[0],
+        "color": "#fff",
+        "font": "500 11.5px/18px " + FONT,
+        "white-space": "nowrap",
+        "overflow": "hidden",
+        "text-overflow": "ellipsis"
+      });
+    }
   }
 
-  // ── Freeze lockdown ─────────────────────────────────────
-  // When chip is up, the user shouldn't be able to interact with
-  // the iframe content at all — no clicks, no hover effects, no
-  // scrolling. We achieve this with a fullscreen capturing overlay
-  // that swallows pointer + wheel + touch events. Cheaper than
-  // body{pointer-events:none} because some sites have JS that
-  // mutates body style and would fight us.
-  var freezeBlocker = null;
-  function makeFreezeBlocker() {
-    var div = document.createElement("div");
-    applyStyles(div, {
-      "position": "fixed",
-      "inset": "0",
-      "z-index": "0",
-      "background": "transparent",
-      "pointer-events": "auto",
-      "cursor": "default"
-    });
-    var swallow = function(e) {
-      e.preventDefault();
-      e.stopPropagation();
-    };
-    // wheel / touchmove need passive:false to be preventDefault-able.
-    div.addEventListener("mousedown", swallow, true);
-    div.addEventListener("mouseup", swallow, true);
-    div.addEventListener("click", swallow, true);
-    div.addEventListener("dblclick", swallow, true);
-    div.addEventListener("contextmenu", swallow, true);
-    div.addEventListener("wheel", swallow, { capture: true, passive: false });
-    div.addEventListener("touchstart", swallow, { capture: true, passive: false });
-    div.addEventListener("touchmove", swallow, { capture: true, passive: false });
-    div.addEventListener("touchend", swallow, true);
-    return div;
+  function hideHover() {
+    hideLayer(hoverBox);
+    hideLayer(hoverTab);
   }
-  function setFrozen(next) {
-    if (frozen === next) return;
-    frozen = next;
-    if (frozen) {
-      var root = ensureRoot();
-      if (!freezeBlocker && root) {
-        freezeBlocker = makeFreezeBlocker();
-        root.appendChild(freezeBlocker);
-      }
-    } else {
-      if (freezeBlocker && freezeBlocker.parentNode) {
-        freezeBlocker.parentNode.removeChild(freezeBlocker);
-      }
-      freezeBlocker = null;
+
+  // The name tab sits on the hover border's top-left edge; with no room
+  // above the element it moves inside, and it never leaves the viewport.
+  function placeHoverTab(label, r) {
+    if (!hoverTab) return;
+    if (hoverTab.textContent !== label) hoverTab.textContent = label;
+    var top = r.top - 3 - 18;
+    if (top < 0) top = Math.max(0, r.top - 3);
+    var left = Math.max(0, r.left - 3);
+    applyStyles(hoverTab, {
+      "display": "block",
+      "left": (left + window.scrollX) + "px",
+      "top": (top + window.scrollY) + "px"
+    });
+    var width = hoverTab.offsetWidth || 0;
+    var viewportWidth = document.documentElement ? document.documentElement.clientWidth : 0;
+    if (viewportWidth > 0 && left + width > viewportWidth) {
+      left = Math.max(0, viewportWidth - width);
+      hoverTab.style.setProperty("left", (left + window.scrollX) + "px", "important");
     }
   }
 
@@ -300,6 +384,159 @@ export const PICKER_SCRIPT = `
       if (path[i] instanceof Element) return path[i];
     }
     return null;
+  }
+
+  function isOwnNode(el) {
+    return Boolean(hostEl && el && (el === hostEl || hostEl.contains(el)));
+  }
+
+  function parentOf(el) {
+    if (el.parentElement) return el.parentElement;
+    var parent = el.parentNode;
+    // Out of a shadow tree to its host.
+    return parent && parent.nodeType === 11 && parent.host ? parent.host : null;
+  }
+
+  function insideShadowTree(el) {
+    try {
+      var root = el.getRootNode ? el.getRootNode() : document;
+      return root !== document && root.nodeType === 11;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function hasBox(el) {
+    try { return el.getClientRects().length > 0; } catch (e) { return false; }
+  }
+
+  function firstBoxedChild(el, depth) {
+    var kids = el.shadowRoot && el.shadowRoot.children.length > 0
+      ? el.shadowRoot.children
+      : el.children;
+    for (var i = 0; i < kids.length; i++) {
+      var child = kids[i];
+      if (isOwnNode(child)) continue;
+      if (SKIP_CHILD_TAGS[child.tagName.toLowerCase()]) continue;
+      if (hasBox(child)) return child;
+      // display:contents wrappers have no box of their own.
+      if (depth < 4) {
+        var nested = firstBoxedChild(child, depth + 1);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  }
+
+  // ↑: nearest ancestor with a box, stopping below <html> (the body is the
+  // page root). ↓: first child with a box. Null means nothing to move to.
+  function relatedElement(el, direction) {
+    if (!el || !el.isConnected) return null;
+    if (direction === "down") return firstBoxedChild(el, 0);
+    var cur = el;
+    for (var guard = 0; guard < 1000; guard++) {
+      cur = parentOf(cur);
+      if (!cur || cur === document.documentElement || isOwnNode(cur)) return null;
+      if (hasBox(cur)) return cur;
+    }
+    return null;
+  }
+
+  function pickLabel(el) {
+    var tag = el.tagName.toLowerCase();
+    var cls = el.classList && el.classList.length > 0 ? el.classList[0] : "";
+    var label = cls ? tag + " ." + cls : tag;
+    return label.length > 48 ? label.slice(0, 47) + "\\u2026" : label;
+  }
+
+  function frameLabel(frame) {
+    var crossOrigin = true;
+    try { crossOrigin = !frame.contentDocument; } catch (e) { crossOrigin = true; }
+    return crossOrigin ? "Can't pick inside another site" : "Can't pick inside a frame";
+  }
+
+  // Script, style and template text is not what the page shows, and inline
+  // scripts often carry state or tokens that must not leave the page.
+  var visibleTextFilter = {
+    acceptNode: function(node) {
+      var parent = node.parentNode;
+      var tag = parent && parent.nodeType === 1 ? parent.tagName.toLowerCase() : "";
+      return SKIP_CHILD_TAGS[tag] ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    }
+  };
+
+  // Whitespace-collapsed leading text, read from at most a few text nodes so a
+  // large container costs no more than a small one.
+  function textFingerprint(el) {
+    try {
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, visibleTextFilter);
+      var out = "";
+      var node;
+      var nodes = 0;
+      while (out.length < FINGERPRINT_MAX * 2 && nodes < 64 && (node = walker.nextNode())) {
+        out += " " + (node.nodeValue || "");
+        nodes += 1;
+      }
+      return out.replace(/\\s+/g, " ").trim().slice(0, FINGERPRINT_MAX);
+    } catch (e) {
+      return "";
+    }
+  }
+
+  var scanWindowStart = 0;
+  var scanLeft = TEXT_SCAN_BUDGET;
+  function takeTextScan() {
+    var now = Date.now();
+    if (now - scanWindowStart >= RESOLVE_RETRY_MS) {
+      scanWindowStart = now;
+      scanLeft = TEXT_SCAN_BUDGET;
+    }
+    if (scanLeft <= 0) return false;
+    scanLeft -= 1;
+    return true;
+  }
+
+  // 500 ms for the first few misses, then doubling.
+  function retryDelay(misses) {
+    return Math.min(RESOLVE_RETRY_MAX_MS, RESOLVE_RETRY_MS * Math.pow(2, Math.max(0, (misses || 0) - 2)));
+  }
+
+  // Find an element again after a reload or re-render: by selector first,
+  // then by tag and leading text.
+  function resolveTarget(t) {
+    var el = null;
+    if (t.selector) {
+      try { el = document.querySelector(t.selector); } catch (e) { el = null; }
+    }
+    if (el && !isOwnNode(el) && (!t.tag || el.tagName.toLowerCase() === t.tag)) return el;
+    if (!t.text || !t.tag) return null;
+    var list;
+    try { list = document.getElementsByTagName(t.tag); } catch (e) { return null; }
+    var max = Math.min(list.length, TEXT_SCAN_MAX);
+    for (var i = 0; i < max; i++) {
+      if (!takeTextScan()) return null;
+      if (!isOwnNode(list[i]) && textFingerprint(list[i]) === t.text) return list[i];
+    }
+    return null;
+  }
+
+  function deepActiveElement() {
+    var a = document.activeElement;
+    for (var guard = 0; guard < 32 && a && a.shadowRoot && a.shadowRoot.activeElement; guard++) {
+      a = a.shadowRoot.activeElement;
+    }
+    return a;
+  }
+
+  // A focused field in the page keeps Space, arrows and ↵ for typing.
+  function pageOwnsTyping(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.isContentEditable) return true;
+    var tag = el.tagName.toLowerCase();
+    if (tag === "textarea" || tag === "select") return !el.disabled;
+    if (tag !== "input") return false;
+    var type = (el.getAttribute("type") || "text").toLowerCase();
+    return !NON_TEXT_INPUTS[type] && !el.disabled && !el.readOnly;
   }
 
   // ── Component detection (main-world — no isolation hop) ──
@@ -541,9 +778,8 @@ export const PICKER_SCRIPT = `
     } catch (e) { return {}; }
   }
 
-  function buildPickPayload(target, e) {
+  function buildPickPayload(target, point, altKey) {
     var r = target.getBoundingClientRect();
-    var hasShadowRoot = Boolean(target.shadowRoot);
     return {
       selector: buildSelector(target),
       tag: target.tagName.toLowerCase(),
@@ -554,12 +790,15 @@ export const PICKER_SCRIPT = `
         width: Math.round(r.width),
         height: Math.round(r.height)
       },
-      click: { x: Math.round(e.clientX), y: Math.round(e.clientY) },
+      click: { x: Math.round(point.x), y: Math.round(point.y) },
       styles: extractComputedStyles(target),
       devicePixelRatio: window.devicePixelRatio || 1,
-      altKey: e.altKey,
-      hasShadowRoot: hasShadowRoot,
-      href: (typeof location !== "undefined") ? location.href : ""
+      altKey: Boolean(altKey),
+      // Inside a shadow tree, or hosting one: page selectors cannot reach the
+      // rendered content, so the parent warns that the selector is brittle.
+      hasShadowRoot: Boolean(target.shadowRoot) || insideShadowTree(target),
+      href: (typeof location !== "undefined") ? location.href : "",
+      text: textFingerprint(target)
     };
   }
 
@@ -573,119 +812,1017 @@ export const PICKER_SCRIPT = `
     } catch (e) { /* */ }
   }
 
-  // ── Event handlers ──────────────────────────────────────
-  function onMouseMove(e) {
-    if (!active || frozen) return;
-    lastMousePos.x = e.clientX;
-    lastMousePos.y = e.clientY;
-    var target = targetFromEvent(e);
-    if (!target || target === lastHover) return;
-    if (target === overlay) return;
-    if (selectedSet.has(target)) { hideOverlay(); return; }
-    lastHover = target;
-    paintOverlay(target);
+  // ── Picks ───────────────────────────────────────────────
+  // The least-used colour, earliest first: picks 1-8 get the eight colours in
+  // order, the ninth repeats the first, and a dropped pick frees its colour.
+  // The note's regions hold their colours like picks do.
+  function nextColorIndex() {
+    var counts = [];
+    for (var c = 0; c < PICK_COLORS.length; c++) counts.push(0);
+    for (var i = 0; i < picks.length; i++) {
+      counts[((picks[i].colorIndex % PICK_COLORS.length) + PICK_COLORS.length) % PICK_COLORS.length] += 1;
+    }
+    for (var r = 0; r < regionColors.length; r++) {
+      counts[((regionColors[r] % PICK_COLORS.length) + PICK_COLORS.length) % PICK_COLORS.length] += 1;
+    }
+    var best = 0;
+    for (var k = 1; k < counts.length; k++) {
+      if (counts[k] < counts[best]) best = k;
+    }
+    return best;
   }
 
-  function onScroll() {
-    if (!active || frozen) return;
-    hideOverlay();
+  function pickIndexOf(el) {
+    for (var i = 0; i < picks.length; i++) {
+      if (picks[i].el === el) return i;
+    }
+    return -1;
   }
 
-  function onMouseDown(e) {
-    if (!active || frozen) return;
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-    var target = targetFromEvent(e);
-    if (!target) return;
-    if (e.shiftKey) {
-      if (selectedSet.has(target)) {
-        removeSelected(target);
-        hideOverlay();
-        return;
+  function setPickElement(p, el) {
+    p.el = el;
+    p.payload = buildPickPayload(el, p.click, false);
+    p.selector = p.payload.selector;
+    p.tag = p.payload.tag;
+    p.text = p.payload.text;
+    p.missing = false;
+    p.lastTry = 0;
+    p.misses = 0;
+  }
+
+  function addPick(el, point, colorIndex) {
+    if (picks.length >= MAX_PICKS) return false;
+    var p = {
+      el: null,
+      click: { x: point.x, y: point.y },
+      colorIndex: colorIndex,
+      payload: null,
+      selector: "",
+      tag: "",
+      text: "",
+      missing: false,
+      lastTry: 0,
+      misses: 0,
+      box: null
+    };
+    setPickElement(p, el);
+    picks.push(p);
+    activePick = picks.length - 1;
+    return true;
+  }
+
+  function removePickAt(index) {
+    if (index < 0 || index >= picks.length) return;
+    removeLayer(picks[index].box);
+    picks.splice(index, 1);
+    if (litPick === index) litPick = -1;
+    else if (litPick > index) litPick -= 1;
+    if (activePick >= index) activePick -= 1;
+    if (activePick < 0 || activePick >= picks.length) activePick = picks.length - 1;
+  }
+
+  function clearPicks() {
+    for (var i = 0; i < picks.length; i++) removeLayer(picks[i].box);
+    picks = [];
+    activePick = -1;
+    litPick = -1;
+    shiftDirty = false;
+  }
+
+  function pickPayload(p) {
+    if (!p.missing && p.el && p.el.isConnected) {
+      try { p.payload = buildPickPayload(p.el, p.click, false); } catch (e) { /* keep last */ }
+    }
+    var out = Object.assign({}, p.payload);
+    out.colorIndex = p.colorIndex;
+    out.missing = Boolean(p.missing);
+    return out;
+  }
+
+  // picks-changed is a full snapshot, so bursts (held arrow keys, hot reload)
+  // coalesce into one trailing message.
+  var picksPostTimer = null;
+  var picksPostReason = "";
+  function postPicks(reason) {
+    picksPostReason = reason;
+    if (picksPostTimer) return;
+    picksPostTimer = setTimeout(flushPicksPost, PICKS_POST_MS);
+  }
+
+  function flushPicksPost() {
+    if (!picksPostTimer) return;
+    clearTimeout(picksPostTimer);
+    picksPostTimer = null;
+    if (!active) return;
+    postToParent("picks-changed", {
+      picks: picks.map(pickPayload),
+      reason: picksPostReason,
+      active: activePick
+    });
+  }
+
+  // Picking moves keyboard focus out of a page field (as a real click
+  // elsewhere would) so Space, arrows and ↵ return to Annotate.
+  function releasePageField() {
+    var focused = deepActiveElement();
+    if (pageOwnsTyping(focused)) {
+      try { focused.blur(); } catch (e) { /* */ }
+    }
+    try { window.focus(); } catch (e) { /* */ }
+  }
+
+  function selectOnly(el, point) {
+    clearPicks();
+    addPick(el, point, nextColorIndex());
+  }
+
+  // ⇧ click: add the element, or drop it when it is already picked.
+  function togglePick(el, point) {
+    var index = pickIndexOf(el);
+    if (index !== -1) {
+      removePickAt(index);
+      return true;
+    }
+    return addPick(el, point, nextColorIndex());
+  }
+
+  function commitPick(target, point, shift, alt) {
+    if (!target || isOwnNode(target) || !target.isConnected) return;
+    lastMousePos.x = point.x;
+    lastMousePos.y = point.y;
+    releasePageField();
+    if (shift) {
+      if (togglePick(target, point)) {
+        shiftDirty = true;
+        postPicks("toggle");
+        scheduleRender();
       }
-      var overlayEl = paintSelectedOverlay(target);
-      if (!overlayEl) return;
-      selectedSet.add(target);
-      markedList.push(target);
-      selectedOverlays.set(target, overlayEl);
-      hideOverlay();
-      var payload = buildPickPayload(target, e);
-      // Stash the DOM ref for later remove() match — strip before posting.
-      payload.__el = target;
-      pendingShiftPicks.push(payload);
       return;
     }
-    var single = buildPickPayload(target, e);
-    // Track the picked element for fork resolution (single pick).
-    clearAllSelections();
-    selectedSet.add(target);
-    markedList = [target];
-    var pickedOverlay = paintSelectedOverlay(target);
-    if (pickedOverlay) selectedOverlays.set(target, pickedOverlay);
-    // Freeze the picker on plain clicks — chip is about to appear,
-    // no more hover / click / scroll until parent clears or
-    // deactivates. ⌥+click goes straight to the composer (no chip),
-    // so the user can ⌥+click multiple times in succession — don't
-    // freeze for those.
-    if (!e.altKey) {
-      setFrozen(true);
-      hideOverlay();
+    // ⌥ click on a loopback page goes straight to the chat and leaves the
+    // picks alone. Elsewhere the parent reviews it like a plain click, so it
+    // becomes the pick that review shows.
+    if (!(alt && isLocalDevPage())) {
+      selectOnly(target, point);
+      postPicks("click");
     }
-    postToParent("single-selected", { payload: single });
+    flushPicksPost();
+    var payload = buildPickPayload(target, point, alt);
+    if (!alt || !isLocalDevPage()) payload.colorIndex = picks.length > 0 ? picks[0].colorIndex : 0;
+    postToParent("single-selected", { payload: payload });
+    scheduleRender();
   }
 
-  function onClick(e) {
-    if (!active || frozen) return;
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-  }
-
-  function onKeyDown(e) {
-    if (!active) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      deactivate();
-      postToParent("exited");
+  // ↑/↓ on a pick replaces its element (colour kept); with add, the related
+  // element joins as a new pick in the next colour. Without picks the hover
+  // moves. Returns whether the key belongs to Annotate.
+  function stepSelection(direction, add, index, fromShiftKey) {
+    if (picks.length > 0) {
+      var i = index >= 0 && index < picks.length ? index : activePick;
+      if (i < 0 || i >= picks.length) i = picks.length - 1;
+      var p = picks[i];
+      if (p.missing) return true;
+      var next = relatedElement(p.el, direction);
+      // Nothing above the root or below a leaf, and never a second copy of
+      // an element that is already picked.
+      if (!next || pickIndexOf(next) !== -1) return true;
+      if (add) {
+        if (!addPick(next, p.click, nextColorIndex())) return true;
+      } else {
+        setPickElement(p, next);
+        activePick = i;
+      }
+      if (fromShiftKey) shiftDirty = true;
+      postPicks(add ? "add-related" : "move");
+      scheduleRender();
+      return true;
     }
+    if (hoverEl && hoverEl.isConnected && !spaceHeld) {
+      var related = relatedElement(hoverEl, direction);
+      if (related) {
+        hoverEl = related;
+        hoverFromKeys = true;
+        hoverFrame = null;
+        scheduleRender();
+      }
+      return true;
+    }
+    return false;
   }
 
   function flushBatch() {
-    if (!active) return;
-    if (pendingShiftPicks.length === 0) return;
-    // Strip the __el helper before posting (DOM nodes don't
-    // serialize via postMessage and the parent doesn't need them).
-    var elements = pendingShiftPicks.map(function(p) {
-      var clone = Object.assign({}, p);
-      delete clone.__el;
-      return clone;
-    });
-    pendingShiftPicks = [];
-    // Freeze — chip is about to appear. See onMouseDown for reasoning.
-    setFrozen(true);
-    hideOverlay();
+    if (!active || !shiftDirty) return;
+    shiftDirty = false;
+    flushPicksPost();
+    if (picks.length === 0) return;
     postToParent("batch-selected", {
-      elements: elements,
+      elements: picks.map(pickPayload),
       click: { x: lastMousePos.x, y: lastMousePos.y }
     });
   }
 
+  // A reload or re-render can replace a picked node. Find it again by
+  // selector, then text; until then it is reported missing and not drawn.
+  function refreshPick(p, now) {
+    if (p.el && p.el.isConnected) {
+      if (!p.missing) return false;
+      p.missing = false;
+      return true;
+    }
+    if (p.missing && now - p.lastTry < retryDelay(p.misses)) return false;
+    p.lastTry = now;
+    var found = resolveTarget(p);
+    if (found && pickIndexOf(found) === -1) {
+      p.el = found;
+      p.missing = false;
+      p.misses = 0;
+      return true;
+    }
+    p.misses += 1;
+    if (p.missing) return false;
+    p.missing = true;
+    return true;
+  }
+
+  // ── Frame shields ───────────────────────────────────────
+  // The picker only runs in the top document, so a click inside an embedded
+  // frame would reach that frame instead. While picking, a transparent shield
+  // covers each frame; hovering it says why it can't be picked.
+  var shields = [];
+  function createShield() {
+    var rec = {
+      node: makeLayer({
+        "z-index": "1",
+        "pointer-events": "auto",
+        "cursor": "not-allowed",
+        "background": "transparent"
+      }),
+      frame: null
+    };
+    if (!rec.node) return null;
+    rec.node.addEventListener("mousemove", function() {
+      if (!active || spaceHeld || !rec.frame) return;
+      hoverEl = null;
+      hoverFromKeys = false;
+      if (hoverFrame !== rec.frame) {
+        hoverFrame = rec.frame;
+        scheduleRender();
+      }
+    });
+    rec.node.addEventListener("mouseleave", function() {
+      if (hoverFrame === rec.frame) {
+        hoverFrame = null;
+        scheduleRender();
+      }
+    });
+    return rec;
+  }
+
+  // The part of an element that its clipping ancestors (scroll panes,
+  // overflow:hidden boxes) leave on screen, or null when none is. An absolute
+  // element escapes the ancestors below its containing block and a fixed one
+  // escapes them all, as in layout.
+  var CLIP_DEPTH_MAX = 64;
+  function clippedRect(el, r) {
+    var left = r.left;
+    var top = r.top;
+    var right = r.left + r.width;
+    var bottom = r.top + r.height;
+    var own = "static";
+    try { own = window.getComputedStyle(el).position || "static"; } catch (e) { own = "static"; }
+    if (own === "fixed") return r;
+    var needsPositioned = own === "absolute";
+    var cur = el;
+    for (var depth = 0; depth < CLIP_DEPTH_MAX; depth++) {
+      cur = parentOf(cur);
+      if (!cur || cur === document.body || cur === document.documentElement) break;
+      var cs;
+      try { cs = window.getComputedStyle(cur); } catch (e) { break; }
+      var position = cs.position || "static";
+      var transform = cs.transform || "none";
+      var containing = position !== "static" || transform !== "none";
+      if (!needsPositioned || containing) {
+        var clipX = (cs.overflowX || "visible") !== "visible";
+        var clipY = (cs.overflowY || "visible") !== "visible";
+        if (clipX || clipY) {
+          var a = cur.getBoundingClientRect();
+          if (clipX) { left = Math.max(left, a.left); right = Math.min(right, a.right); }
+          if (clipY) { top = Math.max(top, a.top); bottom = Math.min(bottom, a.bottom); }
+        }
+      }
+      if (containing) {
+        if (position === "fixed") break;
+        needsPositioned = position === "absolute";
+      }
+    }
+    if (right - left < 1 || bottom - top < 1) return null;
+    return { left: left, top: top, width: right - left, height: bottom - top };
+  }
+
+  function syncShields() {
+    var used = 0;
+    if (!spaceHeld) {
+      var frames = [];
+      try { frames = document.querySelectorAll("iframe, frame"); } catch (e) { frames = []; }
+      for (var i = 0; i < frames.length && used < FRAME_SHIELD_MAX; i++) {
+        var r = visibleRect(frames[i]);
+        if (!r || r.width < 1 || r.height < 1) continue;
+        // A frame scrolled out of its pane must not block what is there now.
+        r = clippedRect(frames[i], r);
+        if (!r) continue;
+        var rec = shields[used];
+        if (!rec || !ownLayer(rec.node)) {
+          rec = createShield();
+          if (!rec) break;
+          shields[used] = rec;
+        }
+        rec.frame = frames[i];
+        placeLayer(rec.node, r, 0);
+        used += 1;
+      }
+    }
+    for (var j = used; j < shields.length; j++) {
+      shields[j].frame = null;
+      hideLayer(shields[j].node);
+    }
+  }
+
+  // ── Pins ────────────────────────────────────────────────
+  function readPins(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length && out.length < PIN_MAX; i++) {
+      var raw = list[i];
+      if (!raw || typeof raw !== "object") continue;
+      if (typeof raw.id !== "string" || !raw.id || raw.id.length > 128) continue;
+      var number = Number(raw.number);
+      if (!isFinite(number) || number < 1 || number > 9999) continue;
+      var targets = [];
+      if (Array.isArray(raw.targets)) {
+        for (var j = 0; j < raw.targets.length && targets.length < PIN_TARGET_MAX; j++) {
+          var t = raw.targets[j];
+          if (!t || typeof t.selector !== "string" || t.selector.length > 8192) continue;
+          targets.push({
+            selector: t.selector,
+            tag: typeof t.tag === "string" && t.tag.length <= 128 ? t.tag.toLowerCase() : "",
+            text: typeof t.text === "string" ? t.text.slice(0, FINGERPRINT_MAX) : ""
+          });
+        }
+      }
+      var rect = null;
+      var rr = raw.rect;
+      if (rr && typeof rr === "object" &&
+          isFinite(rr.x) && isFinite(rr.y) && isFinite(rr.width) && isFinite(rr.height) &&
+          rr.width >= 0 && rr.height >= 0) {
+        rect = { x: Number(rr.x), y: Number(rr.y), width: Number(rr.width), height: Number(rr.height) };
+      }
+      if (targets.length === 0 && !rect) continue;
+      out.push({
+        id: raw.id,
+        number: Math.floor(number),
+        targets: targets,
+        rect: rect,
+        els: [],
+        lastTry: 0,
+        misses: 0,
+        node: null
+      });
+    }
+    return out;
+  }
+
+  function clearPinLayers() {
+    for (var i = 0; i < pins.length; i++) removeLayer(pins[i].node);
+    for (var j = 0; j < pinHighlights.length; j++) removeLayer(pinHighlights[j]);
+    pinHighlights = [];
+  }
+
+  function ensurePinNode(pin) {
+    if (ownLayer(pin.node)) return pin.node;
+    var n = makeLayer({
+      "z-index": "6",
+      "min-width": "20px",
+      "height": "20px",
+      "padding": "0 5px",
+      "border-radius": "999px",
+      "background": PICK_COLORS[0],
+      "color": "#fff",
+      "font": "600 11px/20px " + FONT,
+      "text-align": "center",
+      "box-shadow": "0 0 0 2px #fff, 0 2px 6px rgba(0,0,0,0.25)",
+      "pointer-events": "auto",
+      "cursor": "pointer"
+    });
+    if (!n) return null;
+    n.textContent = String(pin.number);
+    // A press on a pin is the pin's: no pick and no region.
+    n.addEventListener("mousedown", function() {
+      pointerStart = null;
+    });
+    n.addEventListener("mouseenter", function() {
+      if (active && !spaceHeld) postToParent("pin-hover", { id: pin.id, rect: pinRect(n) });
+    });
+    n.addEventListener("mouseleave", function() {
+      if (active) postToParent("pin-hover", { id: null });
+    });
+    n.addEventListener("click", function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (active && !spaceHeld) postToParent("pin-click", { id: pin.id, rect: pinRect(n) });
+    });
+    pin.node = n;
+    return n;
+  }
+
+  // Where the pin sits in the viewport, so the parent can place the note
+  // next to it.
+  function pinRect(node) {
+    try {
+      var r = node.getBoundingClientRect();
+      return { x: r.left, y: r.top, width: r.width, height: r.height };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  var pinHighlights = [];
+  function highlightLayer(index) {
+    var layer = pinHighlights[index];
+    if (ownLayer(layer)) return layer;
+    layer = makeLayer({
+      "z-index": "3",
+      "border": "1.5px dashed " + PICK_COLORS[0],
+      "border-radius": "0",
+      "background": tint(PICK_COLORS[0], 0.1)
+    });
+    pinHighlights[index] = layer;
+    return layer;
+  }
+
+  function renderPins(now) {
+    var status = [];
+    var used = 0;
+    for (var i = 0; i < pins.length; i++) {
+      var pin = pins[i];
+      var rects = [];
+      var found = false;
+      if (pin.rect) {
+        found = true;
+        rects.push({
+          left: pin.rect.x - window.scrollX,
+          top: pin.rect.y - window.scrollY,
+          width: pin.rect.width,
+          height: pin.rect.height
+        });
+      } else {
+        var retry = now - pin.lastTry >= retryDelay(pin.misses);
+        var tried = false;
+        for (var j = 0; j < pin.targets.length; j++) {
+          var el = pin.els[j];
+          if ((!el || !el.isConnected) && retry) {
+            el = resolveTarget(pin.targets[j]);
+            pin.els[j] = el;
+            tried = true;
+          }
+          if (el && el.isConnected) {
+            found = true;
+            var r = visibleRect(el);
+            if (r) rects.push(r);
+          }
+        }
+        if (tried) {
+          pin.lastTry = now;
+          pin.misses = found ? 0 : pin.misses + 1;
+        }
+      }
+      status.push({ id: pin.id, found: found });
+      var node = ensurePinNode(pin);
+      if (node) {
+        if (rects.length === 0) {
+          hideLayer(node);
+        } else {
+          applyStyles(node, {
+            "display": "block",
+            "pointer-events": spaceHeld ? "none" : "auto",
+            "left": Math.max(0, rects[0].left + window.scrollX - 15) + "px",
+            "top": Math.max(0, rects[0].top + window.scrollY - 15) + "px"
+          });
+        }
+      }
+      if (pin.id === pinHighlightId) {
+        for (var k = 0; k < rects.length; k++) {
+          var layer = highlightLayer(used);
+          if (layer) placeLayer(layer, rects[k], 3);
+          used += 1;
+        }
+      }
+    }
+    for (var h = used; h < pinHighlights.length; h++) hideLayer(pinHighlights[h]);
+    var key = JSON.stringify(status);
+    if (key !== lastPinStatus) {
+      lastPinStatus = key;
+      postToParent("pins-status", { pins: status });
+    }
+  }
+
+  // ── Render ──────────────────────────────────────────────
+  var renderQueued = false;
+  function scheduleRender() {
+    if (renderQueued || !active) return;
+    renderQueued = true;
+    var run = function() {
+      renderQueued = false;
+      if (active) render();
+    };
+    if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  function renderHover() {
+    ensureHoverLayers();
+    if (spaceHeld || regionDrag) { hideHover(); return; }
+    var target = hoverFrame || hoverEl;
+    if (!target || (!hoverFrame && pickIndexOf(target) !== -1)) { hideHover(); return; }
+    var r = visibleRect(target);
+    if (!r) { hideHover(); return; }
+    if (hoverBox) placeLayer(hoverBox, r, 3);
+    placeHoverTab(hoverFrame ? frameLabel(hoverFrame) : pickLabel(target), r);
+  }
+
+  function render() {
+    if (!ensureRoot()) return;
+    var now = Date.now();
+    var changed = false;
+    for (var i = 0; i < picks.length; i++) {
+      if (refreshPick(picks[i], now)) changed = true;
+    }
+    if (changed) postPicks("resolved");
+    for (var j = 0; j < picks.length; j++) {
+      var p = picks[j];
+      if (!ownLayer(p.box)) p.box = makeLayer({ "z-index": "2" });
+      if (!p.box) continue;
+      var r = p.missing ? null : visibleRect(p.el);
+      if (!r) { hideLayer(p.box); continue; }
+      stylePick(p, j === litPick);
+      placeLayer(p.box, r, 3);
+    }
+    renderHover();
+    syncShields();
+    renderPins(now);
+    var sx = window.scrollX || 0;
+    var sy = window.scrollY || 0;
+    if (sx !== lastScrollX || sy !== lastScrollY) {
+      lastScrollX = sx;
+      lastScrollY = sy;
+      postToParent("page-scroll", { x: sx, y: sy });
+    }
+  }
+
+  // ── Space: use the page ─────────────────────────────────
+  function reducedMotion() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function setSpaceHeld(next) {
+    if (spaceHeld === next) return;
+    spaceHeld = next;
+    pointerStart = null;
+    cancelRegionDrag();
+    if (spaceHeld) {
+      restoreCursor();
+      hoverFrame = null;
+    } else {
+      applyCursor();
+    }
+    if (hostEl) {
+      applyStyles(hostEl, {
+        "opacity": spaceHeld ? "0.35" : "1",
+        "transition": reducedMotion() ? "none" : "opacity 120ms ease-out"
+      });
+    }
+    scheduleRender();
+    postToParent("space-held", { held: spaceHeld });
+  }
+
+  // ── Regions ─────────────────────────────────────────────
+  // A drag draws a region: the parent paints the box and captures it, so
+  // only its geometry is posted here. Every point is clamped to the
+  // viewport, which is what a screenshot can hold.
+  function viewportSize() {
+    var docEl = document.documentElement;
+    return {
+      width: (docEl && docEl.clientWidth) || window.innerWidth || 0,
+      height: (docEl && docEl.clientHeight) || window.innerHeight || 0
+    };
+  }
+
+  function regionDragRect() {
+    var size = viewportSize();
+    var x0 = Math.min(Math.max(regionDrag.x0, 0), size.width);
+    var y0 = Math.min(Math.max(regionDrag.y0, 0), size.height);
+    var x1 = Math.min(Math.max(regionDrag.x1, 0), size.width);
+    var y1 = Math.min(Math.max(regionDrag.y1, 0), size.height);
+    return {
+      x: Math.round(Math.min(x0, x1)),
+      y: Math.round(Math.min(y0, y1)),
+      width: Math.round(Math.abs(x1 - x0)),
+      height: Math.round(Math.abs(y1 - y0))
+    };
+  }
+
+  function postRegionDrag(phase) {
+    if (!regionDrag) return;
+    postToParent("region-drag", {
+      phase: phase,
+      rect: regionDragRect(),
+      scroll: { x: window.scrollX || 0, y: window.scrollY || 0 }
+    });
+  }
+
+  // Moves are posted at most once a frame.
+  function queueRegionDragMove() {
+    if (regionDragPostQueued) return;
+    regionDragPostQueued = true;
+    var run = function() {
+      regionDragPostQueued = false;
+      if (active && regionDrag) postRegionDrag("move");
+    };
+    if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  function startRegionDrag(start, x, y) {
+    regionDrag = { x0: start.x, y0: start.y, x1: x, y1: y };
+    hoverEl = null;
+    hoverFrame = null;
+    hoverFromKeys = false;
+    scheduleRender();
+    postRegionDrag("move");
+  }
+
+  // A box thinner than the threshold on either side is no region.
+  function endRegionDrag() {
+    if (!regionDrag) return;
+    var r = regionDragRect();
+    postRegionDrag(r.width >= DRAG_THRESHOLD && r.height >= DRAG_THRESHOLD ? "end" : "cancel");
+    regionDrag = null;
+  }
+
+  function cancelRegionDrag() {
+    if (!regionDrag) return;
+    postRegionDrag("cancel");
+    regionDrag = null;
+  }
+
+  function describeElement(el) {
+    return {
+      selector: buildSelector(el),
+      tag: el.tagName.toLowerCase(),
+      componentName: detectComponentName(el),
+      text: textFingerprint(el),
+      hasShadowRoot: Boolean(el.shadowRoot) || insideShadowTree(el)
+    };
+  }
+
+  // What a region shows: the outermost elements wholly inside it, or, when it
+  // sits inside one element, the innermost element around it. Bounded, so a
+  // huge page costs no more than REGION_SCAN_MAX boxes.
+  function regionElements(r) {
+    var TOL = 2;
+    var right = r.x + r.width;
+    var bottom = r.y + r.height;
+    var all = [];
+    try { all = document.body ? document.body.getElementsByTagName("*") : []; } catch (e) { all = []; }
+    var max = Math.min(all.length, REGION_SCAN_MAX);
+    var inside = [];
+    var insideSet = new Set();
+    for (var i = 0; i < max; i++) {
+      var el = all[i];
+      if (isOwnNode(el) || SKIP_CHILD_TAGS[el.tagName.toLowerCase()]) continue;
+      var b = visibleRect(el);
+      if (!b || b.width < 1 || b.height < 1) continue;
+      if (b.left >= r.x - TOL && b.top >= r.y - TOL &&
+          b.left + b.width <= right + TOL && b.top + b.height <= bottom + TOL) {
+        inside.push({ el: el, area: b.width * b.height, order: i });
+        insideSet.add(el);
+      }
+    }
+    var outer = inside.filter(function(entry) {
+      for (var p = parentOf(entry.el), guard = 0; p && guard < 1000; p = parentOf(p), guard++) {
+        if (insideSet.has(p)) return false;
+      }
+      return true;
+    });
+    if (outer.length > REGION_ELEMENTS_MAX) {
+      outer = outer
+        .sort(function(a, b) { return b.area - a.area; })
+        .slice(0, REGION_ELEMENTS_MAX)
+        .sort(function(a, b) { return a.order - b.order; });
+    }
+    if (outer.length > 0) return outer.map(function(entry) { return describeElement(entry.el); });
+    var around = null;
+    try {
+      around = typeof document.elementFromPoint === "function"
+        ? document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+        : null;
+    } catch (e) { around = null; }
+    for (var guard2 = 0; around && guard2 < 1000; guard2++) {
+      if (isOwnNode(around)) { around = null; break; }
+      var a = visibleRect(around);
+      if (a && a.left <= r.x + TOL && a.top <= r.y + TOL &&
+          a.left + a.width >= right - TOL && a.top + a.height >= bottom - TOL) break;
+      around = parentOf(around);
+    }
+    return around && around !== document.documentElement ? [describeElement(around)] : [];
+  }
+
+  function showOverlaysAfterCapture() {
+    if (captureHideTimer) { clearTimeout(captureHideTimer); captureHideTimer = null; }
+    captureRequestId = "";
+    if (hostEl) hostEl.style.setProperty("visibility", "visible", "important");
+  }
+
+  // The parent screenshots the region with Zeros' own boxes and pins out of
+  // the way, and names the elements it showed. The answer waits two frames
+  // so the hidden overlays are off screen.
+  function prepareCapture(requestId, rect) {
+    if (captureHideTimer) clearTimeout(captureHideTimer);
+    captureRequestId = requestId;
+    if (hostEl) hostEl.style.setProperty("visibility", "hidden", "important");
+    captureHideTimer = setTimeout(showOverlaysAfterCapture, CAPTURE_HIDE_MAX_MS);
+    var elements = [];
+    try { elements = regionElements(rect); } catch (e) { elements = []; }
+    var frames = 0;
+    var tick = function() {
+      frames += 1;
+      if (captureRequestId !== requestId) return;
+      if (frames < 2) { next(); return; }
+      postToParent("capture-ready", { requestId: requestId, elements: elements });
+    };
+    var next = function() {
+      if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(tick);
+      else setTimeout(tick, 16);
+    };
+    next();
+  }
+
+  function readRegionColors(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length && out.length < REGION_COLORS_MAX; i++) {
+      var c = Number(list[i]);
+      if (isFinite(c) && Math.floor(c) === c && c >= 0 && c < PICK_COLORS.length) out.push(c);
+    }
+    return out;
+  }
+
+  // P O R A pick a drawing tool and ⌘Z takes back the last mark, while the
+  // parent draws regions here.
+  function regionKey(e) {
+    var lower = typeof e.key === "string" ? e.key.toLowerCase() : "";
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) return lower === "z" ? "undo" : null;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat) return null;
+    if (lower === "p") return "pen";
+    if (lower === "o") return "ellipse";
+    if (lower === "r") return "rect";
+    if (lower === "a") return "arrow";
+    return null;
+  }
+
+  // ── Event handlers ──────────────────────────────────────
+  // Listeners sit on window in the capture phase so page handlers on window,
+  // document or elements never see a pick. Events on Zeros' own pins and
+  // shields (retargeted to the host) are left to reach them.
+  // A press belongs to whoever had it when it went down: Space pressed or
+  // released mid-press must not hand the page a release (or a click) whose
+  // press it never saw, nor swallow the release of a press it did see.
+  var pressOwner = "";
+  function pressIsPage() {
+    return pressOwner ? pressOwner === "page" : spaceHeld;
+  }
+
+  function onPointerGuard(e) {
+    if (!active || e.button !== 0) return;
+    if (e.type === "pointerdown") pressOwner = spaceHeld ? "page" : "picker";
+    if (pressIsPage()) return;
+    if (e.target === hostEl) return;
+    // Not prevented: cancelling pointerdown would suppress the mousedown that
+    // blocks focus and text selection below.
+    e.stopImmediatePropagation();
+  }
+
+  // A drag the picker owns moves nothing on the page either.
+  function onMoveGuard(e) {
+    if (!active || (!pointerStart && !regionDrag)) return;
+    if (e.target === hostEl) return;
+    e.stopImmediatePropagation();
+  }
+
+  function onMouseDown(e) {
+    if (!active || e.button !== 0) return;
+    pressOwner = spaceHeld ? "page" : "picker";
+    if (spaceHeld) return;
+    e.preventDefault();
+    if (e.target !== hostEl) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
+    cancelRegionDrag();
+    // A press on a frame shield can still drag a region (it picks nothing);
+    // one on a pin is the pin's, whose own listener clears this below.
+    var target = targetFromEvent(e);
+    pointerStart = target || e.target === hostEl
+      ? { x: e.clientX, y: e.clientY, target: target }
+      : null;
+  }
+
+  function onMouseUp(e) {
+    if (!active || e.button !== 0 || pressIsPage()) return;
+    if (e.target !== hostEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
+    var start = pointerStart;
+    pointerStart = null;
+    if (!start || spaceHeld) return;
+    var dx = e.clientX - start.x;
+    var dy = e.clientY - start.y;
+    // A real drag is a region capture, never a pick.
+    if (regionDrag || Math.sqrt(dx * dx + dy * dy) >= DRAG_THRESHOLD) {
+      if (!regionDrag) startRegionDrag(start, e.clientX, e.clientY);
+      regionDrag.x1 = e.clientX;
+      regionDrag.y1 = e.clientY;
+      endRegionDrag();
+      scheduleRender();
+      return;
+    }
+    if (!start.target) return;
+    var target = hoverFromKeys && hoverEl && hoverEl.isConnected ? hoverEl : start.target;
+    commitPick(target, { x: e.clientX, y: e.clientY }, e.shiftKey, e.altKey);
+  }
+
+  function onClick(e) {
+    if (!active || e.button !== 0 || pressIsPage()) return;
+    if (e.target === hostEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+
+  function onMouseMove(e) {
+    if (!active || spaceHeld) return;
+    if (pointerStart || regionDrag) {
+      // The press ended where this page could not see it (outside the window).
+      if ((e.buttons & 1) === 0) {
+        if (regionDrag) {
+          regionDrag.x1 = e.clientX;
+          regionDrag.y1 = e.clientY;
+          endRegionDrag();
+        }
+        pointerStart = null;
+      } else if (regionDrag) {
+        regionDrag.x1 = e.clientX;
+        regionDrag.y1 = e.clientY;
+        queueRegionDragMove();
+        return;
+      } else {
+        var mx = e.clientX - pointerStart.x;
+        var my = e.clientY - pointerStart.y;
+        if (Math.sqrt(mx * mx + my * my) >= DRAG_THRESHOLD) {
+          startRegionDrag(pointerStart, e.clientX, e.clientY);
+          return;
+        }
+      }
+    }
+    // Chromium repeats the last position after a scroll; that must not undo a
+    // hover moved with ↑/↓.
+    if (hoverFromKeys && e.clientX === lastMousePos.x && e.clientY === lastMousePos.y) return;
+    lastMousePos.x = e.clientX;
+    lastMousePos.y = e.clientY;
+    var target = targetFromEvent(e);
+    if (!target) return;
+    hoverFromKeys = false;
+    if (target === hoverEl && !hoverFrame) return;
+    hoverEl = target;
+    hoverFrame = null;
+    scheduleRender();
+  }
+
+  function onMouseOut(e) {
+    if (!active || e.relatedTarget) return;
+    hoverEl = null;
+    hoverFrame = null;
+    hoverFromKeys = false;
+    scheduleRender();
+  }
+
+  function consume(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+
+  function isSpace(e) {
+    return e.code === "Space" || e.key === " ";
+  }
+
+  function onKeyDown(e) {
+    if (!active) return;
+    // A key that confirms or cancels an input-method composition is the
+    // composition's, never Annotate's.
+    if (e.isComposing || e.keyCode === 229) return;
+    if (isSpace(e)) {
+      if (spaceHeld) { consume(e); return; }
+      // Chords stay with the page and app; a focused page field types it.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (pageOwnsTyping(deepActiveElement())) return;
+      consume(e);
+      setSpaceHeld(true);
+      return;
+    }
+    // While Space is held every other key belongs to the page.
+    if (spaceHeld) return;
+    // A focused page text field keeps Escape too (it closes the field's own
+    // suggestions); picking elsewhere hands the keys back.
+    if (pageOwnsTyping(deepActiveElement())) return;
+    if (e.key === "Escape") {
+      consume(e);
+      if (regionDrag) {
+        pointerStart = null;
+        cancelRegionDrag();
+        scheduleRender();
+        return;
+      }
+      // Picks and regions go in one step, then the mode.
+      if (picks.length > 0 || regionsLive > 0) {
+        if (picks.length > 0) {
+          clearPicks();
+          postPicks("escape");
+          flushPicksPost();
+          scheduleRender();
+        }
+        if (regionsLive > 0) postToParent("regions-escape");
+        return;
+      }
+      deactivate();
+      postToParent("exited");
+      return;
+    }
+    if (regionsLive > 0) {
+      var tool = regionKey(e);
+      if (tool) {
+        consume(e);
+        postToParent("region-key", { key: tool });
+        return;
+      }
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      var direction = e.key === "ArrowUp" ? "up" : "down";
+      if (stepSelection(direction, e.shiftKey, -1, e.shiftKey)) consume(e);
+      return;
+    }
+    if (e.key === "Enter") {
+      var target = hoverFrame ? null : hoverEl;
+      if (!target || !target.isConnected) return;
+      consume(e);
+      var r = target.getBoundingClientRect();
+      commitPick(target, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, e.shiftKey, false);
+    }
+  }
+
   function onKeyUp(e) {
-    if (e.key !== "Shift") return;
-    flushBatch();
+    if (!active) return;
+    if (isSpace(e) && spaceHeld) {
+      // Also stops a focused page button from activating on release.
+      consume(e);
+      setSpaceHeld(false);
+      return;
+    }
+    if (e.key === "Shift") flushBatch();
+  }
+
+  // A Space release lost to another window must not leave picking paused.
+  function onWindowBlur() {
+    if (spaceHeld) setSpaceHeld(false);
   }
 
   // ⌘+Shift+D from inside the iframe — bubble to parent so the
   // global shortcut works when focus is in the page (e.g., user
   // is reading article content). Attached unconditionally so
-  // entering design mode from a cold page works.
+  // entering Annotate from a cold page works.
   function onToggleRequestKey(e) {
     if (!e.shiftKey || e.altKey) return;
     if (!(e.metaKey || e.ctrlKey)) return;
+    // A page field and an input method keep the chord (D13), as the app's
+    // own text fields do.
+    if (e.isComposing || e.keyCode === 229) return;
+    if (pageOwnsTyping(deepActiveElement())) return;
     var matches = /^[a-z]$/i.test(e.key)
       ? e.key.toLowerCase() === "d"
       : /^\\p{L}$/u.test(e.key) && e.code === "KeyD";
@@ -696,28 +1833,65 @@ export const PICKER_SCRIPT = `
   }
 
   // ── Activate / deactivate ──────────────────────────────
+  var observer = null;
+  var refreshTimer = null;
+  function onMutations(records) {
+    for (var i = 0; i < records.length; i++) {
+      if (records[i].target !== hostEl) {
+        scheduleRender();
+        return;
+      }
+    }
+  }
+
   function activate() {
     if (active) return;
     active = true;
-    document.addEventListener("mousemove", onMouseMove, true);
-    document.addEventListener("mousedown", onMouseDown, true);
-    document.addEventListener("click", onClick, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("pointerdown", onPointerGuard, true);
+    window.addEventListener("pointerup", onPointerGuard, true);
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("mouseup", onMouseUp, true);
+    window.addEventListener("click", onClick, true);
+    window.addEventListener("dblclick", onClick, true);
+    window.addEventListener("mousemove", onMouseMove, true);
+    window.addEventListener("pointermove", onMoveGuard, true);
+    window.addEventListener("mousemove", onMoveGuard, true);
+    document.addEventListener("mouseout", onMouseOut, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("scroll", scheduleRender, { capture: true, passive: true });
+    window.addEventListener("resize", scheduleRender);
+    lastScrollX = NaN;
+    lastScrollY = NaN;
+    applyCursor();
+    ensureRoot();
     try {
-      cursorBody = document.body;
-      savedCursor = cursorBody.style.getPropertyValue("cursor");
-      savedCursorPriority = cursorBody.style.getPropertyPriority("cursor");
-      cursorBody.style.setProperty("cursor", "crosshair", "important");
-    } catch (e) { cursorBody = null; }
-    ensureOverlay();
+      observer = new MutationObserver(onMutations);
+      observer.observe(document.documentElement, {
+        subtree: true, childList: true, attributes: true, characterData: true
+      });
+    } catch (e) { observer = null; }
+    // CSS animations and transitions move elements without a DOM mutation.
+    refreshTimer = setInterval(function() {
+      if (!document.hidden && (picks.length > 0 || pins.length > 0)) scheduleRender();
+    }, RESOLVE_RETRY_MS);
+    scheduleRender();
   }
 
   // The page's own inline body cursor is restored on exit, not erased.
   var cursorBody = null;
   var savedCursor = "";
   var savedCursorPriority = "";
+  function applyCursor() {
+    if (cursorBody) return;
+    try {
+      cursorBody = document.body;
+      savedCursor = cursorBody.style.getPropertyValue("cursor");
+      savedCursorPriority = cursorBody.style.getPropertyPriority("cursor");
+      cursorBody.style.setProperty("cursor", "crosshair", "important");
+    } catch (e) { cursorBody = null; }
+  }
   function restoreCursor() {
     if (!cursorBody) return;
     try {
@@ -730,15 +1904,43 @@ export const PICKER_SCRIPT = `
   function deactivate() {
     if (!active) return;
     active = false;
-    setFrozen(false);
-    hideOverlay();
-    clearAllSelections();
-    document.removeEventListener("mousemove", onMouseMove, true);
-    document.removeEventListener("mousedown", onMouseDown, true);
-    document.removeEventListener("click", onClick, true);
-    document.removeEventListener("keydown", onKeyDown, true);
-    document.removeEventListener("keyup", onKeyUp, true);
-    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("pointerdown", onPointerGuard, true);
+    window.removeEventListener("pointerup", onPointerGuard, true);
+    window.removeEventListener("mousedown", onMouseDown, true);
+    window.removeEventListener("mouseup", onMouseUp, true);
+    window.removeEventListener("click", onClick, true);
+    window.removeEventListener("dblclick", onClick, true);
+    window.removeEventListener("mousemove", onMouseMove, true);
+    window.removeEventListener("pointermove", onMoveGuard, true);
+    window.removeEventListener("mousemove", onMoveGuard, true);
+    document.removeEventListener("mouseout", onMouseOut, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", onKeyUp, true);
+    window.removeEventListener("blur", onWindowBlur);
+    window.removeEventListener("scroll", scheduleRender, true);
+    window.removeEventListener("resize", scheduleRender);
+    if (observer) { try { observer.disconnect(); } catch (e) { /* */ } observer = null; }
+    if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    if (picksPostTimer) { clearTimeout(picksPostTimer); picksPostTimer = null; }
+    clearPicks();
+    clearPinLayers();
+    pins = [];
+    pinHighlightId = null;
+    lastPinStatus = "";
+    shields = [];
+    hoverBox = null;
+    hoverTab = null;
+    hoverEl = null;
+    hoverFrame = null;
+    hoverFromKeys = false;
+    pointerStart = null;
+    regionDrag = null;
+    regionsLive = 0;
+    regionColors = [];
+    showOverlaysAfterCapture();
+    pressOwner = "";
+    spaceHeld = false;
+    if (hostEl) applyStyles(hostEl, { "opacity": "1" });
     restoreCursor();
     removeRoot();
   }
@@ -818,8 +2020,8 @@ export const PICKER_SCRIPT = `
   }
 
   function resolveForkTarget(selector, index) {
-    if (typeof index === "number" && index >= 0 && index < markedList.length) {
-      var fromList = markedList[index];
+    if (typeof index === "number" && index >= 0 && index < picks.length) {
+      var fromList = picks[index].el;
       if (fromList && fromList.parentNode) return fromList;
     }
     if (selector) {
@@ -828,8 +2030,8 @@ export const PICKER_SCRIPT = `
         if (found) return found;
       } catch (e) { /* invalid selector */ }
     }
-    if (markedList.length > 0) {
-      var last = markedList[markedList.length - 1];
+    if (picks.length > 0) {
+      var last = picks[picks.length - 1].el;
       if (last && last.parentNode) return last;
     }
     return null;
@@ -1695,23 +2897,62 @@ export const PICKER_SCRIPT = `
     if (op === "activate") activate();
     else if (op === "deactivate") deactivate();
     else if (op === "clear-selections") {
-      // Chip dismissed — clear overlays AND unfreeze so picker
-      // resumes accepting hover/clicks.
-      clearAllSelections();
-      setFrozen(false);
+      // The parent dismissed its selection UI; it already knows, so no echo.
+      clearPicks();
+      scheduleRender();
     }
     else if (op === "remove-selection-at" && typeof d.index === "number") {
-      // markedList mirrors the parent's selectedElements[] order
-      // (one entry per shift+click in insertion order). Remove
-      // that element's overlay; parent already updated its state.
-      var el = markedList[d.index];
-      if (el) removeSelected(el);
+      // Picks mirror the parent's selectedElements order.
+      removePickAt(Math.floor(d.index));
+      scheduleRender();
     }
     else if (op === "flush-batch") {
       // Parent forwarded a Shift release that landed outside the
       // iframe (e.g., focus was in the React chrome when user
       // lifted Shift). Flush any pending batch we accumulated.
       flushBatch();
+    }
+    else if (op === "move-pick") {
+      if (!active || spaceHeld) return;
+      if (d.direction !== "up" && d.direction !== "down") return;
+      var index = typeof d.index === "number" && isFinite(d.index) ? Math.floor(d.index) : -1;
+      stepSelection(d.direction, d.add === true, index, false);
+    }
+    else if (op === "space-hold") {
+      if (active && typeof d.held === "boolean") setSpaceHeld(d.held);
+    }
+    else if (op === "light-pick") {
+      litPick = typeof d.index === "number" && isFinite(d.index) ? Math.floor(d.index) : -1;
+      scheduleRender();
+    }
+    else if (op === "set-pins") {
+      clearPinLayers();
+      pins = readPins(d.pins);
+      lastPinStatus = "";
+      scheduleRender();
+    }
+    else if (op === "highlight-pin") {
+      pinHighlightId = typeof d.id === "string" ? d.id : null;
+      scheduleRender();
+    }
+    else if (op === "set-regions") {
+      var live = Number(d.live);
+      regionsLive = isFinite(live) && live > 0 ? Math.min(Math.floor(live), 1000) : 0;
+      regionColors = readRegionColors(d.colors);
+    }
+    else if (op === "capture-prepare") {
+      if (!active) return;
+      var captureId = typeof d.requestId === "string" ? d.requestId.slice(0, 128) : "";
+      var cr = d.rect;
+      if (!captureId || !cr || typeof cr !== "object" ||
+          !isFinite(cr.x) || !isFinite(cr.y) || !isFinite(cr.width) || !isFinite(cr.height)) return;
+      prepareCapture(captureId, {
+        x: Number(cr.x), y: Number(cr.y),
+        width: Math.max(0, Number(cr.width)), height: Math.max(0, Number(cr.height))
+      });
+    }
+    else if (op === "capture-done") {
+      if (typeof d.requestId === "string" && d.requestId === captureRequestId) showOverlaysAfterCapture();
     }
     else if (op === "fork-request") {
       var requestId = typeof d.requestId === "string" ? d.requestId.slice(0, 128) : "";
@@ -1735,7 +2976,7 @@ export const PICKER_SCRIPT = `
   window.addEventListener("message", onParentMessage, true);
 
   // Always-on toggle-shortcut listener (works even when not active,
-  // so user can enter design mode from a focused page).
+  // so user can enter Annotate from a focused page).
   document.addEventListener("keydown", onToggleRequestKey, true);
 
   // ── Sentinel ────────────────────────────────────────────

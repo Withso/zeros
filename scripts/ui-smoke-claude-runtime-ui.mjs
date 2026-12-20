@@ -97,10 +97,10 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
     await expect(state.locator("[data-background-task-run]")).toHaveCount(id === "background-run-2" || id === "background-run-late" ? 1 : 0);
     if (id !== "background-run-finished") {
       await expect(state.getByText("Waiting for 1 background task", { exact: true })).toBeVisible();
-      const elapsed = await state.locator("[role=status] .tabular-nums").innerText();
+      const elapsed = await state.locator("[data-background-tasks] .tabular-nums").innerText();
       const minutes = Number(elapsed.match(/(\d+)m/)?.[1] ?? 0);
       const seconds = Number(elapsed.match(/(\d+)s/)?.[1] ?? 0);
-      check(`${id} waiting uses the original turn clock`, minutes * 60 + seconds >= 52, elapsed);
+      check(`${id} waiting shows the task's own run time`, minutes * 60 + seconds >= 52, elapsed);
     } else await expect(state.getByText("Waiting for 1 background task", { exact: true })).toHaveCount(0);
   }
   await expect(page.locator("#background-run-2 [data-background-task-run]")).toHaveText("Run2");
@@ -117,6 +117,20 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await expect(child.locator("[data-agent-label]").first()).toContainText("Agent · Plan · Haiku 5.5");
   await child.getByRole("button", { name: "Agent Plan the migration", exact: true }).click();
   await expect(child.getByRole("button", { name: "Read 1 line router.ts", exact: true })).toBeVisible();
+  // The line beside an open Agent folds it; the header stays the keyboard toggle.
+  const childHeader = child.getByRole("button", { name: "Agent Plan the migration", exact: true });
+  await child.locator("[data-agent-rail]").click();
+  await expect(childHeader).toHaveAttribute("aria-expanded", "false");
+  await expect(child.getByRole("button", { name: "Read 1 line router.ts", exact: true })).toHaveCount(0);
+  await expect(childHeader).toBeInViewport();
+  // Open in tab is a hover arrow; cloud offers it from the child transcript alone.
+  const openParent = parent.getByRole("button", { name: "Open in tab" }).first();
+  await expect(openParent).toHaveCSS("opacity", "0");
+  await parent.getByRole("button", { name: "Agent Review the workspace", exact: true }).hover();
+  await expect(openParent).toHaveCSS("opacity", "1");
+  await openParent.click();
+  await expect(parent).toHaveAttribute("data-opened-child", "explore");
+  check("An Agent folds from its line and opens in its own tab from a hover arrow", true);
   const resumed = page.locator("#claude-agent-resumed");
   await expect(resumed.getByLabel("Agent working", { exact: true })).toBeVisible();
   await expect(resumed.locator("[data-agent-label]")).toHaveText("Agent · Explore · Sonnet 5.5 High");
@@ -195,6 +209,22 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     const off = await page.evaluate(() => window.claudeRuntimeUi.updates.at(-1)?.env.ZEROS_CLAUDE_IDLE_COMPACTION);
     check(`${placement} Idle compaction Off remains explicit after reload`, off === "0");
+
+    const autoCompact = page.getByRole("combobox", { name: "Claude auto-compact at", exact: true });
+    await expect(autoCompact).toHaveText("Default");
+    await autoCompact.click();
+    await page.getByRole("option", { name: "150K", exact: true }).click();
+    await expect(autoCompact).toHaveText("150K");
+    const chosen = await page.evaluate(() => ({ updates: window.claudeRuntimeUi.updates, preferences: window.claudeRuntimeUi.preferences() }));
+    check(`${placement} Auto-compact at 150K updates loaded Claude sessions and the synced preference`,
+      chosen.updates.at(-1)?.env.ZEROS_CLAUDE_AUTO_COMPACT_WINDOW === "150000" &&
+      chosen.preferences.some(edit => edit.path.join(".") === "models.claude_code.auto_compact_window" && edit.value === 150000));
+    await page.reload();
+    await expect(autoCompact).toHaveText("150K");
+    await autoCompact.click();
+    await page.getByRole("option", { name: "Default", exact: true }).click();
+    const cleared = await page.evaluate(() => window.claudeRuntimeUi.updates.at(-1)?.env);
+    check(`${placement} Auto-compact at Default sends no window`, cleared !== undefined && !("ZEROS_CLAUDE_AUTO_COMPACT_WINDOW" in cleared));
   }
 
   // Dev runs the unified Settings rail, where Browser is a device page: the

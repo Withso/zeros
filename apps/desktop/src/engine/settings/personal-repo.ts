@@ -35,7 +35,6 @@ import {
 import {
   sanitizeLayer,
   SCHEMA_URL_REPO,
-  SCHEMA_URL_WORKSPACE,
   type RawSettingsDoc,
 } from "./schema";
 
@@ -157,6 +156,16 @@ export function workspaceSettingsPath(root: string): string {
   return file;
 }
 
+/** A repository's committed `.zeros/settings.toml` (D1): Zeros no longer reads it, so Customize lists its
+ *  servers under Found. False when Git can't say, as for a folder that is no checkout. */
+export function isRepoSettingsTracked(checkout: string): boolean {
+  try {
+    return git(checkout, ["ls-files", "--", WORKSPACE_FILE]) !== "";
+  } catch {
+    return false;
+  }
+}
+
 /** Rename only ignored, untracked personal state; never hide or rename tracked legacy settings. */
 export function migrateWorkspaceSettings(root: string): string {
   const checkout = personalWorkspaceRoot(root);
@@ -232,6 +241,56 @@ export function isPersonalSettingsFileTracked(
 ): boolean {
   if (!existsSync(path.join(root, ".git"))) return false;
   return git(root, ["ls-files", "--", relative]) !== "";
+}
+
+/** The checkout's Git index, identified without running Git; "" when it cannot be (no index, unusual metadata). */
+function gitIndexSignature(checkout: string): string {
+  try {
+    const dotGit = path.join(checkout, ".git");
+    let gitDir = dotGit;
+    let kind = "dir";
+    // Read without a prior stat so nothing can swap the path in between: a
+    // directory answers EISDIR, a worktree's .git file holds its gitdir line.
+    let pointer: string | undefined;
+    try {
+      pointer = readFileSync(dotGit, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EISDIR") return "";
+    }
+    if (pointer !== undefined) {
+      kind = pointer.trim();
+      if (!kind.startsWith("gitdir: ")) return "";
+      gitDir = path.resolve(checkout, kind.slice(8));
+    }
+    const index = statSync(path.join(gitDir, "index"));
+    return `${kind}:${index.dev}:${index.ino}:${index.ctimeMs}:${index.mtimeMs}:${index.size}`;
+  } catch {
+    return "";
+  }
+}
+
+const trackedChecks = new Map<string, { signature: string; tracked: boolean }>();
+
+/**
+ * A live read (persist=false) never runs ensureLocalSettingsIgnored, and a completed import is not repeated, so a
+ * branch that starts tracking the file is caught here, on each read. Cached for the checkout's current Git index,
+ * which a checkout or `git add` rewrites.
+ */
+function assertPersonalSettingsFileUntracked(root: string, relative: PersonalSettingsPath): void {
+  const key = `${root}\0${relative}`;
+  const signature = gitIndexSignature(root);
+  const cached = trackedChecks.get(key);
+  let tracked: boolean;
+  if (signature && cached?.signature === signature) tracked = cached.tracked;
+  else {
+    tracked = isPersonalSettingsFileTracked(root, relative);
+    if (signature) {
+      if (trackedChecks.size >= 256) trackedChecks.delete(trackedChecks.keys().next().value!);
+      trackedChecks.set(key, { signature, tracked });
+    }
+  }
+  if (tracked)
+    throw new Error(`${relative} is tracked by Git. Untrack it before using it for personal settings.`);
 }
 
 /** Before creating the file, require it to be untracked and effectively ignored; a higher-priority negation is an error. */
@@ -330,6 +389,7 @@ export function readPersonalRepoSettings(
     if (isUserFile && !current.exists) return current;
     assertRegularSettingsPath(root);
     if (current.exists && persist) ensureLocalSettingsIgnored(root);
+    else if (current.exists) assertPersonalSettingsFileUntracked(root, LOCAL_FILE);
     if (current.doc.settings_version === PERSONAL_SETTINGS_VERSION)
       return current;
     // Provider requests may use home as cwd; its settings are never repository migration input, even under another channel.
@@ -387,6 +447,8 @@ export function readPersonalWorkspaceSettings(
       checkout,
       path.relative(checkout, file) as PersonalSettingsPath,
     );
+    if (!persist && existsSync(file))
+      assertPersonalSettingsFileUntracked(checkout, path.relative(checkout, file) as PersonalSettingsPath);
     const current = readSettingsFile(file);
     if (persist && current.exists)
       ensureLocalSettingsIgnored(
@@ -400,31 +462,4 @@ export function readPersonalWorkspaceSettings(
       error: error instanceof Error ? error.message : String(error),
     };
   }
-}
-
-/** Write only overrides so new workspaces inherit changes to repository defaults. */
-export function initializeWorkspaceSettings(root: string): void {
-  const checkout = personalWorkspaceRoot(root);
-  const file = migrateWorkspaceSettings(checkout);
-  ensureLocalSettingsIgnored(
-    checkout,
-    path.relative(checkout, file) as PersonalSettingsPath,
-  );
-  if (existsSync(file)) return;
-  writeSettingsFile(
-    file,
-    { settings_version: PERSONAL_SETTINGS_VERSION },
-    {
-      schemaUrl:
-        checkout === personalRepoRoot(checkout)
-          ? SCHEMA_URL_REPO
-          : SCHEMA_URL_WORKSPACE,
-      existingText:
-        "# Personal overrides for this workspace. Unset values inherit repository and user defaults.\n" +
-        (checkout !== personalRepoRoot(checkout) &&
-        file === repoLocalSettingsPath(checkout)
-          ? "# The branch tracks settings.toml; this excluded file holds private workspace overrides.\n"
-          : ""),
-    },
-  );
 }

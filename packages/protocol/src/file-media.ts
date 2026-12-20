@@ -26,6 +26,9 @@ export function fileMediaType(path: string): { kind: "image" | "video" | "docume
   return null;
 }
 
+/** Any other workspace file streams as opaque bytes, for download only. */
+export const FILE_DOWNLOAD_MIME_TYPE = "application/octet-stream";
+
 export function withImageDownloadFilename(source: string, path: string): string {
   const filename = path.split("/").pop();
   if (!filename || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(source)) return source;
@@ -33,7 +36,7 @@ export function withImageDownloadFilename(source: string, path: string): string 
   return `${source.split("#", 1)[0]}#zeros-filename=${encodeURIComponent(filename)}`;
 }
 export const fileMediaDescriptorSchema = z.object({
-  mimeType: z.string().refine(value => [...Object.values(IMAGE_TYPES), ...Object.values(VIDEO_TYPES), ...Object.values(DOCUMENT_TYPES)].includes(value)),
+  mimeType: z.string().refine(value => value === FILE_DOWNLOAD_MIME_TYPE || [...Object.values(IMAGE_TYPES), ...Object.values(VIDEO_TYPES), ...Object.values(DOCUMENT_TYPES)].includes(value)),
   version: z.string().min(1).max(192).regex(/^[0-9.:-]+$/),
 });
 export type FileMediaDescriptor = z.infer<typeof fileMediaDescriptorSchema>;

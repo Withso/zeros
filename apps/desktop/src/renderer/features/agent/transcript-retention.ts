@@ -21,6 +21,34 @@ export function canApplyTranscriptRead(
     current.executionId === before.executionId && current.sessionId === before.sessionId);
 }
 
+/** Work in a slot that keeps its transcript payload in memory (the eviction pass also checks local send state). */
+function turnWorkActive(slot: AgentSessionState, background: (slot: AgentSessionState) => boolean): boolean {
+  return slot.status === "streaming" || slot.activeTurnStartedAt != null || !!slot.pendingPermission ||
+    slot.pendingPermissions.length > 0 || slot.pendingQuestions.length > 0 || !!slot.cloudPromptPending || !!slot.cloudStop ||
+    (slot.cloudOutbox?.pendingCount ?? 0) > 0 || background(slot);
+}
+
+/** Resident transcripts outside the committed deck that a store change affects: one whose turn just finished the work
+ *  that kept it in memory (`ended`), or a scrolled-up copy past `limit` rows (`overgrown`). A cloud turn ends by push,
+ *  with no local send left to run the eviction pass, so the store change itself must report it. Null when neither. */
+export function hiddenTranscriptChanges(
+  sessions: Readonly<Record<string, AgentSessionState>>,
+  previous: Readonly<Record<string, AgentSessionState>>,
+  retained: ReadonlySet<string>,
+  background: (slot: AgentSessionState) => boolean,
+  limit: number,
+): { ended: string[]; overgrown: string[] } | null {
+  if (sessions === previous) return null;
+  let ended: string[] | undefined, overgrown: string[] | undefined;
+  for (const [chatId, slot] of Object.entries(sessions)) {
+    const before = previous[chatId];
+    if (!before || before === slot || retained.has(chatId) || slot.transcriptState !== "resident") continue;
+    if (turnWorkActive(before, background) && !turnWorkActive(slot, background)) (ended ??= []).push(chatId);
+    if (slot.historyExpanded && slot.messages.length > limit) (overgrown ??= []).push(chatId);
+  }
+  return ended || overgrown ? { ended: ended ?? [], overgrown: overgrown ?? [] } : null;
+}
+
 export interface TranscriptRetentionPins {
   /** The chat still owns one of the bounded retained transcript views. */
   retained: boolean;

@@ -8,6 +8,7 @@ import {
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { readsWorkspaceMachine } from "../workspace-machine-reads";
+import { observeRunStatuses } from "./run-failure-store";
 
 type Listener = () => void;
 type RunActivityTarget = Pick<Workspace, "id" | "path">;
@@ -132,6 +133,7 @@ export function useWorkspaceRunActivitySync(
           workspaceId: target.id,
           sessionIds: [],
         });
+        observeRunStatuses(target.path, result.actions);
         return hasRunningAction(result.actions);
       }).catch(() => {
         // A transient bridge failure must retain the last confirmed signal.

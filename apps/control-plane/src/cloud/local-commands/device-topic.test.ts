@@ -159,7 +159,7 @@ describe("the device topic's open", () => {
   });
 
   it.each([
-    ["token_end", 0, 0], ["deploy_drain", 0, 0], ["revoked", 0, 1], [undefined, 1, 0],
+    ["token_end", 0, 0], ["deploy_drain", 0, 0], ["revoked", 0, 1], ["missed_pong", 1, 0], [undefined, 1, 0],
   ] as const)("stopped by its socket (%s) while its row was written, ends as that stop would: %i closes, %i orphans", async (reason, closes, orphans) => {
     const f = fixture();
     let written!: () => void;
@@ -188,6 +188,19 @@ describe("the device topic's stream", () => {
     expect(f.holds[0]!.release).toHaveBeenCalledOnce();
     expect(f.closeStream).not.toHaveBeenCalled();
     expect(f.lease.orphan).not.toHaveBeenCalled();
+  });
+
+  it("closes its row and logs missed_pong when its socket missed a pong, as a client's close would", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const f = fixture(), opened = await f.ready(f.open());
+    opened.stop("missed_pong");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(f.holds[0]!.release).toHaveBeenCalledOnce();
+    expect(f.closeStream).toHaveBeenCalledOnce();
+    expect(f.lease.orphan).not.toHaveBeenCalled();
+    const closed = log.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("[local-commands] channel_closed "));
+    expect(closed).toHaveLength(1);
+    expect(JSON.parse(closed[0]!.slice("[local-commands] channel_closed ".length)).reason).toBe("missed_pong");
   });
 
   it("reads as the socket's person after a reauthentication", async () => {

@@ -7,8 +7,17 @@ import { CodeReviewError } from "@zeros/protocol/code-review";
 import type { AgentToolSet } from "./agent-tools";
 import type { DriverMcpServers } from "./gateway";
 import { McpRuntimeActivity } from "./runtime-activity";
+/** The native name of the product tools every execution receives. */
+export const WORKSPACE_TOOLS_MCP_KEY = "zeros_workspace";
+
+export interface WorkspaceToolAccess {
+  env: Readonly<Record<string, string>>;
+  writable: boolean;
+  check(write: boolean): void;
+}
 
 export interface WorkspaceToolAdmission {
+  coordination?: () => WorkspaceToolAccess;
   agentId: string;
   conversationId: string;
   /** The tool grant: fresh for every native start. */
@@ -24,6 +33,7 @@ export interface WorkspaceToolGrant {
   servers: DriverMcpServers;
   /** Whether this grant was admitted with review tools, whose writes Stop must fence. */
   review: boolean;
+  coordination?: boolean;
   /** Stop: abort this execution's calls in flight while keeping the grant. */
   cancel(): void;
   revoke(): void;
@@ -88,8 +98,8 @@ export class WorkspaceToolsMcp {
       await this.listening;
       this.assertCurrent(entry);
       return {
-        servers: { zeros_workspace: { type: "http", url: `${this.origin}/mcp/${id}`, headers: { Authorization: `Bearer ${entry.credential}` } } },
-        review: tools.includesReview !== false,
+        servers: { [WORKSPACE_TOOLS_MCP_KEY]: { type: "http", url: `${this.origin}/mcp/${id}`, headers: { Authorization: `Bearer ${entry.credential}` } } },
+        review: tools.includesReview !== false, coordination: tools.includesCoordination,
         cancel: () => { entry.calls.abort(); entry.calls = new AbortController(); },
         revoke: () => { void this.close(entry); },
         dispose: () => this.close(entry),

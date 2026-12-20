@@ -22,6 +22,12 @@ describe("EmptyState", () => {
     expect(markup).toContain('data-slot="empty-state"');
   });
 
+  it("can hold its icon in a 32px tile, a 14px fg2 glyph on bg2 (Cust-MCP-Scope-2 #2)", () => {
+    const markup = render({ tile: true });
+    expect(markup).toMatch(/<span aria-hidden="true" data-empty-state-tile="" class="bg-bg2 text-fg2 flex size-8 shrink-0 items-center justify-center rounded-lg"><svg[^>]*class="[^"]*\bsize-3\.5\b/);
+    expect(render()).not.toContain("data-empty-state-tile");
+  });
+
   it("puts an optional title between the icon and the line", () => {
     const markup = render({ title: "Setup" });
     expect(markup).toMatch(

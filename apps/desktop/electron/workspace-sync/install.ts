@@ -5,6 +5,7 @@ import { zerosWorkspacesRoot } from "../../src/engine/db/paths";
 import { SyncWantedFollower } from "./wanted";
 import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
+import type { SyncRepository } from "@zeros/protocol/workspace-sync";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
 import { getSessionUserForMain, onBeforeMainSignOut, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { openInTerminal, setCloudItemFolderResolver } from "../ipc/commands/shell";
@@ -20,7 +21,7 @@ import { CloudGitMirror } from "./cloud-git";
 import { maintainSharedGitStores } from "./shared-git";
 import WebSocket from "ws";
 import { DeviceControlError } from "../local-commands/control";
-import { DirectSyncConnection, SyncConnectError, syncGrantRefusal, type DirectDeps, type SyncSocket } from "./connection";
+import { DirectSyncConnection, listedRepositories, SyncConnectError, syncGrantRefusal, type DirectDeps, type SyncSocket } from "./connection";
 import { WORKSPACE_SYNC_STATUS_EVENT } from "../../shared/workspace-sync";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -38,10 +39,10 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
     return account && device ? JSON.stringify([ownerGeneration, account.accountId, device.deviceId, device.registrationId, device.instanceId]) : null;
   };
   /** The grant route (D+H) maps refusals to what the popup says. */
-  const grantFor = async (workspaceId: string): ReturnType<DirectDeps["grant"]> => {
+  const grantFor = async (workspaceId: string, repository?: SyncRepository): ReturnType<DirectDeps["grant"]> => {
     const device = local.device();
     if (!device) throw new SyncConnectError("not_connected");
-    try { return await local.control.syncGrant(device, workspaceId); }
+    try { return await local.control.syncGrant(device, workspaceId, repository); }
     catch (error) { throw error instanceof DeviceControlError ? syncGrantRefusal(error) : new SyncConnectError("unavailable"); }
   };
   // The same dial as the control plane's dialWorker: port-auth cookie and grant headers, no redirects.
@@ -52,7 +53,12 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
   const manager = new SyncManager({
     settings: { get: key => getAppSetting(key), set: (key, value) => setAppSetting(key, value) },
     identity: () => { const user = getSessionUserForMain(); return user ? { accountId: user.accountId, deviceId: deviceIdFor(store, user.accountId) } : null; },
-    connect: (workspaceId, handlers) => DirectSyncConnection.connect({ grant: () => grantFor(workspaceId), dial }, handlers),
+    connect: (workspaceId, handlers, repository) => DirectSyncConnection.connect({ grant: () => grantFor(workspaceId, repository), dial }, handlers),
+    repositories: (workspaceId, signal) => {
+      const device = local.device();
+      if (!device) return Promise.reject(new SyncConnectError("not_connected"));
+      return listedRepositories(() => local.control.syncRepositories(device, workspaceId, signal));
+    },
     setSyncing: async (workspaceId, syncing) => { const device = local.device(); if (device) await local.control.setSyncing(device, workspaceId, syncing); },
     unavailable: () => { void follower.hint(); },
     pausedMs: () => cloudCatalogLive() ? PAUSED_WITH_CATALOG_MS : 60_000,
@@ -60,13 +66,16 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
       emitEvent(WORKSPACE_SYNC_STATUS_EVENT, withFolders(statuses));
       emitEvent("workspace-sync:archived-cleanups", manager.archivedCleanups());
     },
-    open: (folder, identity, deps = {}) => {
+    // sync-repositories-v1: a repository's subfolder keeps its history in that repository's shared Git store, read
+    // with that repository's token.
+    open: (folder, identity, deps = {}, repository) => {
       const key = ownerKey(), device = local.device();
       const isCurrent = () => key !== null && key === ownerKey() && deps.isCurrent?.() !== false;
       return SyncEngine.open(folder, identity, { ...deps, gitFactory: (root, meta) => new CloudGitMirror(root, meta, {
         channel: syncChannelFolder(zerosWorkspacesRoot()), workspaceId: identity.workspaceId, isCurrent, signal: deps.signal,
-        scope: () => device ? local.control.workspaceGitScope(device, identity.workspaceId, deps.signal) : Promise.reject(new Error("Device is not registered.")),
-        token: () => device ? local.control.githubReadToken(device, identity.workspaceId, deps.signal) : Promise.reject(new Error("Device is not registered.")),
+        scope: () => device ? local.control.workspaceGitScope(device, identity.workspaceId, deps.signal)
+          .then(scope => repository ? { ...scope, repository: repository.repository } : scope) : Promise.reject(new Error("Device is not registered.")),
+        token: () => device ? local.control.githubReadToken(device, identity.workspaceId, deps.signal, repository?.identity) : Promise.reject(new Error("Device is not registered.")),
         log: line => console.info(`[workspace-sync] ${line}`),
       }) });
     },

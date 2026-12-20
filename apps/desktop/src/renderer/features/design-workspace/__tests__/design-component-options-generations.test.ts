@@ -92,7 +92,7 @@ function render(target: Target) {
       React.createElement(DesignInspector, {
         workspaceId: target.workspaceId ?? "w", folder: "/repo", frame, frameSelected: !target.nodeId, selectedNodeId: target.nodeId ?? null,
         selectedNodeIds, details, lint: null, active: true, canvasBackground: "white",
-        onCanvasBackgroundChange: () => {}, motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {},
+        onCanvasBackgroundChange: () => {},
         zoomActionsRef: { current: null },
       } as never)),
   );
@@ -257,8 +257,7 @@ describe("the Options section across new generations of the same target", () => 
     const header = () => container.querySelector<HTMLElement>("[data-design-inspector-header]")!;
     const once = () => {
       expect(container.querySelectorAll("[data-design-component-of]")).toHaveLength(1);
-      // Its one action is Edit main; the zoom sits here too when there are no tabs.
-      expect([...header().querySelectorAll("button")].filter((button) => !button.getAttribute("aria-label")?.startsWith("Canvas zoom"))).toHaveLength(1);
+      expect(header().querySelectorAll("button")).toHaveLength(1);
       expect(header().querySelector("[data-design-edit-main]")?.textContent).toBe("Edit main");
       expect(container.querySelector("[data-design-select-instance]")).toBeNull();
       expect(container.querySelector("[data-design-part-reset]")).toBeNull();
@@ -321,12 +320,10 @@ describe("the Options section across new generations of the same target", () => 
 
   const tabs = () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')].map((tab) => tab.textContent?.trim());
   const editor = () => container.querySelector("[data-test-style-editor]")?.getAttribute("data-test-style-editor") ?? null;
-  const zoom = () => container.querySelector('[aria-label^="Canvas zoom"]');
 
   it("shows an instance its Size and then its Controls, with no tabs and no Style or CSS", async () => {
     await show({ file: "home/page.html", nodeId: "chip-1", sourceVersion: V1, instances: instances(CHIP) });
     expect(tabs()).toEqual([]);
-    expect(zoom()).not.toBeNull();
     const panel = container.querySelector<HTMLElement>("[data-design-options-panel]")!;
     expect(panel.querySelector("[data-test-style-editor]")?.getAttribute("data-test-style-editor")).toBe("size");
     const controls = panel.querySelector('[data-design-component-options="instance"]')!;
@@ -341,7 +338,6 @@ describe("the Options section across new generations of the same target", () => 
       componentIdentity: { kind: "instance", nodeId: "chip-1" }, runtime: { rootOid: "chip-1" } });
     expect(container.querySelector("[data-design-inspector-header]")?.getAttribute("data-design-component-of")).toBe("instance");
     expect(tabs()).toEqual([]);
-    expect(zoom()).not.toBeNull();
     const panel = container.querySelector<HTMLElement>("[data-design-options-panel]")!;
     expect(panel.querySelector("[data-test-style-editor]")?.getAttribute("data-test-style-editor")).toBe("size");
     expect(panel.querySelector('[data-design-component-options="instance"]')).not.toBeNull();
@@ -407,14 +403,13 @@ describe("the Options section across new generations of the same target", () => 
 
   it("gives a main Controls and Style, a layer inside it Style alone, and a plain layer Style and CSS", async () => {
     await show({ file: "components/chip.html", sourceVersion: V1, component: CHIP, componentIdentity: { kind: "main", name: "chip" } });
-    expect(tabs()).toEqual(["Controls", "Style"]);
+    expect(tabs()).toEqual(["Controls", "Design"]);
     await show({ file: "components/chip.html", nodeId: "label-1", sourceVersion: V1, component: CHIP, componentIdentity: { kind: "main", name: "chip" } });
     expect(tabs()).toEqual([]);
-    expect(zoom()).not.toBeNull();
     expect(editor()).toBe("all");
     expect(container.querySelector("[data-design-style-panel-css-mode]")).toBeNull();
     await show({ file: "home/page.html", nodeId: "card", sourceVersion: V1, instances: instances(CHIP) });
-    expect(tabs()).toEqual(["Style", "CSS"]);
+    expect(tabs()).toEqual(["Design", "Code"]);
     expect(editor()).toBe("all");
     expect(container.querySelector("[data-design-component-options]")).toBeNull();
   });
@@ -550,7 +545,6 @@ describe("the Options section across new generations of the same target", () => 
     await show({ file: "home/page.html", nodeId: designComponentPartNodeId("chip-1", "cc-label"), sourceVersion: V1,
       instances: instances(CHIP), componentIdentity: { kind: "instance", nodeId: "chip-1" } });
     expect(container.querySelector('[data-design-component-options="instance"]')).not.toBeNull();
-    expect(container.querySelector('[data-design-inspector-header] [aria-label^="Canvas zoom"]')).not.toBeNull();
     await show({ file: "home/page.html", sourceVersion: V1, component: CHIP, instances: instances(CHIP), componentIdentity: null, runtime: null });
     expect(container.querySelector("[data-design-component-options]")).toBeNull();
   });
@@ -559,7 +553,6 @@ describe("the Options section across new generations of the same target", () => 
     await show({ file: "home/page.html", nodeId: "mixed", sourceVersion: V1, instances: instances(CHIP),
       componentIdentity: { kind: "instance", nodeId: "chip-1" } });
     expect(container.querySelector("[data-design-component-options]")).toBeNull();
-    expect(container.querySelector('[data-design-inspector-header] [aria-label^="Canvas zoom"]')).not.toBeNull();
   });
 
   it("does not write to the previous workspace after an owner switch", async () => {

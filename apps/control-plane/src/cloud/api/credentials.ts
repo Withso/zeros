@@ -59,7 +59,7 @@ export class CloudApiCredentials {
           u.email,u.display_name,o.slug AS organization_slug,o.name AS organization_name FROM cloud_v2_tokens t
           JOIN cloud_v2_workspaces w ON w.id=t.workspace_id JOIN users u ON u.id=w.creator_user_id
           JOIN organizations o ON o.id=w.org_id JOIN organization_members m ON m.org_id=w.org_id AND m.user_id=w.creator_user_id
-          WHERE ${condition} AND t.kind='api' AND w.execution_mode<>'active' AND w.api_access AND w.stop_generation=t.api_stop_generation
+          WHERE ${condition} AND t.kind='api' AND w.bot_parent IS NULL AND w.execution_mode<>'active' AND w.api_access AND w.stop_generation=t.api_stop_generation
             AND w.state IN ('creating','starting','running')
             AND w.archived_at IS NULL AND ${LIVE_MEMBER}`;
     const result = tx ? await tx.query<CredentialRow>(query.text) : await withSystemStatement<CredentialRow>(this.pool, query);

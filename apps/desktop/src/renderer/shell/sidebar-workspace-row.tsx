@@ -48,8 +48,8 @@ import { ArchiveIcon } from "../shared/ui/archive-icon";
 import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
-import { useCloudWorkspaceStop } from "./cloud-workspace-stop";
+import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudWorkspaceRestart, useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
   prMarkGroups,
@@ -74,6 +74,8 @@ import { useAnyChatUnread } from "../features/agent/chat-unread";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   useAnyChatWorkingActivity,
+  useAnyChatCloudSendInFlight,
+  useAnyChatCompacting,
   useAnyChatAwaitingKind,
 } from "../features/agent/sessions-store";
 import { DEFAULT_REPO_SETTINGS_VIEW } from "../features/repositories/repo-page";
@@ -98,19 +100,24 @@ import {
 } from "../shared/ui/primitives/context-menu";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
-import { openWorkspaceInNewShellTab, shellTabForFolder } from "./shell-tabs-store";
+import { openWorkspaceInNewShellTab } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
 import { RepositoryIconDialog } from "./repository-icon-dialog";
 import { useAnyRunActionRunning } from "./terminal/run-activity-store";
+import { useRunFailureShown } from "./terminal/run-failure-store";
 import { useWorkspaceChangeLines } from "./use-workspace-change-lines";
 import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { workspaceLabel, workspaceTabDescription } from "./workspace-tabs";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Popover, PopoverAnchor, PopoverContent } from "../shared/ui/primitives/popover";
+import { canContinueOnNewBranch } from "./pr/continue-on-new-branch";
+import { useContinueOnNewBranch } from "./pr/continue-on-new-branch-dialog";
 import { SidebarWorkspaceHoverCard } from "./sidebar-workspace-hover-card";
 import { useSidebarWorkspacePreview } from "./use-sidebar-workspace-preview";
 import { pullRequestTarget } from "../state/workspace-repositories";
 import { readsWorkspaceMachine } from "./workspace-machine-reads";
+import { WorkspaceNameInput } from "./conversation/workspace-title";
+import { useWorkspaceRename } from "./use-workspace-rename";
 
 // --- CONSTANTS ---
 
@@ -304,12 +311,23 @@ export function SidebarWorkspaceRow({
   // keeps moving only while some chat's agent actually works.
   // Another Mac's turn reaches this one only through the account stream: its chats may be unknown here.
   const liveTurn = useCloudLiveTurn(workspace.path);
-  const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" ? "running" : null);
-  const working = activity !== null;
+  const cloudRow = isCloudWorkspace(workspace.path);
+  const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
+  const cloudAsleep = useCloudWorkspaceAsleep(cloudRow ? workspace.path : null);
+  const cloudSending = useAnyChatCloudSendInFlight(activityChatIds);
+  // Compact now runs outside a turn too: a compacting chat works either way.
+  const compacting = useAnyChatCompacting(activityChatIds);
+  const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" || compacting ? "running" : null);
+  // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working
+  // (a silent-worker stop). A wake this Mac started, or a send it still holds, is work starting.
+  const working = activity !== null && (!cloudAsleep || cloudSending);
+  const continueOnNewBranch = useContinueOnNewBranch(workspace);
+  const canContinue = !workspace.archivedAt && project?.isGitRepository !== false && canContinueOnNewBranch(workspace);
   const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);
+  const dispatch = useWorkspaceDispatch();
   const changeLines = useWorkspaceChangeLines(
     localFolder ? null : workspace,
     surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
@@ -325,15 +343,22 @@ export function SidebarWorkspaceRow({
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
-  const cloudRow = isCloudWorkspace(workspace.path);
-  const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
+  const runFailed = useRunFailureShown(workspace.path);
   const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
+  const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
+  const rename = useWorkspaceRename(workspace);
+  const [renaming, setRenaming] = useState(false);
+  const editingName = renaming && !!rename && !archiving;
+  // Losing the right to rename, or archiving, ends the edit for good.
+  if (renaming && !editingName) setRenaming(false);
   const rowStatus = sidebarRowStatus({
     archiving,
     setupFailed: setupFailureShown(workspace, setupAcknowledged),
+    runFailed,
     cloudStatus,
     awaiting: archiving ? null : awaitingKind,
     working,
+    compacting,
     unread,
   });
   const pulls = workspacePullRequests(workspace, islandKind);
@@ -363,7 +388,7 @@ export function SidebarWorkspaceRow({
   // One hover/focus action per row: Archive for a managed worktree, folder
   // settings for a legacy plain folder, nothing for a primary checkout.
   const action =
-    archiving || modeSwitching
+    archiving || modeSwitching || editingName
       ? null
       : !localFolder
         ? {
@@ -419,12 +444,14 @@ export function SidebarWorkspaceRow({
       aria-busy={archiving || modeSwitching || undefined}
       onPointerEnter={(event) => {
         if (!surfaceActive || !eventInsideOwnDom(event)) return;
+        if (editingName) return;
         onPrefetch(workspace);
         preview.scheduleOpen();
       }}
       onPointerLeave={preview.scheduleClose}
       onFocus={(event) => {
         if (!surfaceActive || !eventInsideOwnDom(event)) return;
+        if (editingName) return;
         onPrefetch(workspace);
         preview.scheduleOpen();
       }}
@@ -440,9 +467,9 @@ export function SidebarWorkspaceRow({
       onContextMenu={preview.close}
       onClick={(event) => {
         if (!eventInsideOwnDom(event)) return;
-        if (!surfaceActive || archiving) return;
+        if (!surfaceActive || archiving || editingName) return;
         preview.close();
-        // ⌘-click opens it in a new tab (or goes to its tab).
+        // ⌘-click opens it in a new tab.
         if (event.metaKey) openWorkspaceInNewShellTab(workspace.path);
         else onSelect(workspace);
       }}
@@ -493,8 +520,19 @@ export function SidebarWorkspaceRow({
         </ActivityScope.Provider>
         <span className={twoLine ? "flex min-w-0 flex-1 flex-col gap-0.5" : "contents"}>
         <span className={twoLine ? "flex h-4.5 min-w-0 items-center gap-2" : "contents"}>
-        {/* Only the name truncates; everything after it is shrink-0. */}
-        <span className="text-fg1 min-w-0 truncate">{label}</span>
+        {/* Only the name truncates; everything after it is shrink-0. Rename
+            turns it into the details card's field, its text kept in place. */}
+        {editingName && (
+          <WorkspaceNameInput
+            title={label}
+            onRename={rename}
+            onDone={() => setRenaming(false)}
+            className="text-fg1 pointer-events-auto -ml-1.5 h-4.5 flex-1 text-xs"
+            onFocus={(event) => event.currentTarget.select()}
+            onContextMenu={(event) => event.stopPropagation()}
+          />
+        )}
+        <span className={cn("text-fg1 min-w-0 truncate", editingName && "hidden")}>{label}</span>
         {showDraft && (
           <span className="text-fg2 inline-flex shrink-0" data-sidebar-draft-mark>
             <ComposerDraftIndicator />
@@ -558,14 +596,24 @@ export function SidebarWorkspaceRow({
         workspace={workspace}
         onArchive={() => onArchive(workspace)}
         archiveDisabled={archiving || modeSwitching}
+        onRestart={archiving ? undefined : restartCloud?.onRestart}
+        restartDisabledReason={restartCloud?.disabledReason}
         onStop={archiving ? undefined : stopCloud}
+        onContinue={canContinue ? continueOnNewBranch.request : undefined}
+        // A stopped cloud machine runs no Git until it is opened.
+        continueDisabled={working || modeSwitching || cloudAsleep}
+        onRename={rename && !archiving && !modeSwitching ? () => { preview.close(); setRenaming(true); } : undefined}
         openInTab={{
-          label: shellTabForFolder(workspace.path) ? "Go to tab" : "Open in new tab",
+          label: "Open in new tab",
           onSelect: () => openWorkspaceInNewShellTab(workspace.path),
         }}
+        onOpenRepositorySettings={project && !localFolder
+          ? () => dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id, view: DEFAULT_REPO_SETTINGS_VIEW })
+          : undefined}
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>
+      {continueOnNewBranch.dialog}
       {preview.open && (
         <PopoverContent
           ref={preview.contentRef}

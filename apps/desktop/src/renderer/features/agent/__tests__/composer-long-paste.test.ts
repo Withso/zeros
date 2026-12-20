@@ -15,7 +15,6 @@ vi.mock("../../../platform/files", () => ({
 }));
 
 import {
-  LONG_PASTE_ATTACHMENT_NAME,
   LONG_PASTE_CHARACTER_LIMIT,
   classifyComposerPaste,
   longPasteToAttachment,
@@ -47,7 +46,25 @@ describe("composer long-paste classification", () => {
       kind: "long-text",
       text,
     });
-    expect(LONG_PASTE_ATTACHMENT_NAME).toBe("pasted-text.txt");
+  });
+
+  it("names each long paste with its paste time", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 7));
+      const opts = { agentName: null, agentSupportsImage: false, modelId: null };
+      const first = longPasteToAttachment("a".repeat(3_001), opts);
+      const second = longPasteToAttachment("b".repeat(3_001), opts);
+      vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 8));
+      const later = longPasteToAttachment("c".repeat(3_001), opts);
+      expect([first.name, second.name, later.name]).toEqual([
+        "Pasted text 09.05.07.txt",
+        "Pasted text 09.05.07 (2).txt",
+        "Pasted text 09.05.08.txt",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("preserves the exact UTF-8 file while keeping its body out of draft state", async () => {
@@ -59,7 +76,7 @@ describe("composer long-paste classification", () => {
     });
 
     expect(attachment).toMatchObject({
-      name: "pasted-text.txt",
+      name: expect.stringMatching(/^Pasted text \d{2}\.\d{2}\.\d{2}( \(\d+\))?\.txt$/),
       mimeType: "text/plain",
       kind: "text",
       data: "",

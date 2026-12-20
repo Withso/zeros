@@ -4,12 +4,16 @@
 // Working, Idle, Archived). Each child is a two-line row:
 // its status dot or loader in the agent icon's place, then line 2 with the
 // status word or time, PR marks and, for a child elsewhere, where it runs.
-// Side chats are Workbench tabs of their own and never appear here.
+// Side chats are Workbench tabs of their own and never appear here. The
+// parent's background shell commands get a card of their own; one opens as a
+// read-only output view in place of the list.
 
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Bot, Terminal } from "lucide-react";
+import { Bot, SquareTerminal, Terminal } from "lucide-react";
+import { useBackgroundCommands, useOpenBackgroundCommand, type BackgroundCommand } from "../../../features/agent/background-commands";
+import { BackgroundCommandOutput, COMMAND_STATE_LABEL } from "./background-command-output";
 import { AgentActivityIndicator } from "../../../features/agent/agent-activity-indicator";
-import { chatAgentActivity } from "../../../features/agent/agent-activity";
+import { chatAgentActivity, cloudSendInFlight } from "../../../features/agent/agent-activity";
 import { AgentIcon } from "../../../features/agent/agent-icon";
 import { chatUnread, subscribeChatUnread } from "../../../features/agent/chat-unread";
 import { formatCompactAge } from "../../../features/agent/format-age";
@@ -27,17 +31,17 @@ import { selectActiveFolder, useWorkspaceDispatch, useWorkspaceStore, type ChatT
 import { useActiveWorkspace } from "../../../state/use-active-workspace";
 import { useLiveWorkspaces } from "../../../state/use-projects";
 import { findWorkspaceForFolder } from "../../../state/workspace-resolution";
-import { useActiveChatId, useChats } from "../../../state/workspace-store";
+import { useActiveChatId, useChats, workbenchScopeForFolder } from "../../../state/workspace-store";
 import { sessionName } from "../../conversation/session-switcher";
 import { SidebarGroupHeader } from "../../sidebar-group-header";
-import { useCloudErrorWorkspaceIds, useCloudWorkspaceStatus } from "../../sidebar-cloud-mark";
+import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds, useCloudWorkspaceStatus } from "../../sidebar-cloud-mark";
 import { prMarkGroups, workspacePullRequests, type SidebarPullRequest } from "../../sidebar-view-model";
 import { SidebarPlacementIcon, SidebarPrMarks, STATUS_TONE_CLS, sidebarStatusDot } from "../../sidebar-workspace-row-meta";
 import { horizontalOverflow } from "../../workspace-tabs";
 import type { WorkbenchTab } from "../tab-model";
 import { useWorkbenchStatusSource } from "../tab-status";
 import {
-  agentsChildCloudError,
+  agentsRowSignal,
   agentsGroupOf,
   agentsParentRoots,
   agentsRowPlace,
@@ -70,6 +74,13 @@ function useUnreadIds(ids: readonly string[]): ReadonlySet<string> {
     () => ids.filter((id) => chatUnread(id)).join("\u0001"),
     () => "",
   );
+  return useMemo(() => new Set(key ? key.split("\u0001") : []), [key]);
+}
+
+/** Which of these chats have a cloud send this Mac still holds (cloudSendInFlight), as one primitive. */
+function useCloudSendingIds(ids: readonly string[]): ReadonlySet<string> {
+  const key = useSessionsStore((state) =>
+    ids.filter((id) => cloudSendInFlight(state.sessions[id], state.pendingLocalTurns[id])).join("\u0001"));
   return useMemo(() => new Set(key ? key.split("\u0001") : []), [key]);
 }
 
@@ -116,7 +127,14 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const treeRootIds = useMemo(() => tree.roots.map((root) => root.chat.id), [tree]);
   // Hidden retained tabs stay inert: no transcript scans while inactive.
   const nativeOwners = useNativeSubagentOwners(active ? treeRootIds : NO_IDS);
-  const roots = useMemo(() => agentsParentRoots(tree.roots, nativeOwners), [tree, nativeOwners]);
+  const rootCommands = useBackgroundCommands(active ? treeRootIds : NO_IDS);
+  const listedOwners = useMemo(() => {
+    if (rootCommands.length === 0) return nativeOwners;
+    const owners = new Set(nativeOwners);
+    for (const command of rootCommands) owners.add(command.chatId);
+    return owners;
+  }, [nativeOwners, rootCommands]);
+  const roots = useMemo(() => agentsParentRoots(tree.roots, listedOwners), [tree, listedOwners]);
   const [picked, setPicked] = useState<string | null>(null);
   const viewingRoot = viewingId ? sessionRootId(tree, viewingId) : null;
   const parentId = (picked && roots.some((root) => root.chat.id === picked) ? picked : null)
@@ -139,9 +157,15 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const watchIds = active ? allChildIds : NO_IDS;
   const statuses = useSessionStatuses(watchIds);
   const unread = useUnreadIds(watchIds);
+  const sending = useCloudSendingIds(watchIds);
   const statusOf = useMemo(() => new Map(watchIds.map((id, index) => [id, statuses[index] ?? "idle"])), [watchIds, statuses]);
   const ownerIds = useMemo(() => (parentId ? [parentId, ...children.map((chat) => chat.id)] : NO_IDS), [parentId, children]);
   const natives = useNativeSubagents(active ? ownerIds : NO_IDS);
+  const commands = useBackgroundCommands(active ? ownerIds : NO_IDS);
+  const commandScope = workbenchScopeForFolder(folder);
+  const opened = useOpenBackgroundCommand((state) => state.byScope[commandScope]);
+  const openedIds = useMemo(() => (opened ? [opened.chatId] : NO_IDS), [opened]);
+  const openedCommand = useBackgroundCommands(active ? openedIds : NO_IDS).find((command) => command.taskId === opened?.taskId);
   // Every descendant's own workspace and place, for its row and for the
   // Needs you dot on its parent's tab.
   const places = useMemo(() => {
@@ -167,16 +191,19 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
     return seen.size ? [...seen].map((path) => ({ id: path, path })) : NO_CLOUD_FOLDERS;
   }, [places, tree]);
   const cloudErrors = useCloudErrorWorkspaceIds(childCloudFolders);
+  const cloudAsleep = useCloudAsleepWorkspaceIds(childCloudFolders);
   const signalOf = useCallback((chat: ChatThread): AgentsRowSignal => {
     const { place, own } = places.get(chat.id) ?? { place: NO_PLACE, own: null };
-    return {
+    return agentsRowSignal(chat, {
+      place,
       status: statusOf.get(chat.id) ?? "idle",
       unread: unread.has(chat.id),
-      archived: !!chat.archived,
       setupFailed: !!own && setupFailureShown(own, acknowledged.has(own.id)),
-      cloudError: agentsChildCloudError(place, chat.folder, cloudErrors),
-    };
-  }, [places, statusOf, unread, acknowledged, cloudErrors]);
+      errorFolders: cloudErrors,
+      asleepFolders: cloudAsleep,
+      sending: sending.has(chat.id),
+    });
+  }, [places, statusOf, unread, acknowledged, cloudErrors, cloudAsleep, sending]);
   // Hidden retained tabs read nothing; closed rows use the last message time.
   const { summaries } = useChatTranscriptSummaries(active && folder ? folder : null, null, active);
   // Stored chats stay browsable while a cloud runtime sleeps.
@@ -222,7 +249,20 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
 
   const groups = useMemo(() => groupAgentsRows(rows), [rows]);
   const select = (id: string) => openSession(dispatch, id);
+  const openCommand = useCallback((command: BackgroundCommand) =>
+    useOpenBackgroundCommand.getState().open(commandScope, command.chatId, command.taskId), [commandScope]);
+  // Commands sit after the work that needs attention, before what is idle.
+  const firstQuiet = groups.findIndex((group) => group.id !== "needs-you" && group.id !== "working");
+  const split = firstQuiet === -1 ? groups.length : firstQuiet;
 
+  if (openedCommand) {
+    return (
+      <div className="h-full min-h-0" data-agents-tab="">
+        <BackgroundCommandOutput command={openedCommand} active={active}
+          onBack={() => useOpenBackgroundCommand.getState().close(commandScope)} />
+      </div>
+    );
+  }
   if (roots.length === 0 && terminals.length === 0) {
     return <div className="text-fg3 flex h-full items-center justify-center text-xs" data-agents-empty="">No agents yet</div>;
   }
@@ -242,7 +282,11 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
           </AgentsParentStrip>
         )}
         <TabsContent value={parentId ?? ""} forceMount className="mt-0 flex flex-col gap-2">
-          {groups.map((group) => (
+          {groups.slice(0, split).map((group) => (
+            <AgentsGroupCard key={group.id} id={group.id} label={group.label} rows={group.rows} onOpen={select} />
+          ))}
+          {commands.length > 0 && <BackgroundCommandsCard commands={commands} active={active} onOpen={openCommand} />}
+          {groups.slice(split).map((group) => (
             <AgentsGroupCard key={group.id} id={group.id} label={group.label} rows={group.rows} onOpen={select} />
           ))}
         </TabsContent>
@@ -334,11 +378,68 @@ function AgentsGroupCard({ id, label, rows, onOpen }: {
   );
 }
 
+/** The parent's background shell commands, running and finished, newest first. */
+function BackgroundCommandsCard({ commands, active, onOpen }: {
+  commands: readonly BackgroundCommand[];
+  active: boolean;
+  onOpen: (command: BackgroundCommand) => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const listId = useId();
+  return (
+    <section
+      aria-label="Background commands"
+      className="bg-bg2 flex flex-col gap-0.5 rounded-xl p-1 [--surface-hover:var(--bg2-hover)]"
+      data-agents-group="background-commands"
+    >
+      <SidebarGroupHeader
+        level="group"
+        label="Background commands"
+        count={commands.length}
+        expanded={expanded}
+        controls={listId}
+        onToggle={() => setExpanded((value) => !value)}
+        className="rounded-lg"
+      />
+      <div id={listId} hidden={!expanded} className="flex flex-col gap-0.5">
+        {expanded && commands.map((command) => (
+          <div key={`${command.chatId}:${command.taskId}`} className="relative flex min-w-0 items-center" data-background-command={command.taskId}>
+            <Button
+              type="button"
+              variant="ghost"
+              aria-label={`Open ${command.command} output`}
+              onClick={() => onOpen(command)}
+              className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
+            />
+            <span className="pointer-events-none relative flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
+              <span className="flex h-4.5 w-4 shrink-0 items-center justify-center self-start">
+                {command.state === "running" && active
+                  ? <AgentActivityIndicator activity="running" />
+                  : <SquareTerminal className="text-fg2 size-3.5" strokeWidth={1.5} aria-hidden />}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-fg1 truncate text-xs leading-4.5">{command.command}</span>
+                <span className={cn("flex h-4 min-w-0 items-center gap-1.5 text-3xxs leading-4", command.state === "failed" ? "text-red-text" : "text-fg3")}>
+                  <span className="shrink-0">{COMMAND_STATE_LABEL[command.state]}</span>
+                  <span className="text-fg3 shrink-0 tabular-nums">{formatCompactAge(command.state === "running" ? command.startedAt : command.endedAt ?? command.startedAt)}</span>
+                </span>
+              </span>
+              <span aria-hidden="true" className="bg-selected-bg text-fg1 inline-flex h-6 shrink-0 items-center rounded-md px-2 text-3xxs leading-4">
+                Open
+              </span>
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function AgentsRow({ row, onOpen }: { row: AgentsRowItem; onOpen: (id: string) => void }) {
   const cloudStatus = useCloudWorkspaceStatus(row.placeFolder);
   const status = agentsRowStatus({ ...row.signal, cloudStatus: row.place.separate ? cloudStatus : null });
   const dot = sidebarStatusDot(status);
-  const working = row.signal.status === "running" && !row.signal.archived;
+  const working = row.signal.status === "running" && !row.signal.archived && !row.signal.cloudAsleep;
   const groups = prMarkGroups(row.pulls);
   const time = formatCompactAge(row.updatedAt);
   return (

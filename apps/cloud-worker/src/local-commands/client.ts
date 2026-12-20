@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { LOCAL_COMMAND_LIMITS, LocalCommandReceiptSchema, type LocalCommandInput, type LocalCommandReceipt, type LocalCommandResult } from "@zeros/protocol/local-commands";
+import { LOCAL_COMMAND_LIMITS, LocalCommandReceiptSchema, LocalCommandTargetsReplySchema, type LocalCommandInput, type LocalCommandReceipt, type LocalCommandResult, type LocalCommandTarget } from "@zeros/protocol/local-commands";
 
 /** One worker control-plane call (W credential, boot and feature headers). */
 export type LocalCommandCall = (method: "GET" | "POST", path: string, body: unknown, timeoutMs: number, signal?: AbortSignal) => Promise<Record<string, unknown>>;
@@ -68,4 +68,15 @@ export async function requestLocalCommand(call: LocalCommandCall, request: { cha
     if (receipt?.state === "terminal") return done(receipt);
     throw new LocalCommandUnknownError();
   } finally { clearTimeout(timer); }
+}
+
+/** The control plane limits target lists per chat (429). */
+export class LocalCommandTargetsLimitedError extends Error {
+  constructor() { super("Command targets are limited for this chat."); }
+}
+
+/** device-commands-v1: where RunLocalCommand can run for the chat's latest sender (one call, no retry). */
+export async function requestLocalCommandTargets(call: LocalCommandCall, request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]> {
+  try { return LocalCommandTargetsReplySchema.parse(await call("POST", "local-commands/targets", request, CALL_TIMEOUT_MS, signal)).targets; }
+  catch (error) { throw status(error) === 429 ? new LocalCommandTargetsLimitedError() : error; }
 }

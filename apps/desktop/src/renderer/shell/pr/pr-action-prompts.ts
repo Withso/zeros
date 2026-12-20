@@ -11,6 +11,7 @@
 
 import type { AutoActionKind } from "../../features/agent/auto-action";
 import type { PrIslandActionKind } from "./pr-status";
+import { withRepositoryInstructions } from "./repository-prompt-text";
 
 export interface PrActionContext {
   /** The PR base / target branch (e.g. `main`) — the only required workspace
@@ -74,6 +75,8 @@ export function buildActionPrompt(
     case "merge":
     case "archive":
     case "show-checks":
+    case "merge-when-ready":
+    case "cancel-auto-merge":
       return null;
   }
 }
@@ -110,6 +113,8 @@ export function buildFixCheckPrompt(args: {
   prNumber: number;
   branch: string;
   detailsUrl: string | null;
+  /** The repository's Fix errors prompt, appended after the brief. */
+  instructions?: string;
 }): string {
   const { checkName, prNumber, branch, detailsUrl } = args;
   const job = detailsUrl?.match(
@@ -118,14 +123,14 @@ export function buildFixCheckPrompt(args: {
   const logInstructions = job
     ? `Read the failed job’s log with \`gh api repos/${job[1]}/${job[2]}/actions/jobs/${job[3]}/logs\`. This works while other jobs are still running.`
     : `Open the failing check’s own log from its details page. Run \`gh pr checks ${prNumber}\` to find the check if needed.`;
-  return [
+  return withRepositoryInstructions([
     `The CI check \`${checkName}\` is failing on PR #${prNumber} (branch \`${branch}\`).`,
     detailsUrl ? `Details: ${detailsUrl}` : null,
     logInstructions,
     "Fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.",
   ]
     .filter(Boolean)
-    .join(" ");
+    .join(" "), args.instructions);
 }
 
 /** "Add to chat" on a review/comment card — quoted context the user can add

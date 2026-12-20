@@ -29,10 +29,20 @@ export interface ComposerKeymapOptions {
   /** ⌘/Ctrl+Enter — tried BEFORE onSubmit (e.g. "send queued row now").
    *  Return false to fall through to onSubmit. */
   onModEnter?: () => boolean;
+  /** ⌥/Alt+Enter — e.g. Create without sending. Return false to do nothing. */
+  onAltEnter?: () => boolean;
   onArrowUp?: () => boolean;
   onArrowDown?: () => boolean;
   /** Backspace/Delete — e.g. delete the selected queued row. */
   onDeleteKey?: () => boolean;
+  /** ⌥↑ / ⌥↓ — move the selected queued row. */
+  onMoveUp?: () => boolean;
+  onMoveDown?: () => boolean;
+  /** ⌘/Ctrl+C — copy the selected queued row. False keeps the native copy. */
+  onCopy?: () => boolean;
+  /** Shift+Tab — cycle the permission mode. Return false to keep the
+   *  browser's backward focus move. */
+  onShiftTab?: () => boolean;
 }
 
 export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
@@ -44,9 +54,14 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
       onSubmit: () => {},
       onEscape: undefined,
       onModEnter: undefined,
+      onAltEnter: undefined,
       onArrowUp: undefined,
       onArrowDown: undefined,
       onDeleteKey: undefined,
+      onMoveUp: undefined,
+      onMoveDown: undefined,
+      onCopy: undefined,
+      onShiftTab: undefined,
     };
   },
 
@@ -61,6 +76,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
         this.options.onSubmit();
         return true;
       },
+      "Alt-Enter": () => this.options.onAltEnter?.() ?? false,
       // Soft newline. No HardBreak node in the minimal set → split to a new
       // paragraph (CSS keeps paragraphs tight so it reads as one newline);
       // serializeComposer joins blocks with "\n".
@@ -69,6 +85,10 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
       ArrowDown: () => this.options.onArrowDown?.() ?? false,
       Backspace: () => this.options.onDeleteKey?.() ?? false,
       Delete: () => this.options.onDeleteKey?.() ?? false,
+      "Alt-ArrowUp": () => this.options.onMoveUp?.() ?? false,
+      "Alt-ArrowDown": () => this.options.onMoveDown?.() ?? false,
+      "Mod-c": () => this.options.onCopy?.() ?? false,
+      "Shift-Tab": () => this.options.onShiftTab?.() ?? false,
       Escape: () => {
         if (this.options.onEscape) {
           return this.options.onEscape() !== false;

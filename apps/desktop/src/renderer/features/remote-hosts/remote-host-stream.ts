@@ -1,0 +1,171 @@
+import { z } from "zod";
+import {
+  RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema, type RemoteTranscriptEntry,
+} from "../../platform/bridge/remote-host-bridge";
+
+/**
+ * One host's content in the window, built only from what main delivered on
+ * the host's stream: a snapshot first, then each event in delivery order.
+ * Main numbers each connection's stream itself (the sync is 0, each event the
+ * next number); only a gap in that number, an event on a stream this window
+ * never synced, or a replay with nothing to continue means something was
+ * missed, and the answer is a resync from a fresh snapshot. A jump in the
+ * host's own sequence is not a loss: the host replays only what this
+ * controller may still see. Nothing here is persisted.
+ */
+
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const time = z.number().nonnegative().finite();
+const count = z.number().int().nonnegative().safe();
+const OrderSchema = z.object({ bootId: uuid, sequence: count }).strict();
+const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
+const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
+const PromptSchema = z.discriminatedUnion("kind", [
+  z.object({ ...prompt, kind: z.literal("permission"), title: z.string() }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
+]);
+const HostEventSchema = z.discriminatedUnion("kind", [
+  z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
+  ...PromptSchema.options,
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
+  z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
+]);
+const SnapshotWorkspaceSchema = RemoteWorkspaceRowSchema.extend({
+  chats: z.array(RemoteChatRowSchema), chatsTruncated: z.literal(true).optional(),
+}).strict();
+const SnapshotSchema = z.object({
+  order: OrderSchema,
+  workspaces: z.array(SnapshotWorkspaceSchema),
+  requests: z.array(PromptSchema),
+  transcripts: z.array(z.object({
+    workspaceId: uuid, chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
+  }).strict()),
+  transcriptsTruncated: z.boolean(),
+  workspacesTruncated: z.boolean(),
+}).strict();
+const stream = { hostId: uuid, stream: uuid };
+const SyncSchema = z.object({
+  ...stream, kind: z.literal("sync"), seq: z.literal(0), mode: z.enum(["replayed", "resynced"]),
+  snapshot: SnapshotSchema.nullable(), requests: z.array(PromptSchema),
+}).strict().refine(sync => (sync.mode === "resynced") === (sync.snapshot !== null), "A resync carries its snapshot; a replay none");
+const EventSchema = z.object({
+  ...stream, kind: z.literal("event"), seq: z.number().int().positive().safe(), order: OrderSchema, event: HostEventSchema,
+}).strict();
+
+export type RemoteHostPromptView = z.infer<typeof PromptSchema>;
+export type RemoteHostOrder = z.infer<typeof OrderSchema>;
+export type RemoteSnapshotWorkspace = z.infer<typeof SnapshotWorkspaceSchema>;
+
+export interface RemoteTranscriptView {
+  workspaceId: string;
+  entries: RemoteTranscriptEntry[];
+  hasOlder: boolean;
+  unrecorded?: number;
+}
+
+export type RemoteRefusalView = { capability: "edit"; reason: "capability-not-granted" };
+
+/**
+ * A turn's activity seen live since the snapshot: its text in arrival order,
+ * what the host refused it in arrival order (kept like a transcript entry),
+ * and how it ended once it did.
+ */
+export interface RemoteLiveTurn {
+  workspaceId: string;
+  chatId: string;
+  text: string;
+  refusals: readonly RemoteRefusalView[];
+  done: "end_turn" | "cancelled" | null;
+}
+
+export interface RemoteHostContent {
+  /** The stream this content was last advanced on. */
+  stream: string;
+  /** The delivery number expected next on it. */
+  nextSeq: number;
+  /** The host's boot and sequence last seen: ordering information only. */
+  order: RemoteHostOrder;
+  workspaces: Readonly<Record<string, RemoteSnapshotWorkspace>>;
+  /** The host cut its workspace list short: more exist than the snapshot shows. */
+  workspacesTruncated: boolean;
+  /** The host left some transcripts out of the snapshot: read them again before showing them whole. */
+  transcriptsTruncated: boolean;
+  transcripts: Readonly<Record<string, RemoteTranscriptView>>;
+  /** Prompts still waiting for this Mac, by request id. */
+  prompts: Readonly<Record<string, RemoteHostPromptView>>;
+  live: Readonly<Record<string, RemoteLiveTurn>>;
+}
+
+export type RemoteStreamOutcome =
+  | { kind: "applied" }
+  /** Already applied (a number below the next one): nothing changes. */
+  | { kind: "duplicate" }
+  /** The window missed something: resync from a fresh snapshot. The content is unchanged until then. */
+  | { kind: "resync"; reason: "gap" | "no-baseline" | "unknown-stream" | "invalid" };
+
+const byId = <T, K extends keyof T>(rows: readonly T[], key: K) =>
+  Object.fromEntries(rows.map(row => [row[key] as unknown as string, row])) as Record<string, T>;
+
+/**
+ * Applies one stream message to a host's content. Pure: returns the next
+ * content (the same object when nothing changed) and what happened.
+ */
+export function applyRemoteStream(
+  content: RemoteHostContent | null, message: unknown,
+): { content: RemoteHostContent | null; outcome: RemoteStreamOutcome } {
+  const kind = (message as { kind?: unknown } | null)?.kind;
+  if (kind === "sync") {
+    const sync = SyncSchema.safeParse(message);
+    if (!sync.success) return { content, outcome: { kind: "resync", reason: "invalid" } };
+    const { data } = sync;
+    if (data.snapshot) {
+      const { snapshot } = data;
+      return {
+        content: {
+          stream: data.stream, nextSeq: 1, order: snapshot.order,
+          workspaces: byId(snapshot.workspaces, "workspaceId"),
+          workspacesTruncated: snapshot.workspacesTruncated,
+          transcriptsTruncated: snapshot.transcriptsTruncated,
+          transcripts: Object.fromEntries(snapshot.transcripts.map(({ chatId, ...window }) => [chatId, window])),
+          prompts: byId(data.requests, "requestId"),
+          live: {},
+        },
+        outcome: { kind: "applied" },
+      };
+    }
+    // A replay continues what this window was given on an earlier stream; with nothing to continue, it needs a snapshot.
+    if (!content) return { content, outcome: { kind: "resync", reason: "no-baseline" } };
+    // The pending list read at the catch-up point is authoritative: a prompt not in it was answered or withdrawn meanwhile.
+    return { content: { ...content, stream: data.stream, nextSeq: 1, prompts: byId(data.requests, "requestId") }, outcome: { kind: "applied" } };
+  }
+  const parsed = EventSchema.safeParse(message);
+  if (!parsed.success) return { content, outcome: { kind: "resync", reason: "invalid" } };
+  const { data } = parsed;
+  if (!content || data.stream !== content.stream) return { content, outcome: { kind: "resync", reason: "unknown-stream" } };
+  if (data.seq < content.nextSeq) return { content, outcome: { kind: "duplicate" } };
+  if (data.seq > content.nextSeq) return { content, outcome: { kind: "resync", reason: "gap" } };
+  const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
+  const event = data.event;
+  const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
+  switch (event.kind) {
+    case "text":
+      next.live = { ...content.live, [event.turnId]: { ...turn, text: turn.text + event.text } };
+      break;
+    case "permission":
+    case "question":
+      next.prompts = { ...content.prompts, [event.requestId]: event };
+      break;
+    case "refused":
+      next.live = {
+        ...content.live,
+        [event.turnId]: { ...turn, refusals: [...turn.refusals, { capability: event.capability, reason: event.reason }] },
+      };
+      break;
+    case "done":
+      next.live = { ...content.live, [event.turnId]: { ...turn, done: event.stopReason } };
+      // A finished turn waits for nothing more.
+      next.prompts = Object.fromEntries(Object.entries(content.prompts).filter(([, waiting]) => waiting.turnId !== event.turnId));
+      break;
+  }
+  return { content: next, outcome: { kind: "applied" } };
+}

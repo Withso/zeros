@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // Selection chrome on turned, mirrored and deeply zoomed layers, driven through
 // the production canvas with real pointer input. Each check failed before the
@@ -35,6 +35,7 @@ const runtime = (page) =>
   page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]');
 
 async function selectLayer(page, oid) {
+  await openLayersDrawer(page);
   const row = page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${oid}"]`);
   if (!(await row.count())) await page.locator('[data-design-frame-row="home.html"]').click();
   await row.click();
@@ -144,6 +145,7 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
   await openFixture(page, "layoutGestures");
   const frame = page.locator('[data-design-frame="home.html"]');
   await frame.locator("[data-design-frame-label]").click();
+  await showPropertiesTab(page);
   await page.getByRole("button", { name: "Auto layout: Vertical", exact: true }).click();
   await expect(frame.locator("[data-design-frame-layout-owner] [data-design-inline-padding-control]")).toHaveCount(4);
   const tickSizes = await page.evaluate(() =>
@@ -353,6 +355,7 @@ export async function runDesignTurnedLayerDragOutSmoke({ page, check }) {
   await expect(child).toHaveCount(1);
   const childId = await child.getAttribute("data-oid");
   await expect(page.locator(`[data-design-element-overlay="${childId}"]`)).toBeVisible();
+  await showPropertiesTab(page);
   const rotation = page.locator('[data-design-position-section] input[aria-label="Rotation"]');
   await rotation.click();
   await rotation.fill("-66");
@@ -464,6 +467,7 @@ const savedFrameGeneration = (page, file = "home.html") =>
   }, file);
 
 async function typeSize(page, width, height) {
+  await showPropertiesTab(page);
   const layout = page.locator("[data-design-layout-section]");
   for (const [label, value] of [["W", width], ["H", height]]) {
     const input = layout.locator(`input[aria-label="${label}"]`);

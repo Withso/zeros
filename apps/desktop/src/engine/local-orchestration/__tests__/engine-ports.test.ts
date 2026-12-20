@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import { upsertChat, type ChatRow } from "../../db/chats";
 import { recordHumanStop } from "../../db/local-orchestration";
+import { upsertRepoByRoot } from "../../db/projects";
 import type { TransportClient } from "../../transport/types";
 import { createMessage, type EngineMessage } from "../../types";
 import { createLocalEnginePorts, isLocalOrchestrationReceiver, type LocalEngineHost } from "../engine-ports";
@@ -375,6 +376,15 @@ describe("Local CLI engine ports", () => {
       expect(engine.marked).toEqual([["ws_prep", true]]);
     });
 
+    it("uses the registered repository slug for both creation steps without a Git remote", async () => {
+      upsertRepoByRoot({ repoRoot: repo, repoSlug: "local-example", originUrl: null });
+      await createLocalEnginePorts(engine.host()).createWorkspace({ repoRoot: repo });
+      expect(engine.dispatched).toMatchObject([
+        { op: "workspace.prepareCreate", params: { repoRoot: repo, repoSlug: "local-example" } },
+        { op: "workspace.create", params: { repoRoot: repo, repoSlug: "local-example" } },
+      ]);
+    });
+
     it("keeps a named branch as the base and pins anything else to its commit", async () => {
       const ports = createLocalEnginePorts(engine.host());
       await ports.createWorkspace({ repoRoot: repo, base: { ref: "HEAD", commit: head(), cwd: repo } });
@@ -404,5 +414,26 @@ describe("Local CLI engine ports", () => {
       const ports = createLocalEnginePorts(engine.host());
       expect(await ports.workspaceReadiness("ws_gone")).toBe("missing");
     });
+  });
+
+  it("renames, sets status and archives through the sidebar's own workspace ops", async () => {
+    engine.workspaceReplies.set("workspace.rename", { ok: true, title: "parser-fix" });
+    engine.workspaceReplies.set("workspace.setStatus", { ok: true });
+    engine.workspaceReplies.set("workspace.archive", { archivedAt: 42, stashRef: null });
+    const ports = createLocalEnginePorts(engine.host());
+    expect(await ports.renameWorkspace("ws_1", "parser-fix")).toEqual({ title: "parser-fix" });
+    await ports.setWorkspaceStatus("ws_1", "in-review");
+    expect(await ports.archiveWorkspace("ws_1")).toEqual({ archivedAt: 42 });
+    expect((engine.dispatched as Array<{ op: string; params: Record<string, unknown> }>).map(({ op, params }) => [op, params])).toEqual([
+      ["workspace.rename", { workspaceId: "ws_1", title: "parser-fix" }],
+      ["workspace.setStatus", { workspaceId: "ws_1", status: "in-review" }],
+      ["workspace.archive", { workspaceId: "ws_1", keepBranch: true }],
+    ]);
+  });
+
+  it("reports the engine's refusal of a workspace op", async () => {
+    engine.workspaceReplies.set("workspace.archive", new Error("This branch has unpushed commits."));
+    const ports = createLocalEnginePorts(engine.host());
+    await expect(ports.archiveWorkspace("ws_1")).rejects.toMatchObject({ code: "UNAVAILABLE", message: "This branch has unpushed commits." });
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setActiveBridge } from "../active-bridge";
-import { createCodeReviewThread, deleteCodeReviewComment, listCodeReviewThreads, replyCodeReviewThread, setCodeReviewThreadResolved } from "../code-review-bridge";
+import { createCodeReviewThread, deleteCodeReviewComment, editCodeReviewComment, listCodeReviewThreads, replyCodeReviewThread, setCodeReviewThreadResolved } from "../code-review-bridge";
 import type { RuntimeClient } from "../ws-client";
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
 import { WorkspaceRuntimeClient } from "../workspace-runtime-client";
@@ -33,6 +33,18 @@ describe("review bridge exact-workspace contract", () => {
     await expect(deleteCodeReviewComment(input)).rejects.toThrow(/another discussion/);
     expect(request).toHaveBeenCalledWith(expect.objectContaining({
       op: "codeReview.deleteComment", params: { ...input, deletionAware: true },
+    }), expect.anything());
+  });
+  it("asks for whole-file and edit support before editing or commenting on a whole file", async () => {
+    const input = { workspaceId: "A", threadId: thread.id, commentId: thread.comments[0]!.id, body: "Edited" };
+    const { bridge, request } = bridgeFixture({ ...thread, comments: [{ ...thread.comments[0]!, body: "Edited", editedAt: 2 }] });
+    await expect(editCodeReviewComment(input)).rejects.toThrow(/unavailable/);
+    await expect(createCodeReviewThread({ workspaceId: "A", anchor: { ...thread.anchor, scope: "file" }, body: "Whole file" })).rejects.toThrow(/unavailable/);
+    expect(request).not.toHaveBeenCalled();
+    bridge.supportsEngineCapability = capability => capability === "code-review-file-edit-v1";
+    expect((await editCodeReviewComment(input)).comments[0]).toMatchObject({ body: "Edited", editedAt: 2 });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      op: "codeReview.editComment", params: { ...input, fileEditAware: true },
     }), expect.anything());
   });
   it("uses only the connected exact cloud peer after it advertises private review support", async () => {
@@ -150,9 +162,9 @@ describe("review comments on one repository of a workspace of several", () => {
     expect(created.anchor.path).toBe("src/a.ts");
     await listCodeReviewThreads({ cwd: key, workspaceId: web, path: "src/a.ts" });
     expect(requestConnected.mock.calls.map(([message]) => message.params)).toEqual([
-      { workspaceId: key, deletionAware: true }, { workspaceId: key, deletionAware: true },
-      { workspaceId: key, deletionAware: true, anchor: { ...thread.anchor, path: "web/src/a.ts" }, body: "Comment" },
-      { workspaceId: key, deletionAware: true, path: "web/src/a.ts" },
+      { workspaceId: key, deletionAware: true, fileEditAware: true }, { workspaceId: key, deletionAware: true, fileEditAware: true },
+      { workspaceId: key, deletionAware: true, fileEditAware: true, anchor: { ...thread.anchor, path: "web/src/a.ts" }, body: "Comment" },
+      { workspaceId: key, deletionAware: true, fileEditAware: true, path: "web/src/a.ts" },
     ]);
     // A thread from another repository is never answered as this one's.
     requestConnected.mockImplementationOnce(async message => ({ type: "WORKSPACE_RESPONSE", op: message.op, result: stored("api/src/a.ts", "t-api") }));

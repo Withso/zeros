@@ -73,14 +73,16 @@ describe("workbench collapse requests", () => {
     expect(collapse).toBeGreaterThan(float);
   });
 
-  it("lets the shell change the column only while workspace tools are available", () => {
+  it("lets the shell change the column only while workspace tools are available, except a tab restoring its own", () => {
     const shell = read("apps/desktop/src/renderer/app-shell.tsx");
     const update = body(
       shell,
       "const updateWorkbenchColumn = React.useCallback(",
       "[workspaceToolsAvailable],",
     );
-    expect(update).toContain("if (!workspaceToolsAvailable) return;");
+    expect(update).toContain(
+      'if (!workspaceToolsAvailable && event !== "tab-open" && event !== "tab-closed") return;',
+    );
     expect(update).toContain("nextWorkbenchColumnState(previous, event)");
     expect(update).toContain(
       "setSetting(WORKBENCH_COLLAPSED_KEY, persistedWorkbenchCollapsed(next));",

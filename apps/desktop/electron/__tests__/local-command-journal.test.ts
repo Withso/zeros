@@ -2,6 +2,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { LocalCommandJournal } from "../local-commands/journal";
 
 const directories: string[] = [];
@@ -10,6 +11,27 @@ async function directory() { const value = await mkdtemp(join(tmpdir(), "local-c
 const A = "55555555-5555-4555-8555-555555555555", B = "66666666-6666-4666-8666-666666666666";
 
 describe("local command journal", () => {
+  it("keeps a paired machine's challenge with its prompted request across a restart, and drops it once decided", async () => {
+    const root = await directory(), challenge = "c".repeat(43);
+    const journal = await LocalCommandJournal.open(root, A);
+    expect(await journal.begin("r-machine", challenge)).toBe(true);
+    // A second sight never replaces it.
+    expect(await journal.begin("r-machine", "d".repeat(43))).toBe(false);
+    await journal.begin("r-mac");
+    const reopened = await LocalCommandJournal.open(root, A);
+    expect([reopened.challenge("r-machine"), reopened.challenge("r-mac")]).toEqual([challenge, undefined]);
+    await reopened.mark("r-machine", "approved");
+    expect(reopened.challenge("r-machine")).toBeUndefined();
+    await expect(reopened.begin("r-short", "c".repeat(42))).rejects.toThrow();
+    // The Mac's file is as it always was: no challenge field where none was given.
+    const [file] = await readdir(join(root, "local-commands"));
+    const entries = JSON.parse(await readFile(join(root, "local-commands", file!), "utf8")).entries;
+    expect(Object.keys(entries["r-mac"]).sort()).toEqual(["at", "state"]);
+    // A challenge that isn't 32 bytes of base64url makes the journal unreadable rather than trusted.
+    await writeFile(join(root, "local-commands", file!), JSON.stringify({ version: 1, entries: { x: { state: "prompted", at: 1, challenge: "short" } } }));
+    await expect(LocalCommandJournal.open(root, A)).rejects.toThrow("unreadable");
+  });
+
   it("never lets a request that was approved or running start again after a restart", async () => {
     const root = await directory();
     const journal = await LocalCommandJournal.open(root, A);
@@ -20,17 +42,21 @@ describe("local command journal", () => {
     await journal.mark("r-running", "approved"); await journal.mark("r-running", "running");
     await journal.mark("r-done", "approved"); await journal.mark("r-done", "running"); await journal.finish("r-done", "completed");
     const reopened = await LocalCommandJournal.open(root, A);
-    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted" }, { requestId: "r-running", outcome: "interrupted" }]);
+    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted", state: "approved" }, { requestId: "r-running", outcome: "interrupted", state: "running" }]);
     expect(reopened.state("r-prompted")).toBe("prompted");
     expect(reopened.state("r-done")).toEqual("done");
     expect(reopened.outcome("r-done")).toBe("completed");
     expect(await reopened.begin("r-running")).toBe(false);
     expect(await reopened.begin("r-done")).toBe(false);
-    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted" }, { requestId: "r-running", outcome: "interrupted" }]);
+    expect(reopened.recover()).toEqual([{ requestId: "r-approved", outcome: "interrupted", state: "approved" }, { requestId: "r-running", outcome: "interrupted", state: "running" }]);
   });
 
   it("keeps each signed-in account's requests apart, holds no command or output, and stays private", async () => {
-    const root = await directory();
+    // Windows has no mode bits: there the journal inherits its folder's access list,
+    // so the test starts from a private folder and checks the journal kept it private.
+    const windows = process.platform === "win32";
+    const root = windows ? join(await directory(), "private") : await directory();
+    if (windows) createPrivateWindowsProfile(root);
     const a = await LocalCommandJournal.open(root, A);
     await a.begin("shared-id"); await a.mark("shared-id", "approved");
     const b = await LocalCommandJournal.open(root, B);
@@ -40,9 +66,10 @@ describe("local command journal", () => {
     expect(files).toHaveLength(2);
     for (const name of files) {
       expect(name).not.toContain(A); expect(name).not.toContain(B);
-      expect((await stat(join(root, "local-commands", name))).mode & 0o777).toBe(0o600);
+      if (!windows) expect((await stat(join(root, "local-commands", name))).mode & 0o777).toBe(0o600);
     }
-    expect((await stat(join(root, "local-commands"))).mode & 0o777).toBe(0o700);
+    if (windows) assertWindowsStorage(root, [join(root, "local-commands"), ...files.map(name => join(root, "local-commands", name))]);
+    else expect((await stat(join(root, "local-commands"))).mode & 0o777).toBe(0o700);
     await expect(LocalCommandJournal.open(root, "not-an-account/../x")).rejects.toThrow();
   });
 

@@ -36,8 +36,7 @@ export async function runDesignPreviewSmoke({ page, check }) {
         workspaceId, folder, active,
         frame: { file: "phone.html", frameId: "frame-a", title: "Phone", width: 390, height: 844, x: 0, y: 0, z: 0, nodeCount: 1, modifiedAt: 1, sourceVersion: "a".repeat(24) },
         frameSelected: true, selectedNodeId: null, selectedNodeIds: [], details: null, lint: null,
-        canvasBackground: "white", onCanvasBackgroundChange() {}, motionTimelineOpen: false,
-        motionProperties: [], onOpenMotionTimeline() {}, zoomActionsRef: { current: null },
+        canvasBackground: "white", onCanvasBackgroundChange() {}, zoomActionsRef: { current: null },
       })))));
     const directory = (id) => useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, id);
     const { useWorkspaceStore, workbenchScopeForFolder } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");

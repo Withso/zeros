@@ -14,7 +14,20 @@ const fixture = vi.hoisted(() => ({
   localLink: true,
   cloudLink: true,
   cloudChat: true,
+  reader: false,
+  forkable: true,
+  unread: false,
 }));
+const actions = vi.hoisted(() => ({ fork: vi.fn(), markUnread: vi.fn() }));
+vi.mock("../../../features/agent/fork-chat-tab", () => ({
+  canForkChat: () => fixture.forkable,
+  forkChatFromLatestTurn: actions.fork,
+}));
+vi.mock("../../../features/agent/chat-unread", () => ({
+  markChatUnread: actions.markUnread,
+  useChatUnread: () => fixture.unread,
+}));
+vi.mock("../../../state/cloud-workspace-creators", () => ({ useCloudFolderIsReader: () => fixture.reader }));
 const copies = vi.hoisted(() => ({
   transcript: vi.fn(async () => {}),
   local: vi.fn(async () => {}),
@@ -56,7 +69,7 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(fixture, { live: [], archived: [], projects: [], localLink: true, cloudLink: true, cloudChat: true });
+  Object.assign(fixture, { live: [], archived: [], projects: [], localLink: true, cloudLink: true, cloudChat: true, reader: false, forkable: true, unread: false });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -84,7 +97,7 @@ describe("a session's right-click menu", () => {
   it("copies a Local session's concise or full transcript, or its link", () => {
     fixture.live = [workspace("/repo/w")];
     const items = openOn(chat("/repo/w"));
-    expect(items()).toEqual(["Copy concise transcript", "Copy full transcript", "Copy link"]);
+    expect(items()).toEqual(["Mark as unread", "Fork to new tab", "Copy concise transcript", "Copy full transcript", "Copy link"]);
     choose("Copy full transcript");
     expect(copies.transcript).toHaveBeenCalledWith("chat-1", "full", expect.objectContaining({ title: "Fix the login", folder: "/repo/w" }));
 
@@ -126,6 +139,36 @@ describe("a session's right-click menu", () => {
 
     fixture.live = [workspace(CLOUD)];
     fixture.cloudChat = false;
-    expect(openOn(chat(CLOUD))()).toEqual(["Copy concise transcript", "Copy full transcript"]);
+    expect(openOn(chat(CLOUD))()).toEqual(["Mark as unread", "Fork to new tab", "Copy concise transcript", "Copy full transcript"]);
+  });
+
+  it("marks a live Local or cloud session unread, or forks it through its latest finished turn", () => {
+    for (const folder of ["/repo/w", CLOUD]) {
+      vi.clearAllMocks();
+      fixture.live = [workspace(folder)];
+      openOn(chat(folder));
+      choose("Mark as unread");
+      expect(actions.markUnread).toHaveBeenCalledWith("chat-1");
+      openOn(chat(folder));
+      choose("Fork to new tab");
+      expect(actions.fork).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1", folder }));
+    }
+  });
+
+  it("offers Fork disabled before a turn finishes, and no Mark as unread on an unread session", () => {
+    fixture.live = [workspace("/repo/w")];
+    fixture.forkable = false;
+    fixture.unread = true;
+    expect(openOn(chat("/repo/w"))()).toEqual(["Fork to new tab", "Copy concise transcript", "Copy full transcript", "Copy link"]);
+    const fork = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((node) => node.textContent === "Fork to new tab")!;
+    expect(fork.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("keeps a reader's, an archived workspace's and a terminal's menu to copying", () => {
+    fixture.live = [workspace(CLOUD)];
+    fixture.reader = true;
+    expect(openOn(chat(CLOUD))()).not.toContain("Fork to new tab");
+    fixture.reader = false;
+    expect(openOn(chat(CLOUD, { kind: "terminal" }))()).not.toContain("Mark as unread");
   });
 });

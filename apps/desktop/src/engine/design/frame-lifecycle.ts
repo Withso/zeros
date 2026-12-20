@@ -1,5 +1,7 @@
+import { designCaptureFrameSource } from "@zeros/design-runtime/frame-capture";
 import { DESIGN_RUNTIME_DOCUMENT_BODY_ID } from "@zeros/protocol/design-runtime";
-import { escapeAttribute, escapeText, insertDesignHeadMarkup } from "./source";
+import { escapeAttribute, escapeText } from "./source";
+import { carryDesignStyles } from "@zeros/design-runtime/layer-relocation";
 import { FRAME_SEED, TEXT_FRAME_SEED } from "./document-seeds";
 import { readDesignStyleSourceCatalog } from "./style-sources";
 import { captureDesignDependencies } from "./dependency-read-set";
@@ -121,8 +123,16 @@ export interface DesignFrameCreateInput {
     fixedSize: boolean;
     /** The last typography the user chose, as CSS properties. */
     typography?: Readonly<Record<string, string | null>>;
+  } | {
+    /** Markup captured from a live page, placed inside the frame's root. */
+    kind: "capture";
+    html: string;
   };
 }
+
+/** Captured markup is checked like any authored fragment; past this it is
+ * refused rather than cut. */
+export const DESIGN_CAPTURE_HTML_MAX = 400_000;
 
 const TEXT_SEED_TYPOGRAPHY = new Set(["font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height"]);
 
@@ -225,11 +235,15 @@ async function createDesignFramesUnlocked(
       const geometry = input.geometry
         ? normalizeGeometry(input.geometry, automaticGeometry)
         : automaticGeometry;
-      const textSeed = input.seed;
+      const textSeed = input.seed?.kind === "text" ? input.seed : undefined;
+      const captureSeed = input.seed?.kind === "capture" ? input.seed : undefined;
+      if (captureSeed && captureSeed.html.length > DESIGN_CAPTURE_HTML_MAX) {
+        throw new Error("Captured markup is too large for one frame.");
+      }
       if (textSeed && textSeed.text.length > 10_000) {
         throw new Error("Design text is too long.");
       }
-      const source = textSeed
+      const seeded = textSeed
         ? TEXT_FRAME_SEED(
             title,
             assertDesignNodeId(textSeed.nodeId),
@@ -249,6 +263,7 @@ async function createDesignFramesUnlocked(
             // With synced app styles the frame shows the app's page background.
             styledFrames,
           );
+      const source = captureSeed ? designCaptureFrameSource(seeded, `${oid}-main`, captureSeed.html, file) : seeded;
       const kind = textSeed ? "text" : "frame";
       const metadata = { id: `frame_${randomUUID().replace(/-/g, "")}`, title, kind } as const;
       reserved.add(portableDesignName(file));
@@ -1332,36 +1347,8 @@ export async function transferDesignNode(
           input.beforeId,
         );
       source = withPositionedParent(source, destination.file, input.parentId, input.parentStyles);
-      // Keep local stylesheet dependencies when a detached frame is put back.
-      // They remain relative to the same Design directory.
-      const dependencies = linkedComponentCopy ? [] : elementRecords(sourceDocument)
-        .filter(
-          ({ element }) =>
-            element.tagName === "style" ||
-            (element.tagName === "link" &&
-              element.attrs.some(
-                (attribute) =>
-                  attribute.name === "rel" && attribute.value === "stylesheet",
-              )),
-        )
-        .flatMap(({ element }) => {
-          const location = element.sourceCodeLocation;
-          if (
-            !location ||
-            (location.startOffset >= span.startOffset &&
-              location.endOffset <= span.endOffset)
-          )
-            return [];
-          const content = rebaseDesignHtmlReferences(
-            fromSource.slice(location.startOffset, location.endOffset),
-            sourceFile,
-            destination!.file,
-            { strict: true },
-          );
-          return source.includes(content) ? [] : [content];
-        });
-      if (dependencies.length)
-        source = insertDesignHeadMarkup(source, dependencies.join("\n"));
+      if (!linkedComponentCopy)
+        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file);
       after = { ...destination, source };
     } else {
       const base = "frame";

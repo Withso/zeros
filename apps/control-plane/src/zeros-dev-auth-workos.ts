@@ -1,4 +1,5 @@
-import { createRemoteJWKSet, decodeJwt, errors, jwtVerify } from "jose";
+import { decodeJwt, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createResilientJWKSet, KeySetUnavailable } from "./auth-key-set.js";
 import type { AuthBackendConfig, WorkOSBackendConfig } from "./config.js";
 import { authTokenVerifyOptions, validateAuthTokenClaims, type AuthTokenClaims } from "./auth-token-contract.js";
 import { ZerosDevAuthError, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
@@ -55,14 +56,14 @@ export async function boundedJson(message: Request | Response, max: number, sign
 /** Uses WorkOS's configured confidential web client, never a locally issued token.
  * The transport seam is injectable for fake-WorkOS tests, not environment URLs. */
 export class ZerosDevWorkOSPasswordProvider implements ZerosDevPasswordProvider {
-  private readonly keys: ReturnType<typeof createRemoteJWKSet>;
+  private readonly keys: JWTVerifyGetKey;
   constructor(
     private readonly auth: Extract<AuthBackendConfig, { provider: "workos" }>,
     private readonly backend: WorkOSBackendConfig,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly verifyImpl?: (token: string) => Promise<AuthTokenClaims>,
   ) {
-    this.keys = createRemoteJWKSet(new URL(auth.jwksUrl), { timeoutDuration: 2_000, cooldownDuration: 300_000 });
+    this.keys = createResilientJWKSet(new URL(auth.jwksUrl), { label: "zeros dev auth", timeoutMs: 2_000, unknownKeyCooldownMs: 300_000 });
   }
 
   async issue(identity: ZerosDevAuthConfig, password: string, signal: AbortSignal): Promise<ZerosDevIssuedGrant> {
@@ -112,8 +113,13 @@ export class ZerosDevWorkOSPasswordProvider implements ZerosDevPasswordProvider 
 
   async verify(token: string): Promise<AuthTokenClaims> {
     if (this.verifyImpl) return this.verifyImpl(token);
-    const { payload } = await jwtVerify(token, this.keys, authTokenVerifyOptions(this.auth));
-    return validateAuthTokenClaims(payload, this.auth);
+    try {
+      const { payload } = await jwtVerify(token, this.keys, authTokenVerifyOptions(this.auth));
+      return validateAuthTokenClaims(payload, this.auth);
+    } catch (error) {
+      if (error instanceof KeySetUnavailable) throw new ZerosDevAuthError("unavailable");
+      throw error;
+    }
   }
 
   /** Expired tokens are proof of possession only, never API bearers. JOSE's

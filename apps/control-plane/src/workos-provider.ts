@@ -5,7 +5,8 @@ import {
   type EventName,
   type User,
 } from "@workos-inc/node";
-import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
+import { decodeJwt, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createResilientJWKSet } from "./auth-key-set.js";
 import { fetchWithWorkOSRequestSignal, withWorkOSRequestSignal } from "./workos-provider-request-context.js";
 
 import type { AuthBackendConfig, WorkOSBackendConfig } from "./config.js";
@@ -231,7 +232,7 @@ export class RailwayWorkOSProvider
     WorkOSManagementProvider
 {
   private readonly client: WorkOS;
-  private readonly nativeJwks: ReturnType<typeof createRemoteJWKSet>;
+  private readonly nativeJwks: JWTVerifyGetKey;
 
   constructor(
     private readonly auth: WorkOSAuthConfig,
@@ -254,8 +255,9 @@ export class RailwayWorkOSProvider
         maxRetries: 2,
         fetchFn: fetchWithWorkOSRequestSignal,
       });
-    this.nativeJwks = createRemoteJWKSet(new URL(auth.jwksUrl), {
-      cooldownDuration: 5 * 60_000,
+    this.nativeJwks = createResilientJWKSet(new URL(auth.jwksUrl), {
+      label: "auth native revocation",
+      unknownKeyCooldownMs: 5 * 60_000,
     });
   }
 

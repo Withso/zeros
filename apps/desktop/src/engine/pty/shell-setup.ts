@@ -5,7 +5,8 @@ import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard"
 import { zerosStateRoot } from "../db/paths";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
-import { workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { applyDirenvChanges, DIRENV_BLOCKED_NOTICE, loadDirenv } from "../env/direnv";
 import {
   pruneLauncherScriptEnv,
   sanitizeProbedPath,
@@ -88,6 +89,24 @@ export function pickShell(): string {
   return "/bin/bash";
 }
 
+/** Repository scripts use sh syntax that fish or nushell cannot parse, so those users get the platform shell. It runs without login or interactive startup so the PATH probed from their own login shell stays as-is; terminals keep the login shell. */
+export function buildRepositoryScriptLaunch(
+  command: string,
+  interactive = false,
+  noInput = false,
+  loginShell = pickShell(),
+): { shell: string; args: string[] } {
+  const name = path.basename(loginShell).replace(/^-/, "");
+  if (process.platform === "win32" || /^(?:zsh|bash)[-.\d]*$/.test(name)) {
+    return { shell: loginShell, args: buildOneShotArgs(loginShell, command, interactive, noInput) };
+  }
+  const fallback = process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
+  return {
+    shell: fs.existsSync(fallback) ? fallback : "/bin/sh",
+    args: ["-c", noInput ? `exec </dev/null\n${command}` : command],
+  };
+}
+
 export function buildLoginArgs(): string[] {
   return process.platform === "win32" ? [] : ["-l"];
 }
@@ -109,8 +128,13 @@ export function buildOneShotArgs(
   shell: string,
   command: string,
   interactive = false,
+  noInput = false,
 ): string[] {
   if (process.platform === "win32") return ["/c", command];
+  // Redirect inside the shell: launching through another program would change the executable the boundary records.
+  if (noInput && /^(?:bash|zsh|sh|dash|ksh|ash)[-.\d]*$/.test(path.basename(shell).replace(/^-/, ""))) {
+    command = `exec </dev/null\n${command}`;
+  }
   const login = buildLoginArgs();
   if (!interactive) return [...login, "-c", command];
   const name = path.basename(shell).replace(/^-/, "");
@@ -219,6 +243,8 @@ export function buildPtyEnv(opts?: {
   delete env.ZEROS_DEV_AUTH_PROFILE;
   delete env.ZEROS_DEV_NODE_EXECUTABLE;
   delete env.ZEROS_ISOLATE;
+  // A Dev copy's private fixture-session assignment path.
+  delete env.ZEROS_DEV_SESSION_ASSIGNMENT;
   delete env.ZEROS_VITE_PORT;
   delete env.ZEROS_ENGINE_BASE_PORT;
   delete env.ELECTRON_RENDERER_URL;
@@ -243,7 +269,8 @@ export function buildPtyEnv(opts?: {
   delete env.OLDPWD;
   delete env.ZEROS_WORKSPACE_CANONICAL_ID;
   delete env.ZEROS_WORKSPACE_ROOT;
-  Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace));
+  delete env.ZEROS_WORKSPACE_URL;
+  Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace), workspaceLinkEnv(opts?.cwd));
   if (opts?.workspaceId) env.ZEROS_WORKSPACE_ID = opts.workspaceId;
   pruneInheritedZdotdir(env);
   const zdotdir = ensureZerosZdotdir();
@@ -258,13 +285,23 @@ export async function buildRunCommandEnv(ctx: {
   workspaceId: string | null;
   repoRoot?: string | null;
   workspace?: ScriptWorkspaceIdentity | null;
+  /** Receives a one-line message for the Run tab, such as a blocked .envrc. */
+  onNotice?: (text: string) => void;
 }): Promise<Record<string, string>> {
-  const env = buildPtyEnv({ cwd: ctx.cwd, workspaceId: ctx.workspaceId, workspace: ctx.workspace });
+  let env = buildPtyEnv({ cwd: ctx.cwd, workspaceId: ctx.workspaceId, workspace: ctx.workspace });
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
   } catch {
     /* keep the inherited PATH — the interactive login shell still fixes it */
+  }
+  // A one-shot shell never reaches a prompt, so direnv's hook cannot load the workspace .envrc.
+  const direnv = await loadDirenv(ctx.cwd, env);
+  if (direnv.kind === "blocked") ctx.onNotice?.(DIRENV_BLOCKED_NOTICE);
+  if (direnv.kind === "loaded") {
+    const identity = new Set(Object.keys(env).filter((name) => name.startsWith("ZEROS_")));
+    identity.add("ZDOTDIR");
+    env = withLoopbackProxyBypass(stripEngineAuthorityEnv(applyDirenvChanges(env, direnv.changes, identity)));
   }
   env.FORCE_COLOR = "1";
   if (ctx.repoRoot) env.ZEROS_REPO_ROOT = ctx.repoRoot;

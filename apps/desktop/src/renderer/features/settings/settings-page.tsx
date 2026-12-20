@@ -5,7 +5,6 @@ import {
   UNIFIED_PERSONAL_SECTIONS,
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
-import { cloudOrganizationFor } from "../team/personal-cloud";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -21,8 +20,10 @@ import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, pat
 import { projectForRepository, shareCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
+import { QuitConfirmSetting } from "./quit-confirm-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
 import { TerminalHistorySetting } from "./terminal-history-setting";
+import { TerminalScrollbackSetting } from "./terminal-scrollback-setting";
 
 import { createPortal } from "react-dom";
 import React, {
@@ -62,6 +63,7 @@ import {
   Building2,
   MousePointerClick,
   Users,
+  CreditCard,
   ArrowUpRight,
   type LucideIcon,
 } from "lucide-react";
@@ -111,7 +113,8 @@ import { TerminalAgentsSection } from "./terminal-agents-section";
 import { AllModelsSection, FavoritesSection } from "./models-dock";
 import { useConnectedAgentModels } from "../agent/connected-agent-models";
 import { AgentIcon } from "../agent/agent-icon";
-import { GitDefaultsSection } from "./git-defaults-section";
+import { GitDefaultsSection, TaskBranchNamesSection } from "./git-defaults-section";
+import { MergingSection } from "./merging-section";
 import { useExperimentalFeature } from "./experimental-features";
 import {
   setShowHiddenWorkspaces,
@@ -120,6 +123,7 @@ import {
 import { useInternalFeature, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
+import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
 import { FullDiskAccessRow } from "./full-disk-access-row";
 import {
   setRestartAutomaticallyOnUpdate,
@@ -143,7 +147,11 @@ import { JoinTeamDialog } from "../team/join-team-dialog";
 import { OrganizationSwitcher } from "../team/organization-switcher";
 import { useShellSlots } from "../../shell/shell-frame";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { isDeviceOrganizationEntry } from "../team/personal-organization";
+import { organizationInvitationsOpen } from "../team/organization-summary";
+import { MembersPanel } from "../team/members-panel";
+import { useCloudRetention } from "../../platform/cloud-retention-state";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { WorkspaceApiAccessSetting } from "./workspace-api-access-setting";
 import { AlwaysAllowLocalCommands } from "./local-commands-settings";
 import { organizationGeneralSections, unifiedOrganizationGeneralSections } from "./organization-general";
@@ -190,6 +198,8 @@ import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
+import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
+import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
@@ -201,6 +211,7 @@ type SectionId =
   | "general"
   | "computer-use"
   | "org-general"
+  | "org-members"
   | "org-github"
   | "appearance"
   | "models"
@@ -318,6 +329,7 @@ const SECTIONS: SectionDef[] = [
     Panel: ComputerUsePanel,
   },
   { id: "org-general", label: "General", icon: Building2, Panel: OrganizationGeneralPanel },
+  { id: "org-members", label: "Members", icon: Users, Panel: OrganizationMembersPanel },
   { id: "org-github", label: "Connections", icon: GithubNavIcon, Panel: OrganizationGithubPanel },
   {
     id: "account",
@@ -446,10 +458,10 @@ const HINT_CLS = "m-0 text-3xxs leading-4 text-fg3";
 
 const VALID_STATIC_SECTIONS: SectionId[] = SECTIONS.map((s) => s.id);
 
-function loadInitialSection(owner: string, unified: boolean): string {
+function loadInitialSection(owner: string, personal: boolean, unified: boolean): string {
   const sel = parseSelection(
-    readScopedSettingsSelection(owner, "section", owner === "local" ? "user:general" : "user:providers"),
-    owner === "local" ? "general" : "providers",
+    readScopedSettingsSelection(owner, "section", personal ? "user:general" : "user:providers"),
+    personal ? "general" : "providers",
     unified,
   );
   return sel.scope === "user"
@@ -476,16 +488,15 @@ const ORGANIZATION_SECTION_DESCRIPTIONS: Partial<Record<SectionId, string>> = {
 export function SettingsPage() {
   const organization = useActiveOrganization();
   const { me } = useTeams();
-  const organizationId = organization?.isPersonal ? null : organization?.id ?? getActiveOrganizationIdSnapshot();
+  const organizationId = organization ? isDeviceOrganizationEntry(organization) ? null : organization.id : getActiveOrganizationIdSnapshot();
   const owner = settingsOwnerKey(me?.user.id ?? "pending", organizationId);
   // Remount on owner changes so retained panels, secrets and drafts cannot cross owners.
-  return <ScopedSettingsPage key={owner} owner={owner} />;
+  // Only the device entry is Personal; a default organization has an organization's pages.
+  return <ScopedSettingsPage key={owner} owner={owner} personal={owner === "local"} />;
 }
 
-const PERSONAL_CLOUD_SECTIONS: readonly string[] = [...UNIFIED_PERSONAL_SECTIONS, "cloud-computer"];
-
-function ScopedSettingsPage({ owner }: { owner: string }) {
-  const local = owner === "local";
+function ScopedSettingsPage({ owner, personal }: { owner: string; personal: boolean }) {
+  const local = personal;
   const cloudEnabled = isFeatureEnabled("cloud-workspaces");
   const unified = isFeatureEnabled("unified-workspaces");
   const organization = useActiveOrganization();
@@ -495,7 +506,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const pageActive = useActivePage() === "settings";
   const { sidebarNav } = useShellSlots();
   const { projects } = useOrganizationProjects();
-  const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, unified));
+  const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, personal, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
   const setActive = useCallback((next: string) => {
     showProviderDirectory(null);
@@ -504,6 +515,24 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   }, [owner]);
   const selection = parseSelection(active, local ? "general" : "providers", unified);
   useInstantViewSwitch(`settings:${owner}:${active}`, pageSurfaceRef);
+
+  // The title bar's Back/Forward step through the pages opened this visit.
+  const shownPage = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pageActive) {
+      shownPage.current = null;
+      return;
+    }
+    if (shownPage.current === null) startSettingsHistory(active);
+    else showSettingsPage(active);
+    shownPage.current = active;
+  }, [pageActive, active]);
+  useEffect(() => connectSettingsHistory({
+    open: setActive,
+    leave: () => {
+      if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
+    },
+  }), [setActive, dispatch]);
 
   // A retained page will not reread persisted selection when a deep link opens it.
   useEffect(
@@ -580,40 +609,49 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     if (!pageActive) cancelLocalStorageMeasurement();
   }, [pageActive]);
   // Two GitHub levels: the organization's own page, unless it is one person (then one page, under Personal).
-  // The cloud owner of this settings scope: the organization, or Personal's own cloud with Pro.
+  // The cloud owner of this settings scope: the organization while it may hold cloud work here.
   const cloudOrganization = usableCloudOrganization(organization);
-  const personalCloud = local && !!cloudOrganization;
+  // Unknown until the account snapshot names the organization: as before, yes.
+  const organizationCloud = !local && (!organization || !!cloudOrganization);
   const levelsAvailable = cloudEnabled && !!cloudOrganization?.workspaceCapabilities?.cloud;
   const githubLevels = useGithubLevels(me?.user.id ?? "", cloudOrganization?.id ?? "",
-    pageActive && unified && levelsAvailable && (!local || personalCloud) && !!me);
+    pageActive && unified && levelsAvailable && organizationCloud && !!me);
   const organizationGithub = !local && levelsAvailable && !!githubLevels.connections && !githubLevels.connections.solo;
   /** Projects: a repository's cloud settings are its one-repository project's, the organization's unless only the caller's. */
   // A project kept for one member says only "Only you"; "Share with" appears only where it can succeed.
   const projectSharing = (project: SettingsProject) => {
     const found = projectForRepository(githubLevels.projects, project.cloudRepository);
-    if (!found || !organization || organization.isPersonal) return null;
+    if (!found || !organization || local || githubLevels.connections?.solo === true) return null;
     return { level: found.level === "personal" ? "private" as const : "shared" as const, organizationName: organization.name, canShare: found.canShare === true,
       onShare: () => { if (found.level === "personal") void shareCloudProject(organization.id, found.id).then(githubLevels.refresh, cause => toast.error(cause instanceof Error ? cause.message : String(cause))); } };
   };
   // Cloud projects no joined page shows: several repositories, or one kept only for this member that no Mac folder joins.
   const [newProject, setNewProject] = useState(false);
   const canCreateProject = !!githubLevels.projects && (githubLevels.projects.canCreateOrganization || githubLevels.projects.personalAllowed);
+  // An organization's General also states its cloud retention rule, so a
+  // default organization without the cloud-only rows still has the page then.
+  const cloudRetention = useCloudRetention(organizationCloud ? cloudOrganization?.id : null);
   const organizationGeneral =
     unified &&
-    unifiedOrganizationGeneralSections(
+    (unifiedOrganizationGeneralSections(
       organization,
       !!organization && hasCloudWorkspaceAccountAccess(organization.id),
-    ).length > 0;
+    ).length > 0 || cloudRetention);
+  // An organization that takes no invitations yet (D58) lists its members
+  // here; the web dashboard manages the others'.
+  const organizationMembers = unified && !local && !!organization && !organizationInvitationsOpen(organization);
   // Enforce feature gates on restored and deep-linked routes, not just sidebar rows.
   const availableSections = useMemo(
     () =>
       SECTIONS.filter((section) => isSettingsSectionAvailable(section.id, {
         local, cloudEnabled, terminalAgentsEnabled, computerUseSectionActive,
-        simulatorsActive, internalUser, localStorageSupported, unified, organizationGeneral, organizationGithub, personalCloud,
+        simulatorsActive, internalUser, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
+        organizationMembers,
       })),
     [
       terminalAgentsEnabled, internalUser, local, cloudEnabled,
-      computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, personalCloud,
+      computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
+      organizationMembers,
     ],
   );
   const fallbackSection =
@@ -643,8 +681,8 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     availableSectionIds.has("cloud-computer") ? cloudOrganization : null, pageActive);
   // unified-workspaces: one page per joined project. Members read the installed
   // repositories; owners and admins also see what their recipe adds.
-  const installedCloud = useCloudComputerV2CreateGate(pageActive && unified && (!local || personalCloud)).repositories;
-  const projectCloudKey = unified && (!local || personalCloud)
+  const installedCloud = useCloudComputerV2CreateGate(pageActive && unified && organizationCloud).repositories;
+  const projectCloudKey = unified && organizationCloud
     ? [...new Set([...cloudRepositories, ...(installedCloud ?? []).map(row => `${row.owner}/${row.name}`)])].join("\n")
     : "";
   const projectCloudNames = useMemo(() => (projectCloudKey ? projectCloudKey.split("\n") : NO_CLOUD_REPOSITORIES), [projectCloudKey]);
@@ -668,9 +706,13 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const joinedCloudProject = projectForRepository(githubLevels.projects, currentProject?.cloudRepository ?? currentProject?.github);
   // A non-default clone is chosen by its folder selection, so a link or a saved choice reopens it.
   const projectFolderId = currentProject && selection.scope === "repo" ? selection.repoId : null;
+  // A link to the organization's GitHub connections lands on Personal's
+  // GitHub when the organization is one person (no org-github section then).
+  const userSection = (id: string) => availableSections.find((s) => s.id === id) ??
+    (id === "org-github" ? availableSections.find((s) => s.id === "integrations") : undefined);
   const activeSection: SectionDef | null =
     selection.scope === "user"
-      ? (availableSections.find((s) => s.id === selection.section) ??
+      ? (userSection(selection.section) ??
         fallbackSection)
       : currentProject || currentCloudProject ? null
       : unified ? fallbackSection
@@ -681,7 +723,8 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     // A saved project may resolve once its lists load; keep it rather than rewrite it.
     if (unified && selection.scope !== "user") return;
     if (selection.scope === "repo" && local) return;
-    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection)) return;
+    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection ||
+      (selectedSection === "org-github" && s.id === "integrations"))) return;
     if (selection.scope === "cloud-repo" && availableSections.some((s) => s.id === "cloud-computer")) return;
     const fallback = fallbackSection?.id;
     if (fallback) setActive(userSelection(fallback));
@@ -700,7 +743,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   );
 
   const handleBack = () => {
-    dispatch({ type: "RETURN_FROM_SETTINGS" });
+    if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
   // Escape mirrors the visible back control: a GitHub provider page returns
   // to its section's directory first, as its own back button does.
@@ -722,7 +765,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
       className={section.navClassName}
       isActive={
         selection.scope === "user" &&
-        selection.section === section.id
+        activeSection?.id === section.id
       }
       onClick={() => {
         setActive(userSelection(section.id));
@@ -747,8 +790,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     );
   };
   const unifiedGroups: Array<{ key: string; label: string; ids: readonly string[] }> = [
-    // Personal's own cloud (with Pro) adds its Cloud Computer to the Personal group; there is no organization group.
-    { key: "personal", label: "Personal", ids: personalCloud ? PERSONAL_CLOUD_SECTIONS : UNIFIED_PERSONAL_SECTIONS },
+    { key: "personal", label: "Personal", ids: UNIFIED_PERSONAL_SECTIONS },
     ...(local
       ? []
       : [{ key: "organization", label: organization?.name ?? "Organization", ids: UNIFIED_ORGANIZATION_SECTIONS }]),
@@ -787,8 +829,11 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                     const section = availableSections.find((s) => s.id === id);
                     return section ? [section] : [];
                   });
-                  const members = group.key === "organization" && organization && !organization.isPersonal;
-                  if (sections.length === 0 && !members) return null;
+                  const members = group.key === "organization" && organization && !organizationMembers;
+                  // The web dashboard offers API keys and Billing to members of a
+                  // real organization only; a default organization has neither.
+                  const webPages = group.key === "organization" && organization && !organization.isPersonal;
+                  if (sections.length === 0 && !members && !webPages) return null;
                   return (
                     <React.Fragment key={group.key}>
                       <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
@@ -797,6 +842,14 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                         {members && (
                           <SectionNavButton icon={Users} label="Members" isActive={false} external
                             onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "members" }))} />
+                        )}
+                        {webPages && (
+                          <>
+                            <SectionNavButton icon={KeyRound} label="API keys" isActive={false} external
+                              onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "api-keys" }))} />
+                            <SectionNavButton icon={CreditCard} label="Billing" isActive={false} external
+                              onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "billing" }))} />
+                          </>
                         )}
                         {sections.filter((section) => section.id !== "org-general").map((section) => renderSectionNav(section))}
                       </div>
@@ -882,7 +935,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                   <ProjectPage key={`${currentProject.key}|${projectFolderId ?? ""}`} project={currentProject} surfaceActive={pageActive}
                     initialFolderId={projectFolderId}
                     onFolderChange={folderId => setActive(repoSelection(folderId, REPO_OVERVIEW))}
-                    cloudAvailable={!local && availableSectionIds.has("cloud-computer")}
+                    cloudAvailable={organizationCloud && availableSectionIds.has("cloud-computer")}
                     canManageCloud={organization?.role === "owner" || organization?.role === "admin"}
                     sharing={projectSharing(currentProject)}
                     readyCopy={(() => {
@@ -903,9 +956,10 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
                     <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
-                    <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, cloudOrganization.isPersonal)}</p>
+                    <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, githubLevels.connections?.solo === true)}</p>
                   </header>
-                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization} userKey={githubLevels.key}
+                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization}
+                    canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key}
                     connections={githubLevels.connections} limits={githubLevels.projects.limits} localProjects={projects} active={pageActive}
                     onChanged={next => { if (next) patchCloudProject(githubLevels.key, next); githubLevels.refresh(); }}
                     onDeleted={onCloudProjectDeleted}
@@ -913,7 +967,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                 </div>
               )}
               {newProject && cloudOrganization && githubLevels.projects && (
-                <NewProjectDialog organization={cloudOrganization} userKey={githubLevels.key} connections={githubLevels.connections}
+                <NewProjectDialog organization={cloudOrganization} canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key} connections={githubLevels.connections}
                   projects={githubLevels.projects} active={pageActive} onClose={() => setNewProject(false)}
                   onCreated={created => { setNewProject(false); patchCloudProject(githubLevels.key, created); githubLevels.refresh(); setActive(`project:cloud:${created.id}`); }} />
               )}
@@ -1057,15 +1111,17 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
       <SettingsGroup>
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
+        <ShowAllStepsRow />
         <KeepAwakeSetting />
         <ShowHiddenWorkspacesRow />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <QuitConfirmSetting surfaceActive={surfaceActive} />
+        <TerminalScrollbackSetting />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <ComputerUseSettingsSection surfaceActive={surfaceActive} />
       <PrivacyGroup surfaceActive={surfaceActive} />
-      <PersonalCloudRetentionRule />
     </div>
   );
 }
@@ -1077,6 +1133,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
       <SettingsGroup title="Chat">
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
+        <ShowAllStepsRow />
       </SettingsGroup>
       <SettingsGroup title="Dashboard">
         <ShowHiddenWorkspacesRow />
@@ -1085,19 +1142,14 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <KeepAwakeSetting />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <QuitConfirmSetting surfaceActive={surfaceActive} />
         <AnalyticsRow />
         <FullDiskAccessRow surfaceActive={surfaceActive} />
+        <TerminalScrollbackSetting />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
-      <PersonalCloudRetentionRule />
     </div>
   );
-}
-
-/** Personal's own cloud (C3): the rule for its cloud owner, when its server runs retention. */
-function PersonalCloudRetentionRule() {
-  const organization = useActiveOrganization();
-  return <CloudRetentionRule organizationId={organization?.isPersonal ? cloudOrganizationFor(organization)?.id : null} />;
 }
 
 function ShowInBetweenMessagesRow() {
@@ -1112,6 +1164,23 @@ function ShowInBetweenMessagesRow() {
         id="show-in-between-messages"
         checked={showInBetween}
         onCheckedChange={setShowInBetweenMessages}
+      />
+    </SettingsRow>
+  );
+}
+
+function ShowAllStepsRow() {
+  const showAllSteps = useShowAllSteps();
+  return (
+    <SettingsRow
+      label="Show all steps"
+      hint="Work groups start open. ⌃O opens or folds them all."
+      htmlFor="show-all-steps"
+    >
+      <Switch
+        id="show-all-steps"
+        checked={showAllSteps}
+        onCheckedChange={setShowAllSteps}
       />
     </SettingsRow>
   );
@@ -1156,6 +1225,12 @@ function ComputerUsePanel({ surfaceActive = true }: { surfaceActive?: boolean })
       <ComputerUseSettingsSection surfaceActive={surfaceActive} device withPermissions />
     </div>
   );
+}
+
+/** Members of an organization that takes no invitations yet, as the server
+ * lets this member see and change them. */
+function OrganizationMembersPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+  return <MembersPanel surfaceActive={surfaceActive} settingsPage />;
 }
 
 function OrganizationGeneralPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
@@ -1388,7 +1463,7 @@ function AnalyticsRow() {
 function OrganizationGithubPanel({ surfaceActive = true, onConfigureIdentity }: { surfaceActive?: boolean; onConfigureIdentity?(): void }) {
   const organization = useActiveOrganization();
   const { me } = useTeams();
-  if (!organization || organization.isPersonal || !me) return null;
+  if (!organization || isDeviceOrganizationEntry(organization) || !me) return null;
   const canManage = organization.role === "owner" || organization.role === "admin";
   return <div className="flex flex-col gap-8">
     <GithubConnectionGroups key={JSON.stringify([me.user.id, organization.id, canManage])}
@@ -1431,19 +1506,21 @@ function IntegrationsPanel({ surfaceActive = true, unified = false }: { surfaceA
           key={JSON.stringify([me?.user.id, organizationId, separate])}
           surfaceActive={surfaceActive}
           workspaceIdentity={unified && !separate}
+          // Identity, not a mode: the account's own GitHub App connection is
+          // stored on its default organization's row.
           personalCloud={!!organization?.isPersonal}
           {...(me ? { accountId: me.user.id } : {})}
           title={cloud && !separate ? "Authentication" : unified ? <PlaceLabel place="mac" /> : "GitHub"}
           {...(githubOwner && !separate ? { owner: githubOwner } : {})}
         />
       )}
-      {githubOwner && separate && <CloudGithubSection key={organizationId} personal={!!organization?.isPersonal}
+      {githubOwner && separate && <CloudGithubSection key={organizationId} personal={levels.connections?.solo === true}
         userId={githubOwner.userId} organizationId={githubOwner.organizationId} surfaceActive={surfaceActive}
         title={unified ? <PlaceLabel place="cloud" /> : "GitHub"} />}
       {/* A one-person organization shows both GitHub levels here, as one page. */}
       {unified && cloud && levels.connections?.solo && (
         <GithubConnectionGroups key={JSON.stringify([me!.user.id, organizationId, canManage])} userId={me!.user.id} organizationId={organizationId!}
-          organizationName={organization?.name ?? "Organization"} personal={!!organization?.isPersonal}
+          organizationName={organization?.name ?? "Organization"} personal
           canManage={canManage} active={surfaceActive} onConfigureIdentity={configureIdentity} />
       )}
     </div>;
@@ -1707,11 +1784,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   );
 }
 
-// Branch naming is personal; remote and base branch belong to the repository.
+// Branch naming and merge defaults are personal; remote and base branch belong to the repository.
 function GitDefaultsPanel() {
   return (
     <div className="flex flex-col gap-8">
       <GitDefaultsSection />
+      <TaskBranchNamesSection />
+      <MergingSection />
     </div>
   );
 }
@@ -1799,6 +1878,7 @@ function InternalPanel() {
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
+  const [bots, setBots] = useInternalFeature("bots");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
     <div className="flex flex-col gap-8">
@@ -1831,6 +1911,16 @@ function InternalPanel() {
             checked={designGpuCanvas}
             onCheckedChange={setDesignGpuCanvas}
             aria-label="Draw Design frames from recordings"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Bots"
+          hint="Show Bots in the sidebar of Cloud organizations."
+        >
+          <Switch
+            checked={bots}
+            onCheckedChange={setBots}
+            aria-label="Show Bots"
           />
         </SettingsRow>
         {CHANNEL === "stable" ? (

@@ -95,52 +95,6 @@ const cases = [
     },
   },
   {
-    file: "features/browser/browser-agent-picture-in-picture.tsx",
-    site: 376,
-    component: "ClassAlias",
-    tag: "section",
-    original:
-      "border-border2 bg-bg1 fixed right-4 bottom-4 z-40 flex overflow-hidden rounded-lg border shadow-[0_14px_42px_rgba(0,0,0,.38)]",
-    className:
-      "border-border2 bg-bg1 fixed right-4 bottom-4 z-chrome flex overflow-hidden rounded-lg border shadow-[0_14px_42px_rgba(0,0,0,.38)]",
-    literal:
-      "border-border2 bg-bg1 fixed right-4 bottom-4 z-chrome flex overflow-hidden rounded-lg border shadow-[0_14px_42px_rgba(0,0,0,.38)]",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
-    file: "features/design-workspace/design-motion-timeline.tsx",
-    site: 1705,
-    component: "ClassAlias",
-    tag: "section",
-    original: "zd-motion-timeline bg-bg1 absolute z-40 flex min-w-0 flex-col",
-    className:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    literal:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
-    file: "features/design-workspace/design-motion-timeline.tsx",
-    site: 1799,
-    component: "ClassAlias",
-    tag: "section",
-    original: "zd-motion-timeline bg-bg1 absolute z-40 flex min-w-0 flex-col",
-    className:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    literal:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
     file: "shell/conversation/pane-layout.tsx",
     site: 1489,
     component: "ClassAlias",
@@ -148,22 +102,6 @@ const cases = [
     original: "absolute inset-0 z-40",
     className: "absolute inset-0 z-chrome",
     literal: "absolute inset-0 z-chrome",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
-    file: "features/design-workspace/design-canvas.tsx",
-    site: 7399,
-    component: "ClassAlias",
-    tag: "div",
-    original:
-      "zd-design-tools-rail pointer-events-none absolute left-2 z-40 flex items-center",
-    className:
-      "zd-design-tools-rail pointer-events-none absolute left-2 z-chrome flex items-center",
-    literal:
-      "zd-design-tools-rail pointer-events-none absolute left-2 z-chrome flex items-center",
     alias: {
       before: "z-40",
       after: "z-chrome",

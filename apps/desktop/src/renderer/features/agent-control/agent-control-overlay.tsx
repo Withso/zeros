@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AgentControlOverlayState } from "../../../../electron/agent-control/channels";
 import { AgentControlBar } from "./agent-control-bar";
@@ -8,6 +8,11 @@ export interface AgentControlOverlayBridge {
   /** Subscribes, then asks main for the current state. */
   onState(listener: (state: unknown) => void): () => void;
   stop(): void;
+  /** Browser pages: hand the page to the person, pausing the agent. Absent
+   * on an older preload. */
+  takeOver?(): void;
+  /** Browser pages: hand a taken-over page back to the agent. */
+  resume?(): void;
   /** Whether the pointer is over Stop. The computer-use bar floats over
    * other apps and lets every other click through. */
   setInteractive?(interactive: boolean): void;
@@ -23,7 +28,8 @@ export function readAgentControlOverlayState(
   value: unknown,
 ): AgentControlOverlayState | null {
   if (!value || typeof value !== "object") return null;
-  const { title, detail, visible, escapeHint } = value as Record<string, unknown>;
+  const { title, detail, visible, escapeHint, mode, takeOver, attention } =
+    value as Record<string, unknown>;
   if (
     typeof title !== "string" ||
     typeof detail !== "string" ||
@@ -33,7 +39,20 @@ export function readAgentControlOverlayState(
     return null;
   }
   // An older main sends no escapeHint: its page bar answered to Esc.
-  return { title, detail, visible, escapeHint: escapeHint !== false };
+  const state: AgentControlOverlayState = {
+    title,
+    detail,
+    visible,
+    escapeHint: escapeHint !== false,
+  };
+  if (mode === "agent" || mode === "waiting" || mode === "paused") {
+    state.mode = mode;
+  }
+  if (takeOver === true) state.takeOver = true;
+  if (typeof attention === "number" && Number.isSafeInteger(attention)) {
+    state.attention = attention;
+  }
+  return state;
 }
 
 /** The same Esc the controlled page answers to (`browserInputStopsAgent`). */
@@ -61,17 +80,30 @@ export function isAgentControlStopTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** How long a click on the locked page lights Take over. */
+export const AGENT_CONTROL_TAKE_OVER_LIGHT_MS = 1_200;
+
 /** The pill inside the transparent view main sizes with
  * `agentControlOverlayBounds`; the padding leaves room for its shadow. */
 export function AgentControlOverlayFrame({
   state,
   stopping,
   onStop,
+  pending = false,
+  takeOverLit = false,
+  onTakeOver,
+  onResume,
 }: {
   state: AgentControlOverlayState;
   stopping: boolean;
   onStop: () => void;
+  /** Take over or Resume was pressed and main has not answered yet. */
+  pending?: boolean;
+  takeOverLit?: boolean;
+  onTakeOver?: () => void;
+  onResume?: () => void;
 }) {
+  const paused = state.mode === "paused";
   return (
     <div className="flex h-screen items-end justify-center px-6 pb-4">
       <AgentControlBar
@@ -83,6 +115,14 @@ export function AgentControlOverlayFrame({
         stopping={stopping}
         onStop={onStop}
         escapeHint={state.escapeHint !== false}
+        waiting={state.mode === "waiting"}
+        takeOver={
+          state.takeOver && onTakeOver && !paused
+            ? { onTakeOver, lit: takeOverLit, pending }
+            : undefined
+        }
+        onResume={paused ? onResume : undefined}
+        resuming={pending}
       />
     </div>
   );
@@ -95,6 +135,9 @@ export function AgentControlOverlay({
 }) {
   const [state, setState] = useState(HIDDEN);
   const [stopping, setStopping] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [lit, setLit] = useState(false);
+  const attentionRef = useRef<number | undefined>(undefined);
 
   useEffect(
     () =>
@@ -103,13 +146,41 @@ export function AgentControlOverlay({
         if (!next) return;
         setState(next);
         setStopping(false);
+        setPending(false);
       }),
     [bridge],
   );
 
+  // A click on the locked page raises `attention`; light Take over briefly.
+  useEffect(() => {
+    const previous = attentionRef.current;
+    attentionRef.current = state.attention;
+    if (
+      state.attention === undefined ||
+      previous === undefined ||
+      state.attention === previous
+    ) {
+      return;
+    }
+    setLit(true);
+    const timer = setTimeout(() => setLit(false), AGENT_CONTROL_TAKE_OVER_LIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [state.attention]);
+
   const stop = useCallback(() => {
     setStopping(true);
     bridge.stop();
+  }, [bridge]);
+
+  const takeOver = useCallback(() => {
+    setPending(true);
+    setLit(false);
+    bridge.takeOver?.();
+  }, [bridge]);
+
+  const resume = useCallback(() => {
+    setPending(true);
+    bridge.resume?.();
   }, [bridge]);
 
   useEffect(() => {
@@ -149,6 +220,14 @@ export function AgentControlOverlay({
   }, [bridge, state.visible]);
 
   return (
-    <AgentControlOverlayFrame state={state} stopping={stopping} onStop={stop} />
+    <AgentControlOverlayFrame
+      state={state}
+      stopping={stopping}
+      onStop={stop}
+      pending={pending}
+      takeOverLit={lit}
+      onTakeOver={bridge.takeOver ? takeOver : undefined}
+      onResume={bridge.resume ? resume : undefined}
+    />
   );
 }

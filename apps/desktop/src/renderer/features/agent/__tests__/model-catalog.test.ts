@@ -4,7 +4,7 @@
 // → the pill renders null.
 
 import { describe, expect, it, vi } from "vitest";
-import { setClaudeAutoMemoryEnabled, setClaudeIdleCompactionEnabled, setClaudeOutputStyle } from "../reliability-settings";
+import { setClaudeAutoCompactWindow, setClaudeAutoMemoryEnabled, setClaudeIdleCompactionEnabled, setClaudeOutputStyle } from "../reliability-settings";
 
 import {
   agentFamily,
@@ -1404,6 +1404,20 @@ describe("envForChatSettings — permission posture carriage", () => {
         expect(env(agentId)).not.toHaveProperty("ZEROS_CLAUDE_AUTO_MEMORY");
         expect(env(agentId)).not.toHaveProperty("ZEROS_CLAUDE_IDLE_COMPACTION");
       }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("carries a chosen Claude auto-compact window only for Claude, and nothing for Default", () => {
+    const data = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value) });
+    try {
+      const env = (agentId: string) => envForChatSettings({ agentId, initialize: null, model: null, effort: "high" });
+      setClaudeAutoCompactWindow(null);
+      expect(env("claude")).not.toHaveProperty("ZEROS_CLAUDE_AUTO_COMPACT_WINDOW");
+      setClaudeAutoCompactWindow(150_000);
+      expect(env("claude")).toMatchObject({ ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "150000" });
+      for (const agentId of ["codex", "cursor"]) expect(env(agentId)).not.toHaveProperty("ZEROS_CLAUDE_AUTO_COMPACT_WINDOW");
+      setClaudeAutoCompactWindow(null);
     } finally { vi.unstubAllGlobals(); }
   });
 

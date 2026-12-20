@@ -7,7 +7,7 @@ import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
 import { readCloudV2SharingHistory } from "../history.js";
 import { CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
-import { promptStartFailedWanted, promptStatusQuery } from "../prompt-status-query.js";
+import { promptStatusFields, promptStatusQuery } from "../prompt-status-query.js";
 import { ApiRenameSchema } from "../api/contract.js";
 import type { CloudTeamSharing } from "./store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, TeamListSchema, TeamPageSchema, TeamCandidatesQuerySchema, TeamReassignSchema,
@@ -39,7 +39,12 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     try { return await handler(c,next); }
     catch (error) {
       // Thrown by the handler's first read, before it changes anything.
-      if (error instanceof TeamSharingAbsent) return next();
+      if (error instanceof TeamSharingAbsent) {
+        // The fall-through route's body limit reads the request stream again when it has no Content-Length (a chunked
+        // body): hand it the bytes this handler already read.
+        if (c.req.raw.bodyUsed) c.req.raw = new Request(c.req.raw, { body: await c.req.arrayBuffer() });
+        return next();
+      }
       const failure = error instanceof HttpError ? error : teamUnavailable();
       if (failure.status === 503) c.header("Retry-After","5");
       if (failure.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After","60");
@@ -113,7 +118,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     const id = uuid(c.req.param("id")!), { chatId,after,limit,includePayload,queueRevision } = query;
     return c.json(await sharing.read(id,c.get("user"),async proof => ({ ...await sharing.workspaces.prompts.listForViewer(id,chatId,after,limit,includePayload === "true",
       async tx => { await sharing.authority.assert(proof,tx); },cache ? { userId: c.get("user").id,queueRevision } : undefined,
-      promptStartFailedWanted(c.req.header("X-Zeros-Client-Features"))),
+      promptStatusFields(c.req.header("X-Zeros-Client-Features"))),
     ...(cache && named(c,proof) ? { workspace: named(c,proof) } : {}) })));
   }));
   const creator = share(async (c,next) => {

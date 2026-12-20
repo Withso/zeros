@@ -1,0 +1,358 @@
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
+import {
+  AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory,
+  parseAgentVersion, type HostAgentInventoryOptions,
+} from "../agent-inventory";
+import { searchExecutable } from "../agent-cli";
+import { platformRuntimeTarget } from "../../agents/adapters/codex/binary-resolver";
+import { findAgent } from "../../agents/registry";
+import { antigravityRuntime } from "../../agents/adapters/antigravity/runtime";
+
+const posix = process.platform !== "win32";
+
+/**
+ * A folder with an explicit 0755 at each level it creates, whatever the
+ * umask: many Linux accounts default to 002, which makes new folders group-writable.
+ */
+function folder(path: string) {
+  const created = mkdirSync(path, { recursive: true });
+  if (!created) return;
+  for (let dir = path; dir.length >= created.length; dir = dirname(dir)) chmodSync(dir, 0o755);
+}
+
+/** A home folder with fake provider CLIs: each records its calls in `calls` and answers from its script. */
+function harness(scripts: Partial<Record<string, string>>, options: Partial<HostAgentInventoryOptions> = {}) {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-agent-inventory-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, ".local", "bin");
+  folder(bin);
+  const calls = join(home, "calls");
+  writeFileSync(calls, "");
+  const write = (name: string, body: string, dir = bin) => {
+    const file = join(dir, name);
+    writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> '${calls}'\n${body}\n`, { mode: 0o755 });
+    return file;
+  };
+  for (const [name, body] of Object.entries(scripts)) write(name, body!);
+  const clock = { now: 1_800_000_000_000 };
+  const log: string[] = [];
+  const inventory = new HostAgentInventory({
+    home, now: () => clock.now, log: line => log.push(line), managed: () => undefined,
+    // The host's own search, kept inside this home: no CLI installed on the test machine is found.
+    search: (name, dirs) => searchExecutable(name, dirs.filter(dir => dir.startsWith(home + "/"))),
+    searchPath: async () => "", settings: async () => ({ version: 1, executables: {} }),
+    ...options,
+  });
+  return { home, bin, inventory, clock, log, write, calls: () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) };
+}
+
+const claude = 'case "$1" in --version) echo "2.1.341 (Claude Code)";; auth) echo \'{"loggedIn":true,"email":"person@example.com"}\';; esac';
+const codex = 'case "$1" in --version) echo "codex-cli 0.176.0-alpha.2";; login) echo "Not logged in" >&2; exit 1;; esac';
+
+describe("host agent inventory", () => {
+  it("keeps Local's minimum versions", () => {
+    expect(HOST_AGENT_MINIMUM_VERSIONS).toEqual({
+      claude: findAgent("claude")!.minCliVersion, codex: findAgent("codex")!.minCliVersion,
+      opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+    });
+  });
+
+  it("reads versions as the Local probe does, without nulling real ones", () => {
+    expect(parseAgentVersion("2.1.341 (Claude Code)")).toBe("2.1.341");
+    expect(parseAgentVersion("codex-cli 0.176.0-alpha.2\n")).toBe("0.176.0-alpha.2");
+    expect(parseAgentVersion("2025.11.06-8fe8a63")).toBe("2025.11.06-8fe8a63");
+    expect(parseAgentVersion("antigravity 1.5")).toBe("1.5");
+    expect(parseAgentVersion("codex-cli 0.175.0\n")).toBe("0.175.0");
+    // OpenCode prints a leading `v`, which once left only "4.4".
+    expect(parseAgentVersion("opencode v2.4.4\n")).toBe("2.4.4");
+    expect(parseAgentVersion("v2.4.4")).toBe("2.4.4");
+    // The CLI's own version comes first; a runtime's after it is ignored.
+    expect(parseAgentVersion("opencode v2.4.4 (bun 1.2.19, node 24.1.0)")).toBe("2.4.4");
+    expect(parseAgentVersion("build x1.2")).toBeNull();
+    expect(parseAgentVersion("no version here")).toBeNull();
+    expect(parseAgentVersion("1.2.3-" + "a".repeat(80))).toBeNull();
+  });
+
+  it.runIf(posix)("reports each provider's runtime and sign-in, never a path, digest or account", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "ambient");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { inventory, home, calls } = harness({
+      claude, codex: 'test -z "$OPENAI_API_KEY" && test "$PWD" != "$HOME" || exit 9\n' + codex,
+      agy: 'echo "1.4.0"', "cursor-agent": 'echo "2025.11.06-8fe8a63"',
+    });
+    const list = await inventory.list();
+    expect(RemoteAgentsListResultSchema.parse(list)).toEqual(list);
+    expect(list.agents).toEqual([
+      { provider: "claude", installed: { version: "2.1.341", supported: true }, runtime: { source: "installed", version: "2.1.341", supported: true },
+        signIn: "signed-in", allowed: true, unavailable: [] },
+      { provider: "codex", installed: { version: "0.176.0-alpha.2", supported: true },
+        runtime: { source: "installed", version: "0.176.0-alpha.2", supported: true }, signIn: "signed-out", allowed: true, unavailable: ["signed-out"] },
+      // Sessions use the Cursor SDK; the CLI found only signs in.
+      { provider: "cursor", installed: { version: "2025.11.06-8fe8a63", supported: true }, runtime: null, signIn: "unavailable",
+        allowed: true, actsWithoutAsking: false, unavailable: ["not-installed", "needs-opt-in"] },
+      { provider: "opencode", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] },
+      // Too old to start, so its sign-in is never probed.
+      { provider: "antigravity", installed: { version: "1.4.0", supported: false }, runtime: { source: "installed", version: "1.4.0", supported: false },
+        signIn: "unverified", allowed: true, unavailable: ["unsupported-version"] },
+    ]);
+    const text = JSON.stringify(list);
+    for (const detail of [home, "person@example.com", "/bin/"]) expect(text).not.toContain(detail);
+    expect(calls().sort()).toEqual(["agy --version", "claude --version", "claude auth status --json", "codex --version",
+      "codex login status", "cursor-agent --version"]);
+    expect(inventory.runtime("claude")).toMatchObject({ source: "installed", version: "2.1.341", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(inventory.runtime("codex")).toBeUndefined();
+  });
+
+  it.runIf(posix)("prefers a packaged runtime and still reports the installed CLI", async () => {
+    const { inventory, write, home } = harness({ claude: 'echo "1.0.5"' });
+    const packaged = mkdtempSync(join(home, "package-"));
+    const runtime = write("claude", claude.replace("2.1.341", "2.1.400"), packaged);
+    const withPackage = new HostAgentInventory({ ...inventoryOptions(inventory), packaged: { claude: runtime } });
+    const row = (await withPackage.list()).agents[0];
+    expect(row).toMatchObject({ installed: { version: "1.0.5", supported: true }, runtime: { source: "packaged", version: "2.1.400" }, unavailable: [] });
+    expect(withPackage.runtime("claude")?.executable).toBe(runtime);
+  });
+
+  it.runIf(posix)("answers from cache, refreshes at most every 30 seconds and checks once at a time", async () => {
+    const { inventory, clock, calls } = harness({ claude });
+    const [first, second] = await Promise.all([inventory.list(), inventory.list({ refresh: true })]);
+    expect(second).toBe(first);
+    expect(calls()).toHaveLength(2);
+    clock.now += AGENT_INVENTORY_REFRESH_MS - 1;
+    expect(await inventory.list({ refresh: true })).toBe(first);
+    clock.now += 1;
+    expect((await inventory.list({ refresh: true })).checkedAt).toBe(clock.now);
+    // Unchanged: the sign-in is checked again, the version is not.
+    expect(calls()).toEqual(["claude --version", "claude auth status --json", "claude auth status --json"]);
+    clock.now += AGENT_INVENTORY_TTL_MS - 1;
+    await inventory.list();
+    expect(calls()).toHaveLength(3);
+    clock.now += 1;
+    await inventory.list();
+    expect(calls()).toHaveLength(4);
+  });
+
+  it.runIf(posix)("pins a changed runtime again only while it is still private and reports a version", async () => {
+    const { inventory, clock, log, write, bin } = harness({ claude });
+    await inventory.list();
+    const pinned = inventory.runtime("claude")!.sha256;
+    const later = () => { clock.now += AGENT_INVENTORY_REFRESH_MS; return inventory.list({ refresh: true }); };
+
+    write("claude", claude.replace("2.1.341", "2.1.342"));
+    let row = (await later()).agents[0];
+    expect(row).toMatchObject({ runtime: { version: "2.1.342" }, repinnedAt: clock.now, unavailable: [] });
+    expect(inventory.runtime("claude")!.sha256).not.toBe(pinned);
+    expect(log).toEqual(["Host agent claude: its installed runtime changed and was pinned again"]);
+
+    // Writable by others: no longer found, yet reported as changed rather than missing, and the last pin is not used.
+    chmodSync(join(bin, "claude"), 0o777);
+    row = (await later()).agents[0];
+    expect(row).toMatchObject({ runtime: { version: null, supported: false }, signIn: "unavailable", unavailable: ["changed"] });
+    expect(inventory.runtime("claude")).toBeUndefined();
+    await later();
+    expect(log).toHaveLength(2);
+    expect(log[1]).toBe("Host agent claude: its installed runtime changed and is not trusted");
+
+    chmodSync(join(bin, "claude"), 0o755);
+    expect((await later()).agents[0].unavailable).toEqual([]);
+
+    // A change that no longer reports a version is not pinned.
+    write("claude", "echo unknown");
+    expect((await later()).agents[0].unavailable).toEqual(["changed"]);
+  });
+
+  it("applies the host owner's choices", async () => {
+    const { inventory } = harness({}, {
+      packaged: { cursor: __filename }, cursorSandbox: __filename, policy: () => ({ allowed: { codex: false }, cursorActsWithoutAsking: true }),
+      signIn: async () => "configured", platform: "win32",
+      search: async name => ({ filename: name === "agy" ? __filename : null, untrusted: false }),
+      trusted: async () => true, version: async () => "1.5.23",
+    });
+    const rows = Object.fromEntries((await inventory.list()).agents.map(row => [row.provider, row]));
+    expect(rows.codex).toMatchObject({ allowed: false, unavailable: ["not-installed", "not-allowed"] });
+    expect(rows.cursor).toMatchObject({ runtime: { source: "packaged", version: null, supported: true }, actsWithoutAsking: true, signIn: "configured", unavailable: [] });
+    // Antigravity on Windows comes with its own sandboxing change.
+    expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
+    // The packaged Cursor SDK entry is pinned alone: it runs under the host's own Node.
+    const cursor = { provider: "cursor", source: "packaged", executable: __filename, sha256: createHash("sha256").update(readFileSync(__filename)).digest("hex"), version: null };
+    expect(inventory.runtime("cursor")).toEqual(cursor);
+    expect(inventory.signInTarget("cursor")?.runtime).toEqual(cursor);
+  });
+});
+
+describe.runIf(posix)("a packaged Cursor", () => {
+  it("is signed in when the SDK's own store holds a login, can be signed in to while allowed, and is pinned again when it changes", async () => {
+    const { inventory, home } = harness({});
+    const entry = join(home, "package", "cursor.cjs");
+    folder(dirname(entry));
+    writeFileSync(entry, "first");
+    const options = (inventory as unknown as { options: HostAgentInventoryOptions }).options;
+    let allowed = true;
+    Object.assign(options, { packaged: { cursor: entry }, cursorSandbox: join(home, "package", "cursor-sandbox"), policy: () => ({ allowed: { cursor: allowed }, cursorActsWithoutAsking: true }) });
+    const row = async () => (await inventory.list({ refresh: true })).agents.find(agent => agent.provider === "cursor")!;
+    const later = async () => { (inventory as unknown as { cached: null }).cached = null; return row(); };
+    expect(await row()).toMatchObject({ signIn: "not-configured", unavailable: ["signed-out"] });
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(inventory.signInTarget("cursor")).toMatchObject({ runtime: { executable: entry, sha256: sha("first"), version: null }, homes: { HOME: home } });
+
+    folder(join(home, ".cursor", "sdk"));
+    writeFileSync(join(home, ".cursor", "sdk", "auth.json"),
+      JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: 1 }), { mode: 0o600 });
+    writeFileSync(entry, "second");
+    expect(await later()).toMatchObject({ signIn: "configured", unavailable: [] });
+    expect(inventory.runtime("cursor")).toMatchObject({ sha256: sha("second") });
+
+    allowed = false;
+    expect(await later()).toMatchObject({ allowed: false, unavailable: ["not-allowed"] });
+    expect(inventory.signInTarget("cursor")).toBeUndefined();
+    expect(inventory.runtime("cursor")).toBeUndefined();
+  });
+
+  it("shows a packaged Cursor as unavailable where the package has no sandbox helper for it", async () => {
+    const { inventory } = harness({}, {
+      packaged: { cursor: __filename }, policy: () => ({ cursorActsWithoutAsking: true }), signIn: async () => "configured",
+    });
+    const cursor = (await inventory.list()).agents.find(row => row.provider === "cursor")!;
+    expect(cursor).toMatchObject({ runtime: { source: "packaged" }, unavailable: ["unsupported-platform"] });
+  });
+});
+
+describe.runIf(posix)("after a sign-in", () => {
+  it("checks again, past a check that started before the login changed, and reports how the sign-in ended", async () => {
+    let status: "signed-in" | "signed-out" = "signed-out";
+    let asked = 0;
+    let open!: () => void;
+    let gate: Promise<void> | null = new Promise(resolve => { open = resolve; });
+    const { inventory, home } = harness({ codex }, {
+      signIn: async () => { const seen = status; asked++; await gate; return seen; },
+      homes: () => ({ CODEX_HOME: "/elsewhere/codex", HOME: "/not-this-home" }),
+    });
+    const row = (list: RemoteAgentsList) => list.agents.find(agent => agent.provider === "codex")!;
+    // A check is under way when the login changes.
+    const before = inventory.list();
+    await vi.waitFor(() => expect(asked).toBe(1));
+    status = "signed-in";
+    inventory.invalidate();
+    const after = inventory.list();
+    open();
+    gate = null;
+    expect(row(await before)).toMatchObject({ signIn: "signed-out", unavailable: ["signed-out"] });
+    expect(row(await after)).toMatchObject({ signIn: "signed-in", unavailable: [] });
+
+    // What a sign-in runs: the session's homes, with this home.
+    expect(inventory.signInTarget("codex")).toMatchObject({ runtime: { provider: "codex" }, homes: { CODEX_HOME: "/elsewhere/codex", HOME: home } });
+    expect(inventory.signInTarget("claude")).toBeUndefined();
+
+    inventory.recordSignIn("codex", "signed-in");
+    const listed = await inventory.list();
+    expect(row(listed).lastSignIn).toEqual({ outcome: "signed-in", at: expect.any(Number) });
+    expect(RemoteAgentsListResultSchema.safeParse(listed).success).toBe(true);
+  });
+
+  it("can sign in to a provider that isn't signed in yet", async () => {
+    const { inventory } = harness({ codex }, { signIn: async () => "signed-out" });
+    await inventory.list();
+    expect(inventory.runtime("codex")).toBeUndefined();
+    expect(inventory.signInTarget("codex")).toMatchObject({ runtime: { provider: "codex", version: "0.176.0-alpha.2" } });
+  });
+});
+
+function inventoryOptions(inventory: HostAgentInventory): HostAgentInventoryOptions {
+  return (inventory as unknown as { options: HostAgentInventoryOptions }).options;
+}
+
+describe.runIf(posix)("where the host finds a provider CLI", () => {
+  const row = async (inventory: HostAgentInventory, provider: string) =>
+    (await inventory.list()).agents.find(agent => agent.provider === provider)!;
+
+  it("reports a CLI others could change as untrusted-location, never as missing", async () => {
+    const { inventory, bin } = harness({ claude });
+    // Writable by others. Group write alone depends on whether the group is private (agent-cli.test.ts).
+    chmodSync(join(bin, "claude"), 0o757);
+    expect(await row(inventory, "claude")).toMatchObject({ installed: null, runtime: null, unavailable: ["untrusted-location"] });
+    const folder = harness({ claude });
+    chmodSync(folder.bin, 0o777);
+    expect(await row(folder.inventory, "claude")).toMatchObject({ unavailable: ["untrusted-location"] });
+  });
+
+  it("searches the session PATH after the standard folders, and Claude's local install", async () => {
+    const tools = harness({});
+    const npm = join(tools.home, ".npm-global", "bin");
+    folder(npm);
+    tools.write("codex", codex, npm);
+    const local = join(tools.home, ".claude", "local");
+    folder(local);
+    tools.write("claude", claude, local);
+    const inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), searchPath: async () => `${npm}:/usr/bin:/bin` });
+    expect(await row(inventory, "codex")).toMatchObject({ runtime: { source: "installed", version: "0.176.0-alpha.2" }, unavailable: ["signed-out"] });
+    expect(inventory.runtime("claude")?.executable).toBe(join(local, "claude"));
+  });
+
+  it("pins an env-node script with the interpreter the session PATH gives it", async () => {
+    const tools = harness({});
+    const nodeBin = join(tools.home, ".nvm", "bin");
+    folder(nodeBin);
+    // A stand-in node that answers for the script it is given.
+    tools.write("node", 'shift; case "$1" in --version) echo "2.1.341 (Claude Code)";; auth) echo \'{"loggedIn":true}\';; esac', nodeBin);
+    writeFileSync(join(tools.bin, "claude"), "#!/usr/bin/env node\nrequire('./cli.js')\n", { mode: 0o755 });
+    const options = { ...inventoryOptions(tools.inventory), searchPath: async () => `${nodeBin}:/usr/bin:/bin` };
+    const inventory = new HostAgentInventory(options);
+    expect(await row(inventory, "claude")).toMatchObject({ runtime: { version: "2.1.341", supported: true }, signIn: "signed-in", unavailable: [] });
+    expect(inventory.runtime("claude")).toMatchObject({
+      executable: join(tools.bin, "claude"), interpreter: { executable: join(nodeBin, "node"), sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
+
+    // No node on the session PATH: its interpreter is not installed. A node others could change is refused.
+    expect(await row(new HostAgentInventory({ ...options, searchPath: async () => "/nonexistent" }), "claude"))
+      .toMatchObject({ unavailable: ["not-installed"] });
+    chmodSync(join(nodeBin, "node"), 0o777);
+    expect(await row(new HostAgentInventory(options), "claude")).toMatchObject({ unavailable: ["untrusted-location"] });
+  });
+
+  it.runIf(!!platformRuntimeTarget() && process.platform !== "win32")("runs the native binary an npm Codex wrapper would start", async () => {
+    const tools = harness({});
+    const target = platformRuntimeTarget()!;
+    const modules = join(tools.home, ".npm-global", "lib", "node_modules");
+    const wrapper = join(modules, "@openai", "codex");
+    const vendor = join(modules, ...target.packageName.split("/"), "vendor", target.triple, "bin");
+    folder(join(wrapper, "bin"));
+    folder(vendor);
+    writeFileSync(join(wrapper, "package.json"), '{"name":"@openai/codex"}');
+    writeFileSync(join(modules, ...target.packageName.split("/"), "package.json"), `{"name":"${target.packageName}"}`);
+    writeFileSync(join(wrapper, "bin", "codex.js"), "#!/usr/bin/env node\n", { mode: 0o755 });
+    const native = tools.write("codex", codex, vendor);
+    const { symlinkSync } = await import("node:fs");
+    symlinkSync(join(wrapper, "bin", "codex.js"), join(tools.bin, "codex"));
+    expect(await row(tools.inventory, "codex")).toMatchObject({ runtime: { source: "installed", version: "0.176.0-alpha.2" } });
+    expect(tools.inventory.runtime("codex")).toBeUndefined();
+    expect(tools.calls()).toContain("codex --version");
+    const pinned = new HostAgentInventory({ ...inventoryOptions(tools.inventory), signIn: async () => "signed-in" });
+    await pinned.list();
+    expect(pinned.runtime("codex")).toMatchObject({ executable: native });
+    expect(pinned.runtime("codex")?.interpreter).toBeUndefined();
+  });
+
+  it("uses only the CLI the host owner chose, when it is trusted", async () => {
+    const tools = harness({ claude });
+    const chosenDir = mkdtempSync(join(tools.home, "chosen-"));
+    const chosen = tools.write("claude", claude.replace("2.1.341", "2.1.500"), chosenDir);
+    const settings = (path: string) => async () => ({ version: 1 as const, executables: { claude: path } });
+    let inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: settings(chosen) });
+    expect(await row(inventory, "claude")).toMatchObject({ runtime: { source: "override", version: "2.1.500" }, unavailable: [] });
+    inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: settings(join(chosenDir, "missing")) });
+    expect(await row(inventory, "claude")).toMatchObject({ runtime: { source: "override" }, unavailable: ["not-installed"] });
+    chmodSync(chosen, 0o757);
+    inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: settings(chosen) });
+    expect(await row(inventory, "claude")).toMatchObject({ unavailable: ["untrusted-location"] });
+    // Settings anyone else could have written start nothing.
+    inventory = new HostAgentInventory({ ...inventoryOptions(tools.inventory), settings: async () => { throw new Error("not private"); } });
+    expect((await inventory.list()).agents.every(agent => agent.unavailable[0] === "unverified")).toBe(true);
+  });
+});
+

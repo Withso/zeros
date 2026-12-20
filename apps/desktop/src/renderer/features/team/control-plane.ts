@@ -16,7 +16,6 @@ import { controlPlaneFetch } from "../update/control-plane-fetch";
 import { cloudRequestCensus } from "../../platform/cloud-request-census";
 import {
   normalizeOrganizationSummary,
-  personalCloudOffer,
   type OrganizationSummaryWire,
 } from "./organization-summary";
 
@@ -41,22 +40,28 @@ export type OrganizationSummary = {
   /** Small raster logo as a data: URL (png/jpeg/webp), or null. */
   logo: string | null;
   role: OrganizationRole;
+  /** Wire contract read by released desktops, web and iOS: an account's
+   * default organization. Never a reason for a screen to differ. */
   isPersonal: boolean;
+  /** The signed-in account's own default organization (D26). Absent from an
+   * older control plane, where the one `isPersonal` row is the account's own. */
+  isDefault?: boolean;
   /** Renderer-only compatibility evidence for device Personal. Never sent as
    * server ownership; changing this snapshot invalidates local list memos. */
   legacyPersonalOrganizationIds?: readonly string[];
   /** Mixed-version marker for a pre-hierarchy flat Team response. */
   legacyFlat?: boolean;
-  /** Renderer-only, on the device Personal entry: the signed-in account's server
-   * Personal organization while it offers cloud (`personalEntryWithCloud`). */
-  cloudOrganization?: OrganizationSummary;
   defaultTeamId: string | null;
   workspaceCapabilities: { local: boolean; cloud: boolean };
   teamCapabilities: { multiple: false; canCreate: false };
-  /** Absent for Personal and from an older control plane. */
+  /** Absent from an older control plane, and from a default organization
+   * whose cloud is not offered. */
   seat?: OrganizationSeat;
   /** §16: "membership" once every member may open the organization's cloud workspaces; absent from an older control plane. */
   workspaceAccess?: "membership";
+  /** Whether people can be invited now; a default organization's wait for
+   * team plans (D58). Absent from an older control plane. */
+  invitations?: { available: boolean };
 };
 export type TeamSummary = OrganizationSummary;
 
@@ -84,13 +89,7 @@ export type Me = {
   organizations?: OrganizationSummary[];
   /** Compatibility mirror returned by the control plane. */
   teams: TeamSummary[];
-  /** The server Personal organization's cloud, while the control plane offers it
-   * (its Personal row says cloud). `organizations` keeps that row as released
-   * desktops parse it: local only. Use `cloudOrganizationFor`, never this directly. */
-  personalCloud?: PersonalCloudOffer;
 };
-
-export type PersonalCloudOffer = { organizationId: string; slug: string; seat: "pro" | "free" };
 
 export type TeamMember = {
   id: string;
@@ -221,8 +220,7 @@ export const controlPlane = {
     >("GET", "/v1/me");
     const rows = raw.organizations ?? raw.teams ?? [];
     const organizations = rows.map(normalizeOrganizationSummary);
-    const personalCloud = personalCloudOffer(rows);
-    return { ...raw, organizations, teams: organizations, ...(personalCloud ? { personalCloud } : {}) };
+    return { ...raw, organizations, teams: organizations };
   },
 
   createOrganization: (name: string, logo?: string | null) =>

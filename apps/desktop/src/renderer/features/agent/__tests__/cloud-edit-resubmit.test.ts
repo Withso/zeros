@@ -19,7 +19,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function harness(cwd = folder, selection: unknown = null) {
+function harness(cwd = folder, selection: unknown = null, cloudSelection?: () => Promise<unknown[]>) {
   const chatId = isCloudWorkspace(cwd) ? cloudId : "local-chat";
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
@@ -32,6 +32,7 @@ function harness(cwd = folder, selection: unknown = null) {
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
     ipcTruncateMessagesFrom: truncate, pendingSendScrollCountRef: { current: 0 },
+    cloudFrameCaptureRef: { current: () => cloudSelection },
     designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
     prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
   const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[]) => Promise<unknown>;
@@ -75,4 +76,13 @@ it.each([["/personal/repo", 1], [folder, 0]] as const)("takes Design context fro
   await h.edit();
   expect(h.prepare).toHaveBeenCalledTimes(attached);
   expect((h.encodeAttachments.mock.calls[0] as unknown[] | undefined)?.[0]).toHaveLength(attached);
+});
+
+it("binds a Cloud resubmission to the selected VM context before truncation", async () => {
+  const attachment = { id: "att-design-context-now", name: "design-selection.md", mimeType: "text/plain", kind: "text" };
+  const h = harness(folder, null, async () => [attachment]);
+  await h.edit();
+  expect(h.prepare).not.toHaveBeenCalled();
+  expect(h.encodeAttachments).toHaveBeenCalledWith([attachment], expect.objectContaining({ cwd: folder }));
+  expect(h.send).toHaveBeenCalledOnce();
 });

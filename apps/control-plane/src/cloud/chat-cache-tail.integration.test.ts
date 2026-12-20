@@ -87,7 +87,7 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
     }
   });
 
-  it("reads only the tail's rows of a long chat, by a backward scan of the order index", async () => {
+  it("reads only the tail's rows of a long chat, through an index on ord", async () => {
     const f = await teamSharingFixture(pool, { historyTailRange: true }), c = client(f);
     await c.mirror(rows(1));
     const bulk = (workspaceId: string, chatId: string, count: number) => (tx: Tx) => tx.query(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms)
@@ -101,11 +101,14 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
     } catch (error) { await owner.query("ROLLBACK"); throw error; }
     finally { owner.release(); }
     await pool.query("ANALYZE cloud_v2_messages");
-    const reads: { sql: string; values: unknown[] }[] = [];
+    type Plan = { "Node Type": string; "Relation Name"?: string; "Index Name"?: string; "Actual Rows": number; Plans?: Plan[] };
+    // The page read comes first; a turn-opening read may follow it. It is planned in the read's own transaction.
+    const plans: Plan[] = [];
     const reply = await withSystemTx(pool, async tx => {
       const query = tx.query.bind(tx);
       tx.query = (async (sql: string, values: unknown[]) => {
-        if (sql.includes("msg_id,kind,payload,created_at_ms FROM cloud_v2_messages")) reads.push({ sql, values });
+        if (sql.includes("msg_id,kind,payload,created_at_ms FROM cloud_v2_messages") && !plans.length)
+          plans.push((await query<{ "QUERY PLAN": [{ Plan: Plan }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values)).rows[0]!["QUERY PLAN"][0].Plan);
         return query(sql, values);
       }) as typeof tx.query;
       try { return await mirrorMessageTail(tx, f.workspace.id, "chat", 200); }
@@ -113,18 +116,14 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
     }, { consistentRead: true });
     expect(reply).toMatchObject({ messageCount: 5001, fromIndex: 4801, toIndex: 5001 });
     expect(reply.rows.map(each => each.msgId)).toEqual(Array.from({ length: 200 }, (_, i) => `bulk-${String(4801 + i).padStart(6, "0")}`));
-    // The page read comes first; a turn-opening read may follow it.
-    type Plan = { "Node Type": string; "Relation Name"?: string; "Index Name"?: string; "Actual Rows": number; Plans?: Plan[] };
-    const [{ "QUERY PLAN": [{ Plan: plan }] }] = (await withSystemTx(pool, tx => tx.query<{ "QUERY PLAN": [{ Plan: Plan }] }>(
-      `EXPLAIN (ANALYZE, FORMAT JSON) ${reads[0]!.sql}`, reads[0]!.values))).rows;
     const scans: Plan[] = [];
     const walk = (node: Plan) => { if (node["Relation Name"] === "cloud_v2_messages") scans.push(node); node.Plans?.forEach(walk); };
-    walk(plan);
+    walk(plans[0]!);
     expect(scans.length).toBeGreaterThan(0);
     for (const scan of scans) {
       expect(scan["Node Type"]).toMatch(/^Index (Only )?Scan$/);
-      expect(scan["Index Name"]).toBe("cloud_v2_messages_order");
-      expect(scan["Actual Rows"]).toBeLessThanOrEqual(200);
+      expect(["cloud_v2_messages_order", "cloud_v2_messages_position"]).toContain(scan["Index Name"]);
+      expect(scan["Actual Rows"]).toBeLessThanOrEqual(201); // An incremental sort on the ord index may look one row ahead.
     }
   }, 60_000);
 

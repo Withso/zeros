@@ -1,5 +1,7 @@
 import {
+  BROWSER_SESSION_CLOSE_REASONS,
   BROWSER_TOOL_NAMES,
+  isAgentControlFamily,
   isBrowserProductId,
   type BrowserAppearance,
   type BrowserSessionState,
@@ -168,9 +170,15 @@ export function validBrowserSessionState(
       typeof state.cancellable !== "boolean") ||
     (state.surfaceHovered !== undefined &&
       typeof state.surfaceHovered !== "boolean") ||
+    (state.paused !== undefined && typeof state.paused !== "boolean") ||
+    (state.agent !== undefined && !isAgentControlFamily(state.agent)) ||
     (state.agentActivityUntil !== undefined &&
       (!Number.isSafeInteger(state.agentActivityUntil) ||
         state.agentActivityUntil < 0)) ||
+    (state.closeReason !== undefined &&
+      !(BROWSER_SESSION_CLOSE_REASONS as readonly string[]).includes(
+        state.closeReason,
+      )) ||
     (state.loadError !== undefined &&
       (typeof state.loadError !== "string" ||
         !/^ERR_[A-Z0-9_]{1,64}$/.test(state.loadError)))
@@ -329,16 +337,31 @@ export function browserSessionAppearanceToSync(
   return desired === synced ? null : desired;
 }
 
-/** Closing a native process lease closes its durable browser tab as well. The
- * caller separately verifies that this is the latest opaque session so stale
- * cleanup can never remove a replacement page. */
+/** Main closed the page on its own: idle in the background, another chat
+ * needed its place, or it crashed. */
+export function browserSessionClosedInBackground(
+  event: Pick<BrowserSessionState, "closeReason">,
+): boolean {
+  return (
+    event.closeReason === "idle" ||
+    event.closeReason === "evicted" ||
+    event.closeReason === "crashed"
+  );
+}
+
+/** Closing a native process lease closes its durable browser tab as well,
+ * except for a background close: that tab stays and says why, with Reopen.
+ * The caller separately verifies that this is the latest opaque session so
+ * stale cleanup can never remove a replacement page. */
 export function planBrowserSessionClose(
   tabs: WorkbenchTab[],
-  event: Pick<BrowserSessionOpenEvent, "browserSessionId" | "conversationId">,
+  event: Pick<BrowserSessionOpenEvent, "browserSessionId" | "conversationId"> &
+    Pick<BrowserSessionState, "closeReason">,
 ): Action[] {
   if (
     !isBrowserProductId(event.browserSessionId) ||
-    !isBrowserProductId(event.conversationId)
+    !isBrowserProductId(event.conversationId) ||
+    browserSessionClosedInBackground(event)
   ) {
     return [];
   }

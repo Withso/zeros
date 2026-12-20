@@ -198,9 +198,35 @@ describe("workspace code review routes and trusted attribution", () => {
     expect(service.codeReviewAgentScope({ cwd: nested, workspaceId: LOCAL_MAIN_WORKSPACE_ID, signal })).toBeNull();
   });
 
+  it("gives edit times and whole-file discussions only to clients that ask, and agents", async () => {
+    const own = await service.handle("codeReview.create", create()) as CodeReviewThread;
+    const fileAnchor = { ...anchor, side: "new" as const, scope: "file" as const };
+    await expect(service.handle("codeReview.create", { ...create(), anchor: fileAnchor })).rejects.toMatchObject({ code: "CODE_REVIEW_INVALID" });
+    const whole = await service.handle("codeReview.create", { ...create(), anchor: fileAnchor, fileEditAware: true }) as CodeReviewThread;
+    expect(whole.anchor.scope).toBe("file");
+    const target = { workspaceId: LOCAL_MAIN_WORKSPACE_ID, threadId: own.id, commentId: own.comments[0]!.id };
+    const edited = await service.handle("codeReview.editComment", { ...target, body: "Edited", fileEditAware: true }) as CodeReviewThread;
+    expect(edited.comments[0]).toMatchObject({ body: "Edited", editedAt: expect.any(Number) });
+    const reply = await service.handle("codeReview.reply", { workspaceId: target.workspaceId, threadId: own.id, body: "Not yours" }, { reviewUserId: "other-account" }) as CodeReviewThread;
+    await expect(service.handle("codeReview.editComment", { ...target, commentId: reply.comments[1]!.id, body: "Rewritten", fileEditAware: true }))
+      .rejects.toMatchObject({ code: "CODE_REVIEW_AUTHORITY_REJECTED" });
+    const legacy = await service.handle("codeReview.list", { workspaceId: LOCAL_MAIN_WORKSPACE_ID }) as CodeReviewListResult;
+    expect(legacy.threads.map((thread) => thread.id)).toEqual([own.id]);
+    expect(legacy.threads[0]!.comments[0]).toMatchObject({ body: "Edited" });
+    expect(legacy.threads[0]!.comments[0]).not.toHaveProperty("editedAt");
+    const current = await service.handle("codeReview.list", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, fileEditAware: true }) as CodeReviewListResult;
+    expect(current.threads.map((thread) => thread.id).sort()).toEqual([own.id, whole.id].sort());
+    const scope = service.codeReviewAgentScope({ cwd: root, signal: new AbortController().signal })!;
+    const agent = new CodeReviewAgentTools(scope, { resolveReadCwd: () => root, ownerRoots: () => [root] },
+      { id: "agent:fixture", name: "Fixture agent", kind: "agent" });
+    const listed = JSON.parse((await agent.callTool("code_review_list", {}, new AbortController().signal)).content[0]!.text) as CodeReviewListResult;
+    expect(listed.threads.find((thread) => thread.id === whole.id)?.anchor.scope).toBe("file");
+    expect(listed.threads.find((thread) => thread.id === own.id)?.comments[0]?.editedAt).toEqual(expect.any(Number));
+  });
+
   it("classifies narrow review operations and emits exact-key invalidation including the originator", () => {
     expect(service.remoteReadable("codeReview.list")).toBe(true);
-    for (const op of ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment"]) {
+    for (const op of ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment"]) {
       expect(service.isWriteOp(op)).toBe(true);
       expect(service.isRemoteAllowed(op)).toBe(true);
       expect(service.lifecycleMutationWorkspaceId(op, { workspaceId: LOCAL_MAIN_WORKSPACE_ID })).toBeNull();

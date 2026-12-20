@@ -285,6 +285,9 @@ describe("HTML source adapter", () => {
       '<div style="background:url(../outside.png)"></div>',
       '<style>@import "https://example.com/theme.css";</style>',
       '<iframe srcdoc="<p>active</p>"></iframe>',
+      '<svg><image><set attributeName="href" to="https://example.com/x.png"/></image></svg>',
+      '<svg><a><animate attributeName="xlink:href" values="https://example.com"/></a></svg>',
+      '<div style="background:\\75 rl(https://example.com/x.png)"></div>',
     ]) {
       expect(() => assertSafeDesignHtmlFragment(fragment)).toThrow();
     }

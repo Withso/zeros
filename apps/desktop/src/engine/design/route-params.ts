@@ -1,4 +1,4 @@
-import { GitError } from "../git";
+import { GitError } from "../git/errors";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { isDesignFrameFile } from "@zeros/protocol/design-path";
 

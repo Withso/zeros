@@ -3,8 +3,10 @@
 // staff-feature gate, compatibility administration components, and engine
 // settings courier.
 //
-// Personal is device-local and available independently of this account cache.
-// Server Personal rows survive only as a released-client compatibility contract.
+// Signed out, without a control plane, or before a snapshot names the account's
+// default organization, one device entry stands in. With unified-workspaces a
+// signed-in account selects its default organization directly; without it the
+// device entry replaces that server row as released desktops do.
 // A zero-organization response remains a tolerated mixed-version/error state.
 // The persisted `team:*` keys are compatibility contracts from the flat-Team
 // era; their values now identify tenant-root organizations.
@@ -40,8 +42,8 @@ import {
   setActiveOrganizationSelection,
   subscribeActiveTeam,
 } from "./active-team";
+import { acknowledgeOrganizations, announceOrganizationArrivals, recordOrganizationArrivals } from "./organization-arrivals";
 import { requestTeamResync } from "./team-sync";
-import { personalEntryWithCloud } from "./personal-cloud";
 import {
   hasOrganizationOwnershipHistory,
   hasRecordedOrganizationOwnership,
@@ -52,10 +54,14 @@ import {
 } from "./organization-membership-history";
 import {
   desktopOrganizationChoices,
+  isDeviceOrganizationEntry,
   PERSONAL_ORGANIZATION,
   PERSONAL_ORGANIZATION_ID,
+  selectableDefaultOrganization,
   type OrganizationList,
 } from "./personal-organization";
+import { cloudOrganizationFor } from "./cloud-owner";
+import { adoptDeviceSelectionsForDefaultOrganization } from "./default-organization-migration";
 import { setCurrentSidebarResourceSummaryHint } from "../../shell/sidebar-resource-summary-eligibility";
 
 export type TeamStoreStatus = "idle" | "loading" | "ready" | "error";
@@ -83,11 +89,6 @@ let personalOwnershipIds: readonly string[] | null = null;
 let personalSnapshot = PERSONAL_ORGANIZATION;
 
 function devicePersonalSnapshot(): TeamSummary {
-  // Only the confirmed account, never cached presentation, can carry its Personal cloud.
-  return personalEntryWithCloud(devicePersonalLocalSnapshot(), state.me);
-}
-
-function devicePersonalLocalSnapshot(): TeamSummary {
   const ids = getKnownPersonalOrganizationIds();
   if (ids !== personalOwnershipIds) {
     personalOwnershipIds = ids;
@@ -159,12 +160,15 @@ function activeOrganization(
   me: OrganizationList | null,
   activeId: string | null,
 ): TeamSummary | null {
+  // The account's default organization when a snapshot names it, else the
+  // device entry. The device key and earlier default ids select it.
+  const home = () => selectableDefaultOrganization(me) ?? devicePersonalSnapshot();
   if (
     activeId === null ||
     activeId === PERSONAL_ORGANIZATION_ID ||
     getKnownPersonalOrganizationIds().includes(activeId)
   )
-    return devicePersonalSnapshot();
+    return home();
   const selected = desktopOrganizationChoices(me).find(
     (organization) => organization.id === activeId,
   );
@@ -174,7 +178,7 @@ function activeOrganization(
   const hasServerSnapshot = (me?.organizations ?? me?.teams ?? []).length > 0;
   return !hasServerSnapshot && hasRecordedOrganizationOwnership(activeId)
     ? null
-    : devicePersonalSnapshot();
+    : home();
 }
 
 export function getActiveOrganizationSnapshot(): TeamSummary | null {
@@ -183,21 +187,22 @@ export function getActiveOrganizationSnapshot(): TeamSummary | null {
   return activeOrganization(state.me ?? state.presentation, getActiveTeamId());
 }
 
-/** Exact owner for a local create intent. A confirmed membership-history
- * entry keeps cold-start/outage creates under the durable selection; an
- * unproven flat-Team-era id deliberately falls back to legacy Personal. */
+/** Exact server owner of the active selection: an organization's id, the
+ * account's default organization included; null only for the device entry.
+ * A confirmed membership-history entry keeps cold-start/outage creates under
+ * the durable selection; an unproven flat-Team-era id falls back to null. */
 export function getActiveOrganizationIdSnapshot(): string | null {
   const active = getActiveOrganizationSnapshot();
-  if (active) return active.isPersonal ? null : active.id;
+  if (active) return isDeviceOrganizationEntry(active) ? null : active.id;
   const persisted = getActiveTeamId();
   return hasRecordedOrganizationOwnership(persisted) ? persisted : null;
 }
 
-/** The active selection's cloud owner: an organization's own ID, the Personal
- * entry's account Personal cloud when it resolves, else null. */
+/** The active selection's cloud owner: the selected organization while it may
+ * hold cloud work, else null. */
 export function getActiveCloudOrganizationIdSnapshot(): string | null {
   const active = getActiveOrganizationSnapshot();
-  if (active?.isPersonal) return active.cloudOrganization?.id ?? null;
+  if (active) return cloudOrganizationFor(active)?.id ?? null;
   return getActiveOrganizationIdSnapshot();
 }
 
@@ -219,20 +224,24 @@ export function acceptOrganizationSnapshot(
   // An empty mixed-version response does not prove owner deletion. A hierarchy
   // snapshot containing Personal does, and may prune removed org navigation.
   if (personal) {
-    const organizationIds = organizations.filter(org => !org.isPersonal).map(org => org.id);
+    const organizationIds = organizations.map(org => org.id);
     pruneScopedSettingsSelections(me.user.id, organizationIds);
     pruneOpenCodeModelSelections(me.user.id, organizationIds);
     pruneSidebarOwnerPreferences(me.user.id, organizationIds);
     pruneOrganizationDestinations((_, id) => id !== PERSONAL_ORGANIZATION_ID && !organizationIds.includes(id));
     pruneCreateComposerOwners(CONTROL_PLANE_URL, me.user.id, organizationIds);
   }
+  // Selections the device entry kept become the default organization's, once,
+  // before that organization becomes the active selection.
+  const home = selectableDefaultOrganization(me);
+  if (home) adoptDeviceSelectionsForDefaultOrganization(me.user.id, home.id, current);
   // One-time flat-Team → hierarchy normalization. Legacy SQLite rows are
   // intentionally Personal/null-owned, so retaining a promoted collaborative
   // selection would make the entire existing workspace collection disappear.
   const firstHierarchySnapshot =
     personal != null && !hasOrganizationOwnershipHistory(me.user.id);
   const selected = firstHierarchySnapshot
-    ? devicePersonalSnapshot()
+    ? home ?? devicePersonalSnapshot()
     : organizations.length === 0 &&
         current !== null &&
         current !== PERSONAL_ORGANIZATION_ID &&
@@ -247,7 +256,7 @@ export function acceptOrganizationSnapshot(
   }
   if (
     firstHierarchySnapshot &&
-    getActiveTeamId() === PERSONAL_ORGANIZATION_ID
+    getActiveTeamId() === (home?.id ?? PERSONAL_ORGANIZATION_ID)
   ) {
     recordOrganizationHierarchySeen(me.user.id);
   }
@@ -259,6 +268,10 @@ export function acceptOrganizationSnapshot(
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();
   confirmed = { me, generation, at: performance.now() };
+  const arrivals = recordOrganizationArrivals(me);
+  const active = getActiveTeamId();
+  acknowledgeOrganizations(me.user.id, arrivals.filter(organization => organization.id === active).map(organization => organization.id));
+  announceOrganizationArrivals(me.user.id, arrivals.filter(organization => organization.id !== active));
   return true;
 }
 
@@ -373,9 +386,9 @@ export function useTeams(): TeamStoreState & {
   return { ...snapshot, reload: refreshTeams };
 }
 
-/** The desktop list substitutes device Personal for the compatibility server
- * row. Keep `me` unchanged: staff authorization must still require a real
- * account response, never the presence of the local Personal entry. */
+/** The selectable organizations (`desktopOrganizationChoices`). Keep `me`
+ * unchanged: staff authorization must still require a real account response,
+ * never the presence of the device entry. */
 export function useOrganizations() {
   const snapshot = useTeams();
   return {

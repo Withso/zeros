@@ -104,6 +104,24 @@ describe("ZerosOAuthProvider", () => {
     expect(provider.clientInformation()).toBeUndefined();
   });
 
+  it("keeps the published identity between starting sign-in and the callback", () => {
+    const deps = makeDeps({ vault: new OAuthVault(), openBrowser: vi.fn() });
+    const provider = new ZerosOAuthProvider({ ...deps, clientMetadataOrigin: "https://control.example.test" });
+    const clientId = provider.clientMetadataUrl!;
+    // What the SDK saves for a URL-based client id (SEP-991): no redirect_uris.
+    provider.saveClientInformation({ client_id: clientId, issuer: "https://mcp.linear.app" } as never);
+    expect(provider.clientInformation()?.client_id).toBe(clientId);
+    expect(provider.clientInformation()?.client_id).toBe(clientId);
+  });
+
+  it("drops a published identity saved for another callback port", () => {
+    const vault = new OAuthVault();
+    const old = new ZerosOAuthProvider({ ...makeDeps({ vault, openBrowser: vi.fn(), redirectUrl: "http://127.0.0.1:24202/callback" }), clientMetadataOrigin: "https://control.example.test" });
+    old.saveClientInformation({ client_id: old.clientMetadataUrl! } as never);
+    const moved = new ZerosOAuthProvider({ ...makeDeps({ vault, openBrowser: vi.fn(), redirectUrl: "http://127.0.0.1:24212/callback" }), clientMetadataOrigin: "https://control.example.test" });
+    expect(moved.clientInformation()).toBeUndefined();
+  });
+
   it("binds published identity to the active service and exact loopback callback", () => {
     const deps = makeDeps({ vault: new OAuthVault(), openBrowser: vi.fn() });
     const provider = new ZerosOAuthProvider({ ...deps, clientMetadataOrigin: "https://control.example.test" });

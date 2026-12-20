@@ -47,6 +47,12 @@ describe("activeCheckpointIndex", () => {
     expect(activeCheckpointIndex(tops, 750, 100, false)).toBe(0);
   });
 
+  it("starts at the first loaded prompt when indexed prompts above it have no top", () => {
+    expect(activeCheckpointIndex([null, null, 400, 1400], 0, 100, false)).toBe(2);
+    expect(activeCheckpointIndex([null, null, 0, 1000], 950, 100, false)).toBe(3);
+    expect(activeCheckpointIndex([null, null], 0, 100, false)).toBe(0);
+  });
+
   it("stays in the last region while scrolled past every prompt", () => {
     expect(activeCheckpointIndex(tops, 2600, 100, false)).toBe(2);
   });
@@ -137,6 +143,10 @@ describe("sameCheckpoints", () => {
     { id: "a", text: "first" },
     { id: "b", text: "second" },
   ];
+
+  it("tells an indexed prompt from the same prompt once it is loaded", () => {
+    expect(sameCheckpoints([{ ...base[0], unloaded: true }, base[1]], base)).toBe(false);
+  });
 
   it("treats content-equal lists as equal so streaming keeps one reference", () => {
     // A fresh array rebuilt by turn-grouping on a mid-stream chunk — same

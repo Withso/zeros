@@ -73,8 +73,8 @@ describe("settings key registry", () => {
       for (const layer of STORED_LAYERS) {
         const { warnings } = sanitizeLayer({ [top!]: entry.path.length > 1 ? {} : "probe" }, layer);
         let accepted = !refused(warnings, top!);
-        // Repository layers accept only models.review from the models table.
-        if (top === "models" && layer !== "user") accepted = entry.path[1] === "review";
+        // Repository layers accept only the review model, its effort and Fast from the models table.
+        if (top === "models" && layer !== "user") accepted = ["review", "review_effort", "review_fast"].includes(entry.path[1]!);
         expect({ key: entry.key, layer, accepted }).toEqual({ key: entry.key, layer, accepted: entry.layers.includes(layer) });
       }
     }

@@ -246,6 +246,21 @@ export async function prepareGitCredentialInvocation(
   return activeBroker.grantInvocation(request, credential);
 }
 
+/** Whether the person's Zeros sign-in currently has a credential for this
+ * host. Ambient helpers are not consulted. The value never leaves here. */
+export async function hasZerosGitCredential(
+  request: GitCredentialRequest,
+): Promise<boolean> {
+  const source = credentialSource;
+  try {
+    if (!source?.supports(request)) return false;
+    if (source.shouldHandle && !(await source.shouldHandle(request))) return false;
+    return (await source.getCredential(request)) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** Give the same source that owns the broker a chance to replace a rejected
  * credential. The fingerprint is safe to retain in an invocation; raw secrets
  * never enter command arguments, errors, or the child environment. */
@@ -331,7 +346,7 @@ function findExecutable(name: string, pathValue: string, skipCredentialShims = f
 /** Engine-owned Local processes already apply their credential policy. They
  * must reach the binary directly even when launched inside an agent shell. */
 export function findLocalGitExecutable(pathValue: string): string | null {
-  return findExecutable("git", withoutCredentialShimDirectories(pathValue), true);
+  return findExecutable(process.platform === "win32" ? "git.exe" : "git", withoutCredentialShimDirectories(pathValue), true);
 }
 
 const AMBIENT_CREDENTIAL_OUTPUT_LIMIT = 1024 * 1024;

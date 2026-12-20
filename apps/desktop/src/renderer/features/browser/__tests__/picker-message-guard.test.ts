@@ -1,15 +1,28 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  computePickerCaptureBox,
   computePickerCaptureRegion,
   createPickerRateLimiter,
   createPickerToggleGate,
   isLocalDevelopmentPickerOrigin,
   isPickerPageUrl,
   isPickerSenderOrigin,
+  pickerPageKeyAllowed,
   PICKER_BATCH_MAX,
+  PICKER_PIN_MAX,
+  PICKER_REGION_ELEMENTS_MAX,
   sanitizePickerBatch,
+  sanitizePickerPicks,
+  sanitizePickerPinEvent,
+  sanitizePickerPinRect,
+  sanitizePickerPinsStatus,
+  sanitizePickerCaptureReady,
+  sanitizePickerRegionDrag,
+  sanitizePickerRegionKey,
+  sanitizePickerScroll,
   sanitizePickerSelection,
+  sanitizePickerSpaceHeld,
 } from "../picker-message-guard";
 
 const viewport = { width: 800, height: 600 };
@@ -274,5 +287,198 @@ describe("toggle requests and rate limits", () => {
     const allow = createPickerRateLimiter(3, 1000);
     expect([allow(0), allow(10), allow(20), allow(30)]).toEqual([true, true, true, false]);
     expect(allow(1000)).toBe(true);
+  });
+});
+
+describe("Annotate pick fields and messages", () => {
+  const context = { origin, viewport };
+
+  it("keeps a picker without colour fields valid (older page installs)", () => {
+    const picked = sanitizePickerSelection(selection(), context);
+    expect(picked).not.toBeNull();
+    expect(picked).not.toHaveProperty("colorIndex");
+    expect(picked).not.toHaveProperty("missing");
+  });
+
+  it("accepts colour index, text and missing, and rejects bad ones", () => {
+    expect(
+      sanitizePickerSelection(
+        selection({ colorIndex: 7, text: "Continue\u2028now", missing: true }),
+        context,
+      ),
+    ).toMatchObject({ colorIndex: 7, text: "Continue now", missing: true });
+    expect(sanitizePickerSelection(selection({ missing: false }), context)).not.toHaveProperty("missing");
+    for (const colorIndex of [-1, 8, 1.5, "1", null]) {
+      expect(sanitizePickerSelection(selection({ colorIndex }), context), String(colorIndex)).toBeNull();
+    }
+    expect(sanitizePickerSelection(selection({ text: 4 }), context)).toBeNull();
+    expect(sanitizePickerSelection(selection({ text: "x".repeat(513) }), context)).toBeNull();
+    expect(sanitizePickerSelection(selection({ text: "y".repeat(400) }), context)?.text).toHaveLength(160);
+    expect(sanitizePickerSelection(selection({ missing: "yes" }), context)).toBeNull();
+  });
+
+  it("validates a picks-changed snapshot whole", () => {
+    const picks = [selection({ colorIndex: 0 }), selection({ colorIndex: 1, tag: "form" })];
+    expect(sanitizePickerPicks({ picks, reason: "move", active: 1 }, context)).toMatchObject({
+      reason: "move",
+      activeIndex: 1,
+      picks: [{ colorIndex: 0 }, { colorIndex: 1, tag: "form" }],
+    });
+    expect(sanitizePickerPicks({ picks: [], reason: "escape", active: -1 }, context)).toEqual({
+      picks: [],
+      reason: "escape",
+      activeIndex: -1,
+    });
+    // One malformed or colourless pick drops the snapshot: indices must not shift.
+    expect(sanitizePickerPicks({ picks: [picks[0], { tag: 1 }], reason: "move" }, context)).toBeNull();
+    expect(sanitizePickerPicks({ picks: [selection()], reason: "move" }, context)).toBeNull();
+    expect(sanitizePickerPicks({ picks, reason: "teleport" }, context)).toBeNull();
+    expect(
+      sanitizePickerPicks(
+        { picks: Array.from({ length: PICKER_BATCH_MAX + 1 }, () => picks[0]), reason: "toggle" },
+        context,
+      ),
+    ).toBeNull();
+    expect(sanitizePickerPicks({ picks, reason: "move", active: 9 }, context)?.activeIndex).toBe(-1);
+    // Same-origin rule as single picks.
+    expect(
+      sanitizePickerPicks({ picks: [selection({ colorIndex: 0, href: "https://evil.test/" })], reason: "click" }, context),
+    ).toBeNull();
+  });
+
+  it("validates space-held and pin messages", () => {
+    expect(sanitizePickerSpaceHeld({ held: true })).toBe(true);
+    expect(sanitizePickerSpaceHeld({ held: false })).toBe(false);
+    expect(sanitizePickerSpaceHeld({ held: "yes" })).toBeNull();
+    expect(sanitizePickerSpaceHeld(null)).toBeNull();
+
+    expect(sanitizePickerPinEvent({ id: "note-1" })).toBe("note-1");
+    expect(sanitizePickerPinEvent({ id: null })).toBeNull();
+    for (const id of ["", "x".repeat(129), "a\nb", 3, undefined]) {
+      expect(sanitizePickerPinEvent({ id })).toBeUndefined();
+    }
+    // The control-character check is stateless across calls.
+    expect(sanitizePickerPinEvent({ id: "a\u0007" })).toBeUndefined();
+    expect(sanitizePickerPinEvent({ id: "a" })).toBe("a");
+
+    const viewport = { width: 800, height: 600 };
+    expect(sanitizePickerPinRect({ id: "n1", rect: { x: 10, y: 20, width: 20, height: 20 } }, viewport)).toEqual({
+      x: 10, y: 20, width: 20, height: 20,
+    });
+    // A forged box is clamped to the frame; a malformed one is dropped.
+    expect(sanitizePickerPinRect({ rect: { x: -50, y: 590, width: 100, height: 100 } }, viewport)).toEqual({
+      x: 0, y: 590, width: 50, height: 10,
+    });
+    for (const rect of [undefined, null, { x: "1", y: 0, width: 1, height: 1 }, { x: 0, y: 0, width: -1, height: 1 }, { x: Infinity, y: 0, width: 1, height: 1 }]) {
+      expect(sanitizePickerPinRect({ id: "n1", rect }, viewport)).toBeNull();
+    }
+    expect(sanitizePickerPinRect({ rect: { x: 0, y: 0, width: 1, height: 1 } }, { width: 0, height: 0 })).toBeNull();
+
+    expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: true }, { id: "n2", found: false }] })).toEqual([
+      { id: "n1", found: true },
+      { id: "n2", found: false },
+    ]);
+    expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: "yes" }] })).toBeNull();
+    expect(
+      sanitizePickerPinsStatus({ pins: Array.from({ length: PICKER_PIN_MAX + 1 }, (_, i) => ({ id: `n${i}`, found: true })) }),
+    ).toBeNull();
+  });
+});
+
+describe("region messages", () => {
+  const drag = (overrides: Record<string, unknown> = {}) => ({
+    phase: "move",
+    rect: { x: 10, y: 20, width: 100, height: 50 },
+    scroll: { x: 0, y: 300 },
+    ...overrides,
+  });
+
+  it("accepts a drag box and clamps it to the iframe", () => {
+    expect(sanitizePickerRegionDrag(drag(), viewport)).toEqual({
+      phase: "move",
+      rect: { x: 10, y: 20, width: 100, height: 50 },
+      scroll: { x: 0, y: 300 },
+    });
+    const past = sanitizePickerRegionDrag(
+      drag({ phase: "end", rect: { x: 700, y: 500, width: 400, height: 400 } }),
+      viewport,
+    );
+    expect(past).toMatchObject({ phase: "end", rect: { x: 700, y: 500, width: 100, height: 100 } });
+  });
+
+  it("turns an end that leaves less than a region into a cancel", () => {
+    const thin = sanitizePickerRegionDrag(
+      drag({ phase: "end", rect: { x: 795, y: 20, width: 100, height: 50 } }),
+      viewport,
+    );
+    expect(thin?.phase).toBe("cancel");
+  });
+
+  it("refuses malformed drags", () => {
+    expect(sanitizePickerRegionDrag(drag({ phase: "grow" }), viewport)).toBeNull();
+    expect(sanitizePickerRegionDrag(drag({ rect: { x: 0, y: 0, width: -1, height: 5 } }), viewport)).toBeNull();
+    expect(sanitizePickerRegionDrag(drag({ rect: { x: Number.NaN, y: 0, width: 1, height: 5 } }), viewport)).toBeNull();
+    expect(sanitizePickerRegionDrag(drag({ scroll: { x: "0", y: 0 } }), viewport)).toBeNull();
+    expect(sanitizePickerRegionDrag(drag(), { width: 0, height: 0 })).toBeNull();
+    expect(sanitizePickerRegionDrag(null, viewport)).toBeNull();
+  });
+
+  it("accepts a finite scroll only", () => {
+    expect(sanitizePickerScroll({ x: 0, y: 1200.5 })).toEqual({ x: 0, y: 1200.5 });
+    expect(sanitizePickerScroll({ x: Infinity, y: 0 })).toBeNull();
+    expect(sanitizePickerScroll("0,0")).toBeNull();
+  });
+
+  it("answers only this parent's own capture requests, with bounded elements", () => {
+    const pending = (id: string) => id === "cap-1";
+    const element = { selector: "#card", tag: "DIV", componentName: "Card", text: "Hello", hasShadowRoot: false };
+    expect(sanitizePickerCaptureReady({ requestId: "cap-2", elements: [] }, pending)).toBeNull();
+    expect(sanitizePickerCaptureReady({ requestId: 7 }, pending)).toBeNull();
+    const ready = sanitizePickerCaptureReady(
+      {
+        requestId: "cap-1",
+        elements: [element, { selector: "", tag: "div" }, { selector: "#x", tag: "<script>" }, ...new Array(30).fill(element)],
+      },
+      pending,
+    );
+    expect(ready?.elements).toHaveLength(PICKER_REGION_ELEMENTS_MAX);
+    expect(ready?.elements[0]).toEqual({ ...element, tag: "div" });
+    expect(sanitizePickerCaptureReady({ requestId: "cap-1", elements: "x" }, pending)).toEqual({
+      requestId: "cap-1",
+      elements: [],
+    });
+  });
+
+  it("knows the tool keys and undo only", () => {
+    expect(sanitizePickerRegionKey({ key: "pen" })).toBe("pen");
+    expect(sanitizePickerRegionKey({ key: "undo" })).toBe("undo");
+    expect(sanitizePickerRegionKey({ key: "redo" })).toBeNull();
+    expect(sanitizePickerRegionKey({ key: "toString" })).toBeNull();
+    expect(sanitizePickerRegionKey(null)).toBeNull();
+  });
+});
+
+describe("computePickerCaptureBox", () => {
+  it("gives the visible part back in iframe px, under a canvas scale", () => {
+    const box = computePickerCaptureBox({
+      frame: { left: 100, top: 50, right: 500, bottom: 350, width: 400, height: 300 },
+      layout: { width: 800, height: 600 },
+      window: { width: 1280, height: 800 },
+      element: { x: 700, y: 100, width: 200, height: 100 },
+    });
+    expect(box).toEqual({
+      window: { x: 450, y: 100, width: 50, height: 50 },
+      viewport: { x: 700, y: 100, width: 100, height: 100 },
+    });
+  });
+});
+
+describe("page-forwarded region keys", () => {
+  it("count only while the user is in that iframe", () => {
+    const focused = { tabActive: true, windowFocused: true, frameFocused: true };
+    expect(pickerPageKeyAllowed(focused)).toBe(true);
+    expect(pickerPageKeyAllowed({ ...focused, frameFocused: false })).toBe(false);
+    expect(pickerPageKeyAllowed({ ...focused, windowFocused: false })).toBe(false);
+    expect(pickerPageKeyAllowed({ ...focused, tabActive: false })).toBe(false);
   });
 });

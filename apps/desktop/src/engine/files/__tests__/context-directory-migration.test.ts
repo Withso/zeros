@@ -177,6 +177,7 @@ describe(".context directory compatibility", () => {
     expect(
       await snapshotWorkingTree(root, ref, {
         forceAddPaths: await contextGraphArchivePaths(root),
+        keepContext: true,
       }),
     ).toBeTruthy();
     const paths = execFileSync(
@@ -207,6 +208,7 @@ describe(".context directory compatibility", () => {
     expect(
       await snapshotWorkingTree(root, ref, {
         forceAddPaths: await contextGraphArchivePaths(root),
+        keepContext: true,
       }),
     ).toBeTruthy();
     const snapshot = execFileSync(

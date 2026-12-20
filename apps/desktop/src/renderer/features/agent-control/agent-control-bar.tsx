@@ -1,10 +1,9 @@
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
-import { CircleStop } from "lucide-react";
+import { CircleStop, Hand, Play } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
 import { Toolbar, ToolbarText } from "@/renderer/shared/ui/primitives/toolbar";
 
 export interface AgentControlBarProps {
@@ -25,6 +24,16 @@ export interface AgentControlBarProps {
   escapeHint?: boolean;
   /** Actions after Stop, such as the picture-in-picture Hide and Restore. */
   actions?: ReactNode;
+  /** Pill only, Browser pages: Take over sits before Stop and hands the page
+   * to the person while the agent keeps its turn. `lit` draws the eye to it
+   * after the person clicks the locked page. */
+  takeOver?: { onTakeOver: () => void; lit?: boolean; pending?: boolean };
+  /** Pill only: the person took the page over. The pill offers Resume
+   * instead of Stop. */
+  onResume?: () => void;
+  resuming?: boolean;
+  /** Pill only: an approval waits in the chat. */
+  waiting?: boolean;
   className?: string;
   style?: CSSProperties;
   "data-testid"?: string;
@@ -34,7 +43,8 @@ const FADE =
   "transition-opacity duration-fast ease-out motion-reduce:transition-none";
 
 /** Shows which agent is in control and lets the user take it back. Stop ends
- * only the agent's control, never the whole turn. */
+ * only the agent's control, never the whole turn; Take over pauses the agent
+ * until Resume. Esc is announced to assistive technology, never drawn. */
 export function AgentControlBar({
   variant,
   title,
@@ -46,6 +56,10 @@ export function AgentControlBar({
   onStop,
   escapeHint = false,
   actions,
+  takeOver,
+  onResume,
+  resuming = false,
+  waiting = false,
   className,
   style,
   "data-testid": testId,
@@ -97,6 +111,12 @@ export function AgentControlBar({
       data-testid={testId}
     >
       {leading}
+      {waiting ? (
+        <span
+          aria-hidden="true"
+          className="bg-yellow-text ml-1.5 size-1.5 shrink-0 rounded-full"
+        />
+      ) : null}
       <ToolbarText>
         <strong>{title}</strong>
         {detail ? (
@@ -105,23 +125,56 @@ export function AgentControlBar({
           </span>
         ) : null}
       </ToolbarText>
-      <Button
-        type="button"
-        variant="secondary"
-        className="shrink-0"
-        disabled={stopping}
-        onClick={stop}
-        aria-label={stopLabel}
-        {...(escapeHint ? { "aria-keyshortcuts": "Escape" } : {})}
-      >
-        <CircleStop aria-hidden="true" />
-        Stop
-      </Button>
-      {escapeHint ? (
-        <Kbd aria-hidden="true" className="mr-1.5 ml-1">
-          esc
-        </Kbd>
-      ) : null}
+      {onResume ? (
+        <Button
+          type="button"
+          variant="secondary"
+          className="shrink-0"
+          disabled={resuming}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (!resuming) onResume();
+          }}
+        >
+          <Play aria-hidden="true" />
+          Resume
+        </Button>
+      ) : (
+        <>
+          {takeOver ? (
+            <Button
+              type="button"
+              variant="ghost"
+              title="Take over · click and type yourself"
+              className={cn(
+                "shrink-0",
+                takeOver.lit && "bg-accent-bg text-accent-on-bg hover:bg-accent-bg-hover",
+              )}
+              disabled={takeOver.pending || stopping}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (!takeOver.pending) takeOver.onTakeOver();
+              }}
+              data-lit={takeOver.lit ? "" : undefined}
+            >
+              <Hand aria-hidden="true" />
+              Take over
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="secondary"
+            className="shrink-0"
+            disabled={stopping}
+            onClick={stop}
+            aria-label={stopLabel}
+            {...(escapeHint ? { "aria-keyshortcuts": "Escape" } : {})}
+          >
+            <CircleStop aria-hidden="true" />
+            Stop
+          </Button>
+        </>
+      )}
     </Toolbar>
   );
 }

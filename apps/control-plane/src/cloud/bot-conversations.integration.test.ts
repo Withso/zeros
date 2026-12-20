@@ -1,0 +1,725 @@
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import pg from "pg";
+import { HttpError } from "../authz.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { CloudProjects } from "./projects.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
+
+const nativeFetch = globalThis.fetch;
+const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+database("private Bot conversations", () => {
+  let pool: pg.Pool, f: ExecutionFixture, path: string, projectId: string;
+  const key = randomUUID(), text = "Check the timeout";
+  const send = (message = text, id = key) => f.call(path, "POST", { text: message }, f.creator, { "Idempotency-Key": id });
+  const parent = async () => (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE project_id=$1", [projectId])).rows;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterEach(async () => { vi.restoreAllMocks(); await f?.close(); });
+  afterAll(() => pool.end());
+  beforeEach(async () => {
+    f = await executionFixture(pool, { readyCopies: true, botsEnabled: true, actingUserDefault: true, lifecycle: true });
+    const { creator, organizationId: org } = f;
+    await f.login(creator, "cursor");
+    await new CloudRepositoryLevels(pool).connect(org, creator.id, { installationId: 80, accountLogin: "example", level: "organization" });
+    const repository = { repositoryId: "42", repository: "example/project" };
+    projectId = (await new CloudProjects(pool).create(org, creator.id, {
+      name: "Review", level: "organization", repositories: [repository],
+    })).id;
+    vi.spyOn(f.cp.routes, "projectAccess").mockResolvedValue([{ ...repository, baseBranch: "main", baseCommit: null }]);
+    path = await createBot("cursor", "default", true);
+  });
+
+  async function createBot(agent: "cursor" | "claude", model: string, fast: boolean) {
+    const { creator, organizationId: org } = f;
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    const options = await f.call(base + "/options?projectId=" + projectId);
+    expect(options.status).toBe(200);
+    const { projectRevision } = await options.json();
+    const response = await f.call(base, "POST", { projectId, projectRevision, name: "Scout", instructions: "Cite line numbers",
+      agent, model, fast, avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
+    }, creator, { "Idempotency-Key": randomUUID() });
+    expect(response.status).toBe(201);
+    return base + "/" + (await response.json()).bot.id + "/messages";
+  }
+
+  it("creates an empty parent, pins authorized project reads to its active turn and checks links again", async () => {
+    const { creator, organizationId: org } = f;
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    const options = await f.call(base + "/options");
+    expect(await options.json()).toEqual({ agents: expect.any(Array) });
+    const permitted = f.cp.routes.bots!.authorize;
+    const auth = vi.spyOn(f.cp.routes.bots!, "authorize");
+    const response = await f.call(base, "POST", {
+      name: "Independent", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
+    }, creator, { "Idempotency-Key": randomUUID() });
+    expect(response.status).toBe(201);
+    const { bot } = await response.json();
+    expect(bot.projectId).toBeNull();
+    path = base + "/" + bot.id + "/messages";
+    const sessionId = randomUUID();
+    await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [f.workspace.id, projectId]);
+    await f.cp.store.prompts.enqueue(f.workspace.id, creator.id, { ...f.prompt(), chatId: sessionId }, creator, { sessionName: "Review" });
+    const message = "Compare the two projects and link " + sessionId;
+    const first = await send(message);
+    expect(first.status).toBe(202);
+    expect((await send(message)).status).toBe(202);
+    const rows = await pool.query("SELECT id,project_id,source_repositories FROM cloud_v2_workspaces WHERE bot_parent->>'id'=$1", [bot.id]);
+    expect(rows.rows).toEqual([{ id: expect.any(String), project_id: null, source_repositories: [] }]);
+    const { id } = rows.rows[0];
+    const boot = randomUUID(), token = await f.cp.store.rotateWorkerToken(id);
+    const features = f.features + ",bot-parent-v1,agent-interactions-v1";
+    const hello = { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) };
+    expect((await f.worker("hello", hello, { boot, token, features })).status).toBe(409);
+    const worker = (endpoint: string, data: unknown) => f.worker(endpoint, data, { boot, token, features: features + ",bot-projects-v1" });
+    const ready = await worker("hello", hello);
+    expect(ready.status).toBe(200);
+    const { config } = await ready.json();
+    expect(config.botParent.projectless).toBe(true);
+    expect(config.workspace).toEqual({ id, organizationId: org, checkoutPath: "/home/user/bot", repository: "bot", branch: "bot", baseBranch: "bot", repositories: [] });
+    expect(auth).not.toHaveBeenCalled();
+    const [{ deliveryId, payload: { userMessageId, chatId } }] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const delivery = { deliveryId, userMessageId };
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    const dispatchId = randomUUID();
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
+    const query = (query: unknown) => worker("bot-source", { ...delivery, chatId, query });
+    const projects = { kind: "projects" };
+    const repository = "example/project", revision = "a".repeat(40);
+    expect(await (await query(projects)).json()).toEqual({ total: 1, projects: [{ id: projectId, name: "Review", repositories: [repository] }] });
+    const second = { repository: "example/mobile", repositoryId: "43" };
+    const mobile = await new CloudProjects(pool).create(org, creator.id, { name: "Mobile", level: "organization", repositories: [second] });
+    auth.mockImplementation(async (orgId, userId, targets) => {
+      if (targets.some(r => r.repositoryId === second.repositoryId)) throw new HttpError(403, "access_denied", "Access denied");
+      return permitted(orgId, userId, targets);
+    });
+    expect(await (await query(projects)).json()).toMatchObject({ total: 1, projects: [{ id: projectId }] });
+    const files = { kind: "files", projectId, repository };
+    const mobileFiles = { ...files, projectId: mobile.id, repository: second.repository };
+    expect((await query(mobileFiles)).ok).toBe(false);
+    auth.mockImplementation(permitted);
+    expect(await (await query(projects)).json()).toMatchObject({ total: 2 });
+    expect((await query({ ...files, projectId: randomUUID() })).ok).toBe(false);
+    expect((await query({ ...files, repository: "example/other" })).ok).toBe(false);
+    const read = vi.spyOn(f.cp.routes.bots!, "readSource").mockResolvedValue({ repository, revision, paths: ["file.ts"], total: 1 });
+    const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified", file: { name: "report.md", markdown: "Checked" }, results: [
+      { kind: "git", repository, revision }, { kind: "git", repository: second.repository, revision }, { kind: "session", chatId: sessionId },
+    ] });
+    expect((await answer()).ok).toBe(false);
+    expect((await query(files)).status).toBe(200);
+    expect((await query(files)).status).toBe(200);
+    expect(read.mock.calls[1]?.[3]).toBe(revision);
+    read.mockResolvedValueOnce({ repository: second.repository, revision, paths: ["App.swift"], total: 1 });
+    expect((await query(mobileFiles)).status).toBe(200);
+    auth.mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await answer()).ok).toBe(false);
+    expect((await answer()).status).toBe(200);
+    expect((await query(files)).ok).toBe(false);
+    const results = (await history()).messages.at(-1).results;
+    const link = root() + "/results/" + results[0].id;
+    expect((await f.call(link)).ok).toBe(true);
+    expect(await (await f.call(root() + "/results/" + results[2].id)).json()).toMatchObject({ kind: "session", chatId: sessionId });
+    const report = path + "/" + userMessageId + "/file";
+    expect((await f.call(report)).ok).toBe(true);
+    expect((await worker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).ok).toBe(true);
+    expect((await send("Summarize your findings", randomUUID())).status).toBe(202);
+    const [next] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const followUp = { deliveryId: next.deliveryId, userMessageId: next.payload.userMessageId };
+    expect((await worker("prompts/ack", followUp)).ok).toBe(true);
+    expect((await worker("prompts/begin", { ...followUp, dispatchId: randomUUID() })).ok).toBe(true);
+    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary" });
+    auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
+    expect((await f.call(link)).ok).toBe(false);
+    const configuration = () => f.worker("config", undefined, { token, boot, features: features + ",bot-projects-v1", method: "GET" });
+    expect((await configuration()).status).toBe(403);
+    expect((await summarize()).status).toBe(403);
+    expect((await f.call(report)).status).toBe(403);
+    expect((await f.call(path)).status).toBe(403);
+    auth.mockImplementation(permitted);
+    expect((await configuration()).status).toBe(200);
+    expect((await summarize()).ok).toBe(true);
+    expect((await f.call(path)).ok).toBe(true);
+  });
+
+  it("creates one private parent, session and prompt under simultaneous first sends", async () => {
+    expect((await f.call(path)).status).toBe(200);
+    expect(await parent()).toHaveLength(0);
+    const [a, b] = await Promise.all([send(), send()]);
+    expect([a.status, b.status]).toEqual([202, 202]);
+    const receipt = await a.json();
+    expect(await b.json()).toEqual(receipt);
+    expect((await send("Different")).status).toBe(409);
+    const next = await send("Next", randomUUID());
+    expect(next.status).toBe(202);
+    expect((await next.json()).queued).toMatchObject({ text: "Next", revision: 1, editing: false });
+    const workspaces = await parent();
+    expect(workspaces).toHaveLength(1);
+    const { id } = workspaces[0];
+    expect(workspaces[0]).toMatchObject({ private_owner_user_id: f.creator.id, api_access: false });
+    const prompts = await pool.query("SELECT * FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id]);
+    expect(prompts.rowCount).toBe(1);
+    expect(prompts.rows[0].payload).toMatchObject({ agentId: "cursor", model: "default", permissionMode: "plan" });
+    expect(prompts.rows[0].payload.prompt[0].text).toContain("Cite line numbers");
+    expect((await pool.query("SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1", [id])).rowCount).toBe(1);
+    const history = await f.call(path);
+    expect(history.headers.get("Cache-Control")).toBe("no-store");
+    expect((await history.json()).messages).toEqual([expect.objectContaining({ role: "user", text })]);
+    for (const actor of [f.creator, f.viewer, f.admin]) {
+      if (actor !== f.creator) expect((await f.call(path, "GET", undefined, actor)).status).toBe(404);
+      expect((await f.call("/v1/cloud-v2/workspaces/" + id, "GET", undefined, actor)).status).toBe(404);
+      expect((await f.cp.store.list(f.organizationId, actor.id)).some(w => w.id === id)).toBe(false);
+      await expect(f.cp.store.prompts.enqueue(id, actor.id, f.prompt())).rejects.toMatchObject({ status: 404 });
+    }
+  });
+  async function start() {
+    expect((await send()).status).toBe(202);
+    const [{ id }] = await parent();
+    const boot = randomUUID(), token = await f.cp.store.rotateWorkerToken(id);
+    const features = f.features + ",bot-parent-v1,agent-interactions-v1,prompt-activity-v1";
+    const worker = (endpoint: string, data?: unknown) => f.worker(endpoint, data, { boot, token, features });
+    const response = await worker("hello", { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) });
+    const hello = await response.json();
+    expect({ status: response.status, error: hello.error?.code }).toEqual({ status: 200 });
+    return { id, boot, token, worker, config: hello.config };
+  }
+
+  const root = () => path.slice(0, -"/messages".length);
+  const history = async () => (await f.call(path)).json();
+  const profile = async () => (await (await f.call(root())).json()).bot;
+  const queue = (item: { id: string; revision: number }, action: "send" | "edit" | "remove", edit = {}, user = f.creator) =>
+    f.call(root() + "/queue/" + item.id + (action === "send" ? "/send" : ""),
+      action === "send" ? "POST" : action === "edit" ? "PATCH" : "DELETE", { expectedRevision: item.revision, ...edit }, user);
+  const control = async (action: string, revision?: number, user = f.creator) =>
+    f.call(root() + (action === "delete" ? "" : "/" + action), action === "delete" ? "DELETE" : "POST",
+      { expectedRevision: revision ?? (await profile()).revision }, user);
+  async function running() {
+    const boot = await start();
+    const { worker } = boot;
+    const item = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts[0];
+    const delivery = { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId };
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    const dispatchId = randomUUID();
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
+    const answer = () => worker("bot-reply", { ...delivery, chatId: item.payload.chatId, text: "Verified" });
+    const finish = (state = "completed") => worker("prompts/outcome", { userMessageId: delivery.userMessageId, dispatchId, state });
+    const batch = () => f.worker("history/batch", { bootId: boot.boot, sequence: 1, frames: [],
+      events: [{ t: "outcome", outcome: { userMessageId: delivery.userMessageId, dispatchId, state: "completed" } }] },
+    { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
+    return { ...boot, answer, finish, batch };
+  }
+
+  it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
+    const { answer, finish, worker } = await running();
+    const request = randomUUID();
+    const [a, b] = await Promise.all([send("original", request), send("original", request)]);
+    expect(a.status).toBe(202);
+    const { queued } = await a.json();
+    expect(await b.json()).toEqual({ queued });
+    expect((await send("different", request)).status).toBe(409);
+    expect((await queue(queued, "edit", { text: "edited" })).status).toBe(200);
+    expect((await queue(queued, "remove")).status).toBe(409);
+    const second = (await (await send("second", randomUUID())).json()).queued;
+    expect((await queue(second, "send")).status).toBe(409);
+    expect((await answer()).status).toBe(200);
+    expect((await history()).queue).toHaveLength(2);
+    await Promise.all([finish(), finish()]);
+    const pull = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(pull.prompts).toHaveLength(1);
+    expect(pull.prompts[0].personActivity).toBe(false);
+    expect(JSON.parse(pull.prompts[0].payload.prompt[0].text).message).toBe("edited");
+    expect((await history()).queue).toEqual([second]);
+    expect((await history()).messages.map((m: { text: string }) => m.text)).toEqual([text, "Verified", "edited"]);
+    expect((await (await send("original", request)).json()).receipt.id).toBe(queued.id);
+    expect((await send("edited", request)).status).toBe(409);
+  });
+
+  it("holds the whole queue when a turn ends during edit and rejects stale order and foreign mutations", async () => {
+    const { answer, finish } = await running();
+    const a = (await (await send("first", randomUUID())).json()).queued;
+    const keyB = randomUUID();
+    const b = (await (await send("second", keyB)).json()).queued;
+    expect((await queue(b, "edit", { editing: true }, f.admin)).status).toBe(404);
+    expect((await queue(b, "edit", { editing: true })).status).toBe(200);
+    await answer(); await finish();
+    expect((await queue(a, "send")).status).toBe(409);
+    const editing = (await history()).queue[1];
+    expect(editing).toMatchObject({ editing: true, revision: 2 });
+    expect((await queue(editing, "edit", { text: "saved", editing: false })).status).toBe(200);
+    await finish();
+    const saved = (await history()).queue;
+    expect(saved.map((q: { text: string }) => q.text)).toEqual(["first", "saved"]);
+    expect((await queue(saved[1], "send")).status).toBe(409);
+    expect((await queue(saved[1], "remove")).status).toBe(200);
+    expect((await send("second", keyB)).status).toBe(409);
+    expect((await queue(a, "send")).status).toBe(200);
+    expect((await history()).queue).toEqual([]);
+  });
+
+  it.each(["stop", "pause", "archive"])("%s preserves unsent work, invalidates stale commands and prevents automatic sends", async action => {
+    const { answer, finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    const revision = (await profile()).revision;
+    expect((await control(action, revision, f.admin)).status).toBe(404);
+    expect((await control(action, revision)).status).toBe(200);
+    expect((await control(action, revision)).status).toBe(409);
+    expect((await answer()).status).toBe(action === "pause" ? 200 : 409);
+    await finish();
+    if (action !== "stop") {
+      expect((await send("blocked", randomUUID())).status).toBe(409);
+      expect((await control(action === "archive" ? "restore" : "resume")).status).toBe(200);
+    }
+    await finish();
+    expect(await history()).toMatchObject({ queue: [queued], lifecycle: "active" });
+    expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+  });
+
+  it("permanently deletes only the verified parent, its private queue and history", async () => {
+    const { id } = await running();
+    await send("later", randomUUID());
+    expect((await control("delete")).status).toBe(200);
+    expect((await f.call(path)).status).toBe(404);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_queue")).rowCount).toBe(0);
+    expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].state).toBe("deleting");
+    await expect(f.cp.store.get(f.workspace.id, f.creator.id)).resolves.toMatchObject({ id: f.workspace.id });
+  });
+
+  it("offers no machine recovery for a failed turn on a healthy parent", async () => {
+    const { finish } = await running();
+    expect((await finish("failed")).status).toBe(200);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: null, messages: [{ status: "failed" }] });
+    expect((await control("recover")).status).toBe(409);
+    expect((await parent())[0].state).toBe("running");
+  });
+
+  it("updates the activity cursor when an unanswered turn is followed by machine loss", async () => {
+    const { id, finish } = await running();
+    expect((await finish("failed")).status).toBe(200);
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    expect(before).toMatch(/^[a-f0-9]{64}$/);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "replace" });
+    expect(await cursor()).not.toEqual(before);
+  });
+
+  it("offers recovery only for an eligible failure while active", async () => {
+    const { id } = await running();
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='github_access_required',
+      boat_sandbox_id='private-test-machine',running_at=now() WHERE id=$1`, [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: null });
+    expect((await control("recover")).status).toBe(409);
+    expect((await control("pause")).status).toBe(200);
+    await pool.query("UPDATE cloud_v2_workspaces SET error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ lifecycle: "paused", recovery: null });
+    expect((await control("recover")).status).toBe(409);
+    expect((await control("resume")).status).toBe(200);
+    expect(await history()).toMatchObject({ lifecycle: "active", recovery: "replace" });
+  });
+
+  it("replaces only a missing machine on explicit recovery, preserving history and rejecting a stale boot", async () => {
+    const { answer, finish, id } = await running();
+    expect((await answer()).status).toBe(200);
+    await finish();
+    const before = await history();
+    expect((await control("recover")).status).toBe(409);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "replace" });
+    expect((await send("No automatic replacement", randomUUID())).status).toBe(409);
+    const revision = (await profile()).revision;
+    const results = await Promise.all([control("recover", revision), control("recover", revision)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(await history()).toMatchObject({ messages: before.messages, recovery: null });
+    expect((await answer()).ok).toBe(false);
+    const hosts = await parent();
+    expect(hosts).toHaveLength(2);
+    const fresh = hosts.find(w => w.id !== id);
+    expect(fresh.state).toBe("creating");
+    expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+    expect((await send("Next", randomUUID())).status).toBe(202);
+    const turns = (await pool.query("SELECT ordinal,workspace_id FROM cloud_v2_bot_turns ORDER BY ordinal")).rows;
+    expect(turns).toEqual([{ ordinal: 1, workspace_id: id }, { ordinal: 2, workspace_id: fresh.id }]);
+  });
+
+  it("restores a paused profile with no machine, and never allocates compute for metadata", async () => {
+    expect(await history()).toMatchObject({ activity: "idle", recovery: null });
+    for (const action of ["pause", "archive", "restore"]) expect((await control(action)).status).toBe(200);
+    expect(await profile()).toMatchObject({ lifecycle: "paused", activity: "idle", revision: 4 });
+    expect((await control("resume")).status).toBe(200);
+    expect(await parent()).toHaveLength(0);
+    expect((await control("delete")).status).toBe(200);
+    expect((await f.call(root())).status).toBe(404);
+  });
+
+  it("advances once on a batched completion and reconciles its replay without an extra prompt", async () => {
+    const { answer, batch, id } = await running();
+    const queued = (await (await send("batch", randomUUID())).json()).queued;
+    expect((await answer()).status).toBe(200);
+    for (let i = 0; i < 2; i++) expect((await batch()).status).toBe(200);
+    expect((await history()).queue).toEqual([]);
+    expect((await pool.query("SELECT user_message_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [id]))
+      .rows.map(row => row.user_message_id)).toEqual([expect.any(String), queued.id]);
+  });
+
+  it("keeps a rolled back dispatch editable and retries a committed completion on the same receipt", async () => {
+    const { answer, finish } = await running();
+    const queued = (await (await send("retry", randomUUID())).json()).queued;
+    await answer();
+    const fail = vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new Error("unavailable"));
+    expect((await finish()).status).toBe(500);
+    expect((await history()).queue).toEqual([queued]);
+    fail.mockRestore();
+    expect((await finish()).status).toBe(200);
+    const sent = await history();
+    expect(sent.messages.at(-1)).toMatchObject({ id: queued.id, text: "retry" });
+    expect(sent.queue).toEqual([]);
+  });
+
+  it.each(["failed", "interrupted", "cancelled", "completed"])("holds follow-ups after %s without a delivered answer", async outcome => {
+    const { finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    expect((await finish(outcome)).status).toBe(200);
+    const result = await history();
+    expect(result.queue).toEqual([queued]);
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0].status).toBe(outcome === "completed" ? "failed" : outcome);
+    const sends = await Promise.all([queue(queued, "send"), queue(queued, "send")]);
+    expect(sends.map(r => r.status)).toEqual([200, 200]);
+    expect((await history()).messages).toHaveLength(2);
+  });
+
+  it.each(["session", "account", "membership", "project", "model"])("holds queued text after loss of %s authority", async loss => {
+    const { answer, finish } = await running();
+    await send("later", randomUUID());
+    await answer();
+    const { revision } = await profile();
+    if (loss === "session") await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", [f.creator.id]);
+    if (loss === "account") await pool.query("UPDATE users SET auth_revision=auth_revision+1 WHERE id=$1", [f.creator.id]);
+    if (loss === "membership") await pool.query("UPDATE organization_members SET authorization_revision=authorization_revision+1 WHERE user_id=$1", [f.creator.id]);
+    if (loss === "project") await new CloudProjects(pool).update(f.organizationId, f.creator.id, projectId, {
+      repositories: [{ repositoryId: "42", repository: "example/project", defaultBranch: "other" }],
+    });
+    if (loss === "model") await pool.query("DELETE FROM cloud_agent_organization_connections WHERE org_id=$1 AND owner_user_id=$2", [f.organizationId, f.creator.id]);
+    await finish();
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+    expect((await pool.query("SELECT message FROM cloud_v2_bot_queue WHERE message IS NOT NULL")).rows).toEqual([{ message: "later" }]);
+    if (loss === "project") {
+      expect((await control("pause", revision)).status).toBe(409);
+      expect((await f.call(root(), "PATCH", { expectedRevision: revision, name: "Changed" })).status).toBe(409);
+    }
+  });
+
+  it("will not stop, replace or delete a workspace carrying a different binding", async () => {
+    const { id } = await running();
+    await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1", [f.workspace.id]);
+    for (const action of ["stop", "recover", "delete"]) expect((await control(action)).status).toBe(409);
+    expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].state).toBe("running");
+    expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].state).toBe("starting");
+  });
+
+  it("bounds the serialized queue on both insert and edit, preserving the original on refusal", async () => {
+    await running();
+    const large = "\u0001".repeat(32_768); // escaped as six ASCII bytes on the wire
+    for (let i = 0; i < 10; i++) expect((await send(large, randomUUID())).status).toBe(202);
+    const { queued } = await (await send("small", randomUUID())).json();
+    const retry = randomUUID();
+    expect((await send(large, retry)).status).toBe(409);
+    expect((await queue(queued, "edit", { text: large })).status).toBe(409);
+    const saved = (await history()).queue;
+    expect(Buffer.byteLength(JSON.stringify(saved))).toBeLessThan(2 * 1024 * 1024);
+    expect(saved.at(-1)).toEqual(queued);
+    expect((await queue(saved[0], "remove")).status).toBe(200);
+    expect((await send(large, retry)).status).toBe(202);
+  });
+
+  it.each(["preparing", "allocating"])("archives during initial boot (%s) without starting a machine or losing the queue", async stage => {
+    await send();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    const [host] = await parent();
+    expect(host.state).toBe("creating");
+    if (stage === "allocating") await f.cp.store.baseWaitOver(host.id);
+    expect((await control("archive")).status).toBe(200);
+    expect((await parent())[0].state).toBe(stage === "allocating" ? "deleting" : "failed");
+    expect(await history()).toMatchObject({ lifecycle: "archived", recovery: null, queue: [queued], messages: [{ status: "cancelled" }] });
+    expect((await queue(queued, "edit", { text: "attempt" })).status).toBe(409);
+    expect((await control("restore")).status).toBe(200);
+    expect((await parent()).map(row => row.id)).toEqual([host.id]);
+    expect((await control("recover")).status).toBe(200);
+    expect((await history()).queue).toEqual([queued]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+  });
+
+  it("uses in-place recovery for a recoverable worker failure without a second machine or automatic send", async () => {
+    const { id } = await running();
+    const queued = (await (await send("next", randomUUID())).json()).queued;
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',
+      boat_sandbox_id='private-test-machine',running_at=now() WHERE id=$1`, [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "restart" });
+    expect((await control("recover")).status).toBe(200);
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+    expect((await history()).recovery).toBeNull();
+    expect((await history()).queue).toEqual([queued]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+  });
+
+  it("reports a lost machine during dispatch without replaying a pending request on replacement", async () => {
+    const { id } = await running();
+    const queued = (await (await send("next", randomUUID())).json()).queued;
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", messages: [{ status: "failed" }] });
+    expect((await control("recover")).status).toBe(200);
+    expect((await history()).queue).toEqual([queued]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id<>$1", [id])).rowCount).toBe(0);
+  });
+
+  it("never routes a private queue mutation with malformed input or actor scope", async () => {
+    await running();
+    const queued = (await (await send("pending", randomUUID())).json()).queued;
+    for (const patch of [{}, { text: "" }, { editing: 2 }, { text: "a\0b" }, { text: "new", ownerUserId: f.creator.id }])
+      expect((await queue(queued, "edit", patch)).status).toBe(400);
+    expect((await queue(queued, "send", {}, f.viewer)).status).toBe(404);
+    expect((await f.call(root() + "/pause", "POST", { expectedRevision: 1, action: "stop" })).status).toBe(400);
+    expect((await history()).queue).toEqual([queued]);
+  });
+
+  it("fences a delayed Stop against an advanced turn and does not extend the machine input deadline", async () => {
+    const { id, answer, finish } = await running();
+    const key = randomUUID();
+    const queued = (await (await send("next", key)).json()).queued;
+    const before = await profile();
+    const clock = async () => (await pool.query("SELECT machine_person_activity_at::text AS at FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].at;
+    const sentAt = await clock();
+    await answer();
+    expect((await finish()).status).toBe(200);
+    expect((await control("stop", before.revision)).status).toBe(409);
+    expect(await clock()).toBe(sentAt);
+    expect((await history()).messages.at(-1)).toMatchObject({ id: queued.id, status: "working" });
+    expect((await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0])
+      .toMatchObject({ lifecycle: "active", activity: "working", revision: (await profile()).revision });
+  });
+
+  it("reports a sleeping Bot without waking on list, history or profile reads", async () => {
+    const { id, answer, finish } = await running();
+    await answer(); await finish();
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await profile()).activity).toBe("sleeping");
+    expect((await history()).activity).toBe("sleeping");
+    expect((await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0].activity).toBe("sleeping");
+    expect((await parent())[0].state).toBe("stopped");
+  });
+
+  it("blocks ordinary connection tickets and chat edits even for the parent owner", async () => {
+    const { id, config } = await start();
+    const scope = { userId: f.creator.id, organizationId: f.organizationId };
+    await expect(f.cp.store.issueToken({ workspaceId: id, userId: scope.userId, kind: "connect", ttlMs: 60_000 }))
+      .rejects.toMatchObject({ status: 404 });
+    await expect(f.cp.store.chatEdits.apply(scope, id, config.botParent.chatId, { title: "Changed" }, async () => {}))
+      .rejects.toMatchObject({ status: 404 });
+    await expect(f.cp.store.get(f.workspace.id, scope.userId)).resolves.toMatchObject({ id: f.workspace.id });
+    await expect(f.cp.store.issueToken({ workspaceId: f.workspace.id, userId: scope.userId, kind: "connect", ttlMs: 60_000 }))
+      .resolves.toBeDefined();
+  });
+
+  it("withholds pending work if the selected project changes before the worker pulls", async () => {
+    const { worker, id } = await start();
+    await new CloudProjects(pool).update(f.organizationId, f.creator.id, projectId, {
+      repositories: [{ repositoryId: "42", repository: "example/project", defaultBranch: "other" }],
+    });
+    const pulled = await worker("prompts/pull", { waitMs: 0 });
+    expect(pulled.status).toBe(200);
+    expect((await pulled.json()).prompts).toHaveLength(0);
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id])).rows)
+      .toEqual([{ state: "failed" }]);
+  });
+
+  it("gives only a capable worker the parent assignment and the selected login", async () => {
+    await f.login(f.creator, "claude");
+    const { id, config, worker } = await start();
+    expect(Object.keys(config.agents)).toEqual(["cursor"]);
+    expect(config.botParent).toEqual({ chatId: expect.any(String), fast: true });
+    for (const key of ["api", "localCommands", "notifyUser", "mcpServers", "environment", "githubPullRequests", "githubUserTokens", "codeReview"])
+      expect(config[key]).toBeUndefined();
+    expect((await worker("github-token", { purpose: "gh" })).status).toBe(403);
+    const token = await f.cp.store.rotateWorkerToken(id), boot = randomUUID();
+    const old = await f.worker("hello", { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) }, { boot, token });
+    expect(old.status).toBe(409);
+  });
+
+  it("accepts only the active delivery, retains its reply and file asleep, and wakes once on a follow-up", async () => {
+    const { id, worker } = await start();
+    const batch = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    const [{ payload, deliveryId }] = batch.prompts;
+    const { userMessageId, chatId } = payload;
+    const delivery = { userMessageId, deliveryId };
+    const answer = { ...delivery, chatId, text: "See line 22", file: { name: "report.md", markdown: "# Diagnosis" } };
+    const reply = (body = answer) => worker("bot-reply", body);
+    expect((await reply()).status).toBe(409);
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    const dispatchId = randomUUID();
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
+    expect((await reply({ ...answer, deliveryId: randomUUID() })).status).toBe(409);
+    expect((await reply({ ...answer, chatId: randomUUID() })).status).toBe(409);
+    expect((await reply({ ...answer, file: { name: "../report.md", markdown: "bad" } })).status).toBe(400);
+    const results = await Promise.all([reply(), reply()]);
+    expect(results.map(r => r.status)).toEqual([200, 200]);
+    expect((await reply({ ...answer, text: "Overwrite" })).status).toBe(409);
+    expect((await worker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).status).toBe(200);
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    expect((await parent())[0].state).toBe("stopping");
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await send()).status).toBe(202);
+    const history = await (await f.call(path)).json();
+    expect(history.messages).toEqual([
+      expect.objectContaining({ text, role: "user", status: "answered" }),
+      expect.objectContaining({ text: answer.text, role: "bot", file: { name: answer.file.name, id: userMessageId } }),
+    ]);
+    expect(JSON.stringify(history)).not.toMatch(/Cite line numbers|deliveryId|Diagnosis/);
+    const file = path + "/" + userMessageId + "/file";
+    expect(await (await f.call(file)).json()).toEqual(answer.file);
+    expect((await f.call(file, "GET", undefined, f.admin)).status).toBe(404);
+    expect((await parent())[0].state).toBe("stopped");
+    const followup = randomUUID();
+    const accepted = await Promise.all([send("Check again", followup), send("Check again", followup)]);
+    expect(accepted.map(r => r.status)).toEqual([202, 202]);
+    expect((await parent()).map(w => w.state)).toEqual(["starting"]);
+    const rows = await pool.query("SELECT chat_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id]);
+    expect(rows.rows.map(r => r.chat_id)).toEqual([chatId, chatId]);
+    expect((await reply()).ok).toBe(false);
+  });
+
+  it("authorizes lifecycle preparation through the Bot even though ordinary workspace access is closed", async () => {
+    expect((await send()).status).toBe(202);
+    const [{ id }] = await parent();
+    const claimed = (await f.cp.store.claimPending(10, 60_000)).find(w => w.id === id)!;
+    expect(claimed?.botParent?.chatId).toBeDefined();
+    await expect(f.cp.lifecycle!["deps"].authorizeWorkspace!(claimed)).resolves.toBeUndefined();
+    await new CloudProjects(pool).update(f.organizationId, f.creator.id, projectId, {
+      repositories: [{ repositoryId: "42", repository: "example/project", defaultBranch: "other" }],
+    });
+    await expect(f.cp.lifecycle!["deps"].authorizeWorkspace!(claimed)).rejects.toMatchObject({ status: 409 });
+    expect((await send()).status).toBe(409);
+    expect((await f.call(path)).status).toBe(409);
+  });
+
+  it("rolls back the parent when first prompt admission fails and lets the same key retry", async () => {
+    const enqueue = vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new Error("fixture failure"));
+    expect((await send()).status).toBe(500);
+    expect(await parent()).toHaveLength(0);
+    enqueue.mockRestore();
+    expect((await send()).status).toBe(202);
+    expect(await parent()).toHaveLength(1);
+  });
+
+  it("keeps delivery disabled and rechecks the connection before allocating a machine", async () => {
+    f.cp.routes.promptOutbox = false;
+    expect((await send()).status).toBe(409);
+    f.cp.routes.promptOutbox = true;
+    await pool.query("DELETE FROM cloud_agent_organization_connections WHERE org_id=$1 AND owner_user_id=$2", [f.organizationId, f.creator.id]);
+    expect((await send()).status).toBe(422);
+    expect(await parent()).toHaveLength(0);
+  });
+
+  it("rejects malformed, misdirected and unauthorized sends with no durable side effects", async () => {
+    for (const value of [{ text: "" }, { text, permissionMode: "bypass" }, { text, chatId: randomUUID() }, { text: "a\0b" }])
+      expect((await f.call(path, "POST", value, f.creator, { "Idempotency-Key": key })).status).toBe(400);
+    expect((await f.call(path, "POST", { text }, f.creator)).status).toBe(400);
+    for (const actor of [f.viewer, f.admin, f.outsider])
+      expect((await f.call(path, "POST", { text }, actor, { "Idempotency-Key": key })).status).toBe(404);
+    expect(await parent()).toHaveLength(0);
+  });
+
+  it.each(["cursor", "claude"] as const)("resumes a %s session across worker boots with private tools", { timeout: 45_000 }, async agent => {
+    if (agent === "claude") {
+      const { id } = await f.login(f.creator, agent);
+      const model = "claude-haiku-5-5";
+      await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, agent, { expectedRevision: 1, credentialId: id,
+        credentialRevision: 1, models: [model], consent: "zeros-managed" });
+      path = await createBot(agent, model, false);
+    }
+    // Load the independently deployed worker only in this integration test.
+    const source = (file: string) => new URL("../../../../apps/cloud-worker/src/" + file, import.meta.url).href;
+    const { CloudWorker } = await import(source("worker.ts"));
+    const { HybridTransport } = await import(source("hybrid-transport.ts"));
+    const { FakeDriver } = await import(source("__tests__/worker-fixtures.ts"));
+    const drivers: InstanceType<typeof FakeDriver>[] = [];
+    expect((await send()).status).toBe(202);
+    const [{ id }] = await parent();
+    const directory = await mkdtemp(join(tmpdir(), "bot-conversation-"));
+    const checkoutPath = join(directory, "project"), tokenFile = join(directory, "token");
+    const bootWorker = async () => {
+      await writeFile(tokenFile, await f.cp.store.rotateWorkerToken(id), { mode: 0o600 });
+      const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: id, tokenFile, port: 0,
+        runtimeSha256: "b".repeat(64), publicKeys: f.workerPublicKeys,
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const response = await f.app.fetch(request);
+          if (!response.ok || !/\/(hello|config)$/.test(new URL(request.url).pathname)) return response;
+          // The test's checkout replaces only the VM filesystem path.
+          const body = await response.json();
+          body.config.workspace.checkoutPath = checkoutPath;
+          return Response.json(body);
+        },
+      });
+      const worker = new CloudWorker({ directory: join(directory, "state"), transport, homeDirectory: directory,
+        prepareCheckout: async () => ({ createdBranch: true }), workspaceServices: { watch: false },
+        drivers: { [agent]: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } } });
+      worker.start();
+      return worker;
+    };
+    let worker: InstanceType<typeof CloudWorker> | undefined;
+    try {
+      await mkdir(checkoutPath);
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: checkoutPath, stdio: "ignore" });
+      git("init", "--initial-branch=main");
+      await writeFile(join(checkoutPath, "readme.txt"), "timeout = 30");
+      git("add", "readme.txt");
+      git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "Initial");
+      for (const [index, question] of [text, "Recheck"].entries()) {
+        if (index) {
+          await worker!.dispose();
+          worker = undefined;
+          await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+          await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+          expect((await (await f.call(path)).json()).messages).toHaveLength(2);
+          expect((await parent())[0].state).toBe("stopped");
+          expect((await send(question, randomUUID())).status).toBe(202);
+          expect((await parent())[0].state).toBe("starting");
+        }
+        worker = await bootWorker();
+        await expect.poll(() => drivers[index]?.prompts.length, { timeout: 10_000 }).toBe(1);
+        const driver = drivers[index]!;
+        expect(JSON.parse(driver.prompts[0][0].text)).toEqual({ instructions: "Cite line numbers", message: question });
+        const server = driver.opened.mcpServers.zeros_workspace;
+        const client = new Client({ name: "bot-test", version: "1" });
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+            fetch: nativeFetch, requestInit: { headers: server.headers },
+          }));
+          const read = await client.callTool({ name: "ReadProjectFile", arguments: { repository: "example/project", path: "readme.txt" } });
+          expect(JSON.stringify(read.content)).toContain("timeout = 30");
+          const reply = () => client.callTool({ name: "ReplyToOwner", arguments: {
+            text: "30 seconds", file: { name: "readme.md", markdown: "Line 1" },
+          } });
+          for (const result of await Promise.all([reply(), reply()])) expect(result.isError).not.toBe(true);
+        } finally { await client.close(); }
+        driver.complete();
+        await expect.poll(async () => (await pool.query(`SELECT 1 FROM cloud_v2_prompt_outbox
+          WHERE workspace_id=$1 AND state='completed'`, [id])).rowCount, { timeout: 10_000 }).toBe(index + 1);
+        const { messages } = await (await f.call(path)).json();
+        expect(messages).toHaveLength((index + 1) * 2);
+        expect(messages.at(-1)).toMatchObject({ text: "30 seconds", role: "bot", file: { name: "readme.md" } });
+      }
+      expect(drivers[1].opened.nativeSessionId).toBe("native-" + drivers[0].opened.sessionId);
+    } finally {
+      await worker?.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

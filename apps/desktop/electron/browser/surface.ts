@@ -8,6 +8,7 @@ import {
 } from "@zeros/protocol/browser-tools";
 
 import { browserError } from "./errors";
+import { capturePageWithin } from "../capture-page-timeout";
 
 export interface BrowserViewBounds {
   x: number;
@@ -447,7 +448,8 @@ export function browserSurfaceIsPictureInPicture(
 }
 
 /** The Browser tab's control bar follows agent ownership for the whole turn,
- * like the page input lock, and fades out when control returns in place. A
+ * like the page input lock, and stays while the person has taken the page
+ * over, offering Resume. It fades out when control returns in place. A
  * page leaving the tab removes it at once so it never floats over renderer
  * UI. Picture in picture has its own hover strip. */
 export function browserControlBarDisposition(input: {
@@ -457,6 +459,8 @@ export function browserControlBarDisposition(input: {
   surfaceId: string | null;
   /** The staged Zeros browser is open. */
   zerosBrowser: boolean;
+  /** The person took the page over; the bar offers Resume. */
+  paused?: boolean;
 }): "show" | "fade" | "remove" {
   if (
     !input.zerosBrowser ||
@@ -467,7 +471,7 @@ export function browserControlBarDisposition(input: {
   ) {
     return "remove";
   }
-  return input.actor === "agent" ? "show" : "fade";
+  return input.actor === "agent" || input.paused === true ? "show" : "fade";
 }
 
 export type BrowserAgentNavigationDisposition = "allow" | "confirm";
@@ -805,17 +809,65 @@ interface BrowserSurfaceCapturable {
   ): Promise<BrowserSurfaceCaptureImage>;
 }
 
-/** Chromium sometimes refuses the copy ("UnknownVizError"). Callers keep the
- * image they already have either way, so that is no capture rather than a
- * failed command. */
+/** Chromium sometimes refuses the copy ("UnknownVizError") or never answers.
+ * Callers keep the image they already have either way, so that is no capture
+ * rather than a failed command. */
 export async function captureBrowserSurface(
   contents: BrowserSurfaceCapturable,
   maximumBytes: number,
 ): Promise<string | null> {
-  const image = await contents
-    .capturePage(undefined, { stayHidden: true, stayAwake: true })
-    .catch(() => null);
+  const image = await capturePageWithin(contents, () =>
+    contents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+  ).catch(() => null);
   return image ? browserSurfaceCaptureDataUrl(image, maximumBytes) : null;
+}
+
+/** How long a script that shows or hides Zeros' own marks on the page (the
+ * agent's tint and cursor, screenshot annotations) may take. */
+export const BROWSER_PAGE_MARKS_SCRIPT_TIMEOUT_MS = 2_000;
+
+interface BrowserPageScriptTarget {
+  isDestroyed(): boolean;
+  executeJavaScript(code: string, userGesture: boolean): Promise<unknown>;
+}
+
+/** The script's answer, or undefined once it fails or its deadline passes.
+ * Electron settles `executeJavaScript` only on the renderer's reply, so a hung
+ * renderer, or one destroyed mid-call, would otherwise hold the Browser
+ * operation that ran it and every operation queued behind it. A script that
+ * runs late still runs before any script sent after it. */
+export async function runBrowserPageMarksScript(
+  target: BrowserPageScriptTarget,
+  code: string,
+  timeoutMs: number = BROWSER_PAGE_MARKS_SCRIPT_TIMEOUT_MS,
+): Promise<unknown> {
+  if (target.isDestroyed()) return undefined;
+  let answer: Promise<unknown>;
+  try {
+    answer = target.executeJavaScript(code, true).catch(() => undefined);
+  } catch {
+    return undefined;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      answer,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Puts back the marks a screenshot hid or drew, best-effort and bounded. */
+export async function restoreBrowserPageMarks(
+  target: BrowserPageScriptTarget,
+  scripts: readonly string[],
+): Promise<void> {
+  await Promise.all(scripts.map((code) => runBrowserPageMarksScript(target, code)));
 }
 
 function actionRecord(
@@ -882,56 +934,131 @@ export function browserActionLabel(
   }
 }
 
-/** Build the page-level cyan working treatment shown above the shared native
- * WebContents. It is visual only: `pointer-events:none` is load-bearing because
- * native Codex clicks are dispatched through CDP and must hit the underlying
- * site. Electron's before-input-event/before-mouse-event policy—not this
- * untrusted DOM node—blocks direct user interaction while the agent owns the
- * turn. */
+/** How the page looks while an agent owns it: acting breathes, thinking is
+ * dim and still, waiting for approval turns yellow, and `off` fades it away. */
+export type BrowserAgentGlowPhase = "acting" | "thinking" | "waiting" | "off";
+
+/** Token colours the trusted renderer resolved for page decorations. The page
+ * cannot read the app's CSS variables, so main injects their values. */
+export interface BrowserAgentColors {
+  /** `--accent`: the working glow and the agent cursor. */
+  accent: string;
+  /** `--yellow-text`: the glow while an approval waits. */
+  waiting: string;
+}
+
+/** Used only until the renderer reports the theme's own token values. They
+ * are the dark theme's `--accent` and `--yellow-text`. */
+export const DEFAULT_BROWSER_AGENT_COLORS: BrowserAgentColors = {
+  accent: "#4489ff",
+  waiting: "#deb95c",
+};
+
+const SAFE_CSS_COLOR =
+  /^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\([0-9a-z.,%+\-\s/]{1,96}\))$/i;
+
+/** Colours arrive from the trusted renderer but end up inside page CSS, so
+ * only plain colour syntax passes. */
+export function normalizeBrowserAgentColor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const color = value.trim();
+  return color.length <= 128 && SAFE_CSS_COLOR.test(color) ? color : null;
+}
+
+export function normalizeBrowserAgentColors(
+  value: unknown,
+): BrowserAgentColors | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const accent = normalizeBrowserAgentColor(record.accent);
+  const waiting = normalizeBrowserAgentColor(record.waiting);
+  return accent && waiting ? { accent, waiting } : null;
+}
+
+/** The glow a page shows for one session state. Picture in picture shows no
+ * glow at all; its card shows the waiting ring itself. */
+export function browserAgentGlowPhase(input: {
+  actor: "agent" | "user";
+  status: BrowserSessionState["status"];
+  pictureInPicture: boolean;
+}): BrowserAgentGlowPhase {
+  if (input.actor !== "agent" || input.status === "closed") return "off";
+  if (input.pictureInPicture) return "off";
+  if (input.status === "awaiting-confirmation") return "waiting";
+  return input.status === "working" ? "acting" : "thinking";
+}
+
+/** Build the page-level agent glow: an accent edge line, an inner glow and a
+ * low wash from the bottom edge, so the page itself stays readable. It is
+ * visual only: `pointer-events:none` is load-bearing because native agent
+ * clicks are dispatched through CDP and must hit the underlying site.
+ * Electron's before-input-event/before-mouse-event policy, not this untrusted
+ * DOM node, blocks direct user input while the agent owns the turn. The
+ * person's own cursor stays visible. */
 export function browserAgentWorkingOverlayScript(
   overlayId: string,
-  active: boolean,
+  phase: BrowserAgentGlowPhase,
+  colors: BrowserAgentColors = DEFAULT_BROWSER_AGENT_COLORS,
 ): string {
+  const tone = phase === "waiting" ? colors.waiting : colors.accent;
+  const strong = phase === "waiting";
+  const surface = [
+    `background:linear-gradient(0deg,color-mix(in srgb,${tone} ${strong ? 14 : 16}%,transparent) 0,transparent 28%)`,
+    `box-shadow:inset 0 0 0 1.5px color-mix(in srgb,${tone} ${strong ? 65 : 60}%,transparent),inset 0 0 36px color-mix(in srgb,${tone} ${strong ? 22 : 26}%,transparent)`,
+  ].join(";");
   return `(() => {
     const id=${JSON.stringify(overlayId)};
-    const cursorStyleId=id+"-hide-user-cursor";
+    const phase=${JSON.stringify(phase)};
+    const styleId=id+"-style";
+    document.getElementById(id+"-hide-user-cursor")?.remove();
     let root=document.getElementById(id);
-    if (${JSON.stringify(active)}) {
-      let cursorStyle=document.getElementById(cursorStyleId);
-      if (!cursorStyle) {
-        cursorStyle=document.createElement("style");
-        cursorStyle.id=cursorStyleId;
-        cursorStyle.textContent="html,body,*{cursor:none!important}";
-        (document.head||document.documentElement).appendChild(cursorStyle);
-      }
-      if (!root) {
-        root=document.createElement("div");
-        root.id=id;
-        root.setAttribute("aria-hidden","true");
-        root.style.cssText="position:fixed;inset:0;z-index:2147483645;pointer-events:none;user-select:none;opacity:0;transition:opacity 180ms ease;background:radial-gradient(ellipse at 50% 112%,rgba(21,174,229,.30),transparent 48%),linear-gradient(180deg,rgba(24,181,229,.10),rgba(19,127,210,.20));box-shadow:inset 0 0 72px rgba(28,192,236,.46),inset 0 -34px 70px rgba(28,110,235,.34)";
-        (document.documentElement||document.body).appendChild(root);
-      }
-      requestAnimationFrame(()=>{ if(root?.isConnected) root.style.opacity="1"; });
+    if (phase==="off") {
+      if (!root?.isConnected) return true;
+      root.dataset.phase="off";
+      root.style.opacity="0";
+      setTimeout(()=>{
+        if (root?.dataset.phase!=="off") return;
+        root.remove();
+        document.getElementById(styleId)?.remove();
+      },190);
       return true;
     }
-    document.getElementById(cursorStyleId)?.remove();
-    if (!root?.isConnected) return true;
-    root.style.opacity="0";
-    setTimeout(()=>root?.remove(),190);
+    if (!document.getElementById(styleId)) {
+      const style=document.createElement("style");
+      style.id=styleId;
+      style.textContent="@keyframes "+id+"-breathe{from{opacity:.7}to{opacity:1}}#"+id+"[data-phase=acting]{animation:"+id+"-breathe 2.4s ease-in-out infinite alternate}@media (prefers-reduced-motion: reduce){#"+id+"{animation:none!important;transition:none!important}}";
+      (document.head||document.documentElement).appendChild(style);
+    }
+    const created=!root;
+    if (!root) {
+      root=document.createElement("div");
+      root.id=id;
+      root.setAttribute("aria-hidden","true");
+      (document.documentElement||document.body).appendChild(root);
+    }
+    root.style.cssText="position:fixed;inset:0;z-index:2147483645;pointer-events:none;user-select:none;transition:opacity 180ms ease;opacity:"+(created?"0":(root.style.opacity||"0"))+";"+${JSON.stringify(surface)};
+    root.dataset.phase=phase;
+    const opacity=phase==="thinking"?".55":"1";
+    requestAnimationFrame(()=>{ if(root?.isConnected && root.dataset.phase===phase) root.style.opacity=opacity; });
     return true;
   })()`;
 }
 
-/** Build the page-owned visual cursor for native agent input. Exported as a
- * pure script factory so the trusted style/interaction contract is covered
- * without booting Electron. */
+/** Build the agent's own cursor: an accent arrow with the agent's name, drawn
+ * in the page beside the person's own cursor. Exported as a pure script
+ * factory so the trusted style/interaction contract is covered without booting
+ * Electron. */
 export function browserAgentPointerOverlayScript(
   overlayId: string,
   pointer: NonNullable<BrowserSessionState["pointer"]>,
+  name = "Agent",
+  colors: BrowserAgentColors = DEFAULT_BROWSER_AGENT_COLORS,
 ): string {
+  const accent = colors.accent;
   return `(() => {
     const id = ${JSON.stringify(overlayId)};
-    const version = "compact-v2";
+    const version = "named-v3";
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     let root = document.getElementById(id);
     if (root && root.dataset.zerosCursorVersion !== version) {
       root.remove();
@@ -942,22 +1069,32 @@ export function browserAgentPointerOverlayScript(
       root.id = id;
       root.dataset.zerosCursorVersion = version;
       root.setAttribute("aria-hidden", "true");
-      root.style.cssText = "position:fixed;z-index:2147483647;display:flex;align-items:flex-start;pointer-events:none;user-select:none;transition:left 90ms ease-out,top 90ms ease-out;filter:drop-shadow(0 1px 1px rgba(0,0,0,.76)) drop-shadow(0 0 2px rgba(103,80,255,.96)) drop-shadow(0 0 6px rgba(103,80,255,.42))";
+      root.style.cssText = "position:fixed;z-index:2147483647;display:flex;align-items:flex-start;gap:2px;pointer-events:none;user-select:none";
       const cursor = document.createElement("span");
-      cursor.style.cssText = "display:block;width:16px;height:18px;transform:translate(-2px,-2px)";
-      cursor.innerHTML = '<svg width="16" height="18" viewBox="0 0 16 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1.75 1.45 14.35 10.8l-5.05 1.05-2.75 4.55-4.8-14.95Z" fill="#050505" stroke="#fff" stroke-width="1.35" stroke-linejoin="round"/></svg>';
-      root.append(cursor);
+      cursor.style.cssText = "display:block;width:16px;height:18px;transform:translate(-2px,-2px);filter:drop-shadow(0 1px 1px rgba(0,0,0,.5))";
+      cursor.innerHTML = '<svg width="16" height="18" viewBox="0 0 16 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1.5 1.2 14 8.4 8.3 9.6 5.6 15.6Z" stroke="#fff" stroke-width="1.25" stroke-linejoin="round"/></svg>';
+      const tag = document.createElement("span");
+      tag.dataset.zerosCursorName = "";
+      tag.style.cssText = "margin-top:14px;padding:1px 6px;border-radius:999px;color:#fff;font:500 11px/14px system-ui,-apple-system,sans-serif;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.3)";
+      root.append(cursor, tag);
       (document.documentElement || document.body).appendChild(root);
+    }
+    root.style.transition = still ? "none" : "left 90ms ease-out,top 90ms ease-out";
+    root.querySelector("path")?.setAttribute("fill", ${JSON.stringify(accent)});
+    const tag = root.querySelector("[data-zeros-cursor-name]");
+    if (tag) {
+      tag.textContent = ${JSON.stringify(name.slice(0, 40))};
+      tag.style.background = ${JSON.stringify(accent)};
     }
     root.style.left = ${JSON.stringify(`${pointer.x}px`)};
     root.style.top = ${JSON.stringify(`${pointer.y}px`)};
     root.style.opacity = "1";
-    if (${JSON.stringify(pointer.action)} === "click" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (${JSON.stringify(pointer.action)} === "click" && !still) {
       const pulse = document.createElement("span");
-      pulse.style.cssText = "position:absolute;left:-5px;top:-5px;width:20px;height:20px;border-radius:999px;background:radial-gradient(circle,rgba(124,58,237,.42),rgba(47,190,235,.18) 48%,transparent 72%);filter:blur(.2px)";
+      pulse.style.cssText = "position:absolute;left:-8px;top:-8px;width:16px;height:16px;border-radius:999px;border:2px solid " + ${JSON.stringify(accent)};
       root.appendChild(pulse);
       pulse.animate(
-        [{ transform: "scale(.55)", opacity: .9 }, { transform: "scale(1.45)", opacity: 0 }],
+        [{ transform: "scale(.55)", opacity: .9 }, { transform: "scale(1.6)", opacity: 0 }],
         { duration: 360, easing: "ease-out" }
       ).finished.then(() => pulse.remove(), () => pulse.remove());
     }

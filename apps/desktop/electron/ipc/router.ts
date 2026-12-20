@@ -61,6 +61,8 @@ const commandTable: Record<string, CommandHandler> = {
   provider_subscription: notImpl("provider_subscription", 1),
   antigravity_settings: notImpl("antigravity_settings", 1),
   cloud_provider_auth: notImpl("cloud_provider_auth", 1),
+  cloud_provider_import_mac_key: notImpl("cloud_provider_import_mac_key", 1),
+  cloud_environment_local: notImpl("cloud_environment_local", 1),
 
   // ── App settings (plain-JSON, main-readable) + engine restart ──
   app_setting_get: notImpl("app_setting_get", 1),
@@ -77,12 +79,17 @@ const commandTable: Record<string, CommandHandler> = {
   local_commands_device: notImpl("local_commands_device", 1),
   local_commands_connect: notImpl("local_commands_connect", 1),
   local_commands_disconnect: notImpl("local_commands_disconnect", 1),
+  device_pairing_issue: notImpl("device_pairing_issue", 1),
+  device_pairing_read: notImpl("device_pairing_read", 1),
+  device_pairing_confirm: notImpl("device_pairing_confirm", 1),
+  device_pairing_cancel: notImpl("device_pairing_cancel", 1),
   notify_user_attention: notImpl("notify_user_attention", 1),
   notify_user_agent: notImpl("notify_user_agent", 1),
   notify_user_enabled: notImpl("notify_user_enabled", 1),
   notify_user_permission: notImpl("notify_user_permission", 1),
   notify_user_open_settings: notImpl("notify_user_open_settings", 1),
   notify_user_view: notImpl("notify_user_view", 1),
+  notify_user_badge: notImpl("notify_user_badge", 1),
   notify_user_take_open: notImpl("notify_user_take_open", 1),
   workspace_sync_statuses: notImpl("workspace_sync_statuses", 1),
   workspace_sync_archived_cleanups: notImpl("workspace_sync_archived_cleanups", 1),
@@ -95,6 +102,10 @@ const commandTable: Record<string, CommandHandler> = {
   cloud_terminal_detach: notImpl("cloud_terminal_detach", 1),
   cloud_terminal_views: notImpl("cloud_terminal_views", 1),
   cloud_read_dial: notImpl("cloud_read_dial", 1),
+  cloud_design_dial: notImpl("cloud_design_dial", 1),
+  cloud_design_request: notImpl("cloud_design_request", 1),
+  cloud_design_engine_request: notImpl("cloud_design_engine_request", 1),
+  cloud_design_cancel: notImpl("cloud_design_cancel", 1),
   cloud_read_request: notImpl("cloud_read_request", 1),
   cloud_read_cancel: notImpl("cloud_read_cancel", 1),
   cloud_read_relayed: notImpl("cloud_read_relayed", 1),
@@ -116,6 +127,7 @@ const commandTable: Record<string, CommandHandler> = {
   shell_open_url: notImpl("shell_open_url", 3),
   resolve_open_item: notImpl("resolve_open_item", 3),
   reveal_in_finder: notImpl("reveal_in_finder", 3),
+  open_item_default: notImpl("open_item_default", 3),
   open_in_terminal: notImpl("open_in_terminal", 3),
   open_agent_config: notImpl("open_agent_config", 3),
   open_install_terminal: notImpl("open_install_terminal", 3),
@@ -167,9 +179,13 @@ const commandTable: Record<string, CommandHandler> = {
   file_media_close: notImpl("file_media_close", 5),
   file_media_reply: notImpl("file_media_reply", 5),
   file_media_download: notImpl("file_media_download", 5),
+  artifact_open: notImpl("artifact_open", 5),
+  artifact_close: notImpl("artifact_close", 5),
+  open_media_default: notImpl("open_media_default", 5),
   read_image_thumbnail: notImpl("read_image_thumbnail", 5),
   write_file: notImpl("write_file", 5),
   skills_list: notImpl("skills_list", 5),
+  agent_commands_list: notImpl("agent_commands_list", 5),
   discover_localhost_services: notImpl("discover_localhost_services", 5),
 
   // ── Structured app logs (feedback / debugging) ────────────
@@ -189,8 +205,33 @@ const commandTable: Record<string, CommandHandler> = {
   updater_status: notImpl("updater_status", 8),
   updater_require: notImpl("updater_require", 8),
   updater_release_candidates: notImpl("updater_release_candidates", 8),
+  // Remote workspaces: the window's only path to a host (gated in main).
+  remote_hosts_feature: notImpl("remote_hosts_feature", 1),
+  remote_hosts_list: notImpl("remote_hosts_list", 1),
+  remote_hosts_connect: notImpl("remote_hosts_connect", 1),
+  remote_hosts_operate: notImpl("remote_hosts_operate", 1),
+  remote_hosts_read: notImpl("remote_hosts_read", 1),
+  remote_hosts_answer: notImpl("remote_hosts_answer", 1),
+  remote_hosts_pending: notImpl("remote_hosts_pending", 1),
+  remote_hosts_ssh_identity: notImpl("remote_hosts_ssh_identity", 1),
+  remote_hosts_ssh_scan: notImpl("remote_hosts_ssh_scan", 1),
+  remote_hosts_pair: notImpl("remote_hosts_pair", 1),
+  remote_hosts_pair_answer: notImpl("remote_hosts_pair_answer", 1),
+  remote_hosts_pair_cancel: notImpl("remote_hosts_pair_cancel", 1),
+  remote_hosts_pairings: notImpl("remote_hosts_pairings", 1),
+  remote_hosts_pair_recover: notImpl("remote_hosts_pair_recover", 1),
+  remote_hosts_pair_abandon: notImpl("remote_hosts_pair_abandon", 1),
+  remote_hosts_forget: notImpl("remote_hosts_forget", 1),
+  remote_hosts_resync: notImpl("remote_hosts_resync", 1),
+  remote_hosts_uncertain: notImpl("remote_hosts_uncertain", 1),
+  remote_hosts_uncertain_status: notImpl("remote_hosts_uncertain_status", 1),
+  remote_hosts_uncertain_retry: notImpl("remote_hosts_uncertain_retry", 1),
+  remote_hosts_uncertain_dismiss: notImpl("remote_hosts_uncertain_dismiss", 1),
   process_relaunch: notImpl("process_relaunch", 8),
   system_idle_time: notImpl("system_idle_time", 8),
+  quit_confirm_report: notImpl("quit_confirm_report", 8),
+  quit_confirm_get: notImpl("quit_confirm_get", 8),
+  quit_confirm_set: notImpl("quit_confirm_set", 8),
 
   // ── Agent attachment staging and context graph ───────────────
   // Moves base64 attachment bytes into the workspace's .context.
@@ -230,6 +271,23 @@ const commandTable: Record<string, CommandHandler> = {
   browser_session_control: notImpl("browser_session_control", 0),
   browser_session_restore: notImpl("browser_session_restore", 0),
   browser_session_stop: notImpl("browser_session_stop", 0),
+  browser_session_take_over: notImpl("browser_session_take_over", 0),
+  browser_session_resume: notImpl("browser_session_resume", 0),
+  browser_session_reveal_download: notImpl("browser_session_reveal_download", 0),
+  browser_session_sign_in: notImpl("browser_session_sign_in", 0),
+  browser_session_continue_certificate: notImpl(
+    "browser_session_continue_certificate",
+    0,
+  ),
+  "browser:frame-sign-in": notImpl("browser:frame-sign-in", 0),
+  "browser:frame-continue-certificate": notImpl(
+    "browser:frame-continue-certificate",
+    0,
+  ),
+  "browser:frame-permission-answer": notImpl(
+    "browser:frame-permission-answer",
+    0,
+  ),
   browser_ui_preferences_update: notImpl("browser_ui_preferences_update", 0),
 
   // ── Agent control: rollout, app approvals and computer use ─
@@ -308,6 +366,8 @@ const commandTable: Record<string, CommandHandler> = {
   cloud_pr_status: notImpl("cloud_pr_status", 3.7),
   cloud_pr_discover: notImpl("cloud_pr_discover", 3.7),
   cloud_pr_review_diff: notImpl("cloud_pr_review_diff", 3.7),
+  cloud_pr_check_annotations: notImpl("cloud_pr_check_annotations", 3.7),
+  cloud_pr_check_log: notImpl("cloud_pr_check_log", 3.7),
   cloud_source_read: notImpl("cloud_source_read", 3.7),
   gh_app_connect: notImpl("gh_app_connect", 3.7),
   gh_method_select: notImpl("gh_method_select", 3.7),
@@ -316,6 +376,7 @@ const commandTable: Record<string, CommandHandler> = {
   gh_method_disconnect: notImpl("gh_method_disconnect", 3.7),
   gh_credential_clear: notImpl("gh_credential_clear", 3.7),
   gh_agent_credentials_use_own: notImpl("gh_agent_credentials_use_own", 3.7),
+  gh_settings_reset: notImpl("gh_settings_reset", 3.7),
 
   // ── Custom window chrome (drag + zoom via JS, not CSS drag region) ─
   // See apps/desktop/electron/ipc/commands/window.ts for the rationale (macOS
@@ -331,6 +392,8 @@ const commandTable: Record<string, CommandHandler> = {
   // app's main.log) — harmless, but noise that looks like a bug in the field.
   window_set_background: notImpl("window_set_background", 0),
   appearance_set_mode: notImpl("appearance_set_mode", 0),
+  app_zoom_get: notImpl("app_zoom_get", 0),
+  app_zoom_set: notImpl("app_zoom_set", 0),
 };
 
 export function listCommandNames(): string[] {

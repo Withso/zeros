@@ -12,8 +12,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type MutableRefObject,
 } from "react";
 import {
+  ChevronDown,
   Map as MapIcon,
   Shield,
   ShieldEllipsis,
@@ -50,6 +52,7 @@ import { AgentSessionOptionPill } from "./agent-session-options";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { subscribeActiveTeam } from "../team/active-team";
 import { getActiveOrganizationIdSnapshot, getActiveOrganizationSnapshot, subscribeOrganizationSnapshots } from "../team/team-store";
+import { agentModelOwner, DEVICE_MODEL_OWNER } from "../team/personal-organization";
 
 export { ComposerConcealedContext } from "./composer-concealed";
 
@@ -75,8 +78,8 @@ const noModelLabelSubscription = () => () => {};
 
 function modelLabelOwner(): string | null {
   const organization = getActiveOrganizationSnapshot();
-  if (organization) return organization.isPersonal ? "personal" : organization.id;
-  return getActiveOrganizationIdSnapshot() === null ? "personal" : null;
+  if (organization) return agentModelOwner(organization);
+  return getActiveOrganizationIdSnapshot() === null ? DEVICE_MODEL_OWNER : null;
 }
 
 function subscribeModelLabelOwner(listener: () => void): () => void {
@@ -224,13 +227,12 @@ export function ModelPill({
         }
       }}
     >
-      {/* 12px logo and no ChevronDown caret; the pill is just logo + label. */}
+      {/* The agent's coloured 12px logo, the label, then a caret (Chat-Pick-01). */}
       <button type="button" className={`${TOOLBAR_PILL} min-w-0`} disabled={disabled}>
         <AgentIcon
           agentId={agentId}
           iconUrl={iconUrl ?? null}
           size={12}
-          monochrome
           className="shrink-0"
         />
         <span className="sr-only">
@@ -243,11 +245,12 @@ export function ModelPill({
         >
           <span data-model-pill-name>{displayLabel.model} </span>
           {displayLabel.metadata.length > 0 && (
-            <span data-model-pill-metadata className="text-fg2 opacity-80">
+            <span data-model-pill-metadata className="text-fg2">
               <ModelMetadata parts={displayLabel.metadata} />
             </span>
           )}
         </span>
+        <ChevronDown aria-hidden="true" data-model-pill-caret className="text-fg3 size-3 shrink-0" />
       </button>
     </AgentModelMenu>
   );
@@ -410,7 +413,12 @@ type NativePermissionToggleProps = {
   /** A cycle lands on the NEXT native mode id — the caller switches the live
    *  session (session/set_mode) and persists chat.lastModeId. */
   onSelectMode: (modeId: string) => void;
+  /** Receives the cycle action while the toggle is shown, so the composer's
+   *  Shift+Tab does exactly what a click does. Returns false when hidden. */
+  cycleRef?: MutableRefObject<(() => boolean) | null>;
 };
+
+export const PERMISSION_MODE_CYCLE_SHORTCUT = "⇧Tab";
 
 export function PermissionToggle(props: NativePermissionToggleProps | LiveComposerOptionProps) {
   if ("option" in props) {
@@ -428,6 +436,7 @@ function NativePermissionToggle({
   advertisedModes,
   currentModeId,
   onSelectMode,
+  cycleRef,
 }: NativePermissionToggleProps) {
   // Same click-armed contract as EffortPill's labelAnimKey. One key drives the
   // icon and the transient name label, so rapid clicks replay both in lockstep;
@@ -469,6 +478,19 @@ function NativePermissionToggle({
     },
     [],
   );
+  useLayoutEffect(() => {
+    if (!cycleRef) return;
+    const cycle = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return false;
+      trigger.click();
+      return true;
+    };
+    cycleRef.current = cycle;
+    return () => {
+      if (cycleRef.current === cycle) cycleRef.current = null;
+    };
+  }, [cycleRef]);
 
   const measureFeedbackPlacement = useCallback(() => {
     const trigger = triggerRef.current;
@@ -546,6 +568,7 @@ function NativePermissionToggle({
     <span className="relative inline-flex shrink-0 items-center">
       <Tooltip
         label={current.label}
+        shortcut={cycleRef ? PERMISSION_MODE_CYCLE_SHORTCUT : undefined}
         disabled={labelVisible}
         open={labelVisible ? false : tooltipOpen}
         onOpenChange={setTooltipOpen}

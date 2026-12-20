@@ -1,3 +1,7 @@
+# Regenerate the pinned Noise subset and vectors with scripts/noise/vendor.py.
+packages/protocol/src/crypto/noise/vendor/
+packages/protocol/src/crypto/noise/__tests__/*.json
+
 # Prettier walks the FILESYSTEM, not the git index, so a path being gitignored
 # is not enough — anything that stays on disk but must not be reformatted has to
 # be listed here too. (Prettier 3 does read .gitignore by default, but relying

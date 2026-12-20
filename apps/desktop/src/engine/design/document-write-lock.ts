@@ -1,7 +1,7 @@
-import { withWorkspaceMutation } from "../git/mutation-lock";
+import { withWorkspaceMutation } from "./host/git-mutation-lock";
+import { opSettingsResolve } from "./host/settings-ops";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { opSettingsResolve } from "../settings/ops";
 import { designDirectoryNameFor } from "./directory-registry";
 import { hasInvalidDesignSettings } from "./directory-path";
 import {

@@ -27,11 +27,17 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean } = {}) {
+async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
   await mkdir(state);
+  // A wake: the second repository's own saved state from an earlier boot of this workspace.
+  if (options.woken) {
+    await mkdir(join(state, "repositories", "1"), { recursive: true });
+    await writeFile(join(state, "repositories", "1", "workspace.json"), JSON.stringify({ workspaceId: config.workspace.id, root: join(root, "web"),
+      baseBranch: "main", configuredBase: "main", createdAt: 1 }));
+  }
   for (const name of ["api", "web"]) {
     const checkout = join(root, name);
     await mkdir(checkout, { recursive: true });
@@ -116,6 +122,48 @@ it("prepares every repository's checkout and sends each Git request to the repos
   }
   const other = await f.request("git.status", { repository: "acme/other" });
   expect(other).toMatchObject({ type: "WORKSPACE_ERROR" });
+});
+
+it("reads the project folder's .context folder for a request that names it, and nothing else there", async () => {
+  const f = await fixture();
+  await mkdir(join(f.root, ".context", "demo"), { recursive: true });
+  await writeFile(join(f.root, ".context", "demo", "map.html"), "<h1>project</h1>");
+  await mkdir(join(f.root, "api", ".context", "demo"), { recursive: true });
+  await writeFile(join(f.root, "api", ".context", "demo", "map.html"), "<h1>api</h1>");
+  expect(await f.request("file.read", { path: ".context/demo/map.html", project: true }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE", result: { kind: "text", content: "<h1>project</h1>" } });
+  expect(await f.request("file.read", { path: ".context/demo/map.html" }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE", result: { kind: "text", content: "<h1>api</h1>" } });
+  for (const [op, params] of [["file.read", { path: "web/readme.txt" }], ["file.read", { path: ".context/../web/readme.txt" }], ["file.read", { path: ".context" }],
+    ["file.write", { path: ".context/demo/map.html", content: "x" }], ["git.status", {}]] as const)
+    expect([op, params, (await f.request(op, { ...params, project: true })).type]).toEqual([op, params, "WORKSPACE_ERROR"]);
+  expect(await readFile(join(f.root, ".context", "demo", "map.html"), "utf8")).toBe("<h1>project</h1>");
+});
+
+it("renames each repository's branch on its own, refusing one that is pushed or whose new name is taken", async () => {
+  const f = await fixture();
+  const git = (name: string, ...args: string[]) => exec("git", args, { cwd: join(f.root, name), env: workerChildEnvironment(), timeout: 10_000 })
+    .then(({ stdout }) => stdout.trim());
+  const rename = (repository: string) => f.request("git.renameBranch", { repository, newName: "fix-login", expectedBranch: "zeros/app", unpublishedOnly: true });
+  // Taken in api only: api keeps its branch, web still renames, each within its own prefix.
+  await git("api", "branch", "zeros/fix-login");
+  expect(await rename("withso/api")).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await rename("withso/web")).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { ok: true, branch: "zeros/fix-login" } });
+  expect([await git("api", "branch", "--show-current"), await git("web", "branch", "--show-current")]).toEqual(["zeros/app", "zeros/fix-login"]);
+  // Pushed: kept.
+  await git("api", "branch", "-D", "zeros/fix-login");
+  await git("api", "config", "branch.zeros/app.remote", "origin");
+  expect(await rename("withso/api")).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await git("api", "branch", "--show-current")).toBe("zeros/app");
+});
+
+it("prepares a later repository's checkout knowing whether this workspace's own state is on the disk", async () => {
+  const checkoutOptions = (f: Awaited<ReturnType<typeof fixture>>) => f.prepareCheckout.mock.calls
+    .map(call => call as unknown as [{ repository: string }, unknown, unknown, unknown]).find(([repo]) => repo.repository === "withso/web")?.[3];
+  // First boot: a renamed (or switched) branch is not yet this workspace's.
+  expect(checkoutOptions(await fixture())).toEqual({ owned: false, resumed: false });
+  // A wake: kept with its work, as the first repository's is.
+  expect(checkoutOptions(await fixture({ woken: true }))).toEqual({ owned: true, resumed: true });
 });
 
 it("names each repository's own instruction files in the project folder, and never replaces one it did not write", async () => {
@@ -270,4 +318,51 @@ it("asks for a planned submodule's own token by name, and brings a new checkout'
   expect(fetching.mock.calls[1]![3]).toEqual({ onlyMissing: true });
   expect(await fetching.mock.results[1]!.value).toEqual([{ path: "vendor/lib", fetched: false, kept: true }]);
   expect(resumed.log.mock.calls.filter(([line]) => String(line).startsWith("[submodules]"))).toEqual([]);
+});
+
+it("reads and conditionally replaces only a registered frame in the exact repository without relaying its content", async () => {
+  const { root, workspace, relay } = await fixture();
+  const design = (request: Parameters<NonNullable<typeof relay.design>>[0], live: () => boolean) =>
+    relay.design!(request, live, new AbortController().signal);
+  const path = join(root, "web", "Design");
+  await mkdir(join(path, "meta"), { recursive: true });
+  await mkdir(join(path, "page"));
+  await writeFile(join(path, "meta/design.toml"), 'format = "zeros-design"\nversion = 3\nid = "design_test"\ncanvas = "canvas.json"\n');
+  await writeFile(join(path, "meta/canvas.json"), JSON.stringify({ version: 2,
+    pages: [{ id: "page", folder: "page", title: "Page", frames: ["home"] }],
+    frames: { home: { kind: "html", source: "page/home.html", title: "Home", x: 0, y: 0, width: 375, height: 812 } } }));
+  await writeFile(join(path, "page/home.html"), "original");
+  const params = { workspaceId: workspace.id, repository: "withso/web", directory: "Design", directoryId: "design_test", frameId: "home" };
+  const read = { type: "WORKSPACE_REQUEST", op: "design.source.read", id: CLIENT_A, params } as const;
+  const live = () => true;
+  const original = await design(read, live);
+  if (!("source" in original)) throw new Error("Wrong response.");
+  expect(original.source).toBe("original");
+  for (const invalid of [{ workspaceId: CLIENT_A }, { repository: "other/web" }, { repository: "withso/api" },
+    { directoryId: "other" }, { frameId: "__proto__" }]) {
+    await expect(design({ ...read, params: { ...params, ...invalid } }, live)).rejects.toThrow();
+  }
+  const write = { ...read, op: "design.source.write", params: { ...params, expectedRevision: original.revision, source: "private-content" } } as const;
+  await expect(design(write, () => false)).rejects.toThrow();
+  const results = await Promise.allSettled([design(write, live), design({ ...write, params: { ...write.params, source: "stale" } }, live)]);
+  expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+  expect(await readFile(join(path, "page/home.html"), "utf8")).toBe("private-content");
+  expect(JSON.stringify(relay.frames)).not.toContain("private-content");
+  await writeFile(join(path, "page/home.html"), '<main><p data-oid="heading">Original</p></main>');
+  const catalog = await design({ ...read, op: "design.preview.catalog", params: {
+    workspaceId: params.workspaceId, repository: params.repository, canvas: true, layers: true,
+  } }, live);
+  if (!("directories" in catalog && catalog.layers)) throw new Error("Missing layer capability.");
+  const target = { ...params, revision: catalog.directories[0]!.revision };
+  const doc = await design({ ...read, op: "design.layers.read", params: target }, live);
+  if (!("layers" in doc && Array.isArray(doc.layers) && "revision" in doc)) throw new Error("Missing layers.");
+  const edit = { ...read, op: "design.layers.apply", params: { ...target,
+    expectedRevision: doc.revision, nodeId: "heading", patch: { text: "Direct edit" } } } as const;
+  await design(edit, live);
+  await expect(design(edit, live)).rejects.toThrow();
+  expect(await readFile(join(path, "page/home.html"), "utf8")).toContain(">Direct edit</p>");
+  expect(JSON.stringify(relay.frames)).not.toContain("Direct edit");
+  await rename(join(path, "page/home.html"), join(root, "web", "private.html"));
+  await symlink("../../private.html", join(path, "page/home.html"));
+  await expect(design(read, live)).rejects.toThrow();
 });

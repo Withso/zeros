@@ -1,15 +1,26 @@
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
+import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
+import { McpServerRoutes } from "./agents/gateway/server-routes";
+import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
+import { McpCommandRuns, runMcpCommandOnce, type McpCommandServer } from "./agents/gateway/command-check";
+import { repositoryScriptEnv } from "./git/setup-hooks";
+import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime } from "./agents/gateway/organization-runtime";
+import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
+import { acpSettingsOwner } from "./agents/acp-settings-owner";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
+import { mcpGatewayChatView } from "./agents/gateway/chat-tools";
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
+import { allowStoredMcpTool, purgeExpiredMcpServers, recordStoredMcpCheck } from "./settings/mcp-local-saves";
+import { McpGatewayCallers } from "./agents/gateway/callers";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
 import { conversationModePort } from "./design/conversation-mode";
@@ -54,8 +65,16 @@ import {
   repoLocalSettingsPath,
   repoSettingsPath,
   seedUserSettingsFromLegacyRoot,
+  userSettingsPath,
 } from "./settings/files";
 import { startSettingsWatcher, type SettingsWatcher } from "./settings/watch";
+import {
+  configureWorkspaceSettingsKeyLookup,
+  onSettingsCommit,
+  type SettingsLayerRef,
+} from "./settings/store";
+import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
+import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
 import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -128,7 +147,7 @@ import {
   LocalOrchestrationServer,
 } from "./local-orchestration/server";
 import { LocalOrchestrationService } from "./local-orchestration/service";
-import { localCliSkillFile } from "./local-orchestration/skill";
+import { deliveredLocalCliSkillFile } from "./agents/zeros-skills";
 import {
   acquireZerosBrowserToolSession,
   browserRouteForWorkspace,
@@ -137,8 +156,11 @@ import {
   stopZerosBrowserAction,
 } from "./browser/browser-tool-client";
 import { CodeReviewAgentTools } from "./agents/code-review-tools";
+import { WorkspaceReadToolAdmissions } from "./agents/workspace-read-tools";
+import { readLocalTerminalOutput } from "./pty/agent-output";
+import { agentDiff } from "./git/agent-diff";
 import { codeReviewAgentActor, codeReviewProfileName } from "./code-review/actors";
-import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
 import { CodeReviewError } from "./code-review/errors";
 import {
   DESIGN_CANVAS_FILE,
@@ -191,14 +213,14 @@ import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
-import { configureSettingsOwnerLookup } from "./settings/team-context";
+import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
 import {
   filterRunActionsForPlatform,
   normalizeRunPlatform,
   runActionOneShot,
   runSessionId,
 } from "@zeros/protocol/run-actions";
-import { getAuthStatus, setTokenStore, parseGitHubRemote } from "./git/github";
+import { getAuthStatus, setTokenStore } from "./git/github";
 import { seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -230,8 +252,10 @@ import { createRepoTaskBoundaryFactory } from "./agents/containment/repo-task-bo
 import type { ExecutionBoundary } from "./agents/containment/types";
 import { workspacePushEnvironment } from "./git/workspace-push-default";
 import { buildPtyEnv } from "./pty/shell-setup";
+import { setWorkspaceLinkResolver } from "./env/workspace-identity";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
+import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
   stripEngineAuthorityEnv,
@@ -253,7 +277,7 @@ import { canonicalResourceUri } from "./agents/gateway/oauth-url";
 import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
-import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
+import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -295,8 +319,10 @@ import { acknowledgeConversationContext, getConversationContext } from "./db/con
 import {
   PTY_AGENT_AUTH_CWD,
   type AgentPromptBubble,
+  type PtyProcessWorkspace,
   type SteerOutcome,
 } from "@zeros/protocol/messages";
+import { processWorkspaces } from "./workspace/process-workspaces";
 import {
   coerceProviderBinding,
   legacyProviderBinding,
@@ -325,6 +351,7 @@ import {
   deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
+import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
@@ -466,6 +493,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_AUTO_MEMORY",
   "ZEROS_CLAUDE_IDLE_COMPACTION",
   CLAUDE_OUTPUT_STYLE_ENV_VAR,
+  CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR,
   "ZEROS_FAST_MODE",
   "ZEROS_SPEED",
   "ZEROS_MODEL_CONTEXT",
@@ -781,6 +809,8 @@ export class ZerosEngine {
   private writer: CSSFileWriter;
   private watcher: FileWatcher;
   private settingsWatcher: SettingsWatcher | null = null;
+  private stopSettingsCommits: (() => void) | null = null;
+  private pendingSettingsCommit: SettingsLayerRef[] | null = null;
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -804,7 +834,17 @@ export class ZerosEngine {
   /** The local MCP gateway (auth:"oauth" backends fronted on localhost). Lazily
    *  started when the user-level settings declare a gateway-managed server. */
   private mcpGateway: McpGateway | null = null;
-  private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback());
+  /** Per-chat gateway capabilities and the Ask approver, shared by every gateway. */
+  private readonly mcpCallers = new McpGatewayCallers();
+  private readonly mcpGatewayOptions = () => ({
+    callers: this.mcpCallers,
+    saveAlwaysAllow: async (backend: GatewayBackend, tool: string) => {
+      if (!backend.storeId || !allowStoredMcpTool(backend.storeId, tool)) return;
+      this.loadMcpRegistry();
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"] }));
+    },
+  });
+  private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback(), this.mcpGatewayOptions);
   private mcpCallback?: McpOAuthCallback;
   private ensureMcpCallback(): McpOAuthCallback { return this.mcpCallback ??= new McpOAuthCallback(this.port + ENGINE_PORT_SPAN + 1); }
   private readonly mcpHost = new McpHostControl(line => {
@@ -816,19 +856,22 @@ export class ZerosEngine {
     host: this.mcpHost,
     workspace: id => {
       const row = getWorkspaceById(id);
-      return row ? { organizationId: row.organizationId, placement: row.placement, repoRoot: row.repoRoot, path: row.path } : undefined;
+      if (!row) return undefined;
+      // A Local workspace this Mac owns resolves for the selected organization,
+      // so switching organization admits it again for the next chat.
+      const deviceOwned = !row.organizationId && row.placement !== "cloud";
+      const organizationId = row.organizationId ?? (deviceOwned ? getLocalChatMcpOrganizationId() : null);
+      return { organizationId, ...(deviceOwned ? { deviceOwned } : {}), placement: row.placement, repoRoot: row.repoRoot, path: row.path };
     },
-    repository: async repoRoot => {
-      const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
-      const { owner, repo } = parseGitHubRemote(stdout.trim());
-      return `${owner}/${repo}`;
-    },
-    gateway: async (key, backends) => {
-      const gateway = await this.scopedMcpGateways.get(key, backends);
+    repository: repoRoot => checkoutOriginRepository(repoRoot, args => runFile("git", args, { maxBufferBytes: 4096 })),
+    gateway: async (key, backends, force) => {
+      const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
       return { url: gateway.url, authorization: gateway.authorization };
     },
     removeGateway: key => this.scopedMcpGateways.remove(key),
+    statuses: key => this.scopedMcpGateways.statuses(key),
+    withdraw: (key, names) => this.scopedMcpGateways.withdraw(key, names),
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
@@ -837,7 +880,15 @@ export class ZerosEngine {
   });
   private vaultTransactionCount = 0;
   private readonly launchedMcp: LaunchedMcpServers;
+  /** Start failures and masked output of This computer's MCP servers, for Customize. */
+  private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
+  /** Task 9 per-server gateway routes; listens only once a chat is routed.
+   *  Command servers start inside the same execution boundary as listen_url ones. */
+  private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
+  private readonly mcpCommandRuns = new McpCommandRuns();
+  /** Retry runs whose process stop wasn't proven, by server name: stopped again before that server runs again. */
+  private readonly mcpUnstoppedCommands = new Map<string, () => Promise<void>>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
   }
@@ -860,6 +911,7 @@ export class ZerosEngine {
   private mcpVault: OAuthVault | null = null;
   /** Host restoration may arrive before the vault exists. */
   private mcpVaultSeed: VaultSnapshot | null = null;
+  private stopSettingsNotices: (() => void) | null = null;
   private markMcpVaultSeeded: () => void = () => {};
   /** Settles when the host's durable vault arrives; a host with nothing stored sends an empty seed. */
   private readonly mcpVaultSeeded = new Promise<void>((resolve) => {
@@ -1025,6 +1077,7 @@ export class ZerosEngine {
   } | null;
   /** PATH directory with the `zeros` launcher, once prepared at start. */
   private localCliBinDir: string | null = null;
+  private releaseWorkspaceLinkResolver?: () => void;
   /** Workspaces the Local CLI is creating: setup runs, run-on-create doesn't. */
   private readonly localOrchestrationWorkspaces = new Set<string>();
   /** Accepted prompts whose terminal turn state has been published, before the
@@ -1092,8 +1145,15 @@ export class ZerosEngine {
     const repoTaskBoundaryFactory = createRepoTaskBoundaryFactory(
       this.executionBoundary,
     );
-    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory);
+    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
+    // Command servers' output and start failures reach Customize like launched ones'.
+    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory), logs: this.mcpServerLogs });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
+    // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
+    configureWorkspaceSettingsKeyLookup((checkout) => {
+      const workspace = getWorkspaceByPath(checkout);
+      return workspace && workspace.placement !== "cloud" ? workspace.id : null;
+    });
     configureLoginShellPathRunner({
       cacheKey: `execution:${this.executionBoundary.backend}:${this.root}`,
       run: async (command, args, { timeoutMs }) => {
@@ -1224,6 +1284,11 @@ export class ZerosEngine {
       await this.gatewayReloadChain;
       return this.mcpGateway;
     });
+    // A Local chat's Retry reaches the server on whichever gateway fronts it (C5).
+    this.workspace.setMcpGateways(async () => {
+      await this.gatewayReloadChain;
+      return [...(this.mcpGateway ? [this.mcpGateway] : []), ...await this.scopedMcpGateways.gateways()];
+    });
     this.workspace.setMcpCommit(async (server, changes, root, write, previous, settingsLocked) => {
       this.vaultTransactionCount++;
       if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
@@ -1240,6 +1305,7 @@ export class ZerosEngine {
       holdVaultPersist: () => this.holdMcpVaultPersist(),
       // zeros.db has no file watcher: reload as a settings-file save and its watcher do.
       afterWrite: ({ credentials }) => { this.loadMcpRegistry(); this.reloadGateway(credentials); },
+      cloud: { save: input => this.mcpHost.saveServer(input), remove: input => this.mcpHost.removeServer(input) },
     });
     this.workspace.setMcpProbe(async (server, changes, root, id, cancel) => {
       if (!id || id.length > 128) throw new Error("Invalid connection check.");
@@ -1248,8 +1314,37 @@ export class ZerosEngine {
       if (this.mcpProbes.size >= 4) throw new Error("Wait for the current connection checks to finish.");
       const secrets = mcpSaveInputSchema.shape.secrets.parse(changes) ?? {};
       const abort = new AbortController(); this.mcpProbes.set(id, abort);
-      try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
-      finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+      try {
+        const result = await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal);
+        // A saved server's check outlives a restart (zeros.db); a cancelled one is no answer.
+        if (!abort.signal.aborted) {
+          try { recordStoredMcpCheck(server, secrets, root, result); } catch (error) { console.warn("[mcp] could not keep a connection check", error); }
+        }
+        return result;
+      } finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+    });
+    // Retry on a command server that couldn't start (Customize): the saved
+    // command, run once inside the same boundary a chat's would use.
+    const runCommand = boundaryProcessLauncher(repoTaskBoundaryFactory);
+    this.workspace.setMcpCommandRun(async (name, root, id, cancel, shown) => {
+      if (!id || id.length > 128) throw new Error("Invalid retry.");
+      if (cancel) { this.mcpCommandRuns.cancel(id); return { ok: true }; }
+      return this.mcpCommandRuns.run(id, async (signal) => {
+        const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
+        const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
+        if (!server) throw new Error("This command server isn't saved here any more.");
+        // A same-named server from another layer (such as a managed one) wins here: never run it for this row.
+        if (shown && (server.command !== shown.command || JSON.stringify(server.args ?? []) !== JSON.stringify(shown.args))) {
+          throw new Error("This server runs a different command here. Reopen Customize and try again.");
+        }
+        if (signal.aborted) return { status: "failed", stages: [] };
+        const workspace = root ?? os.homedir();
+        return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
+          launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
+          resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env), unstopped: this.mcpUnstoppedCommands,
+        }, signal);
+        // Keyed by name like the unstopped map: a second Retry for this server waits until this one has stopped.
+      }, name);
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
@@ -1271,6 +1366,8 @@ export class ZerosEngine {
       return Promise.resolve(null);
     });
     this.workspace.setGatewayErrorAccessor(() => this.gatewayError);
+    this.workspace.setMcpServerLogs(() => this.mcpServerLogs.list());
+    this.workspace.setMcpOrganizationStatus(() => this.organizationMcp.statuses());
     this.workspace.setGatewayHeaderSecretSetter((url, name, value) =>
       this.setMcpHeaderSecret(url, name, value),
     );
@@ -1623,6 +1720,7 @@ export class ZerosEngine {
     this.workspace.setSetupActivityGetter(() =>
       this.setup.hasRepositoryCodeAuthority(),
     );
+    this.workspace.setRunActivityGetter(() => this.runs.hasRunningAction());
     // Run tab ops (workspace.runInfo / workspace.startRun / workspace.stopRun)
     // reach the RunManager through the same injected-accessor pattern. All are
     // Repository-task controls are shared with cloud clients; the manager
@@ -1743,6 +1841,9 @@ export class ZerosEngine {
     // over the same WebSocket the renderer is already listening on.
     // Credentials never cross this boundary; the agent owns its own auth.
     this.localOrchestration = this.createLocalOrchestration();
+    this.releaseWorkspaceLinkResolver = setWorkspaceLinkResolver(
+      (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
+    );
     const backendOpts: AgentGatewayOptions = {
       projectRoot: this.root,
       executionBoundary: this.executionBoundary,
@@ -1800,7 +1901,8 @@ export class ZerosEngine {
           release: (owner, reason) => releaseZerosDeviceUse(owner, reason),
         },
         binDir: () => this.localCliBinDir,
-      }).admit, (input) => this.localOrchestration?.admissions.admit(input) ?? Promise.resolve(null)]),
+      }).admit, this.createWorkspaceReadToolAdmissions().admit,
+      (input) => this.localOrchestration?.admissions.admit(input) ?? Promise.resolve(null)]),
       // Permission requests reach the owning chat's people. Local
       // orchestration agents may only deny explicit gates, and unanswered
       // gates time out as denials.
@@ -2245,27 +2347,28 @@ export class ZerosEngine {
     };
 
     this.agents = new AgentGateway(backendOpts);
+    this.agents.setMcpCallers(this.mcpCallers);
     this.agents.setMcpLauncher((servers, cwd, env, workspaceId, signal) => {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal) => this.organizationMcp.resolve(id, env, signal));
+    this.agents.setMcpStartReporter(({ started, unavailable }) => {
+      this.mcpServerLogs.started(started);
+      for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
+    });
+    this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setLocalChatMcpOrganization(getLocalChatMcpOrganizationId);
+    this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
     });
-    this.agents.setMcpSecretResolver((servers, env) => {
-      const vault = this.ensureMcpVault();
-      for (const server of servers) {
-        if (server.transport !== "stdio" || !server.credentialKey) continue;
-        const saved = vault.readEntry(server.credentialKey)?.env;
-        for (const [name, alias] of Object.entries(server.envFromEnv ?? {})) {
-          const value = saved?.[name];
-          if (value === undefined) throw new McpServerStartError(`The saved variable ${name} is unavailable. Edit the server to enter it again.`);
-          env[alias] = value;
-        }
-      }
+    // A chat's Tools list names the servers its gateway fronts and signs in to them.
+    this.agents.setMcpGatewayLookup((url) => {
+      const gateway = this.scopedMcpGateways.byUrl(url) ?? (this.mcpGateway?.running && this.mcpGateway.url === url ? this.mcpGateway : undefined);
+      return gateway ? mcpGatewayChatView(gateway) : undefined;
     });
+    this.agents.setMcpSecretResolver((servers, env) => this.fillSavedMcpValues(servers, env));
     this.loadMcpRegistry(); // boot-load; re-run by the settings watcher on edit
 
     const engineStartTime = Date.now();
@@ -2275,6 +2378,21 @@ export class ZerosEngine {
       connections: this.local.connectionCount,
       stats: this.cache.stats(),
     }));
+  }
+
+  /** Fills each command server's saved variables from the vault into `env`
+   *  (by its alias); throws when one is gone. */
+  private fillSavedMcpValues(servers: readonly McpServerRegistration[], env: Record<string, string>): void {
+    const vault = this.ensureMcpVault();
+    for (const server of servers) {
+      if (server.transport !== "stdio" || !server.credentialKey) continue;
+      const saved = vault.readEntry(server.credentialKey)?.env;
+      for (const [name, alias] of Object.entries(server.envFromEnv ?? {})) {
+        const value = saved?.[name];
+        if (value === undefined) throw new McpServerStartError(`The saved variable ${name} is unavailable. Edit the server to enter it again.`);
+        env[alias] = value;
+      }
+    }
   }
 
   /** (Re)load the unified MCP registry from the resolved (user-level, global)
@@ -2322,6 +2440,7 @@ export class ZerosEngine {
         callback: this.ensureMcpCallback(),
         vault: this.ensureMcpVault(),
         clientMetadataOrigin: this.mcpClientOrigin(),
+        ...this.mcpGatewayOptions(),
       });
       this.startingMcpGateway = gw;
       try {
@@ -2390,6 +2509,10 @@ export class ZerosEngine {
         try { await this.scopedMcpGateways.get(root, (await resolveMcpServersForRepo(root)).gatewayBackends, force); }
         catch { /* A scoped failure is reported by that project’s next operation. */ }
       }
+      // An organization's Local workspace gateway also fronts This computer's sign-in servers (D91).
+      await this.organizationMcp.refreshLocal(async root => organizationLocalServers(await resolveMcpServersForRepo(root)), force);
+      // And a removed direct server leaves running chats' routes (D39).
+      await this.agents.refreshLocalMcpRoutes().catch(() => {});
     };
     this.gatewayReloadChain = this.gatewayReloadChain.then(refresh, refresh);
   }
@@ -2418,7 +2541,7 @@ export class ZerosEngine {
     return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
   }
 
-  /** With the dev-only local store on, move This computer MCP servers from
+  /** With the local store on (dev and Alpha), move This computer MCP servers from
    *  TOML into zeros.db once, then re-resolve so sessions and gateways read
    *  the store. Off, or after a refused vault write, TOML stays the source. */
   private async importMcpServersOnce(): Promise<void> {
@@ -2441,16 +2564,38 @@ export class ZerosEngine {
         // Once per boot, each reason by server and name (never a value), so a name that only looks secret is findable.
         console.warn(`[Zeros] MCP import is waiting: ${report.blocked.length} settings item(s) need attention; settings files stay in use.`);
         for (const { layer, server, kind, key } of report.secretNames)
-          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} looks secret; save its value as a secret or rename it.`);
+          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} could not move to the vault; edit it in the settings file or Customize.`);
         return;
       }
       if (report.status !== "imported") return;
       console.log(
-        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
+        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.movedKeys.length} key(s) moved from settings files to the vault, ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
       );
+      // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
+      for (const notice of report.repositoryNotices)
+        console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
+      // D11, D68, D60: one notice each, shown once in a window (servers moved, keys moved, worktree choices).
+      recordMcpImportNotices(report, userSettingsPath());
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** D50: delete This computer servers removed more than MCP_RESTORE_WINDOW_MS
+   *  ago, with their saved keys and sign-ins, once the host's vault has arrived
+   *  (deleting earlier would persist over it). A failure is retried next start. */
+  private async purgeRemovedMcpServers(): Promise<void> {
+    try {
+      await this.mcpVaultSeeded;
+      const purged = await purgeExpiredMcpServers({
+        vault: () => this.ensureMcpVault(),
+        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        holdVaultPersist: () => this.holdMcpVaultPersist(),
+      });
+      if (purged.length) console.log(`[Zeros] Deleted ${purged.length} removed MCP server(s) past the 30-day restore window, with their saved keys.`);
+    } catch (error) {
+      console.warn("[Zeros] Could not delete removed MCP servers past the restore window; will retry next start:", error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -2609,6 +2754,16 @@ export class ZerosEngine {
     // user layer. Synchronous, idempotent, never overwrites, never throws — see
     // settings/files.ts seedUserSettingsFromLegacyRoot.
     seedUserSettingsFromLegacyRoot();
+    // Notices about the person's settings files wait in zeros.db; open windows read them on this event.
+    this.stopSettingsNotices?.();
+    this.stopSettingsNotices = onSettingsNoticesChanged(() =>
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settingsNotices"] })),
+    );
+    // One-time import of settings.toml and every known repository's and
+    // workspace's personal file into zeros.db (reads before this import
+    // themselves import lazily). The files are only read, never changed.
+    importLocalSettingsAtBoot();
+    publishSettingsSnapshot();
 
     // The host owns durable GitHub credentials. The engine holds only the
     // selected in-memory working copy and reports invalidation as method +
@@ -2621,7 +2776,9 @@ export class ZerosEngine {
 
     // Electron couriers the selected credential over private stdin. The engine
     // never auto-adopts gh on its own: that implicit writer made an explicit
-    // disconnect re-connect on the next refresh/restart.
+    // disconnect re-connect on the next refresh/restart. Main starts its
+    // confirmation deadlines on the launch authority published above, so no
+    // await may come between that and this.
     this.setupHostControlChannel();
     this.setupParentDeathWatchdog();
     bootPhases.mark("settings");
@@ -2897,7 +3054,7 @@ export class ZerosEngine {
     this.mcpGatewayRetired = false;
     this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
     // Off the reload chain: the import may wait for the host's vault seed.
-    void this.importMcpServersOnce();
+    void this.importMcpServersOnce().then(() => this.purgeRemovedMcpServers());
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {
@@ -2907,29 +3064,31 @@ export class ZerosEngine {
     // Settings TOML watcher: external edits (editor, git checkout, an agent)
     // to any settings.toml nudge every client to re-resolve. Stat-poll —
     // bun-safe, immune to phantom FSEvents (full metadata-signature guard).
+    // The files still hold MCP servers, literal env values and settings that
+    // have no screen yet, so their edits keep reaching the registry and
+    // clients as before.
     this.settingsWatcher = startSettingsWatcher(
       () => this.workspace.settingsRepoRoots(),
-      (changedPaths) => {
-        // A settings file changed on disk (hand-edit or the Settings UI's
-        // write). Re-resolve the global MCP registry so the change reaches each
-        // agent's next session live, then tell clients to refetch.
-        this.loadMcpRegistry();
-        this.reloadGateway(false);
-        const scoped = this.settingsReconcileScope(changedPaths);
-        this.scheduleDesignTerritoryReconcile(
-          scoped ?? listWorkspaces({ archived: false }),
-          "settings",
-          scoped ? { skipKnownRepoRootExpansion: true } : {},
-        );
-        this.broadcast(
-          createMessage({
-            type: "DB_CHANGED",
-            source: "engine",
-            kinds: ["settings"],
-          }),
-        );
-      },
+      (changedPaths) => this.settingsChanged(this.settingsReconcileScope(changedPaths)),
     );
+    // Every committed zeros.db change, from the bridge, boot migrations or
+    // Design operations, takes the same path, batched per tick. The snapshot
+    // Electron reads is published at once, before the change is acknowledged
+    // or the engine stops; reloads and broadcasts wait for the batch.
+    this.stopSettingsCommits = onSettingsCommit((refs) => {
+      if (this.running && refs.some((ref) => ref.layer === "user")) publishSettingsSnapshot();
+      if (this.pendingSettingsCommit) {
+        this.pendingSettingsCommit.push(...refs);
+        return;
+      }
+      this.pendingSettingsCommit = [...refs];
+      setTimeout(() => {
+        const batch = this.pendingSettingsCommit ?? [];
+        this.pendingSettingsCommit = null;
+        if (!this.running) return;
+        this.settingsChanged(this.settingsCommitScope(batch));
+      }, 0);
+    });
 
     // Workspace + git watcher: agents, hand edits, and the embedded terminal
     // bypass bridge writes. Watch worktree content (create/change/delete) and
@@ -3100,6 +3259,8 @@ export class ZerosEngine {
   /** Stop the engine gracefully. */
   async stop(): Promise<void> {
     this.snapshotWarmStopped = true;
+    this.stopSettingsNotices?.();
+    this.stopSettingsNotices = null;
     for (const controller of this.snapshotWarmControllers ?? []) controller.abort();
     this.sessionUpdateBatcher?.flush();
     this.slowWorkspaceOperations?.dispose();
@@ -3124,6 +3285,7 @@ export class ZerosEngine {
     this.startupMaintenance = undefined;
     // Abort immediately, then join before the engine releases its resources.
     const maintenanceStopped = maintenance?.stop();
+    this.releaseWorkspaceLinkResolver?.();
     if (this.localOrchestration) {
       this.localOrchestration.registry.clear();
       await settle(() => this.localOrchestration?.server.stop());
@@ -3164,6 +3326,7 @@ export class ZerosEngine {
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
     this.vaultConfirmation.close();
+    await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
     await settle(() => this.organizationMcp.reset());
     for (const abort of this.mcpProbes.values()) abort.abort();
@@ -3186,6 +3349,9 @@ export class ZerosEngine {
     const settingsWatcher = this.settingsWatcher;
     this.settingsWatcher = null;
     if (settingsWatcher) await settle(() => settingsWatcher.stop());
+    this.stopSettingsCommits?.();
+    this.stopSettingsCommits = null;
+    this.pendingSettingsCommit = null;
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
     this.stopStyleBuildInputs?.();
@@ -3417,6 +3583,43 @@ export class ZerosEngine {
    *  real Design-tree walk per target — stays scoped to that repo's
    *  workspaces plus the repo root itself. Unrecognized paths fail open to
    *  the full fan-out. */
+  /** Re-resolve the global MCP registry so a change reaches each agent's
+   *  next session live, reconcile Design for the affected scope, then tell
+   *  clients to refetch. */
+  private settingsChanged(
+    scoped: ReturnType<ZerosEngine["settingsReconcileScope"]>,
+  ): void {
+    this.loadMcpRegistry();
+    this.reloadGateway(false);
+    this.scheduleDesignTerritoryReconcile(
+      scoped ?? listWorkspaces({ archived: false }),
+      "settings",
+      scoped ? { skipKnownRepoRootExpansion: true } : {},
+    );
+    this.broadcast(
+      createMessage({
+        type: "DB_CHANGED",
+        source: "engine",
+        kinds: ["settings"],
+      }),
+    );
+  }
+
+  /** A user-layer change affects every workspace; repository and workspace
+   *  rows name their scope directly. */
+  private settingsCommitScope(refs: readonly SettingsLayerRef[]): ReturnType<
+    ZerosEngine["settingsReconcileScope"]
+  > {
+    const scopedRepos = new Set<string>();
+    const scopedWorkspaces = new Set<string>();
+    for (const ref of refs) {
+      if (ref.layer === "user") return null;
+      if (ref.layer === "repo-local") scopedRepos.add(ref.repoRoot);
+      else scopedWorkspaces.add(ref.checkout);
+    }
+    return this.settingsScopeCandidates(scopedRepos, scopedWorkspaces);
+  }
+
   private settingsReconcileScope(changedPaths: readonly string[]): Array<{
     id: string;
     path: string;
@@ -3458,6 +3661,18 @@ export class ZerosEngine {
       if (!scope) return null;
       (scope.workspace ? scopedWorkspaces : scopedRepos).add(scope.root);
     }
+    return this.settingsScopeCandidates(scopedRepos, scopedWorkspaces);
+  }
+
+  private settingsScopeCandidates(
+    scopedRepos: ReadonlySet<string>,
+    scopedWorkspaces: ReadonlySet<string>,
+  ): Array<{
+    id: string;
+    path: string;
+    repoRoot: string;
+    archivedAt?: number | null;
+  }> | null {
     if (scopedRepos.size === 0 && scopedWorkspaces.size === 0) return null;
     const candidates: Array<{
       id: string;
@@ -4546,6 +4761,7 @@ export class ZerosEngine {
             ...(client.kind === "local"
               ? {
                   processPids: this.pty.list().map((process) => process.pid),
+                  processWorkspaces: this.processWorkspaceCensus(),
                 }
               : {}),
           }),
@@ -4557,6 +4773,30 @@ export class ZerosEngine {
         break;
       default:
         break;
+    }
+  }
+
+  /** Which numbered workspace owns each terminal and agent root, so Resources
+   *  can tell two "Claude Code" rows apart. */
+  private processWorkspaceCensus(): PtyProcessWorkspace[] {
+    try {
+      return processWorkspaces([
+        ...this.pty.list().map((session) => {
+          const workspaceId = this.terminals.get(session.sessionId)?.workspaceId;
+          return {
+            pid: session.pid,
+            workspace: (workspaceId ? getWorkspaceById(workspaceId) : null) ?? getWorkspaceByPath(session.cwd),
+          };
+        }),
+        ...this.agents.agentProcessRoots().map((root) => ({
+          pid: root.pid,
+          workspace: (root.workspaceId ? getWorkspaceById(root.workspaceId) : null) ??
+            (root.cwd ? getWorkspaceByPath(root.cwd) : null),
+        })),
+      ]);
+    } catch {
+      // Labels are optional: the PID census still answers without them.
+      return [];
     }
   }
 
@@ -5416,6 +5656,7 @@ export class ZerosEngine {
                 response.stopReason === "cancelled" ? "cancelled" : "completed",
                 response.stopReason ?? null,
                 response.usage ?? null,
+                response,
               );
             }
             if (turnCtx) {
@@ -5615,6 +5856,36 @@ export class ZerosEngine {
             msg.agentId,
             msg.sessionId,
             msg.taskId,
+          );
+          client.send(
+            createMessage({
+              type: "WORKSPACE_RESPONSE",
+              source: "engine",
+              requestId: msg.id,
+              op: "AGENT_STOP_BACKGROUND_TASK",
+              result: { taskId: msg.taskId, accepted: true },
+            }),
+          );
+          return;
+        }
+        case "AGENT_BACKGROUND_TASK_OUTPUT": {
+          if (this.remoteMayNotActOnSession(msg.sessionId, client, false)) {
+            this.refuseSessionAccess(msg.id, msg.agentId, client);
+            return;
+          }
+          const result = await this.agents.readBackgroundTaskOutput(
+            msg.agentId,
+            msg.sessionId,
+            msg.taskId,
+          );
+          client.send(
+            createMessage({
+              type: "WORKSPACE_RESPONSE",
+              source: "engine",
+              requestId: msg.id,
+              op: "AGENT_BACKGROUND_TASK_OUTPUT",
+              result,
+            }),
           );
           return;
         }
@@ -7145,6 +7416,7 @@ export class ZerosEngine {
         if (!REMOTE_AGENT_SAFE_ZEROS_ENV.has(name)) continue;
         if ((name === "ZEROS_CLAUDE_AUTO_MEMORY" || name === "ZEROS_CLAUDE_IDLE_COMPACTION") && value !== "0" && value !== "1") continue;
         if (name === CLAUDE_OUTPUT_STYLE_ENV_VAR && !isClaudeOutputStyle(value)) continue;
+        if (name === CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR && claudeAutoCompactWindowFromEnv({ [name]: value }) === undefined) continue;
         if (name === "ZEROS_ADDITIONAL_DIRS") {
           const clamped = clampRemoteAdditionalDirectories(value, (candidate) =>
             this.pty.isWithinAllowed(candidate),
@@ -7234,6 +7506,7 @@ export class ZerosEngine {
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",
       CLAUDE_OUTPUT_STYLE_ENV_VAR,
+      CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR,
       "ANTHROPIC_MODEL",
       "OPENAI_MODEL",
       "CURSOR_MODEL",
@@ -7243,6 +7516,7 @@ export class ZerosEngine {
       if (RELAY_SAFE_KEYS.has(name)) {
         if ((name === "ZEROS_CLAUDE_AUTO_MEMORY" || name === "ZEROS_CLAUDE_IDLE_COMPACTION") && value !== "0" && value !== "1") continue;
         if (name === CLAUDE_OUTPUT_STYLE_ENV_VAR && !isClaudeOutputStyle(value)) continue;
+        if (name === CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR && claudeAutoCompactWindowFromEnv({ [name]: value }) === undefined) continue;
         out[name] = value;
         continue;
       }
@@ -7596,6 +7870,10 @@ export class ZerosEngine {
       this.sessionMessages.set(sessionId, next);
       const changed = next.filter((m) => !prevSet.has(m));
       if (changed.length === 0) return;
+      // Recorded before the renderer can ask: it lists the chat's notices
+      // when it sees this failed row (or a script's failed MCP call).
+      const names = changed.some((m) => m.kind === "tool" && (m.status === "failed" || m.status === "completed")) ? this.agents?.mcpNoticeNames(sessionId) : undefined;
+      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m, names);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,
@@ -7828,10 +8106,25 @@ export class ZerosEngine {
     // The turn's token/cost usage comes from the adapter's PromptResponse;
     // persisted on the turn row so the footer's usage popover survives reloads.
     usage: TurnUsage | null = null,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
   ): Promise<void> {
-    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage);
+    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage, response);
     ctx.finishing = finishing;
     return finishing;
+  }
+
+  /** The adapter's model, else the chat's, with the chat's effort. */
+  private turnRun(
+    chatId: string,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
+  ): TurnRunInfo | null {
+    let chat: ReturnType<typeof getChat> = null;
+    try { chat = getChat(chatId); } catch { /* the run is metadata only */ }
+    return cleanTurnRun({
+      model: response?.effectiveModel ?? chat?.model ?? undefined,
+      effort: chat?.effort || undefined,
+      apiDurationMs: response?.apiDurationMs,
+    });
   }
 
   private async finishTurnSnapshot(
@@ -7839,6 +8132,7 @@ export class ZerosEngine {
     status: "completed" | "failed" | "cancelled",
     stopReason: string | null,
     usage: TurnUsage | null,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
   ): Promise<void> {
     this.sessionUpdateBatcher?.flush(ctx.sessionId);
     // A settled turn's transcript is durable before its row reports settled.
@@ -7895,6 +8189,7 @@ export class ZerosEngine {
         resettablePaths: paths,
         usage: usage ?? null,
         commits,
+        run: this.turnRun(ctx.chatId, response),
       });
       if (post) ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
       // Conversational, denied, failed-without-write, and net-zero turns remain
@@ -8121,8 +8416,7 @@ export class ZerosEngine {
           const workspace = workspaceId ? getWorkspaceById(workspaceId) : null;
           if (workspace?.placement === "cloud" || workspace?.archivedAt) throw new Error("Choose a Local workspace");
           const cwd = workspaceId ? this.workspace.resolveReadCwd(workspaceId, false) : undefined;
-          const owner = workspace?.organizationId ?? (typeof params.owner === "string" ? params.owner : "personal");
-          if (workspace && params.owner !== undefined && params.owner !== (workspace.organizationId ?? "personal")) throw new Error("Workspace owner changed");
+          const owner = acpSettingsOwner(workspace, params.owner);
           const action = op === "acp.discoverModels" ? "models" : params.action;
           if (action !== "models" && action !== "inspect" && action !== "refresh") throw new Error("Unknown ACP runtime action");
           const result = await this.agents.acpSettingsOperation(params.agentId, action, owner, cwd, params.force === true);
@@ -8433,7 +8727,7 @@ export class ZerosEngine {
       // change the repository automation contract.
       if (op === "workspace.create") {
         const created = result as CreatedWorkspace | null;
-        if (created) {
+        if (created && created.automation !== "off") {
           // Gate on any pending LATE SEED PASS first (a seed scan cut short at
           // create time completes in the background — see worktree.ts). The
           // setup command and run-on-create actions may read seeded files
@@ -8539,6 +8833,7 @@ export class ZerosEngine {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
       const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
+      const githubHttpsOffer = isGitError(err) ? err.context?.githubHttpsOffer : undefined;
       client.send(
         createMessage({
           type: "WORKSPACE_ERROR",
@@ -8550,7 +8845,9 @@ export class ZerosEngine {
           remediation: isGitError(err) ? err.remediation : undefined,
           ...(archive?.archiveInUse === true ? { context: { archiveInUse: true as const } } :
             typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
-              ? { context: { unpushedHead } } : {}),
+              ? { context: { unpushedHead } }
+              : typeof githubHttpsOffer === "string" && /^[0-9a-f-]{36}$/.test(githubHttpsOffer)
+                ? { context: { githubHttpsOffer } } : {}),
         }),
       );
       // Mutation failures are operationally important even when they are an
@@ -8755,6 +9052,35 @@ export class ZerosEngine {
 
   /** The service, its loopback endpoint and per-execution admission, over
    * ports that reuse this engine's own handlers (engine-ports.ts). */
+  /** GetTerminalOutput and GetWorkspaceDiff for Local chats, scoped to the
+   * same workspace owner as their review tools. */
+  private createWorkspaceReadToolAdmissions(): WorkspaceReadToolAdmissions {
+    return new WorkspaceReadToolAdmissions({
+      scope: (input) => this.workspace.codeReviewAgentScope(input),
+      terminalOutput: (scope, request) => {
+        const owners = new Set([scope.workspaceId, this.workspace.workspaceIdForCwd(scope.workspacePath)]);
+        owners.delete(null);
+        return readLocalTerminalOutput({
+          terminals: () => this.terminals.sessionIds().flatMap((sessionId) => {
+            const terminal = this.terminals.get(sessionId);
+            return terminal?.workspaceId != null && owners.has(terminal.workspaceId) ? [terminal] : [];
+          }),
+          outputAt: (sessionId) => this.pty.outputAt(sessionId),
+          outputLines: (sessionId, maxLines, maxBytes) => this.pty.outputLines(sessionId, maxLines, maxBytes),
+          runLog: (sessionId) => ({ ...this.runs.log(sessionId), endedAt: this.runs.endedAt(sessionId) }),
+          setupLog: () => {
+            for (const owner of owners) {
+              const info = this.setup.info(owner as string);
+              if (info.log) return info;
+            }
+            return null;
+          },
+        }, request);
+      },
+      diff: (scope, request) => agentDiff(scope.workspaceId, request),
+    });
+  }
+
   private createLocalOrchestration(): NonNullable<ZerosEngine["localOrchestration"]> {
     const ports = createLocalEnginePorts({
       linkScheme: () => schemeForChannel(channel()),
@@ -8834,7 +9160,7 @@ export class ZerosEngine {
     });
     const registry = new LocalCapabilityRegistry();
     const service = new LocalOrchestrationService(ports, {
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
       isKnownAgent: (agentId) =>
         agentId in LOCAL_AGENT_NAMES || this.localAgentNames().has(agentId),
     });
@@ -8860,7 +9186,7 @@ export class ZerosEngine {
       server,
       dropbox,
       binDir: () => this.localCliBinDir,
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
     });
     return { ports, registry, service, server, dropbox, admissions };
   }
@@ -9638,6 +9964,7 @@ export class ZerosEngine {
         : {}),
       cols: msg.cols,
       rows: msg.rows,
+      ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
       scrubEnv: !fullHumanEnvironment,
       ...(env ? { env } : {}),
     });
@@ -9791,6 +10118,7 @@ export class ZerosEngine {
           ...(resolveDesignCaptureConfig()?.recorder ? [DESIGN_RECORDINGS_CAPABILITY,
             DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
           CODE_REVIEW_DELETE_CAPABILITY,
+          CODE_REVIEW_FILE_EDIT_CAPABILITY,
           ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
         ],
       }),
@@ -10000,7 +10328,8 @@ export class ZerosEngine {
   }
 
   private async retireOrganizationMcp(): Promise<void> {
-    const retire = this.organizationMcp.reset();
+    // Chats in a workspace this Mac owns keep This computer's sign-in servers (D91).
+    const retire = this.organizationMcp.accountChanged();
     const stopProcesses = this.launchedMcp.removeWhere(entry => entry.organization);
     const sessions = new Set<string>();
     for (const [sessionId, workspaceId] of this.sessionWorkspace) {

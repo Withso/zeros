@@ -13,6 +13,10 @@ import type { RemoteBranchHead } from "./pending-create.js";
 
 const uuid = z.string().uuid();
 const branchName = z.string().min(1).max(255).regex(/^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._/-]+$/);
+/** A namespace for new branches, as Settings › Git normalizes it: no leading or trailing "/", and every part a valid ref
+ * component. Empty is that setting's "None". */
+const branchNamespace = z.string().max(64).refine(value => value === "" || (/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value)
+  && !value.includes("..") && value.split("/").every(part => part !== "" && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock"))));
 const repositoryName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).max(200);
 /** A create that names one repository: released desktops and the workspace API, unchanged. */
 export const CloudWorkspaceRepositoryCreateSchema = z.object({
@@ -24,6 +28,7 @@ export const CloudWorkspaceRepositoryCreateSchema = z.object({
 }).strict();
 export const CloudWorkspaceCreateSchema = z.object({
   organizationId: uuid,
+  devFixturePeerOf: uuid.optional(),
   /** Released desktops name a repository; its one-repository project answers (projects on). */
   repository: repositoryName.optional(),
   /** Projects on: the project to create from, with every one of its repositories. */
@@ -37,6 +42,8 @@ export const CloudWorkspaceCreateSchema = z.object({
   /** An existing GitHub branch (a picked branch or a pull request's head) the workspace continues under its own name.
    * baseBranch is then its target: the pull request's base, else the default. A project create starts from it instead. */
   sourceBranch: branchName.optional(),
+  /** The creator's own prefix for a new branch (absent from older desktops: the server's). Never renames a continued one. */
+  branchPrefix: branchNamespace.optional(),
   name: z.string().trim().min(1).max(200).optional(),
 }).strict().refine(value => value.repository !== undefined || value.projectId !== undefined, "A repository or a project")
   .refine(value => value.sourceBranch === undefined || value.branch === undefined, "A source branch is the workspace branch");
@@ -52,9 +59,12 @@ type CreateOptions = {
   env?: Record<string, string> | undefined;
   initialPrompt?: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]["initialPrompt"];
   authorize?(): Promise<void>;
+} & ({ parent(input: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]): Promise<Record<string, unknown>>;
+  key?: never } | {
+  parent?: never;
   receiptDocument(workspace: CloudV2Workspace): Record<string, unknown>;
   document(workspace: CloudV2Workspace): Promise<Record<string, unknown>> | Record<string, unknown>;
-};
+});
 
 /** No base yet, and none queued for this create to wait on: being prepared behind another build, or failed (Zeros
  * tries again on its backoff). Neither asks anyone to press a button. */
@@ -102,6 +112,10 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     await deps.computers.requireMember(input.organizationId, userId);
     const key = options.key;
     if (key !== undefined && !/^[\x21-\x7e]{1,200}$/.test(key)) throw new HttpError(400, "invalid_request", "Invalid creation key");
+    const requestedFixture = input.repository?.toLowerCase();
+    const fixture = requestedFixture && deps.devGithub?.isFixtureRepository(requestedFixture) ? deps.devGithub : undefined;
+    if (input.devFixturePeerOf && (!fixture || !deps.promptOutbox || !key))
+      throw new HttpError(400, "invalid_request", "A second Dev fixture workspace requires prompt delivery and a creation key.");
     const canary = options.canary;
     if (canary !== undefined && (!deps.runtimeCanary || !key || !canary || canary.length > 4096)) throw refuseRuntimeCanary();
     const hash = options.requestHash ?? createHash("sha256").update(JSON.stringify({ ...input, ...(input.repository ? { repository: input.repository.toLowerCase() } : {}),
@@ -114,6 +128,8 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         return previous;
       }
     }
+    const fresh = (name: string, id: string) =>
+      `${input.branchPrefix === undefined ? prefix : input.branchPrefix && `${input.branchPrefix}/`}${slug(name)}-${id.slice(0, 8)}`;
     // The picked source, unless it is the base itself: that starts a fresh branch as before.
     const continued = (baseBranch: string) => input.sourceBranch !== undefined && input.sourceBranch !== baseBranch ? input.sourceBranch : undefined;
     // A plain branch pick targets the Computer's build branch, which need not be GitHub's default: GitHub's own default
@@ -123,6 +139,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       { creatorUserId: userId, organizationId: input.organizationId, createKey: key });
     const record = async (create: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]) => {
       await options.authorize?.();
+      if (options.parent) return { status: 201 as const, response: await options.parent(create) };
       // The one message naming submodules this create skipped; a replayed receipt says it again.
       const notice = workspaceSubmoduleNotice(create.submodules ?? []);
       const noticed = (document: Record<string, unknown>) => notice ? { ...document, submoduleNotice: notice } : document;
@@ -139,12 +156,22 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       const workspace = await deps.store.createWorkspace(create);
       return { status: 201 as const, response: noticed(await options.document(workspace)) };
     };
-    const requestedFixture = input.repository?.toLowerCase();
-    if (requestedFixture && deps.devGithub?.isFixtureRepository(requestedFixture)) {
+    if (input.projectId === undefined && input.repository === undefined) {
+      // Only the internal parent transaction can create without a source. Public create schemas still require one.
+      if (!options.parent || Object.keys(input).some(key => key !== "organizationId" && key !== "name") ||
+          options.env || options.initialPrompt || options.workspaceTokenCreate || options.createdBySessionId || runtimeCanary)
+        throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
+      const base = await deps.computers.ensureBase(input.organizationId, new Date(), { create: true, botHome: true });
+      const computerBuildId = base.state === "ready" || base.state === "preparing" ? base.buildId : null;
+      if (!computerBuildId) throw basePreparation(base);
+      return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,
+        name: input.name ?? "Bot", repository: "bot", branch: "bot", baseBranch: "bot", repositories: [], computerBuildId });
+    }
+    if (requestedFixture && fixture) {
       if (runtimeCanary || input.projectId || input.repositories?.length || options.workspaceTokenCreate ||
           Object.keys(options.env ?? {}).length)
         throw new HttpError(422, "invalid_request", "Select a single Dev fixture repository to create this workspace.");
-      const receipt = await deps.devGithub.prepare({ organizationId: input.organizationId, userId }, requestedFixture, options.authorization);
+      const receipt = await fixture.prepare({ organizationId: input.organizationId, userId }, requestedFixture, options.authorization);
       if ((input.branch && input.branch !== receipt.branch) || (input.baseBranch && input.baseBranch !== receipt.baseBranch))
         throw new HttpError(409, "github_authorization_changed", "The fixture uses the branch and base assigned to this Dev run.");
       const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.() : undefined;
@@ -153,7 +180,8 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         [{ repository: receipt.repository, repositoryId: String(receipt.repositoryId) }]);
       return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,
         name: input.name ?? "zd-fixture-1", repository: receipt.repository, sourceRepositoryId: String(receipt.repositoryId),
-        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null, devFixture: true,
+        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null,
+        devFixture: input.devFixturePeerOf ? { peerOf: input.devFixturePeerOf } : true,
         ...(executionRuntime ? { executionRuntime } : {}) });
     }
     let computer = await deps.store.activeComputer(input.organizationId);
@@ -180,7 +208,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       // Until a base is live, a repository the organization's pre-switch build installs is created exactly as before
       // the switch; once one is live, never again, so every organization converges.
       const named = input.repository ?? (project.repositories.length === 1 ? first.repository : undefined);
-      if (base.state !== "ready" && computer && !computer.baseOnly && named
+      if (!options.parent && base.state !== "ready" && computer && !computer.baseOnly && named
         && computer.repositories.some(entry => entry.repository.toLowerCase() === named.toLowerCase())) legacyRepository = named;
       else {
         // Ready, or being prepared: the workspace waits for it ("Preparing the Cloud Computer…"). Never a button.
@@ -204,17 +232,19 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
           repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })));
         if (runtimeCanary && runtimeCanary.repositoryId !== first.repositoryId) throw refuseRuntimeCanary();
         // Bounded in time, never failing the create: the plan for each base commit, as this creator can read it.
-        const submodules = deps.projectSubmodules && project.repositories.some(entry => entry.fetchSubmodules)
+        const submodules = !options.parent && deps.projectSubmodules && project.repositories.some(entry => entry.fetchSubmodules)
           ? await deps.projectSubmodules(input.organizationId, userId, project.id, checked.map((entry, position) => ({ position,
             repository: project.repositories[position]!.repository, repositoryId: entry.repositoryId, baseCommit: entry.baseCommit,
             fetchSubmodules: project.repositories[position]!.fetchSubmodules })))
           : [];
-        const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.(runtimeCanary) : undefined;
-        if (deps.actingUserDefault && !executionRuntime) throw executionWorkerRequired();
+        // A Bot always runs as its creator. It cannot accept another member's execution lease.
+        const shared = deps.actingUserDefault && !options.parent;
+        const executionRuntime = shared ? await deps.activeCreateRuntime?.(runtimeCanary) : undefined;
+        if (shared && !executionRuntime) throw executionWorkerRequired();
         const id = randomUUID();
         const name = input.name ?? (several ? project.name : first.repository.split("/")[1]!);
         // One branch name in every repository; the folders are fixed now, whatever the project is called later.
-        const branch = continuedSource ?? input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`;
+        const branch = continuedSource ?? input.branch ?? fresh(name, id);
         // A continued source starts from its own head (projectAccess read it); its target is recorded as the base.
         const baseFor = (entry: (typeof checked)[number], index: number) => index === 0 && continuedTarget ? continuedTarget : entry.baseBranch;
         const folder = projectFolderName(project.name), folders = repositoryFolderNames(project.repositories.map(entry => entry.repository));
@@ -243,7 +273,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       if (!baseBranch) throw new HttpError(409, "repository_branch_required", "Select a branch or rebuild the Cloud Computer to record its default branch");
       const id = randomUUID(), name = input.name ?? requestedRepository.split("/")[1]!, source = continued(baseBranch);
       return record({ id, organizationId: input.organizationId, creatorUserId: userId, name,
-        repository: pendingEntry.repository, branch: source ?? input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`,
+        repository: pendingEntry.repository, branch: source ?? input.branch ?? fresh(name, id),
         baseBranch, computerBuildId: computer.buildId, pendingSource: true, ...(source ? { sourceExisting: true as const } : {}) });
     }
     // Display names can move. Select among the build's authorized ID bindings,
@@ -301,7 +331,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     if (deps.actingUserDefault && !executionRuntime) throw executionWorkerRequired();
     const create = {
       id, organizationId: input.organizationId, creatorUserId: userId, name,
-      repository: repository.repository, branch: source ?? input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`,
+      repository: repository.repository, branch: source ?? input.branch ?? fresh(name, id),
       baseBranch, computerBuildId: computer.buildId, ...(source ? { sourceExisting: true as const } : {}),
       sourceRepositoryId: target.repositoryId,
       // Every build repository the creator can read: a v3 image needs them all.

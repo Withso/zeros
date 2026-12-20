@@ -13,6 +13,7 @@ import {
   settingsPaletteEntries,
   workspacePaletteEntries,
 } from "../command-palette-model";
+import type { GitShortcut } from "../pr/git-shortcuts";
 
 vi.mock("../../config/release-channel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/release-channel")>()),
@@ -126,7 +127,7 @@ describe("command palette owner isolation", () => {
     ).toEqual(["mine"]);
   });
 
-  it("handles cloud identity and skips archived chats and Design-only workspaces", () => {
+  it("handles cloud identity, lists closed chats last and skips Design-only workspaces", () => {
     const design = workspace("design", { kind: "design" });
     const chats = [
       chat("cloud chat", cloud.path),
@@ -138,9 +139,13 @@ describe("command palette owner isolation", () => {
       chats,
       [cloud, design],
       [...rows, design],
-      1_000,
+      40 * 86_400_000,
     );
-    expect(entries.map((entry) => entry.label)).toEqual(["cloud chat"]);
+    expect(entries.map((entry) => [entry.label, entry.group])).toEqual([
+      ["cloud chat", "Older"],
+      ["archived", "Closed chats"],
+    ]);
+    expect(entries[1].target).toMatchObject({ type: "chat", closed: true });
     expect(entries[0].target).toMatchObject({
       type: "chat",
       folder: cloud.path,
@@ -171,9 +176,49 @@ const capabilityInput = {
   createWorkspace: true,
   terminalAgents: false,
   activeFile: false,
+  activeChat: false,
   feedback: false,
+  chatSteps: false,
 };
 describe("supported command availability", () => {
+  it("offers the Git steps the PR row and Changes can take, with their chords, in Local and cloud", () => {
+    for (const placement of [{}, { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }]) {
+      const rows = (gitShortcuts: ReadonlySet<GitShortcut>, input: Partial<typeof capabilityInput> = {}) =>
+        actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...placement, ...input, gitShortcuts }))
+          .filter((entry) => entry.group === "Git")
+          .map((entry) => [entry.label, entry.shortcut]);
+      expect(rows(new Set(["show-uncommitted", "create-pr", "open-on-github"]))).toEqual([
+        ["Show uncommitted changes", "⇧⌘C"],
+        ["Create pull request", "⇧⌘P"],
+        ["Open on GitHub", "⇧⌘G"],
+      ]);
+      expect(rows(new Set(["commit-and-push", "pull", "merge", "fix-checks"]))).toEqual([
+        ["Commit and push", "⇧⌘K"],
+        ["Pull", "⌥⌘L"],
+        ["Merge pull request", "⇧⌘M"],
+        ["Fix failing checks", "⇧⌘X"],
+      ]);
+      expect(rows(new Set(["merge"]), { onWorkspacePage: false })).toEqual([]);
+    }
+  });
+
+  it("shows the Go Home chord on Go to Dashboard", () => {
+    const home = actionPaletteEntries(paletteCapabilities(capabilityInput)).find(
+      (entry) => entry.id === "action:home",
+    );
+    expect(home?.shortcut).toBe("⇧⌘H");
+  });
+
+  it("offers Open or fold all steps for an active chat in Local and cloud workspaces", () => {
+    for (const placement of [{}, { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }]) {
+      const ids = (input: Partial<typeof capabilityInput>) =>
+        actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...placement, ...input })).map((entry) => entry.id);
+      expect(ids({ chatSteps: true })).toContain("action:toggle-all-steps");
+      expect(ids({ chatSteps: false })).not.toContain("action:toggle-all-steps");
+      expect(ids({ chatSteps: true, onWorkspacePage: false })).not.toContain("action:toggle-all-steps");
+    }
+  });
+
   it("offers local workspace tools but never disabled experimental or feedback actions", () => {
     const ids = actionPaletteEntries(paletteCapabilities(capabilityInput)).map(
       (entry) => entry.id,
@@ -182,6 +227,18 @@ describe("supported command availability", () => {
     expect(ids).toContain("action:new-chat");
     expect(ids).not.toContain("action:new-terminal-agent");
     expect(ids).not.toContain("action:feedback");
+  });
+
+  it("offers the next chat that needs you for Local and cloud, on any page", () => {
+    for (const input of [
+      capabilityInput,
+      { ...capabilityInput, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" },
+      { ...capabilityInput, workspace: null, folder: null, onWorkspacePage: false },
+    ]) {
+      const entry = actionPaletteEntries(paletteCapabilities(input))
+        .find((row) => row.id === "action:next-chat-needs-you");
+      expect(entry).toMatchObject({ label: "Next chat that needs you", shortcut: "⇧⌘U" });
+    }
   });
 
   it.each(["ready", "busy"])(
@@ -223,11 +280,13 @@ describe("supported command availability", () => {
         cloudStatus: status,
       });
       expect(capabilities.workspace).toBe(false);
+      // Archive is a lifecycle request, not a worker action: it stays offered
+      // while the machine is unavailable, as in the right-click menu.
       expect(
-        actionPaletteEntries(capabilities).some(
+        actionPaletteEntries(capabilities).filter(
           (entry) => entry.group === "Workspace actions",
-        ),
-      ).toBe(false);
+        ).map((entry) => entry.id),
+      ).toEqual(["action:archive-workspace"]);
     },
   );
 
@@ -251,6 +310,35 @@ describe("supported command availability", () => {
       ).toBe(false);
     },
   );
+
+  it("offers Copy chat as Markdown for an active Local, cloud or read-only chat", () => {
+    const ids = (change: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...change })).map((entry) => entry.id);
+    expect(ids({})).not.toContain("action:copy-chat");
+    expect(ids({ activeChat: true })).toContain("action:copy-chat");
+    expect(
+      ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" }),
+    ).toContain("action:copy-chat");
+    expect(ids({ activeChat: true, workspace: { ...local, archivedAt: 100 } })).toContain("action:copy-chat");
+    expect(ids({ activeChat: true, onWorkspacePage: false })).not.toContain("action:copy-chat");
+    expect(
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, activeChat: true })).find(
+        (entry) => entry.id === "action:copy-chat",
+      ),
+    ).toMatchObject({ label: "Copy chat as Markdown", shortcut: "⌥⌘C" });
+  });
+
+  it("offers Review changes for an active chat in an editable Local or cloud code workspace", () => {
+    const ids = (change: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...change })).map((entry) => entry.id);
+    expect(ids({})).not.toContain("action:review-changes");
+    expect(ids({ activeChat: true })).toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }))
+      .toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" }))
+      .not.toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: { ...local, archivedAt: 100 } })).not.toContain("action:review-changes");
+  });
 
   it("does not offer coding-chat actions in Design", () => {
     const capabilities = paletteCapabilities({
@@ -376,5 +464,116 @@ describe("command search", () => {
     for (const form of ["NFC", "NFD"] as const) {
       expect(selectPaletteEntries(entries, "workspaces", title.normalize(form))).toEqual(entries);
     }
+  });
+});
+
+describe("palette match ranking", () => {
+  const titled = (id: string, title: string, lastActiveAt: number, overrides: Partial<Workspace> = {}) =>
+    workspace(id, { title, lastActiveAt, branch: `zeros/${id}`, ...overrides });
+  const labels = (entries: ReturnType<typeof selectPaletteEntries>) => entries.map((entry) => entry.label);
+
+  it("ranks exact, prefix, word-prefix, substring, then scattered workspace names", () => {
+    const rows = [
+      titled("w1", "my-api-index-new", 900),
+      titled("w2", "maintenance-x", 800),
+      titled("w3", "domain-tools", 700),
+      titled("w4", "feature/main-nav", 600, {
+        organizationId: "org-a",
+        placement: "cloud",
+        path: "cloud://org-a/w4",
+        repoRoot: "cloud://org-a/w4",
+      }),
+      titled("w5", "build_main", 500),
+      titled("w6", "main", 100),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual([
+      "main",
+      "maintenance-x",
+      "feature/main-nav",
+      "build_main",
+      "domain-tools",
+      "my-api-index-new",
+    ]);
+    expect(labels(selectPaletteEntries(entries, "all", "MAIN"))[0]).toBe("main");
+  });
+
+  it("puts prefix and word-prefix matches first for a single letter", () => {
+    const rows = [
+      titled("w1", "a-docs", 900),
+      titled("w2", "xdx", 800),
+      titled("w3", "deploy", 700),
+      titled("w4", "fix-dashboard", 600),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "d"))).toEqual([
+      "deploy",
+      "a-docs",
+      "fix-dashboard",
+      "xdx",
+    ]);
+  });
+
+  it("requires every word of a multi-word chat query and ranks by the worst word", () => {
+    const parent = workspace("parent");
+    const chats = [
+      { ...chat("c1", parent.path, 900), title: "Login flow cleanup" },
+      { ...chat("c2", parent.path, 800), title: "Bug in login" },
+      { ...chat("c3", parent.path, 700), title: "Fix login-bug" },
+      { ...chat("c4", parent.path, 600), title: "Debug blogin" },
+    ];
+    const entries = chatPaletteEntries(chats, [parent], [parent], 1_000);
+    expect(labels(selectPaletteEntries(entries, "chats", "login bug"))).toEqual([
+      "Bug in login",
+      "Fix login-bug",
+      "Debug blogin",
+    ]);
+  });
+
+  it("ranks a name that starts with the whole multi-word query above split matches", () => {
+    const rows = [
+      titled("w1", "main", 900, { branch: "api-gateway" }),
+      titled("w2", "main api", 100),
+    ];
+    const workspaces = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(workspaces, "workspaces", "main api"))).toEqual(["main api", "main"]);
+
+    const parent = workspace("parent", { title: "login-service" });
+    const chats = chatPaletteEntries(
+      [
+        { ...chat("c1", parent.path, 900), title: "Fix" },
+        { ...chat("c2", parent.path, 100), title: "Fix login bug" },
+      ],
+      [parent],
+      [parent],
+      1_000,
+    );
+    expect(labels(selectPaletteEntries(chats, "chats", "fix login"))).toEqual(["Fix login bug", "Fix"]);
+  });
+
+  it("keeps file order and places files after equal-tier names on All", () => {
+    const files = filePaletteEntries(local.path, ["src/button.tsx", "lib/button-group.tsx"], "button", []);
+    const workspaces = workspacePaletteEntries(
+      [titled("w1", "button", 900), titled("w2", "button-bar", 800)],
+      [],
+      "active",
+    );
+    const all = selectPaletteEntries([...files, ...workspaces], "all", "button");
+    expect(all.map((entry) => `${entry.category}:${entry.label}`)).toEqual([
+      "workspaces:button",
+      "workspaces:button-bar",
+      "files:button.tsx",
+      "files:button-group.tsx",
+    ]);
+    expect(selectPaletteEntries(files, "files", "button")).toEqual(files);
+  });
+
+  it("ranks a detail or keyword match after any name match", () => {
+    const rows = [
+      titled("w1", "Planner", 900, { branch: "main" }),
+      titled("w2", "domain-x", 800),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual(["domain-x", "Planner"]);
   });
 });

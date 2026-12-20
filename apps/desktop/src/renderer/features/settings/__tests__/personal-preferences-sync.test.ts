@@ -17,7 +17,7 @@ vi.mock("../../../shared/ui/primitives/elements", () => ({
 vi.mock("../../../platform/personal-preferences", () => ({
   acceptPersonalPreferences: mocks.accept,
   legacyPersonalPreferences: () => ({}),
-  pendingPreferences: () => new Map(),
+  preferencesToSend: () => new Map(),
   onPendingPreferences: () => () => {},
 }));
 import { startPersonalPreferencesSync } from "../personal-preferences-sync";
@@ -79,6 +79,31 @@ describe("personal preferences across reconnect", () => {
     expect(mocks.op).toHaveBeenCalledOnce();
     expect(mocks.error).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it("hands the store's revision over with each answer, so an older one can be dropped", async () => {
+    let onDb!: (message: unknown) => void;
+    const bridge = {
+      ...connected(),
+      on: (_: string, fn: typeof onDb) => {
+        onDb = fn;
+        return () => {};
+      },
+    };
+    const dark = { appearance: { mode: "dark", codeThemes: {} } };
+    mocks.op
+      .mockResolvedValueOnce({ preferences: dark, revision: { boot: "run", seq: 3 } })
+      .mockResolvedValueOnce({ doc: { preferences: dark }, revision: { boot: "run", seq: 4 } });
+    const stop = startPersonalPreferencesSync(bridge as unknown as RuntimeClient);
+    try {
+      await vi.waitFor(() => expect(mocks.accept).toHaveBeenCalledTimes(1));
+      expect(mocks.accept).toHaveBeenLastCalledWith(dark, expect.any(Map), { boot: "run", seq: 3 });
+      onDb({ kinds: ["settings"] });
+      await vi.waitFor(() => expect(mocks.accept).toHaveBeenCalledTimes(2));
+      expect(mocks.op).toHaveBeenLastCalledWith(expect.anything(), "settings.read", { layer: "user" });
+      expect(mocks.accept).toHaveBeenLastCalledWith(dark, expect.any(Map), { boot: "run", seq: 4 });
+    } finally {
+      stop();
+    }
   });
   it.each(["resolve", "reject"] as const)(
     "refreshes after reconnect when the old connection's read ends with %s",

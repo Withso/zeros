@@ -91,11 +91,12 @@ describe("Cloud Computer project picker", () => {
 describe("the Manage repositories destination", () => {
   it("is the organization's Connections page for members and owners, else Integrations or the Cloud Computer", async () => {
     const { githubManageSection } = await import("../dispatcher-modal");
-    expect(githubManageSection(false, { solo: false }, false)).toBe("cloud-computer");
-    expect(githubManageSection(true, { solo: false }, false)).toBe("org-github");
-    expect(githubManageSection(true, { solo: true }, false)).toBe("integrations");
-    expect(githubManageSection(true, { solo: false }, true)).toBe("integrations");
+    expect(githubManageSection(false, { solo: false })).toBe("cloud-computer");
+    // Any organization of several members, a default one included.
+    expect(githubManageSection(true, { solo: false })).toBe("org-github");
+    // One member (a default organization alone, or any other): one page.
+    expect(githubManageSection(true, { solo: true })).toBe("integrations");
     // Before the levels read answers, Integrations is the safe destination.
-    expect(githubManageSection(true, null, false)).toBe("integrations");
+    expect(githubManageSection(true, null)).toBe("integrations");
   });
 });

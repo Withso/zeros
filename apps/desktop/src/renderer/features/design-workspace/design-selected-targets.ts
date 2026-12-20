@@ -10,6 +10,12 @@ export function designSelectionTargetKey(target: DesignSelectionTarget): string 
   return JSON.stringify([target.frame, target.nodeId ?? null]);
 }
 
+export function toggleDesignTarget(existing: readonly DesignSelectionTarget[], target: DesignSelectionTarget) {
+  const key = designSelectionTargetKey(target);
+  return existing.some(item => designSelectionTargetKey(item) === key)
+    ? existing.filter(item => designSelectionTargetKey(item) !== key) : [target, ...existing];
+}
+
 export function designSelectionFitRects(
   targets: readonly DesignSelectionTarget[],
   frames: readonly (DesignCanvasRect & { file: string })[],

@@ -48,6 +48,9 @@ export class CloudCatchUp {
     this.drain();
   }
 
+  /** The chat is on screen in a shown window: the only place a streaming chat repairs a gap. */
+  onScreen(chatId: string): boolean { return !this.stopped && this.deps.visible() && this.inView.has(chatId); }
+
   stop(): void { this.stopped = true; this.owed.clear(); this.queue.length = 0; }
 
   private drain(): void {

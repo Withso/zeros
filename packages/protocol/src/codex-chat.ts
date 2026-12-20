@@ -52,3 +52,12 @@ const terminalAdvice = {
 export function codexTerminalAdvice(code: unknown): string | undefined {
   return typeof code === "string" && Object.hasOwn(terminalAdvice, code) ? terminalAdvice[code as keyof typeof terminalAdvice] : undefined;
 }
+
+/** Codex's native code for a thread that no longer fits the model's context. */
+export const CODEX_CONTEXT_WINDOW_EXCEEDED = "contextWindowExceeded";
+
+/** The native code a terminal Codex notice keeps: policy codes name their
+ * advice, and a full context offers compaction. Other codes stay diagnostic. */
+export function codexNoticeCode(code: unknown): string | undefined {
+  return typeof code === "string" && (codexTerminalAdvice(code) || code === CODEX_CONTEXT_WINDOW_EXCEEDED) ? code : undefined;
+}

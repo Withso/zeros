@@ -32,7 +32,7 @@ import { createHash } from "node:crypto";
 import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
 import { GitError, isGitError, type GitErrorCode } from "./errors";
 import { getWorkspace } from "./worktree";
-import { advanceLifecycle, updateWorkspace } from "./state";
+import { advanceLifecycle, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import { isRepo } from "./repo";
 import {
   assertSafeGitRef,
@@ -44,9 +44,17 @@ import { refExists } from "./default-branch";
 import { resolveRepoGit } from "../settings/repo-git";
 import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects";
 import { push } from "./ops";
-import type { PR, PrLabel, PrPerson, PrState } from "./types";
+import type { PR, PrBranchDeletion, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
-import { checkRunReason } from "../../../shared/check-run-reason";
+import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
+import { projectPrMergeState } from "./pr-merge-state";
+import { checkLogTail } from "../../../shared/check-run-log";
+import {
+  DEPLOYMENT_CONTEXT,
+  DEPLOYMENTS_SELECTION,
+  mergeDeploymentCards,
+  type GithubDeploymentNode,
+} from "../../../shared/pr-deployments";
 import {
   GITHUB_GIT_HOST,
   GITHUB_GIT_HTTP_USERNAME,
@@ -128,7 +136,9 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
   octokit.hook.wrap("request", async (request, options) => {
     const read = options.method === "GET" || options.method === "HEAD";
     if (!read && (options.method !== "POST" || options.url !== "/graphql")) return request(options);
-    const timeout = read && options.mediaType?.format === "diff" ? 30_000 : 8_000;
+    // A diff, or a body streamed to its caller (a job log), is still arriving after the headers.
+    const timeout = read && (options.mediaType?.format === "diff" || options.request?.parseSuccessResponseBody === false)
+      ? 30_000 : 8_000;
     const requestOptions = options.request;
     const caller = requestOptions?.signal;
     for (let attempt = 0; ; attempt++) {
@@ -906,6 +916,14 @@ function wrapApiError(err: unknown, fallbackMessage: string): GitError {
     let message = fallbackMessage;
     let remediation: string | undefined;
     let context: Record<string, unknown> | undefined;
+    if (status === 409 && /head branch was modified/.test(lower)) {
+      return new GitError({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+        remediation:
+          "Someone pushed to this pull request after your last pull, so Zeros stopped instead of merging commits you haven't seen.",
+      });
+    }
     if (/no commits between/.test(lower)) {
       message = "This branch has no commits beyond its base.";
       remediation =
@@ -1544,6 +1562,7 @@ export async function createPr(
     prNumber: parsed.number,
     prState: parsed.state,
     prUrl: parsed.url,
+    prTitle: parsed.title,
   });
   // Opening a PR moves the workspace to "in-review" (unless it was manually
   // cancelled / is archived — advanceLifecycle guards that).
@@ -1670,12 +1689,14 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
   if (
     ws.prNumber !== parsed.number ||
     ws.prState !== parsed.state ||
-    ws.prUrl !== parsed.url
+    ws.prUrl !== parsed.url ||
+    (ws.prTitle ?? null) !== parsed.title
   ) {
     updateWorkspace(workspaceId, {
       prNumber: parsed.number,
       prState: parsed.state,
       prUrl: parsed.url,
+      prTitle: parsed.title,
     });
   }
   // A merged PR → "done"; a live PR (draft/ready) → "in-review". A closed-unmerged
@@ -1986,7 +2007,12 @@ export async function updatePr(
     }),
   );
   const parsed = octoPrToPr(pr.data);
-  updateWorkspace(opts.workspaceId, { prState: parsed.state });
+  // A rename shows in the sidebar now; only the row's own PR records its title.
+  const ws = getWorkspace(opts.workspaceId);
+  updateWorkspace(opts.workspaceId, {
+    prState: parsed.state,
+    ...(ws.prNumber === parsed.number && ws.prUrl === parsed.url ? { prTitle: parsed.title } : {}),
+  });
   return parsed;
 }
 
@@ -2116,6 +2142,51 @@ function readRepositorySettings(owner: string, repo: string): Promise<Repository
   }).catch(() => null);
 }
 
+const PR_MERGE_STATE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewDecision mergeQueueEntry { position }
+      autoMergeRequest { mergeMethod enabledAt } viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+    }
+  }
+}`;
+
+type PrMergeStateReply = {
+  repository?: {
+    pullRequest?: {
+      reviewDecision?: string | null;
+      mergeQueueEntry?: { position?: number | null } | null;
+      autoMergeRequest?: { mergeMethod?: string | null; enabledAt?: string | null } | null;
+      viewerCanEnableAutoMerge?: boolean;
+      viewerCanDisableAutoMerge?: boolean;
+    } | null;
+  } | null;
+};
+
+/** GitHub's review decision, merge queue entry and auto-merge state, which REST does not report.
+ *  A field GitHub refuses (a token without merge queue access) reads as null;
+ *  a failed read leaves them unknown. */
+function readPrMergeState(
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<ReturnType<typeof projectPrMergeState>> {
+  return withAuthRetry(
+    (oct) =>
+      oct
+        .graphql<PrMergeStateReply | undefined>(PR_MERGE_STATE_QUERY, { owner, name: repo, number })
+        .catch((error: unknown) => {
+          const partial = (error as { data?: PrMergeStateReply } | null)?.data;
+          if (partial?.repository?.pullRequest) return partial;
+          throw error;
+        }),
+    ["pulls.mergeState", owner, repo, number],
+  ).then(
+    (reply) => projectPrMergeState(reply?.repository?.pullRequest),
+    () => ({}),
+  );
+}
+
 export async function getPr(
   opts: GetPrOptions,
   repository?: { owner: string; repo: string },
@@ -2124,14 +2195,16 @@ export async function getPr(
     opts.workspaceId,
     repository,
   );
-  const [pr, settings] = await Promise.all([
+  const [pr, settings, mergeState] = await Promise.all([
     withAuthRetry((oct) =>
       oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
       ["pulls.get", owner, repo, opts.prNumber],
     ),
     readRepositorySettings(owner, repo),
+    readPrMergeState(owner, repo, opts.prNumber),
   ]);
   const parsed = octoPrToPr(pr.data);
+  if (parsed.state === "ready") Object.assign(parsed, mergeState);
   if (settings) {
     parsed.baseRepositoryPrivate ??= settings.private;
     const push = settings.permissions?.push;
@@ -2210,6 +2283,17 @@ export async function listRepositoryBranches(opts: { owner: string; repo: string
   }));
 }
 
+export interface GithubRepositoryRow { owner: string; name: string; private: boolean; pushedAt: string | null }
+
+/** The signed-in account's own repositories, most recently pushed first: one
+ *  bounded page for the clone dialog's list. Archived and disabled ones are left out. */
+export async function listUserRepositories(): Promise<GithubRepositoryRow[]> {
+  const rows = await withAuthRetry(oct => oct.repos.listForAuthenticatedUser({ sort: "pushed", direction: "desc", per_page: 100, page: 1 }));
+  return rows.data.slice(0, 100).filter(row => !row.archived && !row.disabled).map(row => ({
+    owner: row.owner.login, name: row.name, private: row.private, pushedAt: row.pushed_at ?? null,
+  }));
+}
+
 export interface ListPrsOptions {
   /** Owner/repo from the originUrl. Different IPC shape from PR write
    *  ops because the listing isn't tied to a single workspace. */
@@ -2258,6 +2342,8 @@ export interface PrCheck {
   required?: boolean;
   /** A GitHub Actions run, which Re-run failed can start again. */
   rerunnable?: boolean;
+  /** The check run's ID, for reading its annotations; absent for commit statuses. */
+  checkRunId?: number;
   /** Why a failed, cancelled, timed-out or never-started run ended, as plain text from its output title and
    *  summary. Absent for other runs, commit statuses, and older engines. */
   reason?: string;
@@ -2350,9 +2436,24 @@ export async function rerunFailedPrChecks(opts: {
   return { rerun };
 }
 
+/** The head commit's GitHub deployments, read with the PR's GraphQL ID. Empty when they cannot be read (a token
+ *  without deployment access, say): they never fail the checks. */
+async function headCommitDeployments(nodeId: string, sha: string): Promise<GithubDeploymentNode[]> {
+  const reply = await withAuthRetry(
+    (oct) => oct.graphql<{ node?: { commits?: { nodes?: Array<{ commit?: { oid?: string; deployments?: { nodes?: GithubDeploymentNode[] } | null } }> } } | null }>(
+      `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}}}}`,
+      { id: nodeId },
+    ),
+    ["graphql.headDeployments", nodeId, sha],
+  );
+  const commit = reply.node?.commits?.nodes?.[0]?.commit;
+  return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
+}
+
 /** CI checks + deploy/preview statuses for a PR's head commit. Combines
  *  the Checks API (GitHub Actions etc.) with commit statuses (where
- *  external preview-deploy providers report, carrying target_url). */
+ *  external preview-deploy providers report, carrying target_url) and the
+ *  commit's GitHub deployments. */
 export async function getPrChecks(opts: {
   workspaceId: string;
   prNumber: number;
@@ -2365,7 +2466,9 @@ export async function getPrChecks(opts: {
   const sha = (pr.data as { head: { sha: string } }).head.sha;
   const base = (pr.data as { base?: { ref?: string } }).base?.ref;
   const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
-  const [runs, statuses, required] = await Promise.all([
+  const nodeId = (pr.data as { node_id?: string }).node_id;
+  const githubDeployments = nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]);
+  const [runs, statuses, required, deploymentNodes] = await Promise.all([
     withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
@@ -2380,11 +2483,13 @@ export async function getPrChecks(opts: {
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
     ),
     requiredNames,
+    githubDeployments,
   ]);
   const checks: PrCheck[] = runs.data.check_runs.map((c) => {
     const reason = checkRunReason(c.conclusion, c.output);
     return {
       name: c.name,
+      checkRunId: c.id,
       status: c.status,
       conclusion: c.conclusion,
       detailsUrl: c.details_url ?? c.html_url ?? null,
@@ -2397,13 +2502,13 @@ export async function getPrChecks(opts: {
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
   const seen = new Set<string>();
-  const deployments: PrDeployment[] = [];
+  const statusDeployments: PrDeployment[] = [];
   for (const s of statuses.data) {
     if (seen.has(s.context)) continue;
     seen.add(s.context);
-    const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context);
+    const isDeployment = DEPLOYMENT_CONTEXT.test(s.context);
     if (isDeployment) {
-      deployments.push({
+      statusDeployments.push({
         environment: s.context,
         state: s.state,
         description: s.description ?? null,
@@ -2421,6 +2526,7 @@ export async function getPrChecks(opts: {
       });
     }
   }
+  const deployments = mergeDeploymentCards(statusDeployments, deploymentNodes);
   let expected: Array<{ name: string }> | undefined;
   if (required) {
     for (const check of checks) check.required = required.has(check.name);
@@ -2448,6 +2554,36 @@ export async function getPrChecks(opts: {
     pending: checks.filter((c) => c.conclusion === null).length,
     ...(expected ? { expected } : {}),
   };
+}
+
+/** A failed check run's annotations as one plain-text reason, null when GitHub has none with text. Read only when
+ *  someone opens the check. */
+export async function getCheckRunAnnotations(opts: {
+  workspaceId: string;
+  checkRunId: number;
+}): Promise<{ reason: string | null }> {
+  const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  const annotations = await withAuthRetry(
+    (oct) => oct.checks.listAnnotations({ owner, repo, check_run_id: opts.checkRunId, per_page: CHECK_ANNOTATIONS_PAGE }),
+    ["checks.listAnnotations", owner, repo, opts.checkRunId, CHECK_ANNOTATIONS_PAGE],
+  );
+  return { reason: checkRunAnnotationsReason(annotations.data) ?? null };
+}
+
+/** A GitHub Actions job's log (its check run ID is the job's), read only when someone opens the check: its end, or null
+ *  when the log is too large to read. */
+export async function getCheckRunLog(opts: {
+  workspaceId: string;
+  checkRunId: number;
+}): Promise<{ log: string | null; truncated: boolean }> {
+  const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  // GitHub answers with a redirect to the log's storage; the body is read as it streams, keeping only its end.
+  return withAuthRetry(async (oct) => {
+    const response = await oct.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", {
+      owner, repo, job_id: opts.checkRunId, request: { parseSuccessResponseBody: false },
+    });
+    return checkLogTail(response.data as unknown as ReadableStream<Uint8Array> | null);
+  });
 }
 
 export interface PrCommitAuthor {
@@ -2598,6 +2734,15 @@ export interface PrTimelineItem {
   body: string;
   url: string | null;
   createdAt: number;
+  /** When the body was last edited. REST reports no edit time for a review,
+   *  so reviews carry null; older engines omit the field. */
+  editedAt?: number | null;
+}
+
+/** A conversation comment's `updated_at` moves only when it is edited. */
+function githubEditedAt(createdAt: string, updatedAt: string | undefined): number | null {
+  const created = Date.parse(createdAt), updated = updatedAt ? Date.parse(updatedAt) : NaN;
+  return updated > created ? updated : null;
 }
 
 /** Merged review + comment timeline for a PR, oldest-first. Covers the
@@ -2641,6 +2786,7 @@ export async function getPrReviews(opts: {
       body: r.body ?? "",
       url: r.html_url ?? null,
       createdAt: new Date(r.submitted_at ?? 0).getTime(),
+      editedAt: null,
     });
   }
   for (const c of comments.data) {
@@ -2653,6 +2799,7 @@ export async function getPrReviews(opts: {
       body: c.body ?? "",
       url: c.html_url ?? null,
       createdAt: new Date(c.created_at).getTime(),
+      editedAt: githubEditedAt(c.created_at, c.updated_at),
     });
   }
   return items.sort((a, b) => a.createdAt - b.createdAt);
@@ -2700,19 +2847,24 @@ export const getPrReviewDiff = inlineReview.diff;
 export const postPrLineComment = inlineReview.post;
 export const replyPrReviewThread = inlineReview.reply;
 export const setPrReviewThreadResolved = inlineReview.setResolved;
+export const approvePr = inlineReview.approve;
 
 export interface MergePrOptions {
   workspaceId: string;
   prNumber: number;
   method: "squash" | "merge" | "rebase";
+  /** The head the person reviewed; GitHub refuses the merge if the PR has moved since. */
+  expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
+  /** Delete the remote head branch once merged (Settings › Git & PR › Merging). Never fails the merge. */
+  deleteBranch?: boolean;
 }
 
 export async function mergePr(
   opts: MergePrOptions,
   repository?: { owner: string; repo: string },
-): Promise<{ sha: string }> {
+): Promise<{ sha: string; branchDeletion?: PrBranchDeletion }> {
   const { owner, repo } = await githubRepositoryFor(
     opts.workspaceId,
     repository,
@@ -2723,6 +2875,7 @@ export async function mergePr(
       repo,
       pull_number: opts.prNumber,
       merge_method: opts.method,
+      ...(opts.expectedHeadSha !== undefined ? { sha: opts.expectedHeadSha } : {}),
       ...(opts.commitTitle !== undefined
         ? { commit_title: opts.commitTitle }
         : {}),
@@ -2733,5 +2886,133 @@ export async function mergePr(
   );
   updateWorkspace(opts.workspaceId, { prState: "merged" });
   advanceLifecycle(opts.workspaceId, "done");
-  return { sha: result.data.sha };
+  if (!opts.deleteBranch) return { sha: result.data.sha };
+  const branchDeletion = await deleteMergedHeadBranch(owner, repo, opts.prNumber).catch(
+    (error: unknown): PrBranchDeletion => ({
+      status: "failed",
+      reason: isGitError(error) ? error.message : "GitHub didn't delete the branch.",
+    }),
+  );
+  if (branchDeletion.status === "deleted") forgetPublishedBranch(opts.workspaceId, branchDeletion.branch);
+  return { sha: result.data.sha, branchDeletion };
+}
+
+/** Deletes a merged PR's head branch on GitHub, as GitHub's own Delete branch button does. Leaves it when the
+ *  repository deletes head branches itself, the head is a fork, the default or a protected branch, has moved since the
+ *  merge, or is still the head or base of another open PR. */
+async function deleteMergedHeadBranch(owner: string, repo: string, prNumber: number): Promise<PrBranchDeletion> {
+  const [{ data: pull }, settings] = await Promise.all([
+    withAuthRetry((oct) => oct.pulls.get({ owner, repo, pull_number: prNumber })),
+    readRepositorySettings(owner, repo),
+  ]);
+  const branch = pull.head.ref;
+  const skipped = (reason: string): PrBranchDeletion => ({ status: "skipped", branch, reason });
+  if (!pull.merged_at) return skipped("not-merged");
+  if (pull.head.repo?.full_name?.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) return skipped("fork");
+  if (settings?.delete_branch_on_merge === true) return skipped("repository");
+  if (branch === (settings?.default_branch ?? pull.base.repo?.default_branch)) return skipped("default");
+  const head = await withAuthRetry((oct) =>
+    oct.repos.getBranch({ owner, repo, branch }).then(
+      ({ data }) => ({ protected: data.protected === true, sha: data.commit?.sha }),
+      (error: unknown) => {
+        if (githubStatus(error) === 404) return null;
+        throw error;
+      },
+    ),
+  );
+  if (!head) return skipped("gone");
+  if (head.protected) return skipped("protected");
+  if (head.sha !== pull.head.sha) return skipped("moved");
+  for (const filter of [{ head: `${owner}:${branch}` }, { base: branch }]) {
+    const open = await withAuthRetry((oct) => oct.pulls.list({ owner, repo, state: "open", per_page: 1, ...filter }));
+    if (open.data.length > 0) return skipped("open-pull-requests");
+  }
+  await withAuthRetry((oct) =>
+    oct.git.deleteRef({ owner, repo, ref: `heads/${branch}` }).catch((error: unknown) => {
+      // GitHub deleted it first (the repository's own setting, or another client).
+      if (githubStatus(error) !== 422 && githubStatus(error) !== 404) throw error;
+    }),
+  );
+  return { status: "deleted", branch };
+}
+
+export interface PrAutoMergeOptions {
+  workspaceId: string;
+  prNumber: number;
+  enable: boolean;
+  /** Required to turn it on: the method GitHub merges with once the PR can merge. */
+  method?: "squash" | "merge" | "rebase";
+  /** The head the person saw; GitHub refuses to arm auto-merge for a PR that has moved since. */
+  expectedHeadSha?: string;
+}
+
+const ENABLE_AUTO_MERGE = `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
+    pullRequest { autoMergeRequest { mergeMethod enabledAt } }
+  }
+}`;
+const DISABLE_AUTO_MERGE = `mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { autoMergeRequest { mergeMethod enabledAt } } }
+}`;
+
+/** GitHub's refusal to arm auto-merge, in plain words. Keep in sync with autoMergeRefusal in
+ *  apps/control-plane/src/cloud/github-api.ts. */
+export function autoMergeRefusal(message: string | undefined): string {
+  const lower = (message ?? "").toLowerCase();
+  if (/auto.?merge.*(not allowed|disabled|not enabled)|allow auto.?merge/.test(lower))
+    return "Auto-merge is turned off for this repository.";
+  if (/clean status|is in (a )?clean/.test(lower)) return "This pull request can be merged now.";
+  if (/permission|not authorized|forbidden|resource not accessible/.test(lower))
+    return "Your GitHub connection can't turn on auto-merge here.";
+  if (/head (sha|oid|ref).*(changed|expected|not match)|expected head/.test(lower))
+    return "The pull request changed. Refresh and try again.";
+  return "GitHub couldn't turn on auto-merge for this pull request.";
+}
+
+/** Turns GitHub auto-merge on (with a merge method) or off for an open PR, and returns the request now armed. */
+export async function setPrAutoMerge(
+  opts: PrAutoMergeOptions,
+  repository?: { owner: string; repo: string },
+): Promise<{ autoMerge: PR["autoMerge"] }> {
+  const { owner, repo } = await githubRepositoryFor(opts.workspaceId, repository);
+  const { data: pull } = await withAuthRetry((oct) => oct.pulls.get({ owner, repo, pull_number: opts.prNumber }));
+  if (opts.expectedHeadSha && pull.head.sha !== opts.expectedHeadSha) {
+    throw new GitError({ code: "PR_CHANGED", message: "The pull request changed on GitHub." });
+  }
+  if (opts.enable && !opts.method) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Choose a merge method for auto-merge." });
+  }
+  type Reply = Record<string, { pullRequest?: { autoMergeRequest?: unknown } | null } | null | undefined>;
+  let reply: Reply | undefined;
+  try {
+    reply = await withAuthRetry((oct) =>
+      oct.graphql<Reply>(opts.enable ? ENABLE_AUTO_MERGE : DISABLE_AUTO_MERGE, {
+        id: pull.node_id,
+        ...(opts.enable ? { method: opts.method!.toUpperCase(), head: pull.head.sha } : {}),
+      }),
+    );
+  } catch (error) {
+    if (isGitError(error) && error.code !== "GITHUB_API_ERROR") throw error;
+    const cause = isGitError(error) ? (error as { cause?: unknown }).cause : error;
+    const message = (cause as { errors?: Array<{ message?: string }> } | null)?.errors?.[0]?.message ??
+      (cause instanceof Error ? cause.message : undefined);
+    throw new GitError({
+      code: "GITHUB_API_ERROR",
+      message: opts.enable ? autoMergeRefusal(message) : "GitHub couldn't turn off auto-merge for this pull request.",
+      context: { reason: "auto-merge-refused" },
+    });
+  }
+  const pullRequest = reply?.[opts.enable ? "enablePullRequestAutoMerge" : "disablePullRequestAutoMerge"]?.pullRequest;
+  return { autoMerge: projectPrMergeState({ autoMergeRequest: pullRequest?.autoMergeRequest ?? null }).autoMerge ?? null };
+}
+
+/** Archive's own remote cleanup has nothing left to delete once the merged branch is gone. */
+function forgetPublishedBranch(workspaceId: string, branch: string | undefined): void {
+  try {
+    const record = getWorkspaceMeta(workspaceId, "published_branch");
+    if (record && (JSON.parse(record) as { branch?: unknown }).branch === branch)
+      setWorkspaceMeta(workspaceId, "published_branch", "");
+  } catch {
+    // A missing workspace row or unreadable record leaves archive to try, and tolerate, the deletion.
+  }
 }

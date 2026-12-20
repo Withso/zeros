@@ -1,0 +1,118 @@
+// A Bot's composer: the chat composer's surface and controls with text only.
+// Enter sends, Shift+Enter breaks the line; while a turn runs Send queues the
+// message and Stop ends only the current request. The model pill names the
+// Bot's agent, model, effort and Fast; it changes only through a new Bot.
+
+import { forwardRef, type KeyboardEvent } from "react";
+import { Square } from "lucide-react";
+
+import { cn } from "../../shared/ui/cn";
+import {
+  PromptInput,
+  PromptInputBody,
+  PromptInputSubmit,
+  PromptInputTextarea,
+  PromptInputToolbar,
+  PromptInputTools,
+} from "../../shared/ui/primitives/elements/prompt-input";
+import { Button } from "../../shared/ui/primitives/button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { AgentIcon } from "../agent/agent-icon";
+import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
+
+export interface BotComposerProps {
+  name: string;
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  agent: string;
+  modelSummary: string;
+  /** A turn runs: Stop shows beside Send. */
+  running: boolean;
+  stopping: boolean;
+  onStop: () => void;
+  /** Editing a queued message: Enter saves it, Escape cancels. */
+  editing: boolean;
+  onCancelEdit: () => void;
+  /** ArrowUp in an empty composer selects the newest queued message. */
+  onArrowUpEmpty?: () => void;
+  disabledReason?: string;
+}
+
+export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(function BotComposer(props, ref) {
+  const { value, editing, running } = props;
+  const canSubmit = value.trim().length > 0 && !props.disabledReason;
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (canSubmit) props.onSubmit();
+      return;
+    }
+    if (event.key === "Escape" && editing) {
+      event.preventDefault();
+      props.onCancelEdit();
+      return;
+    }
+    if (event.key === "ArrowUp" && !value && props.onArrowUpEmpty) {
+      event.preventDefault();
+      props.onArrowUpEmpty();
+    }
+  };
+  return (
+    <PromptInput
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSubmit) props.onSubmit();
+      }}
+      data-bot-composer=""
+    >
+      <PromptInputBody className={cn(COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, "border")}>
+        <PromptInputTextarea
+          ref={ref}
+          value={value}
+          onChange={(event) => props.onChange(event.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={editing ? "Edit queued message" : `Message ${props.name}`}
+          aria-label={editing ? "Edit queued message" : `Message ${props.name}`}
+          // The block-end toolbar makes the group a centred column: the field must span it.
+          className="max-h-60 w-full self-stretch text-left text-reading"
+          data-bot-input=""
+        />
+        <PromptInputToolbar>
+          <PromptInputTools>
+            <span className="text-fg2 inline-flex h-7 items-center gap-1.5 px-1.5 text-xs leading-4.5" data-bot-model-pill="">
+              <AgentIcon agentId={props.agent} iconUrl={null} size={12} />
+              {props.modelSummary}
+            </span>
+          </PromptInputTools>
+          <span className="flex items-center gap-1.5">
+            {running && !editing && (
+              <Tooltip label="Stop">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon"
+                  className={cn(COMPOSER_SEND_CLS, "rounded-full")}
+                  aria-label="Stop"
+                  loading={props.stopping}
+                  onClick={props.onStop}
+                  data-bot-stop=""
+                >
+                  <Square className="size-3 fill-current" />
+                </Button>
+              </Tooltip>
+            )}
+            <PromptInputSubmit
+              className={COMPOSER_SEND_CLS}
+              disabled={!canSubmit}
+              aria-description={props.disabledReason}
+              aria-label={editing ? "Save message" : "Send message"}
+              data-bot-send=""
+            />
+          </span>
+        </PromptInputToolbar>
+      </PromptInputBody>
+    </PromptInput>
+  );
+});

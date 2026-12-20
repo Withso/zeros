@@ -63,8 +63,19 @@ describe("client label in the per-minute database report", () => {
     spans: [{ kind: "transaction", offsetMs: 0, durationMs: 4, purpose: null, failed: null }] });
   type Part = { series: { route: string; client: string; count: number }[]; droppedSpans: number };
   /** One window's report, merged across the lines it was split into. */
-  const report = (lines: string[]): Part => lines.map(line => JSON.parse(line.slice("[database] timing ".length)) as Part)
+  const report = (lines: string[]): Part => lines.filter(line => line.startsWith("[database] timing ")).map(line => JSON.parse(line.slice("[database] timing ".length)) as Part)
     .reduce((all, part) => ({ series: [...all.series, ...part.series], droppedSpans: all.droppedSpans + part.droppedSpans }));
+
+  it("counts every helper transaction of a request beyond its retained spans", async () => {
+    const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
+    const app = new Hono();
+    app.use("*", requestTiming({ slowMs: 60_000, log: () => {}, timingObserver: reporter.observe }));
+    app.get("/v1/busy", c => { for (let n = 0; n < 40; n++) recordTransactionTiming(1, 5); return c.text("ok"); });
+    await app.request("/v1/busy");
+    reporter.flush();
+    const counted = lines.filter(line => line.startsWith("[http] requests ")).map(line => JSON.parse(line.slice("[http] requests ".length)));
+    expect(counted.flatMap(part => part.series)).toEqual([expect.objectContaining({ route: "/v1/busy", count: 1, transactions: 40 })]);
+  });
 
   it("keeps one series per client of the same route", () => {
     const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
@@ -75,10 +86,10 @@ describe("client label in the per-minute database report", () => {
 
   it("stays within its series bound with four clients and counts what it drops", () => {
     const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
-    for (let route = 0; route < 40; route++)
+    for (let route = 0; route < 100; route++)
       for (const client of ["ios", "desktop", "web", "other"] as const) reporter.observe(timing(`/v1/r${route}`, client));
     reporter.flush();
-    expect(report(lines).series).toHaveLength(128);
-    expect(report(lines).droppedSpans).toBe(32);
+    expect(report(lines).series).toHaveLength(384);
+    expect(report(lines).droppedSpans).toBe(16);
   });
 });

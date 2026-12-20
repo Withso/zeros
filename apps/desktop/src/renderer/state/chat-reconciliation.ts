@@ -5,15 +5,17 @@ import {
 
 import type { ChatThread } from "./store";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteChatRow } from "./remote-destination";
 
 /** A backend snapshot says nothing about an unqueried owner. Retain its boot
  * cache, but wait for that backend's confirmation before writing it back. */
 export function canMirrorChat(
-  chat: Pick<ChatThread, "folder">,
+  chat: Pick<ChatThread, "folder"> & Partial<Pick<ChatThread, "id" | "sourceChatId" | "parentChatId" | "rootChatId">>,
   confirmedCloudWorkspaces: ReadonlySet<string>,
   confirmedLocalChats = true,
   canSyncCloud?: (target: CloudWorkspaceTarget) => boolean,
 ): boolean {
+  if (isRemoteChatRow(chat)) return false;
   if (!isCloudWorkspace(chat.folder)) return confirmedLocalChats;
   try {
     const owner = parseCloudWorkspaceKey(chat.folder);

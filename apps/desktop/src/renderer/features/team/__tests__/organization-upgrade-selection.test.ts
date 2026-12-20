@@ -60,7 +60,7 @@ describe("first hierarchy-aware organization snapshot", () => {
     expect(getActiveOrganizationIdSnapshot()).toBeNull();
   });
 
-  it("keeps one Personal identity and old local rows across account changes", () => {
+  it("selects each account's own default organization and keeps old local rows across account changes", () => {
     const account = (id: string): Me => ({
       user: {
         id,
@@ -74,16 +74,16 @@ describe("first hierarchy-aware organization snapshot", () => {
       ],
       teams: [],
     });
+    const device = getActiveOrganizationSnapshot();
     acceptOrganizationSnapshot(account("a"));
-    const personal = getActiveOrganizationSnapshot();
+    expect(getActiveOrganizationIdSnapshot()).toBe("personal_a");
     clearTeamStore({ resetSelection: true });
-    expect(getActiveOrganizationSnapshot()).toBe(personal);
-    acceptOrganizationSnapshot(account("b"));
-    expect(getActiveOrganizationSnapshot()?.id).toBe(personal?.id);
-    // Workspace lists memoize by the active scope. Learning B's old Personal
-    // ID must invalidate that memo even before engine migration can run.
-    expect(getActiveOrganizationSnapshot()).not.toBe(personal);
+    // Signed out: the device entry again, which now also knows A's earlier id.
+    expect(getActiveOrganizationSnapshot()?.id).toBe(device?.id);
     expect(getActiveOrganizationIdSnapshot()).toBeNull();
+    acceptOrganizationSnapshot(account("b"));
+    expect(getActiveTeamId()).toBe("personal_b");
+    expect(getActiveOrganizationIdSnapshot()).toBe("personal_b");
     expect(
       filterRowsForOrganization(
         [
@@ -134,7 +134,7 @@ describe("first hierarchy-aware organization snapshot", () => {
     setSetting("team:active-id", collaborative.id);
 
     expect(acceptOrganizationSnapshot(me)).toBe(true);
-    expect(getActiveTeamId()).toBe("local-personal");
+    expect(getActiveTeamId()).toBe(personal.id);
     expect(
       filterRowsForOrganization(
         [{ id: "legacy", organizationId: null }],
@@ -159,7 +159,7 @@ describe("first hierarchy-aware organization snapshot", () => {
     setSetting("team:active-id", collaborative.id);
 
     acceptOrganizationSnapshot(me);
-    expect(getActiveTeamId()).toBe("local-personal");
+    expect(getActiveTeamId()).toBe(personal.id);
 
     setSetting("team:active-id", collaborative.id);
     acceptOrganizationSnapshot(me);

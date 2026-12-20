@@ -32,6 +32,14 @@ const designPillSource = readFileSync(
   ),
   "utf8",
 );
+const designSurfaceSource = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-surface.tsx"),
+  "utf8",
+);
+const designPictureSource = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-picture-canvas.tsx"),
+  "utf8",
+);
 const designColumnSource = readFileSync(
   resolve(
     process.cwd(),
@@ -253,13 +261,12 @@ describe("workspace mode header row", () => {
     expect(designPillSource).toContain('data-design-directory-header=""');
     expect(designPillSource).toContain("<DesignDirectoryMenu");
     expect(designPillSource).not.toContain("<WorkspaceModeHeader");
-    const pill = designColumnSource.indexOf("<DesignDirectoryPill");
-    const panel = designColumnSource.indexOf("<DesignFloatingPanel");
+    const pill = designSurfaceSource.indexOf("<DesignDirectoryPill");
+    const panel = designSurfaceSource.indexOf("<DesignFloatingPanel");
     expect(pill).toBeGreaterThanOrEqual(0);
     expect(pill).toBeLessThan(panel);
-    expect(designColumnSource.indexOf("<DesignWorkspaceSidebarPanels")).toBeGreaterThan(
-      panel,
-    );
+    expect(designColumnSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: \(\s*<DesignWorkspaceSidebarPanels/);
+    expect(designPictureSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: layers && \([\s\S]*?<DesignFrameList/);
     expect(conversationPaneSource).not.toContain("<WorkspaceModeHeader");
     expect(conversationPaneSource).not.toContain("WorkspaceModeHeader }");
   });
@@ -299,7 +306,7 @@ describe("Code seats its column controls above the chat strips", () => {
 
   it("orders the strip: toggle, tabs, +, history, pane menu, expand", () => {
     const leadingSlot = chatTabsSource.indexOf("CHAT_STRIP_LEADING_CLS}");
-    const tabViewport = chatTabsSource.search(/className=\{cn\(TAB_VIEWPORT_CLS[,)]|className=\{TAB_VIEWPORT_CLS\}/);
+    const tabViewport = chatTabsSource.search(/className=\{cn\(STICKY_TAB_VIEWPORT_CLS[,)]|className=\{STICKY_TAB_VIEWPORT_CLS\}/);
     const plusSlot = chatTabsSource.indexOf("PLUS_CONTROL_CLS}");
     const historySlot = chatTabsSource.indexOf("HISTORY_CONTROL_CLS}");
     const paneMenuSlot = chatTabsSource.indexOf("PANE_MENU_CONTROL_CLS}");

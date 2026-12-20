@@ -35,15 +35,20 @@ export default defineConfig({
       // Simulator tabs: hub mirror, idle toasts, live-view geometry and input.
       "apps/desktop/src/renderer/features/simulators/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/update/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/remote-hosts/__tests__/**/*.test.ts",
       // Feature-owned renderer helpers and interaction contracts.
       "apps/desktop/src/renderer/features/agent-extensions/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/design-workspace/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/repositories/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/code-review/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/bots/**/__tests__/**/*.test.ts",
       // Desktop bridge commands and workbench contracts.
       "apps/desktop/electron/ipc/commands/__tests__/**/*.test.ts",
       // App log store: repeat coalescing (storm dedup) in apps/desktop/electron/log-store.ts.
       "apps/desktop/electron/__tests__/**/*.test.ts",
+      "apps/relay/test/**/*.test.ts",
+      // Gate 2 remote hosts: the SSH carrier, its fixtures and the fixture journey.
+      "apps/desktop/electron/remote-hosts/__tests__/**/*.test.ts",
       // Shell, conversation, terminal, PR, and workbench behavior.
       "apps/desktop/src/renderer/shell/**/__tests__/**/*.test.ts",
       // Appearance: unified code-theme registry + diff-theme resolution.
@@ -78,6 +83,8 @@ export default defineConfig({
       "apps/desktop/src/engine/__tests__/**/*.test.ts",
       // Spawn env: undoing the `npm/pnpm run` that launched the app.
       "apps/desktop/src/engine/env/__tests__/**/*.test.ts",
+      // Remote host mode: profile isolation, ownership, required migration backup.
+      "apps/desktop/src/engine/host/__tests__/**/*.test.ts",
       // Settings foundation: TOML layers, per-leaf sanitize, provenance resolve.
       "apps/desktop/src/engine/settings/__tests__/**/*.test.ts",
       // Small renderer primitives whose static markup carries accessibility

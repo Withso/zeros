@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { portableDesignName } from "@zeros/protocol/design-path";
-import { zerosDataDir } from "../db/paths";
+import { zerosDataDir } from "./host/db-paths";
 
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 

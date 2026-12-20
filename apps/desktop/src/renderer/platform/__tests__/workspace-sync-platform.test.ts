@@ -79,6 +79,15 @@ it("says plainly that sync stopped because this person no longer has access", as
   expect(workspaceSyncLabel({ workspaceId: "11111111-1111-4111-8111-111111111111", state: "error", reason: "access_revoked", problems: 0 })).toBe("Stopped: you no longer have access");
 });
 
+it("names the repository a workspace of several repositories' error came from", async () => {
+  const { workspaceSyncLabel } = await import("../workspace-sync");
+  const W = "11111111-1111-4111-8111-111111111111";
+  expect(workspaceSyncLabel({ workspaceId: W, state: "error", reason: "too_many_files", repository: "api", problems: 0 })).toBe("Error (api: more than 200,000 files)");
+  expect(workspaceSyncLabel({ workspaceId: W, state: "error", reason: "too_many_files", problems: 0 })).toBe("Error (more than 200,000 files)");
+  expect(workspaceSyncLabel({ workspaceId: W, state: "error", reason: "repositories_changed", problems: 0 }))
+    .toBe("Error (the workspace's repositories changed; choose another folder)");
+});
+
 it("describes successful and partial removal with the file counts", () => {
   expect(archivedSyncCleanupMessage({ removed: 2, kept: 0, failed: 1 })).toBe("Removed 2 synced files. Couldn't remove 1.");
   expect(archivedSyncCleanupMessage({ removed: 1, kept: 2 })).toBe("Removed 1 synced file. Kept 2 changed or older files.");

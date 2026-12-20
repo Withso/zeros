@@ -1,0 +1,758 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { TooltipProvider } from "../../../shared/ui/primitives";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import {
+  clearPendingFileDeliveriesForTesting,
+  hasPendingFileDelivery,
+} from "../../agent/composer-file-attachment-delivery";
+import {
+  ANNOTATE_NOTES_MAX,
+  addAnnotateNote,
+  annotateDraftFor,
+  annotateNotesFor,
+  resetAnnotateNotesForTesting,
+  setAnnotateMultiEdit,
+} from "../annotate-notes-store";
+import { ANNOTATE_NOTE_ITEMS_MAX, ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
+import { AnnotateFrameLayer, useAnnotateCardNotice } from "../annotate-ui";
+import { BrowserNoticeHostContext } from "../browser-frame-notices";
+import {
+  BROWSER_FEEDBACK_MS,
+  browserNoticeTabHost,
+  browserNotices,
+  closeBrowserNotice,
+  resetBrowserNoticesForTests,
+  runBrowserNoticeAction,
+} from "../browser-notice-store";
+import {
+  annotateRegionPictureOf,
+  useAnnotateSession,
+  type AnnotateSession,
+  type AnnotateWebview,
+} from "../use-annotate-session";
+import type { PicksChangeReason, RegionCaptureResult, SelectedElement } from "../use-iframe-webview";
+import { addRegionMark, regionMedia, resetRegionMediaForTesting } from "../annotate-region-media";
+
+const SCOPE = "/Users/dev/app";
+const PAGE = "http://localhost:3000/login";
+const TAB_HOST = browserNoticeTabHost(SCOPE, "tab-1");
+
+const pick = (selector: string, colorIndex: number): SelectedElement => ({
+  selector,
+  tag: selector.slice(1),
+  componentName: null,
+  rect: { x: 10, y: 10, width: 50, height: 20 },
+  click: { x: 10, y: 10 },
+  altKey: false,
+  hasShadowRoot: false,
+  href: PAGE,
+  colorIndex,
+});
+
+let host: HTMLDivElement;
+let root: Root;
+let session: AnnotateSession;
+let webview: AnnotateWebview;
+let pageUrl = PAGE;
+let annotating = true;
+let pageLoading = false;
+const SHOT = "data:image/png;base64,AAAA";
+let capture: () => Promise<RegionCaptureResult | null>;
+
+function makeWebview(selectedElements: SelectedElement[], reason: PicksChangeReason): AnnotateWebview {
+  return {
+    selectedElements,
+    picksMeta: { reason, activeIndex: selectedElements.length - 1 },
+    pageSpaceHeld: false,
+    designModeActive: annotating,
+    setDesignMode: vi.fn((on: boolean) => {
+      annotating = on;
+    }),
+    clearSelectedElements: vi.fn(() => setPicks([], "clear")),
+    removeSelectedElementAt: vi.fn(),
+    movePick: vi.fn(),
+    holdSpace: vi.fn(),
+    lightPick: vi.fn(),
+    setPins: vi.fn(),
+    highlightPin: vi.fn(),
+    state: { isLoading: pageLoading },
+    setRegions: vi.fn(),
+    captureRegion: vi.fn(() => capture()),
+  };
+}
+
+function Harness() {
+  session = useAnnotateSession({
+    scope: SCOPE,
+    active: true,
+    annotating,
+    pageUrl,
+    webview,
+    tabFrame: () => host,
+    dispatch: () => {},
+    onNavigate: () => {},
+  });
+  useAnnotateCardNotice(session);
+  return createElement(TooltipProvider, null, annotating ? createElement(AnnotateFrameLayer, { session }) : null);
+}
+
+function draw() {
+  act(() =>
+    root.render(
+      createElement(
+        BrowserNoticeHostContext.Provider,
+        { value: { scope: SCOPE, tabId: "tab-1" } },
+        createElement(Harness),
+      ),
+    ),
+  );
+}
+
+function annotateCards() {
+  return browserNotices(TAB_HOST).filter((notice) => notice.id.startsWith("annotate:"));
+}
+
+function setPicks(picks: SelectedElement[], reason: PicksChangeReason) {
+  webview = makeWebview(picks, reason);
+  queueMicrotask(() => draw());
+}
+
+function picksNow(picks: SelectedElement[], reason: PicksChangeReason) {
+  webview = makeWebview(picks, reason);
+  draw();
+}
+
+function type(text: string) {
+  const current = session.editorRef.current!;
+  act(() => {
+    current.setSegments([{ type: "text", text }, ...current.getSegments()]);
+    session.onNoteChange(current.getSegments());
+  });
+  draw();
+}
+
+function field(): HTMLElement {
+  return host.querySelector<HTMLElement>("[data-annotate-note] [contenteditable]")!;
+}
+
+function paste(data: Record<string, string>) {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => data[type] ?? "", types: Object.keys(data), files: [] },
+  });
+  act(() => {
+    field().dispatchEvent(event);
+  });
+}
+
+function noteText(): string {
+  return session.editorRef.current!
+    .getSegments()
+    .map((segment) => (segment.type === "text" ? segment.text : ""))
+    .join("");
+}
+
+function itemIds(): string[] {
+  return session.editorRef.current!
+    .getSegments()
+    .flatMap((segment) => (segment.type === "item" ? [segment.itemId] : []));
+}
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  // The note's editor scrolls its caret into view when a region opens it.
+  for (const proto of [Range.prototype, Text.prototype] as unknown as Array<Record<string, unknown>>) {
+    proto.getClientRects ??= () => [];
+    proto.getBoundingClientRect ??= () => new DOMRect();
+  }
+  resetAnnotateNotesForTesting();
+  resetRegionMediaForTesting();
+  resetBrowserNoticesForTests();
+  clearPendingFileDeliveriesForTesting();
+  pageLoading = false;
+  capture = async () => ({
+    screenshot: SHOT,
+    box: { x: 20, y: 30, width: 100, height: 60 },
+    elements: [{ selector: "#card", tag: "div", componentName: null, text: "Card", hasShadowRoot: false }],
+  });
+  useWorkspaceStore.setState({ activeChatId: "chat-1" } as never);
+  pageUrl = PAGE;
+  annotating = true;
+  webview = makeWebview([], "reset");
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  draw();
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("Annotate session", () => {
+  it("opens the note on the first pick with its pill", () => {
+    picksNow([pick("#h2", 0)], "click");
+    expect(session.note?.open).toBe(true);
+    expect(host.querySelector("[data-annotate-note]")).not.toBeNull();
+    const segments = session.editorRef.current!.getSegments();
+    expect(segments.filter((segment) => segment.type === "item")).toHaveLength(1);
+  });
+
+  it("keeps an empty note from being sent", () => {
+    picksNow([pick("#h2", 0)], "click");
+    act(() => session.submitNote());
+    expect(hasPendingFileDelivery("chat-1")).toBe(false);
+    expect(session.note).not.toBeNull();
+  });
+
+  it("adds the note to the chat at once with Multi-edit off", () => {
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    const clear = webview.clearSelectedElements;
+    act(() => session.submitNote());
+    expect(hasPendingFileDelivery("chat-1")).toBe(true);
+    expect(session.card?.title).toBe("Added to the chat");
+    expect(clear).toHaveBeenCalled();
+  });
+
+  it("says the chat is gone when it was deleted before Open chat", () => {
+    useWorkspaceStore.setState({ chats: [] } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    draw();
+    const card = annotateCards()[0]!;
+    act(() => runBrowserNoticeAction(TAB_HOST, card.id, 0));
+    draw();
+    expect(session.card?.title).toBe("This chat isn’t available");
+  });
+
+  it("keeps the note and says so when no chat is open", () => {
+    useWorkspaceStore.setState({ activeChatId: null } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    expect(session.card?.title).toBe("Open a chat to send this note");
+    expect(session.note).not.toBeNull();
+  });
+
+  it("saves numbered notes with Multi-edit on, and Send takes them all", () => {
+    act(() => setAnnotateMultiEdit(true));
+    picksNow([pick("#h2", 0)], "click");
+    type("First ");
+    act(() => session.submitNote());
+    expect(annotateNotesFor(SCOPE).map((note) => note.number)).toEqual([1]);
+    act(() => session.sendNotes());
+    expect(annotateNotesFor(SCOPE)).toEqual([]);
+    expect(session.card?.title).toBe("Added 1 note to the chat");
+    const undo = session.card?.actions?.[0];
+    act(() => undo?.onClick());
+    expect(annotateNotesFor(SCOPE)).toHaveLength(1);
+  });
+
+  it("steps back with Esc: note, then picks, then the mode", () => {
+    picksNow([pick("#h2", 0)], "click");
+    act(() => session.escape());
+    expect(session.note?.open).toBe(false);
+    const clear = webview.clearSelectedElements;
+    act(() => session.escape());
+    expect(clear).toHaveBeenCalledTimes(1);
+    draw();
+    expect(session.note).toBeNull();
+    const leave = webview.setDesignMode;
+    act(() => session.escape());
+    expect(leave).toHaveBeenCalledWith(false);
+  });
+
+  it("keeps the words as the page's draft when the picks go, and brings them back", () => {
+    picksNow([pick("#h2", 0)], "click");
+    type("Half a thought ");
+    picksNow([], "reset");
+    expect(session.note).toBeNull();
+    expect(annotateDraftFor(SCOPE, PAGE)?.segments[0]).toEqual({ type: "text", text: "Half a thought " });
+    picksNow([pick("#p", 1)], "click");
+    const text = session.editorRef.current!.getSegments().find((segment) => segment.type === "text");
+    expect(text).toEqual({ type: "text", text: "Half a thought " });
+    expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+  });
+
+  it("adds a pick to a note hidden with Esc and shows it again", () => {
+    picksNow([pick("#h2", 0)], "click");
+    act(() => session.escape());
+    picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+    expect(session.note?.open).toBe(true);
+    const items = session.editorRef.current!.getSegments().filter((segment) => segment.type === "item");
+    expect(items).toHaveLength(2);
+  });
+
+  it("drops a pill when its element is unpicked on the page", () => {
+    picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+    type("Both ");
+    picksNow([pick("#h2", 0)], "toggle");
+    const items = session.editorRef.current!.getSegments().filter((segment) => segment.type === "item");
+    expect(items).toHaveLength(1);
+  });
+
+  it("removes the page's pick when its pill is deleted", () => {
+    picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+    const itemId = session.editorRef.current!.getSegments().filter((segment) => segment.type === "item")[1];
+    act(() => session.onItemsRemoved([itemId.type === "item" ? itemId.itemId : ""]));
+    expect(webview.removeSelectedElementAt).toHaveBeenCalledWith(1);
+  });
+
+  it("keeps the draft when Annotate turns off mid-note", () => {
+    picksNow([pick("#h2", 0)], "click");
+    type("Unsaved ");
+    annotating = false;
+    picksNow([], "reset");
+    expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+  });
+
+  it("pastes the words of a copy that also carries HTML", () => {
+    picksNow([pick("#h2", 0)], "click");
+    paste({ "text/plain": "Make it red\nand bold", "text/html": "<b>Make it red</b><br>and bold" });
+    expect(noteText()).toContain("Make it red\nand bold");
+  });
+
+  it("refuses a paste whose lines take the note over its length", () => {
+    picksNow([pick("#h2", 0)], "click");
+    const lines = Array.from({ length: 20 }, () => "x".repeat(ANNOTATE_NOTE_TEXT_MAX / 20 - 1));
+    paste({ "text/plain": lines.join("\n") + "\n" });
+    expect(noteText().length).toBeLessThanOrEqual(ANNOTATE_NOTE_TEXT_MAX);
+  });
+
+  it("does not bring back with undo a pill whose pick the page dropped", () => {
+    picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+    picksNow([pick("#h2", 0)], "toggle");
+    expect(itemIds()).toHaveLength(1);
+    const mac = /Mac|iP(hone|[oa]d)/.test(navigator.platform);
+    act(() => {
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", [mac ? "metaKey" : "ctrlKey"]: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(itemIds()).toHaveLength(1);
+  });
+
+  it("unpicks several deleted pills last first, so each index still names its pick", () => {
+    picksNow([pick("#h2", 0), pick("#p", 1), pick("#a", 2)], "toggle");
+    const [first, , third] = itemIds();
+    act(() => session.onItemsRemoved([first, third]));
+    const calls = vi.mocked(webview.removeSelectedElementAt).mock.calls.map(([index]) => index);
+    expect(calls).toEqual([2, 0]);
+  });
+
+  it("says nothing about a draft that was reopened and sent before leaving the page", () => {
+    picksNow([pick("#h2", 0)], "click");
+    type("Half a thought ");
+    picksNow([], "reset");
+    expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+    picksNow([pick("#h2", 0)], "click");
+    act(() => session.submitNote());
+    expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+    pageUrl = "http://localhost:3000/settings";
+    draw();
+    expect(session.card?.title ?? "").not.toContain("Draft note kept");
+  });
+
+  it("shows its card in the tab's card stack, timed by the stack", () => {
+    act(() => setAnnotateMultiEdit(true));
+    picksNow([pick("#h2", 0)], "click");
+    type("First ");
+    act(() => session.submitNote());
+    act(() => session.sendNotes());
+    const [card] = annotateCards();
+    expect(card?.title).toBe("Added 1 note to the chat");
+    expect(card?.tone).toBe("ok");
+    expect(card?.autoDismissMs).toBe(BROWSER_FEEDBACK_MS);
+    expect(card?.actions?.map((action) => action.label)).toEqual(["Undo", "Open chat"]);
+    act(() => runBrowserNoticeAction(TAB_HOST, card!.id, 0));
+    draw();
+    expect(annotateNotesFor(SCOPE)).toHaveLength(1);
+    expect(session.card).toBeNull();
+    expect(annotateCards()).toEqual([]);
+  });
+
+  it("clears the session's card when the person closes it, or the stack times it out", () => {
+    useWorkspaceStore.setState({ activeChatId: null } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    const [card] = annotateCards();
+    expect(card?.title).toBe("Open a chat to send this note");
+    expect(card?.autoDismissMs).toBe(BROWSER_FEEDBACK_MS);
+    act(() => closeBrowserNotice(TAB_HOST, card!.id));
+    draw();
+    expect(session.card).toBeNull();
+    expect(annotateCards()).toEqual([]);
+  });
+
+  it("keeps a warning card until it is closed", () => {
+    act(() => setAnnotateMultiEdit(true));
+    for (let index = 0; index < ANNOTATE_NOTES_MAX; index += 1) {
+      addAnnotateNote(SCOPE, {
+        pageUrl: PAGE,
+        segments: [{ type: "text", text: `Note ${index}` }],
+        items: [],
+      });
+    }
+    picksNow([pick("#h2", 0)], "click");
+    type("One more ");
+    act(() => session.submitNote());
+    const [card] = annotateCards();
+    expect(card?.title).toBe("This workspace has 100 notes");
+    expect(card?.tone).toBe("warn");
+    expect(card?.autoDismissMs).toBeUndefined();
+  });
+
+  it("replaces its card with the next one instead of stacking them", () => {
+    useWorkspaceStore.setState({ activeChatId: null } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    act(() => session.submitNote());
+    expect(annotateCards()).toHaveLength(1);
+  });
+});
+
+const BOX = { x: 20, y: 30, width: 100, height: 60 };
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  draw();
+}
+
+async function dragRegion(rect = BOX, scroll = { x: 0, y: 40 }) {
+  act(() => session.onRegionDrag({ phase: "end", rect, scroll }));
+  await settle();
+}
+
+function regionItemIds(): string[] {
+  return itemIds().filter((id) => id.startsWith("region"));
+}
+
+function deferredCapture() {
+  let release: () => void = () => {};
+  capture = () =>
+    new Promise((resolve) => {
+      release = () =>
+        resolve({ screenshot: SHOT, box: BOX, elements: [] });
+    });
+  return () => release();
+}
+
+describe("Annotate session regions", () => {
+  it("draws a region on drop and opens its note once the screenshot is in", async () => {
+    const release = deferredCapture();
+    act(() => session.onRegionDrag({ phase: "move", rect: BOX, scroll: { x: 0, y: 40 } }));
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 40 } }));
+    draw();
+    expect(session.regions).toHaveLength(1);
+    expect(session.note?.open).toBe(false);
+    expect(webview.captureRegion).toHaveBeenCalledWith(BOX);
+    release();
+    await settle();
+    expect(session.note?.open).toBe(true);
+    const [id] = regionItemIds();
+    const item = session.note?.baseItems.find((entry) => entry.id === id);
+    expect(item).toMatchObject({ kind: "region", rect: { x: 20, y: 70, width: 100, height: 60 } });
+    expect(regionMedia(id)).toMatchObject({ snapshot: SHOT, capturing: false, box: { x: 0, y: 0 } });
+    expect(webview.setRegions).toHaveBeenLastCalledWith(1, [item!.colorIndex]);
+  });
+
+  it("keeps what is under the region on its item", async () => {
+    await dragRegion();
+    const item = session.note?.baseItems[0];
+    expect(item?.kind === "region" ? item.elements?.[0]?.selector : null).toBe("#card");
+  });
+
+  it("gives a region a colour no pick holds", async () => {
+    picksNow([pick("#h2", 0)], "click");
+    await dragRegion();
+    const region = session.regions[0];
+    expect(region.colorIndex).toBe(1);
+  });
+
+  it("puts several regions in one note", async () => {
+    await dragRegion();
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    expect(regionItemIds()).toHaveLength(2);
+    expect(new Set(session.regions.map((region) => region.colorIndex)).size).toBe(2);
+  });
+
+  it("makes no region from a cancelled drag", () => {
+    act(() => session.onRegionDrag({ phase: "move", rect: BOX, scroll: { x: 0, y: 0 } }));
+    act(() => session.onRegionDrag({ phase: "cancel", rect: BOX, scroll: { x: 0, y: 0 } }));
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(session.regionDrag.get()).toBeNull();
+    expect(session.note).toBeNull();
+  });
+
+  it("steps back with Esc: note, then regions, then the mode", async () => {
+    await dragRegion();
+    type("Tighten this ");
+    act(() => session.escape());
+    expect(session.note?.open).toBe(false);
+    act(() => session.escape());
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(session.note).toBeNull();
+    // The words use the region, so it stays in the draft as its screenshot.
+    expect(annotateDraftFor(SCOPE, PAGE)?.items.map((item) => item.kind)).toEqual(["region"]);
+    act(() => session.escape());
+    expect(webview.setDesignMode).toHaveBeenCalledWith(false);
+  });
+
+  it("lets a region no words use go with Esc", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    act(() => session.escape());
+    act(() => session.escape());
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+    expect(regionMedia(id)).toBeUndefined();
+  });
+
+  it("clears the regions with the page's Esc", async () => {
+    await dragRegion();
+    act(() => session.onRegionsEscape());
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(session.note).toBeNull();
+  });
+
+  it("takes the box and drawings away when the Region pill is deleted", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    act(() => session.onItemsRemoved([id]));
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(regionMedia(id)).toBeUndefined();
+    expect(session.note?.baseItems).toHaveLength(0);
+  });
+
+  it("keeps a region in the note as a screenshot when the page reloads", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    type("Spacing ");
+    pageLoading = true;
+    picksNow([], "reset");
+    expect(session.regions).toHaveLength(0);
+    expect(webview.setRegions).toHaveBeenLastCalledWith(0, []);
+    expect(annotateDraftFor(SCOPE, PAGE)?.items.map((item) => item.id)).toEqual([id]);
+    expect(regionMedia(id)?.snapshot).toBe(SHOT);
+    pageLoading = false;
+    picksNow([pick("#h2", 0)], "click");
+    expect(regionItemIds()).toEqual([id]);
+    expect(session.regions).toHaveLength(0);
+  });
+
+  it("toggles tools with their keys while a region is drawn", async () => {
+    act(() => session.onRegionKey("pen"));
+    draw();
+    expect(session.tool).toBeNull();
+    await dragRegion();
+    act(() => session.onRegionKey("pen"));
+    draw();
+    expect(session.tool).toBe("pen");
+    act(() => session.toggleTool("rect"));
+    draw();
+    expect(session.tool).toBe("rect");
+    act(() => session.onRegionKey("rect"));
+    draw();
+    expect(session.tool).toBeNull();
+  });
+
+  it("undoes the last mark of the region drawn on", async () => {
+    await dragRegion();
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    const [first, second] = session.regions.map((region) => region.id);
+    act(() => session.addMark(first, { kind: "rect", x: 1, y: 1, width: 5, height: 5 }));
+    act(() => session.addMark(second, { kind: "rect", x: 2, y: 2, width: 5, height: 5 }));
+    act(() => session.addMark(first, { kind: "ellipse", x: 1, y: 1, width: 5, height: 5 }));
+    draw();
+    expect(session.canUndo).toBe(true);
+    act(() => session.onRegionKey("undo"));
+    draw();
+    expect(regionMedia(first)?.marks.map((mark) => mark.kind)).toEqual(["rect"]);
+    expect(regionMedia(second)?.marks).toHaveLength(1);
+    act(() => {
+      session.undoMark();
+    });
+    draw();
+    expect(regionMedia(first)?.marks).toHaveLength(0);
+    expect(session.canUndo).toBe(false);
+  });
+
+  it("retakes the screenshot where a moved region lands", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    act(() => session.moveRegion(id, { x: 60, y: 30, width: 100, height: 60 }));
+    await settle();
+    expect(webview.captureRegion).toHaveBeenLastCalledWith({ x: 60, y: 30, width: 100, height: 60 });
+    const item = session.note?.baseItems.find((entry) => entry.id === id);
+    expect(item?.rect).toEqual({ x: 60, y: 70, width: 100, height: 60 });
+  });
+
+  it("sends a note right after a move once the new screenshot is in", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    type("Here ");
+    const release = deferredCapture();
+    act(() => session.moveRegion(id, { x: 60, y: 30, width: 100, height: 60 }));
+    act(() => session.submitNote());
+    expect(hasPendingFileDelivery("chat-1")).toBe(false);
+    release();
+    await settle();
+    expect(hasPendingFileDelivery("chat-1")).toBe(true);
+    expect(session.note).toBeNull();
+  });
+
+  it("takes one screenshot at a time, so a second region keeps its picture", async () => {
+    // Main refuses a capture while another is in flight.
+    let busy = false;
+    const releases: Array<() => void> = [];
+    capture = () => {
+      if (busy) return Promise.resolve({ screenshot: undefined, box: undefined, elements: [] });
+      busy = true;
+      return new Promise((resolve) => {
+        releases.push(() => {
+          busy = false;
+          resolve({ screenshot: SHOT, box: BOX, elements: [] });
+        });
+      });
+    };
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 0 } }));
+    act(() => session.onRegionDrag({ phase: "end", rect: { x: 200, y: 30, width: 40, height: 40 }, scroll: { x: 0, y: 0 } }));
+    draw();
+    expect(webview.captureRegion).toHaveBeenCalledTimes(1);
+    releases.shift()?.();
+    await settle();
+    expect(webview.captureRegion).toHaveBeenCalledTimes(2);
+    releases.shift()?.();
+    await settle();
+    const [first, second] = session.regions.map((region) => region.id);
+    expect(regionMedia(first)?.snapshot).toBe(SHOT);
+    expect(regionMedia(second)?.snapshot).toBe(SHOT);
+  });
+
+  it("keeps the picture of every region a full note holds, and refuses one more", async () => {
+    for (let index = 0; index < ANNOTATE_NOTE_ITEMS_MAX; index += 1) {
+      await dragRegion({ x: index, y: 30, width: 40, height: 40 });
+    }
+    const ids = regionItemIds();
+    expect(ids).toHaveLength(ANNOTATE_NOTE_ITEMS_MAX);
+    expect(ids.every((id) => regionMedia(id)?.snapshot === SHOT)).toBe(true);
+    await dragRegion({ x: 500, y: 30, width: 40, height: 40 });
+    expect(regionItemIds()).toEqual(ids);
+    expect(session.regions).toHaveLength(ANNOTATE_NOTE_ITEMS_MAX);
+    expect(ids.every((id) => regionMedia(id)?.snapshot === SHOT)).toBe(true);
+  });
+
+  it("brings the page back and opens the note when main gives up on a screenshot", async () => {
+    capture = async () => ({ screenshot: undefined, box: undefined, elements: [] });
+    await dragRegion();
+    const [id] = regionItemIds();
+    expect(regionMedia(id)).toMatchObject({ capturing: false });
+    expect(regionMedia(id)?.snapshot).toBeUndefined();
+    expect(session.capturing).toBe(false);
+    expect(session.note?.open).toBe(true);
+    capture = async () => ({ screenshot: SHOT, box: BOX, elements: [] });
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    expect(regionMedia(regionItemIds()[1])?.snapshot).toBe(SHOT);
+  });
+
+  it("drops a screenshot that lands after Annotate turned off", async () => {
+    const release = deferredCapture();
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 0 } }));
+    draw();
+    const [id] = session.regions.map((region) => region.id);
+    annotating = false;
+    picksNow([], "reset");
+    release();
+    await settle();
+    expect(session.capturing).toBe(false);
+    expect(regionMedia(id)?.capturing ?? false).toBe(false);
+  });
+
+  it("settles a queued screenshot whose region left the page", async () => {
+    const release = deferredCapture();
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 0 } }));
+    type("Gap ");
+    const [first] = regionItemIds();
+    act(() => session.moveRegion(first, { x: 60, y: 30, width: 100, height: 60 }));
+    const captureBefore = webview.captureRegion;
+    // The page reloads while the move's screenshot waits for the first.
+    pageLoading = true;
+    picksNow([], "reset");
+    release();
+    await settle();
+    expect(captureBefore).toHaveBeenCalledTimes(1);
+    expect(webview.captureRegion).not.toHaveBeenCalled();
+    expect(regionMedia(first)?.capturing).toBe(false);
+  });
+
+  it("does not claim red marks on a picture they could not be drawn on", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    addRegionMark(id, { kind: "rect", x: 1, y: 1, width: 5, height: 5 });
+    // No decoded image here, so the screenshot goes alone.
+    expect(annotateRegionPictureOf(id)).toEqual({ dataUrl: SHOT, drawn: false });
+  });
+
+  it("draws a mark with the lit tool, kept inside the region", async () => {
+    await dragRegion();
+    act(() => session.toggleTool("rect"));
+    draw();
+    const box = host.querySelector<HTMLElement>("[data-annotate-region]")!;
+    expect(box.className).toContain("cursor-crosshair");
+    pointer("pointerdown", box, 10, 10);
+    pointer("pointermove", box, 70, 500);
+    pointer("pointerup", box, 70, 500);
+    draw();
+    expect(regionMedia(session.regions[0].id)?.marks).toEqual([
+      { kind: "rect", x: 10, y: 10, width: 60, height: 50 },
+    ]);
+  });
+
+  it("moves a region by hand when no tool is lit, and Esc drops the move", async () => {
+    await dragRegion();
+    const box = () => host.querySelector<HTMLElement>("[data-annotate-region]")!;
+    expect(box().className).toContain("cursor-grab");
+    pointer("pointerdown", box(), 30, 40);
+    pointer("pointermove", box(), 60, 40);
+    expect(session.regionMoving).toBe(true);
+    expect(box().className).toContain("cursor-grabbing");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    draw();
+    expect(session.regionMoving).toBe(false);
+    expect(session.note?.open).toBe(true);
+    pointer("pointerdown", box(), 30, 40);
+    pointer("pointermove", box(), 60, 40);
+    pointer("pointerup", box(), 60, 40);
+    await settle();
+    expect(webview.captureRegion).toHaveBeenLastCalledWith({ x: 50, y: 30, width: 100, height: 60 });
+  });
+});
+
+function pointer(type: string, target: Element, x: number, y: number) {
+  act(() => {
+    target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1 }),
+    );
+  });
+}
+

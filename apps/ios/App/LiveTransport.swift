@@ -66,11 +66,72 @@ actor LiveTransport: ShellTransport {
         return result
     }
 
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
+        let options: CloudAgentOptions
+        do {
+            options = try await read(.agentOptions, URLRequest(url: workspace(key).appending(component: "agent-options")),
+                                     key.account)
+        } catch let error as AuthHTTPError where error.status == 404 {
+            // A server before this route answers 404, as one does for a workspace you can't reach; either way the chat
+            // keeps its own agent and a send is judged by the server.
+            return nil
+        }
+        guard options.workspaceId.lowercased() == key.workspaceID.lowercased() else { throw ShellError.mismatchedOwner }
+        return options
+    }
+
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing {
         guard UUID(uuidString: owner.organizationID) != nil else { throw ShellError.mismatchedOwner }
         let url = api.appending(path: "v1/cloud-v2/organizations").appending(component: owner.organizationID)
             .appending(path: "computer/repositories")
         return try await read(.repositories, URLRequest(url: url), owner.account)
+    }
+
+    func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+        let parts = repository.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard UUID(uuidString: owner.organizationID) != nil, parts.count == 2,
+              CloudWorkspaceCreateRequest(organizationId: owner.organizationID, repository: repository).isValid
+        else { throw ShellError.mismatchedOwner }
+        let url = api.appending(path: "v1/cloud-v2/organizations").appending(component: owner.organizationID)
+            .appending(path: "github/repositories").appending(component: parts[0]).appending(component: parts[1])
+            .appending(component: "branches")
+        do {
+            let reply: CloudSourceBranches = try await read(.branches, URLRequest(url: url), owner.account)
+            return reply.branches
+        } catch let error as AuthHTTPError where (400..<500).contains(error.status) {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+    }
+
+    func createWorkspace(_ owner: OrganizationKey, _ create: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        guard create.organizationId == owner.organizationID, create.isValid else { throw ShellError.mismatchedOwner }
+        var request = CloudWorkspaceAPI.request(to: list)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+        request.httpBody = try JSONEncoder().encode(create)
+        let reply: CloudWorkspaceCreateReply
+        do { reply = try await read(.create, request, owner.account) }
+        catch let error as AuthHTTPError where (400..<500).contains(error.status) {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+        guard reply.workspace.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        return reply
+    }
+
+    /// Asks for a bridge ticket without waking the workspace, then opens the socket on it. A workspace that isn't
+    /// running answers with a refusal the caller asks again on later, still without waking it; one that refuses the
+    /// phone ends the caller's retries.
+    func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
+        let request = try CloudBridge.connectRequest(workspace: workspace(key), idempotencyKey: UUID().uuidString.lowercased())
+        let ticket: CloudBridgeTicket
+        do { ticket = try await read(.connect, request, key.account) }
+        catch let error as AuthHTTPError where (400..<500).contains(error.status) && error.status != 429 {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+        guard let url = ticket.socketURL else { throw BridgeTicketInvalid() }
+        return WebSocketBridge(url: url, protocols: ticket.offeredProtocols)
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
@@ -80,6 +141,50 @@ actor LiveTransport: ShellTransport {
         guard result.items.allSatisfy({ $0.receipt.chatId == key.chatID && $0.receipt.workspaceId == key.workspace.workspaceID })
         else { throw ShellError.mismatchedOwner }
         return result
+    }
+
+    /// Posts the saved bytes as they are. Nothing here retries: the caller decides from what the answer proved.
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        do {
+            var request = try URLRequest(url: workspace(key.workspace).appending(component: "prompts"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+            let data = try await auth.cloudRead(request, owner: key.workspace.account, route: .send)
+            guard let reply = try? JSONDecoder().decode(CloudPromptReply.self, from: data),
+                  reply.receipt.workspaceId == key.workspace.workspaceID, reply.receipt.chatId == key.chatID else { return .lost }
+            return .accepted(reply.receipt)
+        } catch let error as AuthHTTPError {
+            return CloudSendOutcome(status: error.status, code: error.code)
+        } catch let error as URLError {
+            return CloudSendOutcome(error.code)
+        } catch let error as AuthFailure {
+            switch error {
+            case .upgradeRequired, .clientDisabled: await stopped(error)
+            default: break
+            }
+            return .neverLeft
+        } catch is CancellationError {
+            return .neverLeft
+        } catch ShellError.mismatchedOwner {
+            return .refused("mismatched_owner")
+        } catch {
+            return .lost
+        }
+    }
+
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        guard stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        var request = try URLRequest(url: workspace(key.workspace).appending(path: "prompts/stop"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(stop)
+        do {
+            let reply: CloudPromptStopReply = try await read(.stop, request, key.workspace.account)
+            return stop.outcome(for: reply)
+        } catch let refusal as CloudRefusal where refusal.code == CloudErrorCode.promptEpochChanged.rawValue {
+            return .readEpochAndOfferStop
+        }
     }
 
     private func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,

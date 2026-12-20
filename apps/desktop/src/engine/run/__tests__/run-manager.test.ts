@@ -34,6 +34,8 @@ function fakePty() {
     wrapped: boolean;
   }> = [];
   const envs: Array<Record<string, string> | undefined> = [];
+  const scripts: boolean[] = [];
+  const notices: Array<string | undefined> = [];
   const killed: string[] = [];
   const svc = {
     has: (id: string) => live.has(id),
@@ -47,9 +49,12 @@ function fakePty() {
       resolvedCwd?: string;
       command?: string;
       env?: Record<string, string>;
+      repositoryScript?: boolean;
+      notice?: string;
       wrapSpawn?: (request: unknown) => unknown;
     }) => {
       live.add(opts.sessionId);
+      scripts.push(opts.repositoryScript === true);
       created.push({
         sessionId: opts.sessionId,
         command: opts.command,
@@ -57,6 +62,7 @@ function fakePty() {
         wrapped: typeof opts.wrapSpawn === "function",
       });
       envs.push(opts.env);
+      notices.push(opts.notice);
       return {
         sessionId: opts.sessionId,
         pid: 1,
@@ -66,7 +72,7 @@ function fakePty() {
       };
     },
   };
-  return { svc: svc as unknown as PtyService, live, created, envs, killed };
+  return { svc: svc as unknown as PtyService, live, created, envs, notices, killed, scripts };
 }
 
 function sampleWorkspace(id: string): Workspace {
@@ -157,6 +163,7 @@ describe("RunManager", () => {
       cwd: string;
       workspaceId: string | null;
       repoRoot?: string | null;
+      onNotice?: (text: string) => void;
     }) => Promise<Record<string, string> | undefined>,
     boundaryFactory: RepoTaskBoundaryFactory = async () =>
       preparedTestBoundary(),
@@ -191,7 +198,7 @@ describe("RunManager", () => {
   });
 
   it("start spawns the command as the PTY's foreground process + registers it", async () => {
-    const { svc, created } = fakePty();
+    const { svc, created, scripts } = fakePty();
     const registered: string[] = [];
     const mgr = make(svc, registered);
     const res = await mgr.start(startArgs());
@@ -204,6 +211,8 @@ describe("RunManager", () => {
         wrapped: true,
       },
     ]);
+    // Run scripts use sh syntax, so a fish or nushell login shell must not run them.
+    expect(scripts).toEqual([true]);
     expect(registered).toEqual([SID]);
     expect(mgr.info([SID], WS).dev).toMatchObject({
       state: "running",
@@ -324,6 +333,20 @@ describe("RunManager", () => {
       expect.objectContaining({ cwd: FOLDER, workspaceId: WS, repoRoot: "/tmp/test-repo",
         workspace: expect.objectContaining({ path: FOLDER, canonicalId: expect.any(String) }) }),
     ]);
+  });
+
+  it("shows the env builder's notice once at the top of the Run tab", async () => {
+    const { svc, notices } = fakePty();
+    const mgr = make(svc, [], async (ctx) => {
+      ctx.onNotice?.("direnv: .envrc is blocked");
+      return { PATH: "/login/bin" };
+    });
+    await mgr.start(startArgs());
+    expect(notices).toEqual(["direnv: .envrc is blocked"]);
+    mgr.stop(SID);
+    const quiet = fakePty();
+    await make(quiet.svc).start(startArgs());
+    expect(quiet.notices).toEqual([undefined]);
   });
 
   it("an env-builder failure still runs the action (spawn-layer env fallback)", async () => {
@@ -488,6 +511,24 @@ describe("RunManager", () => {
     release();
     expect(await first).toEqual({ alreadyRunning: false });
     expect(created).toHaveLength(1);
+  });
+
+  it("reports a running action until it exits or is stopped", async () => {
+    const { svc, live } = fakePty();
+    const mgr = make(svc);
+    expect(mgr.hasRunningAction()).toBe(false);
+    const started = mgr.start(startArgs());
+    expect(mgr.hasRunningAction()).toBe(true);
+    await started;
+    expect(mgr.hasRunningAction()).toBe(true);
+    live.delete(SID);
+    mgr.handleExit(SID, 143);
+    expect(mgr.hasRunningAction()).toBe(false);
+
+    await mgr.start(startArgs());
+    expect(mgr.hasRunningAction()).toBe(true);
+    mgr.stop(SID);
+    expect(mgr.hasRunningAction()).toBe(false);
   });
 
   it("a live action is focused, not respawned (alreadyRunning)", async () => {

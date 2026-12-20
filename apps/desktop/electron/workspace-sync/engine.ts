@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, lstat, mkdir, open, opendir, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, sep } from "node:path";
 import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotReply,
   type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
 import { admitEntries, inspectSyncParent, safeParent, type SyncProblem } from "./paths";
@@ -40,7 +40,9 @@ interface FileState {
   localIdentity?: LocalIdentity;
 }
 interface SyncState { version: 1; workspaceId: string; epoch?: string; seq?: number; files: Record<string, FileState>; directories?: Record<string, LocalIdentity>; git?: GitState }
-export interface SyncIdentity { workspaceId: string; accountId: string; deviceId: string }
+/** `repositoryId` (sync-repositories-v1): the one repository of a workspace of several that this folder mirrors. A folder
+ * whose root names another, or none, is another mirror's (other_workspace); absent for a workspace of one. */
+export interface SyncIdentity { workspaceId: string; accountId: string; deviceId: string; repositoryId?: string }
 export interface SyncResult {
   state: "in_sync" | "retry" | "stopped";
   problems: SyncProblem[];
@@ -48,12 +50,17 @@ export interface SyncResult {
   stopped?: SyncSnapshotReply["stopped"];
   /** The real clone: in step with the cloud HEAD, Git missing on this Mac, or a failed update (retried next cycle). */
   git?: "ok" | "missing" | "failed";
+  /** After a failed update: when it is next attempted (engine clock), or once sooner in that wait for a new cloud HEAD. */
+  gitRetryAt?: number;
   storage?: WorkspaceSyncStorage;
   /** For the [workspace-sync] log: counts only, never paths. */
   stats?: { kind: "full" | "delta"; files: number; bytes: number; deletes: number };
 }
 
 const META = ".zeros-sync", OVERWRITTEN_DAYS = 7, OVERWRITTEN_BYTES = 500 * 1024 * 1024;
+/** Waits after consecutive failed Git updates. A failure that repeats (an object fsck rejects, a full disk, a read-only
+ * .git) would otherwise download the whole bundle again on every pull. */
+const GIT_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 const IGNORED_IN_EMPTY = new Set([".DS_Store", META]);
 
 /** Order 3's Mac half, in Electron main only: one cloud checkout mirrored into
@@ -68,6 +75,9 @@ export class SyncEngine {
   private committing: Promise<void> = Promise.resolve();
   private counts = { files: 0, bytes: 0, deletes: 0 };
   private readonly budget = new ByteBudget(SYNC_LIMITS.macInFlightBytes);
+  /** The last failed Git update: how many in a row, the cloud HEAD it targeted, when the next attempt is due, and
+   * whether this window's one early attempt for a new HEAD was already spent. */
+  private gitRetry: { failures: number; head: string; at: number; early: boolean } | undefined;
   private constructor(readonly root: string, private readonly identity: SyncIdentity, private state: SyncState, private readonly deps: SyncEngineDeps) {}
 
   static async open(folder: string, identity: SyncIdentity, deps: Partial<SyncEngineDeps> = {}): Promise<SyncEngine> {
@@ -76,10 +86,12 @@ export class SyncEngine {
     const meta = join(root, META), marker = join(meta, "root.json");
     const metaInfo = await lstat(meta).catch(() => null);
     if (metaInfo && (metaInfo.isSymbolicLink() || !metaInfo.isDirectory())) throw new SyncRootError("unsafe_root");
-    const existing = metaInfo ? await readFile(marker, "utf8").then(text => JSON.parse(text) as Partial<SyncIdentity>, () => null) : null;
+    // Unreadable metadata is an error, never a fresh root or state: that would download over the person's files.
+    const existing = metaInfo ? await readFile(marker, "utf8").then(text => JSON.parse(text) as Partial<SyncIdentity>, unlessDenied) : null;
     if (deps.archivedCleanup && (!existing || root !== folder)) throw new SyncRootError("unsafe_root");
     if (existing) {
-      if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId) throw new SyncRootError("other_workspace");
+      if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId
+        || existing.repositoryId !== identity.repositoryId) throw new SyncRootError("other_workspace");
     } else if ((await readdir(root)).some(name => !IGNORED_IN_EMPTY.has(name))) throw new SyncRootError("not_empty");
     const created: Array<[string, LocalIdentity]> = [];
     if (!deps.archivedCleanup) {
@@ -106,7 +118,7 @@ export class SyncEngine {
       }
       if (!existing) await writeAtomic(meta, "root.json", JSON.stringify({ version: 1, ...identity }));
     }
-    const saved = await readFile(join(meta, "state.json"), "utf8").then(text => JSON.parse(text) as SyncState, () => null);
+    const saved = await readFile(join(meta, "state.json"), "utf8").then(text => JSON.parse(text) as SyncState, unlessDenied);
     const state: SyncState = saved?.version === 1 && saved.workspaceId === identity.workspaceId && saved.files && typeof saved.files === "object"
       ? saved : { version: 1, workspaceId: identity.workspaceId, files: {} };
     // The direct path is not paced (one read in flight per Mac instead).
@@ -231,11 +243,19 @@ export class SyncEngine {
     }
   }
 
+  // Closing a socket cannot cancel a response already queued for delivery.
+  private requireCurrent() {
+    this.deps.signal?.throwIfAborted();
+    if (this.deps.isCurrent && !this.deps.isCurrent()) throw new Error("Device sync stopped.");
+  }
+
   /** One cycle: the snapshot since our position (all pages of a full one), then
    * apply. `retry` means the cloud moved during the cycle; pull again soon. */
   async pull(source: SyncSource, onProgress: (remaining: number) => void = () => {}): Promise<SyncResult> {
+    this.requireCurrent();
     this.stamp = undefined; this.changedInCycle = false; this.counts = { files: 0, bytes: 0, deletes: 0 };
     let reply = await source.snapshot(this.state.epoch !== undefined && this.state.seq !== undefined ? { epoch: this.state.epoch, seq: this.state.seq } : {});
+    this.requireCurrent();
     if (reply.stopped) return { state: "stopped", problems: [], skipped: [], stopped: reply.stopped };
     let full: SyncEntry[] | undefined, skipped = reply.skipped ?? [];
     const head = reply.head;
@@ -245,12 +265,16 @@ export class SyncEngine {
       while (reply.nextPage) {
         reply = await source.snapshot({ page: reply.nextPage });
         // A page from another view (expired, restarted) means start over next cycle.
+        this.requireCurrent();
         if (!reply.full || reply.epoch !== epoch || reply.seq !== seq) return { state: "retry", problems: [], skipped };
         full.push(...reply.full);
         skipped = reply.skipped ?? skipped;
       }
     }
     const pacer = this.pacer();
+    // The folder or its metadata unreadable stops the pull (one entry only skips): nothing below it can be judged.
+    await probe(this.root);
+    await probe(join(this.root, META));
     try {
       // A first sync builds the clone first, so a long first transfer is already a Git folder.
       const early = head && !this.state.git ? await this.syncGit(source, head) : undefined;
@@ -258,13 +282,17 @@ export class SyncEngine {
       const problems = full ? await this.applyFull(source, full, pacer, onProgress) : await this.applyChanges(source, reply.changes ?? [], reply.deletes ?? [], pacer, onProgress);
       const stats = { kind: full ? "full" as const : "delta" as const, ...this.counts };
       if (this.changedInCycle) { await this.commit(); return { state: "retry", problems: [], skipped, stats }; }
-      this.state.epoch = reply.epoch; this.state.seq = reply.seq;
-      await this.commit();
+      this.requireCurrent();
+      // An entry skipped for permission is retried: the cursor stays, so the next pull asks for its change again.
+      await (problems.some(problem => problem.reason === "permission_denied") ? this.commit() : this.commit({ epoch: reply.epoch, seq: reply.seq }));
       await this.pruneOverwritten();
       const git = early ?? (head ? await this.syncGit(source, head) : undefined);
       if (git === "too_many_bytes") return { state: "stopped", problems, skipped, stopped: "too_many_bytes", stats };
+      this.requireCurrent();
       const storage = await this.deps.git.storage?.(stats.files > 0 || stats.deletes > 0).catch(() => undefined);
-      return { state: "in_sync", problems, skipped, stats, ...(git ? { git } : {}), ...(storage ? { storage } : {}) };
+      this.requireCurrent();
+      return { state: "in_sync", problems, skipped, stats, ...(git ? { git } : {}), ...(git === "failed" && this.gitRetry ? { gitRetryAt: this.gitRetry.at } : {}),
+        ...(storage ? { storage } : {}) };
     } catch (error) {
       await this.commit();
       if (error instanceof SyncChangedError) return { state: "retry", problems: [], skipped };
@@ -277,15 +305,28 @@ export class SyncEngine {
     if (!source.bootstrap || !source.bundleRead) return undefined;
     const current = this.state.git;
     if (!await this.deps.git.available()) return "missing";
+    const target = head.branch + "\0" + head.sha;
     try {
-      if (current?.head === head.sha && current.branch === head.branch && await this.deps.git.current?.(current)) return "ok";
+      if (current?.head === head.sha && current.branch === head.branch && await this.deps.git.current?.(current)) {
+        this.gitRetry = undefined;
+        return "ok";
+      }
+      // One new cloud HEAD per window is tried at once; later ones wait for the window, so a workspace that commits
+      // often cannot start a download on every pull.
+      if (this.gitRetry && this.deps.now() < this.gitRetry.at && (this.gitRetry.head === target || this.gitRetry.early)) return "failed";
+      this.requireCurrent();
       const next = await this.deps.git.apply({ bootstrap: source.bootstrap.bind(source), bundleRead: source.bundleRead.bind(source) }, current);
       if (next === "too_many_bytes") return next;
       this.state.git = next;
       await this.commit();
+      this.gitRetry = undefined;
       return "ok";
-    } catch {
-      // The files stay in sync; the clone is finished next cycle (nothing was recorded).
+    } catch (error) {
+      if (this.deps.retryGitFailure?.(error)) throw error;
+      // The files stay in sync; nothing was recorded, so the clone is finished at a later attempt.
+      const failures = (this.gitRetry?.failures ?? 0) + 1;
+      const early = !!this.gitRetry && this.deps.now() < this.gitRetry.at;
+      this.gitRetry = { failures, head: target, early, at: this.deps.now() + GIT_RETRY_MS[Math.min(failures, GIT_RETRY_MS.length) - 1]! };
       return "failed";
     }
   }
@@ -294,13 +335,14 @@ export class SyncEngine {
     const { admitted, problems } = admitEntries(entries);
     const wanted = new Set(admitted.map(entry => entry.path));
     // Deletes first: a path can change case or type between views.
-    for (const path of Object.keys(this.state.files)) if (!wanted.has(path)) await this.remove(path);
+    for (const path of Object.keys(this.state.files)) if (!wanted.has(path)) await this.removeOrSkip(path, problems);
     await this.writeAll(source, admitted, pacer, problems, onProgress);
     return problems;
   }
 
   private async applyChanges(source: SyncSource, changes: SyncEntry[], deletes: string[], pacer: Pacer, onProgress: (remaining: number) => void): Promise<SyncProblem[]> {
-    for (const path of deletes) if (isSyncPath(path) && this.state.files[path]) await this.remove(path);
+    const skipped: SyncProblem[] = [];
+    for (const path of deletes) if (isSyncPath(path) && this.state.files[path]) await this.removeOrSkip(path, skipped);
     // Admission judges changes against the paths already mirrored, so a new
     // case twin of an existing file is refused like one in a full inventory.
     const mirrored = Object.entries(this.state.files).filter(([path]) => !changes.some(change => change.path === path))
@@ -308,7 +350,7 @@ export class SyncEngine {
     const { admitted, problems } = admitEntries([...mirrored, ...changes]);
     const changed = new Set(changes.map(change => change.path));
     await this.writeAll(source, admitted.filter(entry => changed.has(entry.path)), pacer, problems, onProgress);
-    return problems;
+    return [...skipped, ...problems];
   }
 
   /** Small files go in batches when the worker serves them; others are read in
@@ -324,8 +366,10 @@ export class SyncEngine {
     const worker = async () => {
       for (let group = groups.shift(); group && failure === undefined; group = groups.shift()) {
         try {
+          this.requireCurrent();
           if (group.batch) {
             const contents = await this.fetchBatch(source, group.entries);
+            this.requireCurrent();
             for (const entry of group.entries) {
               const content = contents.get(entry.path);
               if (content === "changed") { this.changedInCycle = true; onProgress(--remaining); continue; }
@@ -377,15 +421,24 @@ export class SyncEngine {
     return contents;
   }
 
-  /** Write one cloud entry unless the local file is already exactly it. */
+  /** Write one cloud entry unless the local file is already exactly it. An entry this user may not reach is skipped. */
   private async write(source: SyncSource, entry: SyncEntry, pacer: Pacer, content?: Buffer): Promise<SyncProblem["reason"] | undefined> {
+    try { return await this.writeEntry(source, entry, pacer, content); } catch (error) {
+      if (this.entryDenied(error)) return "permission_denied";
+      throw error;
+    }
+  }
+
+  private async writeEntry(source: SyncSource, entry: SyncEntry, pacer: Pacer, content?: Buffer): Promise<SyncProblem["reason"] | undefined> {
+    this.requireCurrent();
     const absolute = join(this.root, ...entry.path.split("/"));
     const recordDirectory = (path: string, info: Stats) => {
       Object.defineProperty(this.state.directories ??= {}, path, { value: localIdentity(info), enumerable: true, writable: true, configurable: true });
     };
     const parent = await safeParent(this.root, entry.path, true, recordDirectory);
     if (!parent) return "unsafe_parent";
-    const previous = this.state.files[entry.path], local = await lstat(absolute).catch(() => null);
+    const previous = this.state.files[entry.path], local = await lstat(absolute).catch(unlessDenied);
+    this.requireCurrent();
     if (local && !previous) return "local_file";
     if (local && local.isDirectory()) return "type_conflict";
     if (previous && local && untouched(previous, local)) {
@@ -397,17 +450,25 @@ export class SyncEngine {
         }
         return undefined;
       }
-    } else if (previous && local && await this.edited(absolute, previous, local)) await this.keepOverwritten(entry.path, absolute);
+    }
     const temp = join(this.root, META, "tmp", randomUUID());
     try {
       if (entry.symlink !== undefined) await symlink(entry.symlink, temp);
       else if (content) await this.place(entry, temp, content);
       else await this.download(source, entry, temp, pacer);
+      this.requireCurrent();
       const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
       if (await safeParent(this.root, entry.path, false) !== parent) return "unsafe_parent";
-      const now = await lstat(absolute).catch(() => null);
+      const now = await lstat(absolute).catch(unlessDenied);
       if (now?.isDirectory()) return "type_conflict";
+      this.requireCurrent();
+      if (now && !previous) return "local_file";
+      // Keep the current edit in place until all bytes have arrived and
+      // passed the hash check. It may have changed during the download.
+      if (previous && now && !untouched(previous, now) && await this.edited(absolute, previous, now))
+        await this.keepOverwritten(entry.path, absolute);
+      this.requireCurrent();
       await rename(temp, absolute);
       this.record(entry, written);
     } finally { await rm(temp, { force: true }).catch(() => {}); }
@@ -422,6 +483,7 @@ export class SyncEngine {
       for (let offset = 0; offset < entry.size; ) {
         const length = Math.min(SYNC_LIMITS.macRequestBytes, entry.size - offset);
         const chunk = await this.budget.run(length, () => source.read({ path: entry.path, sha256: entry.sha256, offset, length }));
+        this.requireCurrent();
         const bytes = Buffer.from(chunk.base64, "base64");
         if (bytes.length !== chunk.bytes || !bytes.length || bytes.length > length) throw new SyncChangedError();
         hash.update(bytes); await file.write(bytes, 0, bytes.length, offset);
@@ -441,20 +503,41 @@ export class SyncEngine {
     await chmod(temp, entry.mode);
   }
 
+  /** A permission refusal for an entry, not for the metadata, which stops the pull. */
+  private entryDenied(error: unknown): boolean {
+    const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
+    const meta = join(this.root, META);
+    return (code === "EACCES" || code === "EPERM") && typeof path === "string" && path.startsWith(this.root + sep) &&
+      path !== meta && !path.startsWith(meta + sep);
+  }
+
+  /** remove(), or a permission_denied problem that keeps the record, so the delete happens once permitted. */
+  private async removeOrSkip(path: string, problems: SyncProblem[]): Promise<void> {
+    try { await this.remove(path); } catch (error) {
+      if (!this.entryDenied(error)) throw error;
+      problems.push({ path, reason: "permission_denied" });
+    }
+  }
+
   /** Delete a path this engine wrote, keeping a local edit first. */
   private async remove(path: string): Promise<void> {
+    this.requireCurrent();
     const previous = this.state.files[path], absolute = join(this.root, ...path.split("/"));
-    delete this.state.files[path];
-    if (!previous || !await safeParent(this.root, path)) return;
-    const local = await lstat(absolute).catch(() => null);
-    if (!local || local.isDirectory()) return;
+    if (!previous) return;
+    // A path it may not read or delete stays owned (the error stops this pull), so it goes once permitted again.
+    const parent = await safeParent(this.root, path);
+    const local = parent ? await lstat(absolute).catch(unlessDenied) : null;
+    this.requireCurrent();
+    if (!parent || !local || local.isDirectory()) { delete this.state.files[path]; return; }
     if (!untouched(previous, local) && await this.edited(absolute, previous, local)) await this.keepOverwritten(path, absolute);
-    else await unlink(absolute).catch(() => {});
+    else { this.requireCurrent(); await unlink(absolute).catch(unlessDenied); }
+    delete this.state.files[path];
     this.counts.deletes++;
     // Empty directories the mirror no longer needs go too; others stay.
-    for (let directory = dirname(absolute); directory.startsWith(this.root + "/") && directory !== this.root; directory = dirname(directory)) {
+    for (let directory = dirname(absolute); directory.startsWith(this.root + sep) && directory !== this.root; directory = dirname(directory)) {
+      this.requireCurrent();
       if (!await rmdir(directory).then(() => true, () => false)) break;
-      if (this.state.directories) delete this.state.directories[directory.slice(this.root.length + 1)];
+      if (this.state.directories) delete this.state.directories[directory.slice(this.root.length + 1).split(sep).join("/")];
     }
   }
 
@@ -465,9 +548,11 @@ export class SyncEngine {
   }
 
   private async keepOverwritten(path: string, absolute: string): Promise<void> {
+    this.requireCurrent();
     this.stamp ??= `${new Date(this.deps.now()).toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
     const destination = join(this.root, META, "overwritten", this.stamp, ...path.split("/"));
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+    this.requireCurrent();
     await rename(absolute, destination);
   }
 
@@ -477,12 +562,13 @@ export class SyncEngine {
     const cutoff = this.deps.now() - OVERWRITTEN_DAYS * 86_400_000;
     const kept: Array<{ name: string; bytes: number }> = [];
     for (const name of names) {
+      this.requireCurrent();
       const created = Date.parse(name.slice(0, 24).replace(/^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z.*/, "$1:$2:$3.$4Z"));
       if (!Number.isFinite(created) || created < cutoff) { await rm(join(base, name), { recursive: true, force: true }); continue; }
       kept.push({ name, bytes: await treeBytes(join(base, name)) });
     }
     let total = kept.reduce((sum, item) => sum + item.bytes, 0);
-    for (const item of kept) { if (total <= this.deps.overwrittenBytes) break; await rm(join(base, item.name), { recursive: true, force: true }); total -= item.bytes; }
+    for (const item of kept) { if (total <= this.deps.overwrittenBytes) break; this.requireCurrent(); await rm(join(base, item.name), { recursive: true, force: true }); total -= item.bytes; }
   }
 
   private record(entry: SyncEntry, local: Stats): void {
@@ -492,8 +578,18 @@ export class SyncEngine {
   }
 
   /** One state.json write at a time, in order (writes run concurrently). */
-  private commit(): Promise<void> {
-    const next = this.committing.catch(() => {}).then(() => writeAtomic(join(this.root, META), "state.json", JSON.stringify(this.state)));
+  private commit(cursor?: { epoch: string; seq: number }): Promise<void> {
+    const next = this.committing.catch(() => {}).then(async () => {
+      this.requireCurrent();
+      const state = cursor ? { ...this.state, ...cursor } : this.state;
+      const text = JSON.stringify(state);
+      await writeAtomic(join(this.root, META), "state.json", text, () => {
+        this.requireCurrent();
+        this.deps.beforeStatePublish?.(text);
+        this.requireCurrent();
+      });
+      if (cursor) Object.assign(this.state, cursor);
+    });
     this.committing = next;
     return next;
   }
@@ -514,6 +610,9 @@ export interface SyncEngineDeps {
   now(): number; sleep(ms: number): Promise<void>; paceBytesPerSecond: number; commitEvery: number; overwrittenBytes: number;
   git: Pick<GitMirror, "available" | "apply"> & Partial<Pick<GitMirror, "current" | "storage">>;
   gitFactory?(root: string, meta: string): GitMirror;
+  retryGitFailure?(error: unknown): boolean;
+  /** Seal the exact bytes about to replace the old cursor, before rename. */
+  beforeStatePublish?(text: string): void;
   archivedCleanup?: boolean;
   signal?: AbortSignal;
   isCurrent?(): boolean;
@@ -524,15 +623,28 @@ const untouched = (previous: FileState, local: Stats) => local.size === previous
 const localIdentity = (info: Stats): LocalIdentity => ({ device: info.dev, inode: info.ino, birthtimeMs: info.birthtimeMs });
 const matchesIdentity = (info: Stats, identity: LocalIdentity) =>
   info.dev === identity.device && info.ino === identity.inode && info.birthtimeMs === identity.birthtimeMs;
+/** Opens and closes a directory, so a folder this user may not read fails with its own path. */
+const probe = async (path: string) => { await (await opendir(path)).close(); };
+/** A read that fails only for lack of permission is rethrown; any other failure reads as absent, as before. */
+const unlessDenied = (error: NodeJS.ErrnoException): null => {
+  if (error.code === "EACCES" || error.code === "EPERM") throw error;
+  return null;
+};
 const missingEntry = (error: NodeJS.ErrnoException): null => {
   if (error.code === "ENOENT") return null;
   throw error;
 };
 
-async function writeAtomic(directory: string, name: string, text: string): Promise<void> {
+async function writeAtomic(directory: string, name: string, text: string, beforePublish?: () => void): Promise<void> {
   const temp = join(directory, `.${name}.${randomUUID()}`);
   await writeFile(temp, text, { mode: 0o600, flag: "wx" });
-  await rename(temp, join(directory, name));
+  try {
+    beforePublish?.();
+    await rename(temp, join(directory, name));
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 async function hashFile(path: string): Promise<string> {

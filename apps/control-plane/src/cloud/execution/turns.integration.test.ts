@@ -34,6 +34,32 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [f.workspace.id])).rowCount).toBe(0);
   });
 
+  it("names an activated message's sender only to a worker that tells its agent", async () => {
+    await f.login(f.creator); await f.login(f.viewer);
+    await pool.query("UPDATE users SET display_name=$2 WHERE id=$1", [f.viewer.id, "  Sam Rivera "]);
+    await pool.query("UPDATE users SET display_name=NULL WHERE id=$1", [f.creator.id]);
+    const capable = `${f.features},prompt-sender-name-v1`;
+    const offered = async (features: string) => {
+      const pull = await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features }); expect(pull.status).toBe(200);
+      return Object.fromEntries((await pull.json()).prompts.map((item: { payload: { userMessageId: string } }) => [item.payload.userMessageId, item]));
+    };
+    expect((await f.hello(capable)).status).toBe(200);
+    // One chat each: an older pending message holds back a newer one in its chat.
+    const legacy = f.prompt(undefined, { chatId: "legacy" });
+    expect((await f.send(legacy)).status).toBe(201);
+    expect((await offered(capable))[legacy.userMessageId]).not.toHaveProperty("senderName");
+    await f.activate();
+    const viewer = f.prompt(), creator = f.prompt(undefined, { chatId: "creator" });
+    expect((await f.send(viewer, f.viewer)).status).toBe(201);
+    expect((await f.send(creator)).status).toBe(201);
+    const named = await offered(capable);
+    expect(named[viewer.userMessageId]).toMatchObject({ senderUserId: f.viewer.id, senderName: "Sam Rivera" });
+    expect(named[creator.userMessageId]).toMatchObject({ senderUserId: f.creator.id, senderName: f.creator.id });
+    const older = await offered(f.features);
+    expect(older[viewer.userMessageId]).toMatchObject({ senderUserId: f.viewer.id });
+    expect(older[viewer.userMessageId]).not.toHaveProperty("senderName");
+  });
+
   it("selects at begin and retains A's lease while B queues in the same chat", async () => {
     const a = await f.login(f.creator), b = await f.login(f.viewer);
     await f.activate(); expect((await f.hello()).status).toBe(200);

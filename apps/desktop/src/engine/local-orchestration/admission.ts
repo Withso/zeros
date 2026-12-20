@@ -15,6 +15,7 @@
 // get nothing.
 // ──────────────────────────────────────────────────────────
 
+import { workspaceToolDefinitions, workspaceToolRequest } from "@zeros/protocol/workspace-tools";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   LOCAL_ORCHESTRATION_ENV,
@@ -101,6 +102,7 @@ export async function callLocalTool(
   try {
     const parsed = parseLocalCliArgs(argv as string[]);
     if (parsed.help || !parsed.command) return text(parsed.help ?? 'Run ["--help"].');
+    if (parsed.inputFromStdin) return text(localFail("USAGE", "Use --input JSON directly in this tool."), true);
     if (parsed.messageFile !== undefined) {
       if (parsed.messageFile === "-" || !readMessageFile) {
         return text(localFail("USAGE", "The tool has no stdin: pass --message text or a --message-file inside your workspace."), true);
@@ -232,9 +234,18 @@ export class LocalOrchestrationAdmissions {
         assertActive: () => {
           if (revoked) throw new Error("Zeros Local CLI access for this agent has ended.");
         },
-        listTools: () => [RUN_TOOL],
+        listTools: () => [RUN_TOOL, ...workspaceToolDefinitions],
         callTool: async (name, raw, signal) => {
           if (revoked) return text(localFail("NO_CAPABILITY", "Zeros Local CLI access for this agent has ended."), true);
+          if (name === "ListWorkspaceTools" || name === "CallWorkspaceTool") {
+            const request = workspaceToolRequest.safeParse(name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw);
+            if (!request.success) return text(localFail("USAGE", "Invalid workspace tool request."), true);
+            const { requestId, ...args } = request.data;
+            const response = await service.call({ ...scope, surface: "tool" }, { command: "tools", args, requestId }, signal);
+            const result = response.ok ? response.result as Record<string, unknown>
+              : { ok: false, version: 1, placement: "local", error: response.error };
+            return { ...text(result, !response.ok), structuredContent: result };
+          }
           if (name !== "run") return text(localFail("USAGE", `Unknown tool ${name}.`), true);
           return callLocalTool(service, scope, raw, signal, async () => {
             const skill = this.options.skillFile();

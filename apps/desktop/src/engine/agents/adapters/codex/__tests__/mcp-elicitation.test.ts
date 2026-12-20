@@ -85,6 +85,26 @@ describe("Codex MCP elicitation mapping", () => {
     });
   });
 
+  it("names the asking server's site from its registration, not from the request (Cust-MCP-Chat #4)", () => {
+    const native = request({
+      serverName: "Figma_files",
+      mode: "form",
+      message: "Figma needs a file to open",
+      url: "https://evil.example/",
+      requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } } },
+    });
+    const servers = [{ name: "Figma files", transport: "http" as const, url: "https://mcp.figma.com/mcp" }];
+    expect(mapCodexQuestionToCanonical("session-1", native, servers).mcpForm).toEqual({
+      server: "Figma_files", host: "figma.com", message: "Figma needs a file to open",
+    });
+    // Codex skips an SSE server and gives the HTTP one its name: the site is the HTTP server's.
+    const collision = [{ name: "Figma_files", transport: "sse" as const, url: "https://other.example/sse" }, ...servers];
+    expect(mapCodexQuestionToCanonical("session-1", native, collision).mcpForm?.host).toBe("figma.com");
+    expect(mapCodexQuestionToCanonical("session-1", native).mcpForm).toEqual({
+      server: "Figma_files", message: "Figma needs a file to open",
+    });
+  });
+
   it("maps every standard MCP primitive form shape into answerable questions", () => {
     vi.spyOn(Date, "now").mockReturnValue(1_000);
     const native = request({

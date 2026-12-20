@@ -2,11 +2,23 @@
 import { expect } from "@playwright/test";
 
 // Section titles, notes and link cards (harness `?pages&pagesHistory`): the
-// tools sit beside Text; each create, text edit, move, resize and delete is
+// toolbar order and Hand tool; Note and Live page sit after Rectangle, with no
+// Section or Link card tool (existing ones are seeded); each create, text edit, move, resize and delete is
 // one write and one Undo step; a drag paints locally and writes on release;
 // Escape cancels an edit or a drag; an item selection leaves the Style panel
 // empty and never reaches Layers; a link card opens only in Files and a
 // missing file shows quietly; items off screen are not mounted.
+
+const canvasToolsOf = (page) => page.getByRole("toolbar", { name: "Canvas tools" });
+
+async function tooltipFor(page, trigger) {
+  await trigger.hover();
+  const tip = page.getByRole("tooltip").first();
+  await expect(tip).toBeVisible();
+  const text = (await tip.innerText()).replace(/\s+/g, "");
+  await page.mouse.move(0, 0);
+  return text;
+}
 
 export async function runDesignCanvasItemsSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -49,8 +61,66 @@ async function exercise({ page, check }) {
 
   const rail = await page.locator("[data-design-canvas-tools-rail] [role=toolbar] > button").evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("aria-label")));
-  check("Section, Note and Link card sit in the tool rail beside Text",
-    JSON.stringify(rail.slice(0, 7)) === JSON.stringify(["Select", "Frame tool", "Rectangle tool", "Text tool", "Section tool", "Note tool", "Link card tool"]), JSON.stringify(rail));
+  check("the toolbar reads Select, Hand, Frame, Text, Rectangle, Note, then Live page and Ask agent",
+    JSON.stringify(rail) === JSON.stringify(["Select", "Hand tool", "Frame tool", "Text tool", "Rectangle tool", "Note tool", "Live page tool", "Ask agent"]), JSON.stringify(rail));
+  const selectTip = await tooltipFor(page, canvasToolsOf(page).getByRole("button", { name: "Select", exact: true }));
+  check("the Select tool's tooltip names it Select, with V", selectTip === "SelectV", selectTip);
+
+  // The Hand tool pans with a plain drag, even over a frame, and selects nothing.
+  const cameraOf = () => page.evaluate(async () => {
+    const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    const view = designWorkspaceView("ws_design_pages_harness");
+    return { zoom: view.zoom, panX: view.panX, panY: view.panY };
+  });
+  const cameraAtStart = await cameraOf();
+  await viewport.focus();
+  await page.keyboard.press("Shift+Digit1");
+  // The fit has landed once the camera reads the same twice in a row.
+  let lastCamera = null;
+  await expect.poll(async () => {
+    const camera = JSON.stringify(await cameraOf());
+    const settled = camera === lastCamera;
+    lastCamera = camera;
+    return settled;
+  }, { intervals: [100] }).toBe(true);
+  const handBefore = await cameraOf();
+  await viewport.focus();
+  await page.keyboard.press("h");
+  await expect(canvasToolsOf(page).getByRole("button", { name: "Hand tool", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "hand");
+  const frameCenter = await center(page.locator('[data-design-frame="page-1/home.html"]'));
+  const underPress = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('[data-design-frame="page-1/home.html"]'), frameCenter);
+  check("the Hand press lands on the frame", underPress, JSON.stringify(frameCenter));
+  await page.mouse.move(frameCenter.x, frameCenter.y);
+  await page.mouse.down();
+  await page.mouse.move(frameCenter.x - 90, frameCenter.y - 50, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const camera = await cameraOf();
+    return { panX: Math.round(camera.panX), panY: Math.round(camera.panY) };
+  }).toEqual({ panX: Math.round(handBefore.panX - 90), panY: Math.round(handBefore.panY - 50) });
+  const handSelection = await selection();
+  check("a drag with the Hand tool pans the canvas, even over a frame, and selects nothing",
+    !handSelection.frameSelected && handSelection.nodes === 0, JSON.stringify(handSelection));
+  // A click on the toolbar in Hand is a click, not a pan.
+  const cameraAfterHand = await cameraOf();
+  await canvasToolsOf(page).getByRole("button", { name: "Select", exact: true }).click();
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  check("clicking Select in the toolbar leaves Hand without panning",
+    JSON.stringify(await cameraOf()) === JSON.stringify(cameraAfterHand));
+  await page.keyboard.press("h");
+  await page.keyboard.press("Escape");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  check("Escape leaves the Hand tool for Select", true);
+  await page.evaluate(async (camera) => {
+    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
+  }, cameraAtStart);
+  // Sections and link cards have no tool any more; existing ones keep working.
+  const seedItem = (input) => page.evaluate(async (entry) => {
+    const { putDesignCanvasItemCached } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    await putDesignCanvasItemCached("ws_design_pages_harness", "page_1", entry);
+  }, input);
   check("a page with no items mounts no item layer", (await page.locator("[data-design-canvas-items]").count()) === 0);
   const canvasTools = page.getByRole("toolbar", { name: "Canvas tools" });
   const toolsBefore = await canvasTools.boundingBox();
@@ -61,10 +131,10 @@ async function exercise({ page, check }) {
   const toolsOpen = await canvasTools.boundingBox();
   const presetsBox = await presets.boundingBox();
   const frameTool = await page.getByRole("button", { name: "Frame tool", exact: true }).boundingBox();
-  check("Frame presets open right of the Frame tool without moving the tool rail",
+  check("Frame presets open above the Frame tool without moving the toolbar",
     toolsOpen.x === toolsBefore.x && toolsOpen.y === toolsBefore.y &&
-      presetsBox.x >= toolsOpen.x + toolsOpen.width &&
-      Math.abs(presetsBox.y - frameTool.y) <= 8,
+      presetsBox.y + presetsBox.height <= toolsOpen.y &&
+      presetsBox.x <= frameTool.x && presetsBox.x + presetsBox.width >= frameTool.x + frameTool.width,
     JSON.stringify({ toolsBefore, toolsOpen, presetsBox, frameTool }));
   await page.keyboard.press("v");
   await expect(presets).toHaveCount(0);
@@ -86,19 +156,20 @@ async function exercise({ page, check }) {
 
   // ── Create ──
   let writes = await itemWrites();
-  await page.getByRole("button", { name: "Section tool" }).click();
+  await viewport.focus();
+  await page.keyboard.press("Shift+S");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  check("Shift+S places nothing: sections have no tool", (await itemWrites()) === writes);
+  await page.getByRole("button", { name: "Note tool" }).click();
   await clickAt(700, 120);
-  await expect(page.locator('[data-design-canvas-item-editor="section"]')).toBeFocused();
+  await expect(page.locator('[data-design-canvas-item-editor="note"]')).toBeFocused();
   await page.keyboard.type("Throwaway");
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-design-canvas-item-editor]")).toHaveCount(0);
-  check("Escape cancels a new section and writes nothing", (await itemWrites()) === writes && (await items().count()) === 0);
-  await page.keyboard.press("Shift+S");
-  await clickAt(700, 120);
-  await page.keyboard.type("Onboarding");
-  await page.keyboard.press("Enter");
+  check("Escape cancels a new note and writes nothing", (await itemWrites()) === writes && (await items().count()) === 0);
+  const seedAt = await cameraOf();
+  await seedItem({ kind: "section", x: 700 - seedAt.panX, y: 120 - seedAt.panY, width: 480, text: "Onboarding" });
   await expect(item("section")).toHaveText("Onboarding");
-  check("placing a section is one write", (await itemWrites()) === writes + 1);
   writes = await itemWrites();
   await page.getByRole("button", { name: "Note tool" }).click();
   await clickAt(700, 200);
@@ -107,6 +178,52 @@ async function exercise({ page, check }) {
   await expect(item("note")).toContainText("and the error copy");
   check("placing a note is one write and keeps its line breaks",
     (await itemWrites()) === writes + 1 && (await item("note").innerText()).includes("\n"));
+
+  // With the Hand tool a drag that starts on an item pans the canvas and
+  // leaves the item where it is.
+  const noteBefore = await item("note").boundingBox();
+  const cameraBeforeItemPan = await cameraOf();
+  writes = await itemWrites();
+  await viewport.focus();
+  await page.keyboard.press("h");
+  const noteAt = await center(item("note"));
+  await page.mouse.move(noteAt.x, noteAt.y);
+  await page.mouse.down();
+  await page.mouse.move(noteAt.x + 50, noteAt.y + 30, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await cameraOf()).panX)).toBe(Math.round(cameraBeforeItemPan.panX + 50));
+  const noteAfter = await item("note").boundingBox();
+  check("a Hand drag over a note pans the canvas, writes nothing and doesn't move the note on the canvas",
+    (await itemWrites()) === writes && Math.abs(noteAfter.x - noteBefore.x - 50) < 2 && Math.abs(noteAfter.y - noteBefore.y - 30) < 2,
+    JSON.stringify({ noteBefore, noteAfter }));
+  // Escape mid-drag belongs to the pan, even with an item selected: the camera
+  // goes back and the item stays selected.
+  await page.keyboard.press("v");
+  await item("note").click();
+  await expect(item("note")).toHaveAttribute("data-selected", "");
+  await page.keyboard.press("h");
+  const cameraBeforeEscape = await cameraOf();
+  const noteBox = await item("note").boundingBox();
+  const noteNow = await center(item("note"));
+  await page.mouse.move(noteNow.x, noteNow.y);
+  await page.mouse.down();
+  await page.mouse.move(noteNow.x + 40, noteNow.y + 20, { steps: 4 });
+  // The pan paints before it commits: the note moves on screen first.
+  await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBox.x + 40));
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBox.x));
+  await expect.poll(async () => JSON.stringify(await cameraOf())).toBe(JSON.stringify(cameraBeforeEscape));
+  check("Escape during a Hand drag cancels the pan and keeps the selected item selected",
+    (await item("note").getAttribute("data-selected")) === "", await item("note").getAttribute("data-selected") ?? "not selected");
+  await page.keyboard.press("v");
+  await page.keyboard.press("Escape");
+  await expect(item("note")).not.toHaveAttribute("data-selected", "");
+  await page.evaluate(async (camera) => {
+    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
+  }, cameraBeforeItemPan);
+  await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBefore.x));
 
   // Export PNG captures inside the frame's own document; items are never in it.
   const frameDocument = await page.frameLocator('[data-design-frame="page-1/home.html"] iframe').first().locator("html")
@@ -204,17 +321,9 @@ async function exercise({ page, check }) {
   check("Redo applies the text edit again", true);
 
   // ── Link cards ──
-  writes = await itemWrites();
-  await page.getByRole("button", { name: "Link card tool" }).click();
-  await clickAt(700, 420);
-  const picker = page.getByRole("dialog", { name: "Link a file" });
-  await expect(picker).toBeVisible();
-  const offered = await picker.getByRole("option").allInnerTexts();
-  await page.keyboard.type("brief");
-  await picker.getByRole("option", { name: "docs/brief.md" }).click();
+  const linkAt = await cameraOf();
+  await seedItem({ kind: "link", x: 700 - linkAt.panX, y: 420 - linkAt.panY, width: 280, target: "docs/brief.md" });
   await expect(item("link")).toContainText("brief.md");
-  check("a link card is placed from a workspace file in one write, and private files are never offered",
-    (await itemWrites()) === writes + 1 && offered.includes("README.md") && !offered.some((path) => /(^|\/)\.(git|zeros|env)/.test(path)), JSON.stringify(offered));
   const opened = () => page.evaluate(() => [...window.__zerosHarnessOpenedFiles]);
   await item("link").dblclick();
   await expect.poll(opened).toEqual(["docs/brief.md"]);

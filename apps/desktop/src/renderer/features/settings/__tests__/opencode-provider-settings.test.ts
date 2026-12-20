@@ -186,6 +186,19 @@ it("restores the organization selection before its account response", async () =
   expect(checked?.closest("label")?.textContent?.trim()).toBe(otherModel.label);
 });
 
+it("discovers in a device-owned checkout under the default organization, keyed by that organization", async () => {
+  const owner = JSON.stringify(["member", "d3fa0170-0000-4000-8000-000000000001"]);
+  context.workspace = { id: "ws_device", path: "/fixture/device", organizationId: null } as Workspace;
+  discover.mockResolvedValueOnce({ models: [bigPickle] });
+  await draw(owner);
+  await click("Configure");
+  expect(request).toHaveBeenCalledWith(
+    { type: "WORKSPACE_REQUEST", op: "acp.discoverModels",
+      params: { agentId: "opencode", owner: "d3fa0170-0000-4000-8000-000000000001", workspaceId: "ws_device" } },
+    expect.any(Number),
+  );
+});
+
 it("isolates owner switches and rediscoveries after an opaque credential revision changes", async () => {
   const previous = { value: "p/previous", label: "Personal / Previous model" };
   const next = { value: "p/next", label: "Personal / New model" };

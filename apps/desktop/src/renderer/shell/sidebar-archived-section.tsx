@@ -3,7 +3,8 @@
 // with View › Show archived, or Group › Status's last group. Mounted only while
 // one of those shows it, so the archive request never runs for users who keep
 // both off.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { MoreHorizontal } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import {
   archivedWorkspaceListCompleteForOrganization,
@@ -20,8 +21,12 @@ import { useWarmWorkspaceHistory } from "../state/use-warm-workspace-history";
 import { SidebarArchivedWorkspaceRow } from "./sidebar-archived-row";
 import { workspaceLabel } from "./workspace-tabs";
 import { SidebarGroupHeader } from "./sidebar-group-header";
+import { Button } from "../shared/ui/primitives/button";
+import { cn } from "../shared/ui/cn";
 
-const ARCHIVED_LIMIT = 20;
+/** The section opens on the newest 20; Show more adds 10 at a time. */
+export const ARCHIVED_FIRST_PAGE = 20;
+export const ARCHIVED_PAGE = 10;
 
 /** Confirmed archives and archives still in flight, newest first. A confirmed
  * row replaces its in-flight one. */
@@ -31,8 +36,7 @@ export function sidebarArchivedRows(
 ): Workspace[] {
   const ids = new Set(confirmed.map((row) => row.id));
   return [...archiving.filter((row) => !ids.has(row.id)), ...confirmed]
-    .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
-    .slice(0, ARCHIVED_LIMIT);
+    .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0));
 }
 
 export function SidebarArchivedSection({
@@ -67,6 +71,16 @@ export function SidebarArchivedSection({
   const warmHistory = useWarmWorkspaceHistory();
   const activeFolder = useWorkspaceStore((state) => state.activePage === "workspace" ? selectActiveFolder(state) : null);
   const [restoring, setRestoring] = useState<ReadonlySet<string>>(() => new Set());
+  const [limit, setLimit] = useState(ARCHIVED_FIRST_PAGE);
+  const listRef = useRef<HTMLDivElement>(null);
+  // A keyboard Show more hands focus to the first row it added; the control
+  // itself may be gone.
+  const [focusRow, setFocusRow] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusRow === null) return;
+    setFocusRow(null);
+    listRef.current?.querySelectorAll("[data-sidebar-archived]")[focusRow]?.querySelector("button")?.focus();
+  }, [focusRow]);
   const rows = useMemo(
     () => sidebarArchivedRows(
       filterRowsForOrganization(workspaces, organization),
@@ -78,6 +92,8 @@ export function SidebarArchivedSection({
   // stays, since the user turned View › Show archived on to see it.
   if (variant === "group" && resolved && rows.length === 0) return null;
   const listId = variant === "section" ? "sidebar-section-archived" : "sidebar-group-archived";
+  const shown = rows.slice(0, limit);
+  const more = Math.min(ARCHIVED_PAGE, rows.length - shown.length);
   const unarchive = (workspace: Workspace) => {
     if (restoring.has(workspace.id)) return;
     setRestoring((prev) => new Set(prev).add(workspace.id));
@@ -103,8 +119,8 @@ export function SidebarArchivedSection({
         className={variant === "section" ? "mt-1" : undefined}
         {...(variant === "section" ? { "data-sidebar-section": "archived" } : { "data-sidebar-group": "group:archived" })}
       />
-      <div id={listId} role="group" aria-label="Archived workspaces" className="flex flex-col gap-0.5 empty:hidden">
-        {!collapsed && rows.map((workspace) => (
+      <div ref={listRef} id={listId} role="group" aria-label="Archived workspaces" className="flex flex-col gap-0.5 empty:hidden">
+        {!collapsed && shown.map((workspace) => (
           <SidebarArchivedWorkspaceRow
             key={workspace.id}
             workspace={workspace}
@@ -120,6 +136,26 @@ export function SidebarArchivedSection({
             onUnarchive={unarchive}
           />
         ))}
+        {!collapsed && more > 0 && (
+          <Button
+            type="button"
+            variant="ghost"
+            className={cn(
+              "text-fg3 h-8 w-full justify-start gap-2 pr-2 font-normal hover:bg-(--surface-hover) hover:text-fg2",
+              variant === "group" ? "pl-8" : "pl-2",
+            )}
+            data-sidebar-archived-more
+            onClick={(event) => {
+              if (event.detail === 0) setFocusRow(shown.length);
+              setLimit(shown.length + ARCHIVED_PAGE);
+            }}
+          >
+            <span className="inline-flex size-4 items-center justify-center" aria-hidden="true">
+              <MoreHorizontal className="size-3.5" strokeWidth={1.25} />
+            </span>
+            {`Show ${more} more`}
+          </Button>
+        )}
         {!collapsed && resolved && rows.length === 0 && (
           <div className="text-fg3 px-2 py-1.5 text-xs" role="status">No archived workspaces</div>
         )}

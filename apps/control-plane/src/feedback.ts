@@ -8,6 +8,7 @@
 // return later.
 // ──────────────────────────────────────────────────────────
 
+import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -25,6 +26,10 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const DELIVERY_TIMEOUT_MS = 40_000;
 const MAX_INTERCOM_LOGS = 6_000;
 const MAX_LINEAR_INLINE_LOGS = 20_000;
+const MAX_LOGS = 500_000;
+// The desktop attaches logs right after Send returns; a short window keeps a
+// leaked receipt from appending to a conversation later.
+const RECEIPT_TTL_SECONDS = 15 * 60;
 
 const HttpsUrlSchema = z
   .string()
@@ -51,7 +56,14 @@ const FeedbackPayloadSchema = z
     posthog_distinct_id: z.string().trim().max(512).optional(),
     // The desktop already scrubs this before transport. The server caps it
     // again; app.ts caps the whole request before JSON parsing as well.
-    logs: z.string().max(500_000).optional(),
+    logs: z.string().max(MAX_LOGS).optional(),
+  })
+  .strict();
+
+const FeedbackLogsPayloadSchema = z
+  .object({
+    feedback_id: z.string().min(1).max(2_048),
+    logs: z.string().min(1).max(MAX_LOGS),
   })
   .strict();
 
@@ -202,13 +214,19 @@ function posthogLink(
   )}`;
 }
 
+function intercomLogsHtml(logs: string): string {
+  return `<p><b>Recent logs (scrubbed, tail)</b></p><pre>${escapeHtml(
+    logs.slice(-MAX_INTERCOM_LOGS),
+  )}</pre>`;
+}
+
 async function deliverToIntercom(
   config: IntercomConfig,
   sender: { id: string; email: string; displayName: string | null },
   payload: FeedbackPayload,
   link: string,
   deadline: AbortSignal,
-): Promise<string> {
+): Promise<{ conversation: string; contact: string }> {
   const contactId = await getOrCreateIntercomContact(config, sender, deadline);
   const label = FEEDBACK_TYPE_LABELS[payload.type];
   const metadata = [
@@ -217,16 +235,11 @@ async function deliverToIntercom(
   ]
     .filter(Boolean)
     .join(" · ");
-  const logs = payload.logs ?? "";
   const html =
     `<p><b>[${label}]</b> ${escapeHtml(payload.message)}</p>` +
     (metadata ? `<p>${metadata}</p>` : "") +
     (link ? `<p>PostHog: ${escapeHtml(link)}</p>` : "") +
-    (logs
-      ? `<p><b>Recent logs (scrubbed, tail)</b></p><pre>${escapeHtml(
-          logs.slice(-MAX_INTERCOM_LOGS),
-        )}</pre>`
-      : "");
+    (payload.logs ? intercomLogsHtml(payload.logs) : "");
 
   const conversation = await intercomRequest(
     config,
@@ -265,7 +278,7 @@ async function deliverToIntercom(
       );
     }
   }
-  return conversationId;
+  return { conversation: conversationId, contact: contactId };
 }
 
 async function linearGql(
@@ -379,7 +392,20 @@ async function uploadLogsToLinear(
   }
 }
 
-type LinearIssueRef = { identifier: string; url: string };
+type LinearIssueRef = { id?: string; identifier: string; url: string };
+
+async function linearLogsMarkdown(
+  config: LinearConfig,
+  logs: string,
+  deadline: AbortSignal,
+): Promise<string> {
+  const assetUrl = await uploadLogsToLinear(config, logs, deadline);
+  return assetUrl
+    ? `\n\n### Recent app logs (scrubbed)\n[zeros-feedback-logs.jsonl](${assetUrl})`
+    : `\n\n### Recent app logs (scrubbed, tail)\n\`\`\`\n${logs.slice(
+        -MAX_LINEAR_INLINE_LOGS,
+      )}\n\`\`\``;
+}
 
 async function deliverToLinear(
   config: LinearConfig,
@@ -411,21 +437,15 @@ async function deliverToLinear(
     .filter(Boolean)
     .join("\n");
 
-  let logsSection = "";
-  if (payload.logs) {
-    const assetUrl = await uploadLogsToLinear(config, payload.logs, deadline);
-    logsSection = assetUrl
-      ? `\n\n### Recent app logs (scrubbed)\n[zeros-feedback-logs.jsonl](${assetUrl})`
-      : `\n\n### Recent app logs (scrubbed, tail)\n\`\`\`\n${payload.logs.slice(
-          -MAX_LINEAR_INLINE_LOGS,
-        )}\n\`\`\``;
-  }
+  const logsSection = payload.logs
+    ? await linearLogsMarkdown(config, payload.logs, deadline)
+    : "";
 
   const labelId = config.labelIds[payload.type];
   const data = await linearGql(
     config,
     `mutation IssueCreate($input: IssueCreateInput!) {
-      issueCreate(input: $input) { success issue { identifier url } }
+      issueCreate(input: $input) { success issue { id identifier url } }
     }`,
     {
       input: {
@@ -442,6 +462,122 @@ async function deliverToLinear(
     throw new Error("Linear issue creation returned no issue");
   }
   return issue;
+}
+
+/** Where one delivered feedback landed, so its logs can follow later. */
+const ReceiptSchema = z
+  .object({
+    v: z.literal(1),
+    /** Verified sender; only they may attach logs. */
+    u: z.string().min(1),
+    exp: z.number().int(),
+    intercom: z
+      .object({ conversation: z.string().min(1), contact: z.string().min(1) })
+      .nullable(),
+    linear: z.object({ issue: z.string().min(1) }).nullable(),
+  })
+  .strict();
+
+type FeedbackReceipt = z.infer<typeof ReceiptSchema>;
+
+// The feedback id is a signed receipt rather than a stored row, so any replica
+// can verify it without a table. The key is derived from the destination
+// credentials already configured here, with its own label, so it needs no new
+// secret and rotates when they do.
+function receiptKey(config: FeedbackBackendConfig): Buffer {
+  const material = [config.intercom?.token ?? "", config.linear?.apiKey ?? ""]
+    .join("\n");
+  return Buffer.from(
+    hkdfSync(
+      "sha256",
+      material,
+      Buffer.alloc(0),
+      "zeros-feedback-logs-receipt-v1",
+      32,
+    ),
+  );
+}
+
+function signReceipt(
+  config: FeedbackBackendConfig,
+  receipt: FeedbackReceipt,
+): string {
+  const body = Buffer.from(JSON.stringify(receipt)).toString("base64url");
+  const mac = createHmac("sha256", receiptKey(config))
+    .update(body)
+    .digest("base64url");
+  return `${body}.${mac}`;
+}
+
+function verifyReceipt(
+  config: FeedbackBackendConfig,
+  token: string,
+  senderId: string,
+  nowSeconds: number,
+): FeedbackReceipt | null {
+  const [body, mac, extra] = token.split(".");
+  if (!body || !mac || extra !== undefined) return null;
+  const expected = createHmac("sha256", receiptKey(config))
+    .update(body)
+    .digest();
+  const actual = Buffer.from(mac, "base64url");
+  if (
+    actual.length !== expected.length ||
+    !timingSafeEqual(actual, expected)
+  ) {
+    return null;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  const parsed = ReceiptSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const receipt = parsed.data;
+  if (receipt.u !== senderId || receipt.exp <= nowSeconds) return null;
+  return receipt;
+}
+
+async function attachLogsToIntercom(
+  config: IntercomConfig,
+  target: NonNullable<FeedbackReceipt["intercom"]>,
+  logs: string,
+  deadline: AbortSignal,
+): Promise<void> {
+  await intercomRequest(
+    config,
+    "POST",
+    `/conversations/${encodeURIComponent(target.conversation)}/reply`,
+    deadline,
+    {
+      message_type: "comment",
+      type: "user",
+      intercom_user_id: target.contact,
+      body: intercomLogsHtml(logs),
+    },
+  );
+}
+
+async function attachLogsToLinear(
+  config: LinearConfig,
+  issueId: string,
+  logs: string,
+  deadline: AbortSignal,
+): Promise<void> {
+  const body = (await linearLogsMarkdown(config, logs, deadline)).trim();
+  const data = await linearGql(
+    config,
+    `mutation CommentCreate($input: CommentCreateInput!) {
+      commentCreate(input: $input) { success }
+    }`,
+    { input: { issueId, body } },
+    deadline,
+  );
+  if ((data.commentCreate as { success?: boolean })?.success !== true) {
+    throw new Error("Linear comment creation did not succeed");
+  }
 }
 
 export function createFeedbackRoutes(
@@ -475,10 +611,10 @@ export function createFeedbackRoutes(
     // the sequential Intercom → Linear dependency chain as one HTTP request.
     const deadline = AbortSignal.timeout(DELIVERY_TIMEOUT_MS);
 
-    let conversationId: string | null = null;
+    let intercomTarget: FeedbackReceipt["intercom"] = null;
     if (config.intercom) {
       try {
-        conversationId = await deliverToIntercom(
+        intercomTarget = await deliverToIntercom(
           config.intercom,
           sender,
           payload,
@@ -489,6 +625,7 @@ export function createFeedbackRoutes(
         console.error("[feedback] Intercom delivery failed:", error);
       }
     }
+    const conversationId = intercomTarget?.conversation ?? null;
 
     let linearIssue: LinearIssueRef | null = null;
     if (config.linear) {
@@ -514,11 +651,96 @@ export function createFeedbackRoutes(
         "Couldn't deliver feedback",
       );
     }
+    const feedbackId = signReceipt(config, {
+      v: 1,
+      u: sender.id,
+      exp: Math.floor(Date.now() / 1000) + RECEIPT_TTL_SECONDS,
+      intercom: intercomTarget,
+      linear: linearIssue?.id ? { issue: linearIssue.id } : null,
+    });
     return c.json({
       ok: true,
+      feedback_id: feedbackId,
       conversation: conversationId,
       linear_issue: linearIssue?.identifier ?? null,
       type: payload.type,
+    });
+  });
+
+  // Logs follow a delivered message so sending never waits for them. Each
+  // destination is attempted independently, like the original delivery.
+  app.post("/v1/feedback/logs", async (c) => {
+    if (!config) {
+      throw new HttpError(
+        503,
+        "feedback_not_configured",
+        "Feedback is not configured in this environment",
+      );
+    }
+
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      throw new HttpError(422, "invalid_feedback", "Invalid feedback payload");
+    }
+    const parsed = FeedbackLogsPayloadSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new HttpError(422, "invalid_feedback", "Invalid feedback payload");
+    }
+    const { feedback_id: feedbackId, logs } = parsed.data;
+    const receipt = verifyReceipt(
+      config,
+      feedbackId,
+      c.get("user").id,
+      Math.floor(Date.now() / 1000),
+    );
+    if (!receipt) {
+      throw new HttpError(404, "feedback_not_found", "Feedback not found");
+    }
+    const deadline = AbortSignal.timeout(DELIVERY_TIMEOUT_MS);
+
+    let intercomAttached = false;
+    if (config.intercom && receipt.intercom) {
+      try {
+        await attachLogsToIntercom(
+          config.intercom,
+          receipt.intercom,
+          logs,
+          deadline,
+        );
+        intercomAttached = true;
+      } catch (error) {
+        console.error("[feedback] Intercom log attachment failed:", error);
+      }
+    }
+
+    let linearAttached = false;
+    if (config.linear && receipt.linear) {
+      try {
+        await attachLogsToLinear(
+          config.linear,
+          receipt.linear.issue,
+          logs,
+          deadline,
+        );
+        linearAttached = true;
+      } catch (error) {
+        console.error("[feedback] Linear log attachment failed:", error);
+      }
+    }
+
+    if (!intercomAttached && !linearAttached) {
+      throw new HttpError(
+        502,
+        "feedback_logs_failed",
+        "Couldn't attach logs to feedback",
+      );
+    }
+    return c.json({
+      ok: true,
+      conversation: intercomAttached,
+      linear_issue: linearAttached,
     });
   });
 
