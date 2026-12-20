@@ -1783,6 +1783,91 @@ it("names the device limit when a mirror enrollment is refused for it", async ()
   expect(dial).not.toHaveBeenCalled();
 });
 
+it("reaches a paired machine's device routes only for the registration they name, with its three headers and nothing else", async () => {
+  const { run, deps, account } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() }, request = randomUUID(), machine = randomUUID();
+  const sent: Array<{ method: string; path: string; headers: Record<string, string> }> = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const path = new URL(url).pathname.replace(/^\/p\/[^/]+\/[^/]+/, "");
+    sent.push({ method: init.method ?? "GET", path, headers: Object.fromEntries(Object.entries(init.headers as Record<string, string>)
+      .filter(([name]) => name.startsWith("x-") || name === "accept")) });
+    if (path.endsWith("/events")) return new Response("event: ready\ndata: {}\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
+    if (path.endsWith("/challenge")) return Response.json({ challenge: "c" });
+    return Response.json({ ok: true });
+  });
+  const refused: string[] = [];
+  const outcome = await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    await verified.deviceRequest("POST", `/v1/cloud-v2/machines/${machine}/challenge`, {});
+    for (const [method, suffix] of [["POST", "/heartbeat"], ["GET", `/requests/${request}`], ["POST", `/requests/${request}/received`],
+      ["POST", `/requests/${request}/claim`], ["POST", `/requests/${request}/result`], ["POST", `/requests/${request}/ack`], ["DELETE", ""]] as const)
+      await verified.deviceRequest(method, `/v1/cloud-v2/devices/${device.deviceId}${suffix}`, method === "POST" ? {} : undefined, device);
+    const stream = await verified.deviceEvents(device, new AbortController().signal);
+    expect(await new Response(stream).text()).toBe("event: ready\ndata: {}\n\n");
+    const other = randomUUID();
+    for (const attempt of [
+      // A device route without its registration, a registration for another device's path, or one on a non-device route.
+      () => verified.deviceRequest("POST", `/v1/cloud-v2/devices/${device.deviceId}/heartbeat`, {}),
+      () => verified.deviceRequest("POST", `/v1/cloud-v2/devices/${other}/heartbeat`, {}, device),
+      () => verified.deviceRequest("GET", "/v1/cloud-v2/machines", undefined, device),
+      // Ids that are not lowercase UUIDs never become a header or a path segment.
+      () => verified.deviceRequest("POST", `/v1/cloud-v2/devices/${device.deviceId}/heartbeat`, {}, { ...device, instanceId: "x\r\nx-zeros-extra: 1" }),
+      () => verified.deviceRequest("POST", `/v1/cloud-v2/devices/${device.deviceId}/heartbeat`, {}, { ...device, registrationId: device.registrationId.toUpperCase() }),
+      () => verified.deviceEvents({ ...device, deviceId: `${device.deviceId}/../x` }, new AbortController().signal),
+      () => verified.deviceRequest("POST", `/v1/cloud-v2/devices/${device.deviceId}/requests/${request}/run`, {}, device),
+      () => verified.deviceRequest("PUT", `/v1/cloud-v2/devices/${device.deviceId}`, {}, device),
+    ]) await attempt().then(() => refused.push("sent"), () => refused.push("refused"));
+    return 0;
+  });
+  expect(outcome).toBe(0);
+  expect(refused).toEqual(Array(8).fill("refused"));
+  const bound = { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId };
+  const routes = sent.filter(entry => entry.path !== "/v1/me");
+  expect(routes.map(entry => `${entry.method} ${entry.path}`)).toEqual([`POST /v1/cloud-v2/machines/${machine}/challenge`,
+    ...["/heartbeat", `/requests/${request}`, `/requests/${request}/received`, `/requests/${request}/claim`, `/requests/${request}/result`,
+      `/requests/${request}/ack`, "", "/events"].map((suffix, index) => `${["POST", "GET", "POST", "POST", "POST", "POST", "DELETE", "GET"][index]} /v1/cloud-v2/devices/${device.deviceId}${suffix}`)]);
+  expect(routes[0]!.headers).toEqual({});
+  for (const entry of routes.slice(1, -1)) expect(entry.headers).toEqual(bound);
+  expect(routes.at(-1)!.headers).toEqual({ ...bound, accept: "text/event-stream" });
+});
+
+it("ends a device event stream that went silent, not one that keeps beating", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { run, deps, account } = setup();
+    const { runCliAccount } = await import("../../../cli-account");
+    expect(await run("login")).toBe(0);
+    let push: ((text: string) => void) | undefined, aborted: AbortSignal | undefined;
+    deps.send.mockImplementation(async (url, init) => {
+      if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+      aborted = init.signal ?? undefined;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        push = text => controller.enqueue(new TextEncoder().encode(text));
+        init.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
+      } }), { status: 200 });
+    });
+    const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
+    expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+      const reader = (await verified.deviceEvents(device, new AbortController().signal)).getReader();
+      // Well past the 15 s opening bound: a beating stream stays open.
+      for (let beat = 0; beat < 8; beat++) {
+        const read = reader.read();
+        push!(": beat\n\n");
+        expect((await read).done).toBe(false);
+        await vi.advanceTimersByTimeAsync(25_000);
+      }
+      expect(aborted!.aborted).toBe(false);
+      const silent = expect(reader.read()).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(90_000);
+      await silent;
+      expect(aborted!.aborted).toBe(true);
+      return 0;
+    })).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
 it("reaches only the paired-machine routes, with post()'s reply contract, the shared Retry-After and the login's session id", async () => {
   const { run, deps, account, session } = setup();
   const { runCliAccount } = await import("../../../cli-account");

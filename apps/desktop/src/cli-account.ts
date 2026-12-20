@@ -122,19 +122,35 @@ export type VerifiedCliAccount = {
   /** The WorkOS session this login holds; a paired machine is bound to it. */
   readonly sessionId: string;
   /** A paired machine's own routes (DEVICE_ROUTES) only, with post()'s reply contract; 201 is JSON too, 204 is null. A
-   * body travels only with PUT and POST. */
-  deviceRequest(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown):
+   * body travels only with PUT and POST. `device`: the command registration a device route acts for, sent as its three
+   * headers and nothing else. */
+  deviceRequest(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, device?: DeviceBinding):
     Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
+  /** The command registration's event stream (GET /v1/cloud-v2/devices/<id>/events), read with parseEventStream. It
+   * ends when nothing arrived for DEVICE_EVENTS_IDLE_MS (the server beats every 25 s) or `signal` aborts. A refusal
+   * throws CliRequestRefused with its status and code. */
+  deviceEvents(device: DeviceBinding, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
 };
+/** A paired machine's command registration: the ids its device routes take, all lowercase UUIDs. */
+export type DeviceBinding = { deviceId: string; registrationId: string; instanceId: string };
+const DEVICE_EVENTS_IDLE_MS = 90_000;
 
 const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-/** What deviceRequest may reach: pairing from a Cloud chat and the account's paired machines. */
+/** What deviceRequest may reach: pairing from a Cloud chat, the account's paired machines, and a paired machine's own
+ * command registration and the requests addressed to it. */
 const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
-  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines)$`),
+  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines|devices/${ID}/requests/${ID})$`),
   PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
-  POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/session)$`),
-  DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines)/${ID}$`),
+  POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/(?:session|challenge)|devices/${ID}/(?:heartbeat|requests/${ID}/(?:received|claim|result|ack)))$`),
+  DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines|devices)/${ID}$`),
 };
+const DEVICE_ID = new RegExp(`^${ID}$`);
+/** The three registration headers, only from ids that are lowercase UUIDs; anything else is refused. */
+function deviceHeaders(device: DeviceBinding): Record<string, string> {
+  if (![device.deviceId, device.registrationId, device.instanceId].every(value => typeof value === "string" && DEVICE_ID.test(value)))
+    throw new Error("Invalid Cloud request");
+  return { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId };
+}
 
 /** `service`: failures before `onVerified` return the service exit codes instead of 1. `storedUnlock`: open the login
  * with its stored CLI login key and never prompt, as an unattended start must. `waitForZeros`: a long-running caller
@@ -535,12 +551,18 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       return { status: reply.status, data: await json(reply) };
     },
     get sessionId() { return live.sessionId; },
-    async deviceRequest(method, path, body) {
+    async deviceRequest(method, path, body, device) {
       if (!Object.hasOwn(DEVICE_ROUTES, method) || !DEVICE_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
+      // A device route acts for exactly the registration its path names.
+      const onDevice = /^\/v1\/cloud-v2\/devices\//.test(path);
+      if (onDevice !== (device !== undefined) || device && !path.startsWith(`/v1/cloud-v2/devices/${device.deviceId}`)) throw new Error("Invalid Cloud request");
+      const bound = device ? deviceHeaders(device) : {};
       const sends = method === "PUT" || method === "POST";
       const reply = await authorized(token => request(base + path, {
         method, ...(sends && { body: JSON.stringify(body ?? {}) }),
-        headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+        // A command's result carries up to 2 MiB of output, as the Mac app's does.
+        ...(path.endsWith("/result") && { signal: AbortSignal.timeout(60_000) }),
+        headers: { ...bound, authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
       }));
       if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
       if (reply.status !== 200 && reply.status !== 201) {
@@ -549,6 +571,37 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
       }
       return { status: reply.status, data: await json(reply) };
+    },
+    async deviceEvents(device, signal) {
+      const path = `/v1/cloud-v2/devices/${device.deviceId}/events`, bound = deviceHeaders(device);
+      // Headers within the usual 15 s; then the stream lives while it is not idle.
+      const idle = new AbortController(), opening = setTimeout(() => idle.abort(), 15_000);
+      let reply: Response;
+      try {
+        reply = await authorized(token => request(base + path, {
+          method: "GET", signal: AbortSignal.any([signal, idle.signal]),
+          headers: { ...bound, authorization: "Bearer " + token, accept: "text/event-stream" },
+        }));
+      } finally { clearTimeout(opening); }
+      if (reply.status !== 200 || !reply.body || reply.redirected) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined, retryAfter(reply, now()));
+      }
+      // The opening timeout ended with the headers; from here only silence (or `signal`) ends the stream.
+      const source = reply.body, reader = source.getReader();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const pet = () => { clearTimeout(timer); timer = setTimeout(() => idle.abort(), DEVICE_EVENTS_IDLE_MS); timer.unref?.(); };
+      return new ReadableStream<Uint8Array>({
+        start: () => pet(),
+        async pull(controller) {
+          try {
+            const chunk = await reader.read();
+            if (chunk.done) { clearTimeout(timer); controller.close(); return; }
+            pet(); controller.enqueue(chunk.value);
+          } catch (error) { clearTimeout(timer); controller.error(error); }
+        },
+        async cancel() { clearTimeout(timer); await reader.cancel().catch(() => {}); },
+      });
     },
     async relay(action, body) {
       if (!["reserve", "ticket", "remove"].includes(action)) throw new Error("Unavailable");
