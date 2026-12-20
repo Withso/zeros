@@ -64,6 +64,10 @@ export class HostTextTurns {
     return true;
   }
 
+  get activeForUpdate(): boolean {
+    return this.active.size > 0;
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     const turns = [...this.active.values()];

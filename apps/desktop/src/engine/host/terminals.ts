@@ -159,6 +159,10 @@ export class HostTerminals {
     return [...this.running.values()].includes(directory);
   }
 
+  get activeForUpdate(): boolean {
+    return this.running.size > 0 || this.draining.size > 0 || this.sessions.size > 0;
+  }
+
   async stop() {
     this.stopped = true;
     for (const session of this.sessions.values()) session.close();

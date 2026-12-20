@@ -17,7 +17,7 @@ import {
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason } from "./service-marker";
 import {
-  folderPresent, runningSupervisor, runSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, stopRunningSupervisor,
+  folderPresent, runningSupervisor, runSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, stopRunningSupervisor, waitForSupervisorExit,
   type SupervisorOwner, type SupervisorRunDeps,
 } from "./service-runner";
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
@@ -88,18 +88,19 @@ export function hostServiceChildArgs(root: string, config: Config): string[] {
 
 function parse(args: readonly string[]) {
   const [verb, ...rest] = args;
-  let root: string | undefined, relay: string | undefined, terminal = false, detached = false;
+  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false;
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (flag === "--profile" && root === undefined && rest[i + 1]) root = rest[++i];
     else if (flag === "--relay" && verb === "enable" && relay === undefined && rest[i + 1]) relay = rest[++i];
     else if (flag === "--terminal" && verb === "enable" && !terminal) terminal = true;
+    else if (flag === "--if-idle" && verb === "stop" && !ifIdle) ifIdle = true;
     else if (flag === "--detached" && verb === "run" && !detached) detached = true;
     else return null;
   }
   if (!root || !path.isAbsolute(root)) return null;
   if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
-  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached };
+  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle };
 }
 
 /** A path that a cleaned temporary folder or a replaced version could make disappear. */
@@ -219,6 +220,31 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       return 0;
     }
     if (verb === "stop") {
+      if (command.ifIdle) {
+        const owner = serviceSupervisor(root);
+        // A failed startup can leave neither an admin channel nor a
+        // supervisor. Only a missing lock and an absent host prove this.
+        const status = await callHostAdmin(root, { op: "status" }).catch(error => {
+          if (error instanceof HostNotRunningError) return null;
+          throw error;
+        });
+        if (!owner && !status && !lstatSync(path.join(root, SERVICE_LOCK_FILE), { throwIfNoEntry: false })) {
+          out("The host service is not running.");
+          return 0;
+        }
+        if (owner && status?.ok && "status" in status && owner.token === serviceSupervisor(root)?.token) {
+          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId });
+          if (stopped.ok && "stopping" in stopped) {
+            await waitForSupervisorExit(root, SERVICE_LOCK_KIND, owner, { what: "host service", wait: deps.wait, alive: deps.alive });
+            if (!serviceSupervisor(root)) {
+              out("Host service stopped for update.");
+              return 0;
+            }
+          }
+        }
+        err("Update deferred. The host is busy or could not confirm it is idle.");
+        return 1;
+      }
       // The supervisor exits normally, so no manager restarts it; the next sign-in starts it again.
       out(await stopSupervisor(root, deps) ? "Host service stopped. It starts again when you next sign in, or with host service start."
         : "The host service is not running.");

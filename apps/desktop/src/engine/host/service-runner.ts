@@ -71,6 +71,13 @@ export async function stopRunningSupervisor(dir: string, kind: string, options: 
   if (!running) return false;
   writePrivateFile(dir, SERVICE_STOP_FILE, running.token, { exclusive: false });
   await options.drain?.().catch(() => false);
+  return waitForSupervisorExit(dir, kind, running, options);
+}
+
+/** Observes a normal host exit without sending an unconditional stop to a replacement. */
+export async function waitForSupervisorExit(dir: string, kind: string, running: SupervisorOwner, options: {
+  wait?: (ms: number) => Promise<void>; alive?: (pid: number) => boolean; what: string;
+}): Promise<boolean> {
   const wait = options.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   for (let waited = 0; waited < 60_000; waited += 500) {
     // Released, and exited: a service manager that still saw it running would take a start for a running service.

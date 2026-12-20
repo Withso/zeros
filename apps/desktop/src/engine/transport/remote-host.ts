@@ -368,6 +368,15 @@ export class RemoteHostTransport {
   /** Accepted adapter work, tracked apart from the socket that asked for it: a disconnect never cancels it, and stop waits for it. */
   private readonly outstanding = new Set<Promise<void>>();
   private admitting = false;
+  private pausedUntil = 0;
+
+  /** Reserve a short quiet period for the local supervisor to stop us.
+   * A launcher that disappears cannot strand the service in this state. */
+  prepareUpdate(idle: () => boolean): boolean {
+    if (!this.admitting || this.outstanding.size || !idle()) return false;
+    this.pausedUntil = performance.now() + 30_000;
+    return true;
+  }
   private unsubscribe: (() => void) | null = null;
   private readonly now: () => number;
   private readonly replayLimit: number;
@@ -804,6 +813,10 @@ export class RemoteHostTransport {
       return;
     }
     const request = parsed.data;
+    if (performance.now() < this.pausedUntil) {
+      this.send(session, { type: "result", id: request.id, result: { ok: false, reason: "not-available" } });
+      return;
+    }
     if (request.type === "read" && this.deps.sessionCapabilities !== null && isCapabilitiesRead(request.request)) {
       // Answered in order, before any resume or snapshot after it, so the session's flag is set before anything is projected.
       this.send(session, { type: "result", id: request.id, result: this.negotiate(session, request.request) });

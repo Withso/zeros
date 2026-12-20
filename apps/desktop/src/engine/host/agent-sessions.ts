@@ -421,6 +421,10 @@ export class HostAgentSessions {
   }
 
   /** Cancels every turn and ends every session; nothing starts afterwards. */
+  get activeForUpdate(): boolean {
+    return this.turns.size > 0;
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     const turns = [...this.turns.values()];

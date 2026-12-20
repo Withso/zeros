@@ -456,6 +456,10 @@ export class HostSignIns {
     return this.terminals.control(scope, command);
   }
 
+  get activeForUpdate(): boolean {
+    return this.running.size > 0 || this.unended.size > 0 || this.linkEnds.size > 0;
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     for (const link of this.links.values()) link.stop();

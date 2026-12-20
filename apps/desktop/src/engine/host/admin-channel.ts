@@ -101,6 +101,7 @@ const envelope = {
 };
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
+  z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
@@ -219,6 +220,7 @@ export class HostAdminChannel {
   private readonly answering = new Set<Promise<void>>();
 
   constructor(private readonly deps: {
+    prepareUpdate?: () => boolean;
     profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus; requestStop?: () => void; idleMs?: number;
   }) {}
 
@@ -313,7 +315,10 @@ export class HostAdminChannel {
           if (socket.destroyed) return;
           socket.setTimeout(0);
           const result = await this.handle(request);
-          if (socket.destroyed) return;
+          if (socket.destroyed) {
+            if (result.ok && "stopping" in result && request.op === "stop-if-idle") this.deps.requestStop?.();
+            return;
+          }
           const proof = request.nonce === undefined ? {} : { proof: replyProof(token, request.nonce, request.id, JSON.stringify(result)) };
           const reply = encodeRemoteFrame({ type: "result", id: request.id, result, ...proof });
           if (result.ok && "stopping" in result) {
@@ -352,6 +357,11 @@ export class HostAdminChannel {
       switch (request.op) {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
+        case "stop-if-idle":
+          // The idle check and admission fence run synchronously on this boot.
+          // A replacement host cannot consume another boot's stop request.
+          return this.deps.requestStop && this.answering.size === 1 && this.deps.status().bootId === request.bootId &&
+            this.deps.prepareUpdate?.() === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
         case "status":
           return { ok: true, status: this.deps.status() };
         case "grants.list":

@@ -182,6 +182,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const startedAt = Date.now();
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
   const channel = new HostAdminChannel({
+    prepareUpdate: () => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate()),
     profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
     status: () => describeHost({
       admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel.socketPath,

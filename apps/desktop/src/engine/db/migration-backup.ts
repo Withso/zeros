@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { chmodSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
-const KEEP = 2;
+const KEEP_PREVIOUS = 1;
 
 export type DatabaseSchema =
   | { kind: "empty" }
@@ -68,7 +68,9 @@ export function prepareMigrationBackup(db: Database.Database, file: string, late
     // VACUUM INTO writes a consistent single-file copy, WAL contents included.
     db.prepare("VACUUM INTO ?").run(target);
     chmodSync(target, 0o600);
-    for (const old of migrationBackups(file).slice(0, -KEEP)) rmSync(old, { force: true });
+    // A clock correction can give this migration's recovery copy the oldest timestamp.
+    const previous = migrationBackups(file).filter(copy => path.basename(copy) !== path.basename(target));
+    for (const old of previous.slice(0, -KEEP_PREVIOUS)) rmSync(old, { force: true });
     return { outcome: "created", file: target };
   } catch (error) {
     return { outcome: "failed", error: error instanceof Error ? error : new Error(String(error)) };

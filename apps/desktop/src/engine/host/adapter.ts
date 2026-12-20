@@ -115,6 +115,7 @@ export interface HostEnginePort {
    */
   startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
+  busyForUpdate?(): boolean;
   /**
    * Opens a terminal running the provider's own login, while `authorized`
    * holds. "busy" while another controller signs in to that provider;
@@ -863,6 +864,11 @@ export class HostAdapter {
   async drainEdits(): Promise<void> {
     this.stopping = true;
     while (this.editing.size || this.redactions.size) await Promise.allSettled([...this.editing, ...this.redactions]);
+  }
+
+  idleForUpdate(): boolean {
+    return !this.stopping && !this.turns.size && !this.starting.size && !this.creating.size &&
+      !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
   }
 
   get outstandingEdits(): number {

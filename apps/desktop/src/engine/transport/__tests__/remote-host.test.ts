@@ -490,6 +490,27 @@ describe("remote host transport: events", () => {
       .toEqual({ ok: false, reason: "repository-unavailable" });
   });
 
+  it("defers update while a turn or read is active and fences new work once idle", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const { client, principal } = await admit(h, a.controllerId, a.secret);
+    const turn = await startTurn(client, principal, "web");
+    const prepare = () => h.transport.prepareUpdate(() => h.adapter.idleForUpdate());
+    expect(prepare()).toBe(false);
+    h.port.finish(turn.turnId, "cancelled");
+    const { entered, release } = h.port.holdGets();
+    const read = client.call("read", { request: { principal, operation: "workspace.get", destination: workspaceDestination(turn.workspaceId) } });
+    await entered;
+    const ready = prepare();
+    release();
+    expect(ready).toBe(false);
+    expect(await read).toMatchObject({ ok: true });
+    expect(prepare()).toBe(true);
+    expect(await client.call("operate", operation(principal, "AGENT_PROMPT", workspaceDestination(turn.workspaceId),
+      { chatId: turn.chatId, prompt: "defer" }))).toMatchObject({ ok: false, reason: "not-available" });
+    expect(h.port.starts).toBe(1);
+  });
+
   it("keeps a revoked controller out after the clock goes back and the host restarts", async () => {
     const dir = tempDir();
     dirs.push(dir);

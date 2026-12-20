@@ -424,6 +424,31 @@ posixOnly("workspace commands on the admin channel", () => {
     } finally { await channel.stop(); }
   });
 
+  it("stops only the idle host boot the updater saw", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const bootId = randomUUID();
+    const requestStop = vi.fn();
+    let idle = false;
+    const channel = new HostAdminChannel({
+      profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, requestStop,
+      status: () => ({ bootId, profileRoot: layout.root }) as HostStatus, prepareUpdate: () => idle,
+    });
+    await channel.start();
+    const stop = (id: string) => callHostAdmin(layout.root, { op: "stop-if-idle", bootId: id }, 5_000, { prove: true });
+    try {
+      expect(await stop(bootId)).toMatchObject({ ok: false });
+      idle = true;
+      expect(await stop(randomUUID())).toMatchObject({ ok: false });
+      expect(requestStop).not.toHaveBeenCalled();
+      expect(await stop(bootId)).toEqual({ ok: true, stopping: true });
+      await vi.waitFor(() => expect(requestStop).toHaveBeenCalledTimes(1));
+    } finally {
+      await channel.stop();
+    }
+  });
+
   it("takes requests that prove the token, as on Windows, and refuses a reply without the proof", async () => {
     const profile = tempProfile();
     provision(profile);

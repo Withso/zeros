@@ -67,7 +67,7 @@ function save(path: string, data: Buffer, executable = false) {
   try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-function publish(root: string, from: string, current: number, owned: () => void) {
+function publish(root: string, from: string, current: number, owned: () => void, publication: { version?: number } = {}) {
   const { version, files, record } = inspect(from, false);
   if (version <= current) throw unavailable();
   const staging = join(root, ".stage-" + randomUUID());
@@ -91,9 +91,13 @@ function publish(root: string, from: string, current: number, owned: () => void)
     if (!windows) syncDirectory(staging);
     inspect(staging, true);
     requireStaging();
+    // A failed rename can leave the new build visible. Only the original
+    // staging directory proves the move did not happen.
+    publication.version = version;
     renameSync(staging, join(root, "build-" + version));
   } catch (error) {
     requireStaging();
+    delete publication.version;
     for (const file of created) unlinkSync(join(staging, file));
     rmdirSync(staging);
     throw error;
@@ -189,25 +193,32 @@ function rollBack(root: string, expected?: { version: number; dev: bigint; ino: 
  * version while it is still the newest.
  */
 function publishNext(root: string, source: string, retry: boolean): PublishedVersion {
-  return locked(root, (owned, latest) => {
-    const rejected = readRejected(root);
-    const { version: next } = inspect(source, false);
-    if (rejected?.version === next && !retry) {
-      throw new UpdateRefused(`Version ${next} was rolled back at ${rejected.at} because a service did not serve on it. ` +
-        "Add --retry to try it again.");
-    }
-    const version = publish(root, source, latest, owned);
-    if (rejected && version >= rejected.version) writeRejected(root, null);
-    const path = join(root, "build-" + version);
-    const made = lstatSync(path, { bigint: true });
-    return {
-      version,
-      reject: () => {
-        locked(root, () => writeRejected(root, version));
-        rollBack(root, { version, dev: made.dev, ino: made.ino });
-      },
-    };
-  });
+  // Keep the outcome through both lock releases, which can fail after publication.
+  const publication: { version?: number } = {};
+  try {
+    return locked(root, (owned, latest) => {
+      const rejected = readRejected(root);
+      const { version: next } = inspect(source, false);
+      if (rejected?.version === next && !retry) {
+        throw new UpdateRefused(`Version ${next} was rolled back at ${rejected.at} because a service did not serve on it. ` +
+          "Add --retry to try it again.");
+      }
+      const version = publish(root, source, latest, owned, publication);
+      if (rejected && version >= rejected.version) writeRejected(root, null);
+      const path = join(root, "build-" + version);
+      const made = lstatSync(path, { bigint: true });
+      return {
+        version,
+        reject: () => {
+          locked(root, () => writeRejected(root, version));
+          rollBack(root, { version, dev: made.dev, ino: made.ino });
+        },
+      };
+    });
+  } catch (error) {
+    if (publication.version === undefined) throw error;
+    throw new UpdateRefused(`Version ${publication.version} may already be installed. Check the installation and build-version before restarting services.`, 8);
+  }
 }
 
 function main(args: string[]) {
