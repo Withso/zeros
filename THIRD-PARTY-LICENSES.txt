@@ -33,7 +33,7 @@ TERMS-GOVERNED COMPONENTS — RELEASE REVIEW REQUIRED
 - @anthropic-ai/claude-agent-sdk@0.3.341: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 - @cursor/sdk@1.5.6: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 
-PACKAGE INVENTORY (789 resolved package/version records)
+PACKAGE INVENTORY (790 resolved package/version records)
 -----------------
 
 @antfu/install-pkg@2.1.0
@@ -1787,6 +1787,12 @@ PACKAGE INVENTORY (789 resolved package/version records)
   Source: https://github.com/DefinitelyTyped/DefinitelyTyped
   License documents: c2cfccb812fe
 
+@types/estree@1.0.10
+  License: MIT
+  Surfaces: root pnpm workspace
+  Source: https://github.com/DefinitelyTyped/DefinitelyTyped
+  License documents: c2cfccb812fe
+
 @types/estree@1.0.8
   License: MIT
   Surfaces: root pnpm workspace
@@ -2775,11 +2781,11 @@ dunder-proto@1.0.1
   Source: https://github.com/es-shims/dunder-proto
   License documents: 2b770a704c15
 
-echarts@6.0.0
+echarts@6.1.0
   License: Apache-2.0
   Surfaces: root pnpm workspace
   Source: https://github.com/apache/echarts
-  License documents: 634293835b43, 9c7dd309a41f
+  License documents: 634293835b43, 88c2418a8ab4
 
 ee-first@1.1.1
   License: MIT
@@ -5289,7 +5295,7 @@ zod@4.6.7
   Source: https://github.com/colinhacks/zod
   License documents: 3f1189b28e38
 
-zrender@6.0.0
+zrender@6.1.0
   License: BSD-3-Clause
   Surfaces: root pnpm workspace
   Source: https://github.com/ecomfe/zrender
@@ -14086,8 +14092,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT 55ea01207028
 SHA-256: 55ea01207028f76d844678511f29fc800f8a1e67a8a0fe80470128677847ad32
-Applies to: zrender@6.0.0
-Source labels: zrender@6.0.0 — LICENSE
+Applies to: zrender@6.1.0
+Source labels: zrender@6.1.0 — LICENSE
 ================================================================================
 
 BSD 3-Clause License
@@ -15625,8 +15631,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT 634293835b43
 SHA-256: 634293835b43a6dd2094fa39182a3d9a6b9ca43b7fdb9ac354e8037af2a3093a
-Applies to: echarts@6.0.0
-Source labels: echarts@6.0.0 — LICENSE
+Applies to: echarts@6.1.0
+Source labels: echarts@6.1.0 — LICENSE
 ================================================================================
 
 
@@ -19338,6 +19344,19 @@ License: Expat
  SOFTWARE.
 
 ================================================================================
+DOCUMENT 88c2418a8ab4
+SHA-256: 88c2418a8ab4dba3486b263600ab39e0c78c36142ddfa4167ed3d9c3a2d2ab38
+Applies to: echarts@6.1.0
+Source labels: echarts@6.1.0 — NOTICE
+================================================================================
+
+Apache ECharts
+Copyright 2017-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+================================================================================
 DOCUMENT 88c579c6ee44
 SHA-256: 88c579c6ee44b41137a21321190d177982e5b17d4fa1b83a4a2e3ea325a8fc9a
 Applies to: stylis@4.4.0
@@ -20929,19 +20948,6 @@ changed only the container format, as described above.
 The bundled font is named "Symbols Nerd Font Mono" and uses no reserved font
 name. Brand icons remain trademarks of their owners; Zeros shows them only as
 the glyphs a terminal program prints.
-
-================================================================================
-DOCUMENT 9c7dd309a41f
-SHA-256: 9c7dd309a41f9a59f6a5060727d2e9b517e2e39861cc4b54badbeaad9d13f925
-Applies to: echarts@6.0.0
-Source labels: echarts@6.0.0 — NOTICE
-================================================================================
-
-Apache ECharts
-Copyright 2017-2025 The Apache Software Foundation
-
-This product includes software developed at
-The Apache Software Foundation (https://www.apache.org/).
 
 ================================================================================
 DOCUMENT 9d71575ecfd9
@@ -24616,8 +24622,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT c2cfccb812fe
 SHA-256: c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383
-Applies to: @types/d3-array@3.2.2, @types/d3-axis@3.0.6, @types/d3-brush@3.0.6, @types/d3-chord@3.0.6, @types/d3-color@3.1.3, @types/d3-contour@3.0.6, @types/d3-delaunay@6.0.4, @types/d3-dispatch@3.0.7, @types/d3-drag@3.0.7, @types/d3-dsv@3.0.7, @types/d3-ease@3.0.2, @types/d3-fetch@3.0.7, @types/d3-force@3.0.10, @types/d3-format@3.0.4, @types/d3-geo@3.1.1, @types/d3-hierarchy@3.1.7, @types/d3-interpolate@3.0.4, @types/d3-path@3.1.1, @types/d3-polygon@3.0.2, @types/d3-quadtree@3.0.6, @types/d3-random@3.0.4, @types/d3-scale-chromatic@3.1.0, @types/d3-scale@4.0.9, @types/d3-selection@3.0.14, @types/d3-shape@3.2.0, @types/d3-time-format@4.0.3, @types/d3-time@3.0.4, @types/d3-timer@3.0.2, @types/d3-transition@3.0.9, @types/d3-zoom@3.0.9, @types/d3@7.4.3, @types/debug@4.1.13, @types/estree-jsx@1.0.5, @types/estree@1.0.8, @types/estree@1.0.9, @types/geojson@7946.0.16, @types/hast@3.0.4, @types/hast@3.0.5, @types/mdast@4.0.4, @types/ms@2.1.0, @types/prop-types@15.7.15, @types/react-dom@18.3.7, @types/react@18.3.28, @types/react@18.3.31, @types/trusted-types@2.0.7, @types/unist@2.0.11, @types/unist@3.0.3, @types/use-sync-external-store@0.0.6
-Source labels: @types/d3-array@3.2.2 — LICENSE; @types/d3-axis@3.0.6 — LICENSE; @types/d3-brush@3.0.6 — LICENSE; @types/d3-chord@3.0.6 — LICENSE; @types/d3-color@3.1.3 — LICENSE; @types/d3-contour@3.0.6 — LICENSE; @types/d3-delaunay@6.0.4 — LICENSE; @types/d3-dispatch@3.0.7 — LICENSE; @types/d3-drag@3.0.7 — LICENSE; @types/d3-dsv@3.0.7 — LICENSE; @types/d3-ease@3.0.2 — LICENSE; @types/d3-fetch@3.0.7 — LICENSE; @types/d3-force@3.0.10 — LICENSE; @types/d3-format@3.0.4 — LICENSE; @types/d3-geo@3.1.1 — LICENSE; @types/d3-hierarchy@3.1.7 — LICENSE; @types/d3-interpolate@3.0.4 — LICENSE; @types/d3-path@3.1.1 — LICENSE; @types/d3-polygon@3.0.2 — LICENSE; @types/d3-quadtree@3.0.6 — LICENSE; @types/d3-random@3.0.4 — LICENSE; @types/d3-scale-chromatic@3.1.0 — LICENSE; @types/d3-scale@4.0.9 — LICENSE; @types/d3-selection@3.0.14 — LICENSE; @types/d3-shape@3.2.0 — LICENSE; @types/d3-time-format@4.0.3 — LICENSE; @types/d3-time@3.0.4 — LICENSE; @types/d3-timer@3.0.2 — LICENSE; @types/d3-transition@3.0.9 — LICENSE; @types/d3-zoom@3.0.9 — LICENSE; @types/d3@7.4.3 — LICENSE; @types/debug@4.1.13 — LICENSE; @types/estree-jsx@1.0.5 — LICENSE; @types/estree@1.0.8 — LICENSE; @types/estree@1.0.9 — LICENSE; @types/geojson@7946.0.16 — LICENSE; @types/hast@3.0.4 — LICENSE; @types/hast@3.0.5 — LICENSE; @types/mdast@4.0.4 — LICENSE; @types/ms@2.1.0 — LICENSE; @types/prop-types@15.7.15 — LICENSE; @types/react-dom@18.3.7 — LICENSE; @types/react@18.3.28 — LICENSE; @types/react@18.3.31 — LICENSE; @types/trusted-types@2.0.7 — LICENSE; @types/unist@2.0.11 — LICENSE; @types/unist@3.0.3 — LICENSE; @types/use-sync-external-store@0.0.6 — LICENSE
+Applies to: @types/d3-array@3.2.2, @types/d3-axis@3.0.6, @types/d3-brush@3.0.6, @types/d3-chord@3.0.6, @types/d3-color@3.1.3, @types/d3-contour@3.0.6, @types/d3-delaunay@6.0.4, @types/d3-dispatch@3.0.7, @types/d3-drag@3.0.7, @types/d3-dsv@3.0.7, @types/d3-ease@3.0.2, @types/d3-fetch@3.0.7, @types/d3-force@3.0.10, @types/d3-format@3.0.4, @types/d3-geo@3.1.1, @types/d3-hierarchy@3.1.7, @types/d3-interpolate@3.0.4, @types/d3-path@3.1.1, @types/d3-polygon@3.0.2, @types/d3-quadtree@3.0.6, @types/d3-random@3.0.4, @types/d3-scale-chromatic@3.1.0, @types/d3-scale@4.0.9, @types/d3-selection@3.0.14, @types/d3-shape@3.2.0, @types/d3-time-format@4.0.3, @types/d3-time@3.0.4, @types/d3-timer@3.0.2, @types/d3-transition@3.0.9, @types/d3-zoom@3.0.9, @types/d3@7.4.3, @types/debug@4.1.13, @types/estree-jsx@1.0.5, @types/estree@1.0.10, @types/estree@1.0.8, @types/estree@1.0.9, @types/geojson@7946.0.16, @types/hast@3.0.4, @types/hast@3.0.5, @types/mdast@4.0.4, @types/ms@2.1.0, @types/prop-types@15.7.15, @types/react-dom@18.3.7, @types/react@18.3.28, @types/react@18.3.31, @types/trusted-types@2.0.7, @types/unist@2.0.11, @types/unist@3.0.3, @types/use-sync-external-store@0.0.6
+Source labels: @types/d3-array@3.2.2 — LICENSE; @types/d3-axis@3.0.6 — LICENSE; @types/d3-brush@3.0.6 — LICENSE; @types/d3-chord@3.0.6 — LICENSE; @types/d3-color@3.1.3 — LICENSE; @types/d3-contour@3.0.6 — LICENSE; @types/d3-delaunay@6.0.4 — LICENSE; @types/d3-dispatch@3.0.7 — LICENSE; @types/d3-drag@3.0.7 — LICENSE; @types/d3-dsv@3.0.7 — LICENSE; @types/d3-ease@3.0.2 — LICENSE; @types/d3-fetch@3.0.7 — LICENSE; @types/d3-force@3.0.10 — LICENSE; @types/d3-format@3.0.4 — LICENSE; @types/d3-geo@3.1.1 — LICENSE; @types/d3-hierarchy@3.1.7 — LICENSE; @types/d3-interpolate@3.0.4 — LICENSE; @types/d3-path@3.1.1 — LICENSE; @types/d3-polygon@3.0.2 — LICENSE; @types/d3-quadtree@3.0.6 — LICENSE; @types/d3-random@3.0.4 — LICENSE; @types/d3-scale-chromatic@3.1.0 — LICENSE; @types/d3-scale@4.0.9 — LICENSE; @types/d3-selection@3.0.14 — LICENSE; @types/d3-shape@3.2.0 — LICENSE; @types/d3-time-format@4.0.3 — LICENSE; @types/d3-time@3.0.4 — LICENSE; @types/d3-timer@3.0.2 — LICENSE; @types/d3-transition@3.0.9 — LICENSE; @types/d3-zoom@3.0.9 — LICENSE; @types/d3@7.4.3 — LICENSE; @types/debug@4.1.13 — LICENSE; @types/estree-jsx@1.0.5 — LICENSE; @types/estree@1.0.10 — LICENSE; @types/estree@1.0.8 — LICENSE; @types/estree@1.0.9 — LICENSE; @types/geojson@7946.0.16 — LICENSE; @types/hast@3.0.4 — LICENSE; @types/hast@3.0.5 — LICENSE; @types/mdast@4.0.4 — LICENSE; @types/ms@2.1.0 — LICENSE; @types/prop-types@15.7.15 — LICENSE; @types/react-dom@18.3.7 — LICENSE; @types/react@18.3.28 — LICENSE; @types/react@18.3.31 — LICENSE; @types/trusted-types@2.0.7 — LICENSE; @types/unist@2.0.11 — LICENSE; @types/unist@3.0.3 — LICENSE; @types/use-sync-external-store@0.0.6 — LICENSE
 ================================================================================
 
     MIT License
