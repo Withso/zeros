@@ -2,7 +2,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { claudeNativeApi, nativeQuestionInput } from "../../../../../../packages/protocol/src/__tests__/fixtures/claude-native-api";
+import { claudeNativeApi, nativePlanSteps, nativeQuestionInput } from "../../../../../../packages/protocol/src/__tests__/fixtures/claude-native-api";
 import { ClaudeDriver } from "../driver";
 import { text } from "./fake-query";
 
@@ -40,18 +40,20 @@ it.each([true, false])("runs Full access through the pinned native tool loop wit
 
 it("keeps the next native Write gated after a cloud allow-once plan approval, like Local", async () => {
   const fixture = await claudeNativeApi(directory => [
-    { name: "ExitPlanMode", input: { plan: "Create output.txt with offline contents." } },
+    ...nativePlanSteps("Create output.txt with offline contents."),
     { name: "Write", input: { file_path: join(directory, "output.txt"), content: "approved once" } },
   ]);
-  const permissions: string[] = [];
+  const permissions: string[] = [], plans: unknown[] = [];
   const driver = new ClaudeDriver({ executable: fixture.executable, query: args => query({ ...args, options: {
     ...args.options, env: fixture.env, spawnClaudeCodeProcess: fixture.spawnClaudeCodeProcess, persistSession: false, settingSources: [], strictMcpConfig: true,
   } }) });
   try {
     await driver.open({ sessionId: "native-plan", cwd: fixture.directory, model: "claude-sonnet-4-6", modeId: "plan", apiKey: "offline-native-fixture-key",
-      onPermission: async request => { permissions.push(request.toolCall.title ?? ""); return { outcome: { outcome: "selected", optionId: "allow_once" } }; } });
+      onPermission: async request => { permissions.push(request.toolCall.title ?? "");
+        if (request.toolCall.title === "ExitPlanMode") plans.push((request.toolCall.rawInput as { plan?: unknown } | undefined)?.plan); return { outcome: { outcome: "selected", optionId: "allow_once" } }; } });
     await expect(driver.prompt(text("Run the offline fixture tools."))).resolves.toMatchObject({ stopReason: "end_turn" });
     expect(permissions).toEqual(["ExitPlanMode", "Write"]);
+    expect(plans).toEqual(["Create output.txt with offline contents."]);
     expect(await readFile(join(fixture.directory, "output.txt"), "utf8")).toBe("approved once");
   } finally { await driver.dispose(); await fixture.close(); }
 }, 30_000);

@@ -3,6 +3,9 @@ import { redactLogSecrets } from "./scrub";
 
 /** Notice code for actions Claude's Auto mode refused without a safety check. */
 export const CLAUDE_AUTO_UNCHECKED_CODE = "claude-auto-unchecked";
+/** Notice code for actions refused outside Auto mode because nobody could
+ * approve them (`nobody_to_ask`, SDK 0.3.353); switching modes doesn't help. */
+export const CLAUDE_APPROVAL_UNAVAILABLE_CODE = "claude-approval-unavailable";
 
 type UncheckedGate = Pick<RequestPermissionRequest, "requiresExplicitApproval" | "allowLocalPolicies" | "approveOnce" | "title">;
 
@@ -36,8 +39,18 @@ function actionLabel(denial: Denial): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
+const nobodyToAsk = (denials: readonly Denial[]) =>
+  denials.length > 0 && denials.every((denial) => denial.auto_mode_unchecked === "nobody_to_ask");
+
+export function claudeUncheckedAutoCode(denials: readonly Denial[]): string {
+  return nobodyToAsk(denials) ? CLAUDE_APPROVAL_UNAVAILABLE_CODE : CLAUDE_AUTO_UNCHECKED_CODE;
+}
+
 export function claudeUncheckedAutoMessage(denials: readonly Denial[]): string | undefined {
   if (denials.length === 0) return;
+  if (nobodyToAsk(denials)) return denials.length === 1
+    ? `${actionLabel(denials[0]!)} needed approval and nobody could be asked, so Claude didn't run it.`
+    : `${denials.length} actions needed approval and nobody could be asked, so Claude didn't run them.`;
   return denials.length === 1
     ? `Auto mode couldn't check ${actionLabel(denials[0]!)}, so Claude didn't run it.`
     : `Auto mode couldn't check ${denials.length} actions, so Claude didn't run them.`;

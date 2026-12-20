@@ -71,6 +71,28 @@ page then reads "GitHub access updated". A relaunched copy replaces the hook
 socket of a killed copy; while that copy may still run, the relaunch exits.
 Creating a cloud workspace also needs a connected cloud agent.
 
+Zeros Internal can register its tested Dev keys as fixture A's Claude, Codex
+and Cursor connections, with every product model selected, in one
+nonpersonal organization that fixture A owns. Registration covers fixture A
+only. Creating the cloud workspace also needs Pro: after fixture A signs in,
+grant it with `zeros_dev_grant`. An Internal owner turns on the individual
+Agent key tools in Access. They appear only on writable MCP connections, and
+a client lists them after it reconnects. An owner calls
+`zeros_dev_agent_keys_approve` with the preview, the full lease generation,
+the full commit SHA, which must be on `main`, and the organization UUID. The
+preview's creator then calls `zeros_dev_agent_keys_register` with the
+preview and lease. Each tool runs twice from the same connection. The first
+call returns fixture A's desktop sign-in (`authorize_url`, `public_key`,
+`audience`), valid for five minutes. Sign fixture A in there with its
+`workos_dev_sign_in_credential` password, catch the redirect to the callback
+before it loads, wrap exactly `{state, code}` as a compact JWE for that key
+and audience, and repeat the identical call with `sign_in: {id, callback}`.
+If approval reports `owner_role_missing`, pass `create_owner_role: true` only
+with the owner's explicit consent. Key values are never returned, and
+teardown disposes of the preview's copies. A redeploy, a new image or
+worker, a changed owner or a revoked grant needs a fresh approval. Unless the
+user says otherwise, test only Claude Haiku and Cursor Auto first.
+
 Exit 0 means every requested check passed, 1 means a check failed, and 2 means
 evidence was unavailable. After confirmed deletion, the runner asks the same
 Dev gateway connection for fresh inventory counts for that preview and lease.
