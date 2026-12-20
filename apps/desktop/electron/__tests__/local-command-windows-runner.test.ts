@@ -225,19 +225,25 @@ describe.runIf(process.platform === "win32")("Windows local command runner on Wi
 
   it("ends a grandchild on timeout and on cancel", async () => {
     const h = await home(), pidFile = join(h, "grandchild.pid");
-    // The shell starts a PowerShell that starts a long ping: the ping is the shell's grandchild.
+    // The shell starts a PowerShell that starts a long ping: the ping is the shell's grandchild. It can take about 2 s
+    // to appear, so the shell looks for it for up to 10 s and writes its id only once it has one.
     const command = `$p = Start-Process -PassThru -WindowStyle Hidden powershell -ArgumentList '-NoProfile','-Command','ping -n 120 127.0.0.1'; ` +
-      `Start-Sleep -Milliseconds 1500; (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id) AND Name='PING.EXE'").ProcessId | Set-Content '${pidFile}'; Start-Sleep 120`;
+      `$end = (Get-Date).AddSeconds(10); do { Start-Sleep -Milliseconds 200; ` +
+      `$ping = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id) AND Name='PING.EXE'").ProcessId } until ($ping -or (Get-Date) -gt $end); ` +
+      `if ($ping) { $ping | Set-Content '${pidFile}' }; Start-Sleep 120`;
+    const written = () => readFile(pidFile, "utf8").then(text => Number(text.trim())).catch(() => 0);
+    // Well past the grandchild's start and the 10 s search, so the timeout always finds it running.
     const timed = await runWindowsCommand({ command, timeoutMs: 20_000 }, { home: h });
     expect(timed).toMatchObject({ outcome: "command_timed_out", timedOut: true, code: null });
-    const grandchild = Number((await readFile(pidFile, "utf8")).trim());
+    const grandchild = await written();
     expect(grandchild).toBeGreaterThan(0);
     await expect.poll(() => alive(grandchild), { timeout: 10_000 }).toBe(false);
     await rm(pidFile);
     const controller = new AbortController();
     const cancelled = runWindowsCommand({ command, timeoutMs: 60_000 }, { home: h, signal: controller.signal });
-    await expect.poll(async () => readFile(pidFile, "utf8").then(text => Number(text.trim())).catch(() => 0), { timeout: 30_000 }).toBeGreaterThan(0);
-    const second = Number((await readFile(pidFile, "utf8")).trim());
+    // Cancel only once the grandchild is running and named.
+    await expect.poll(written, { timeout: 30_000 }).toBeGreaterThan(0);
+    const second = await written();
     controller.abort();
     expect(await cancelled).toMatchObject({ outcome: "cancelled", code: null });
     await expect.poll(() => alive(second), { timeout: 10_000 }).toBe(false);
