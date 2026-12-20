@@ -119,6 +119,34 @@ describe("a controller's session capabilities", () => {
     expect(session.closed).toBe(false);
     expect(await session.operate("AGENT_SIGN_IN", workspaceDestination(workspaceId), { provider: "codex", cols: 80, rows: 24 }))
       .toEqual({ ok: false, reason: "not-available" });
+    const signInId = crypto.randomUUID();
+    expect(await session.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" }))
+      .toEqual({ ok: false, reason: "not-available" });
+    expect(await session.operate("AGENT_SIGN_IN_CANCEL", workspaceDestination(workspaceId), { signInId }))
+      .toEqual({ ok: false, reason: "not-available" });
+    expect(await session.read("agents.signIn", workspaceDestination(workspaceId), { signInId })).toEqual({ ok: false, reason: "not-available" });
+  });
+
+  it("starts, reads and cancels a link sign-in once agent sessions are accepted", async () => {
+    const { h, connect } = await setup();
+    const signInId = crypto.randomUUID();
+    const link = { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" };
+    const calls: string[] = [];
+    Object.assign(h.port, {
+      signInLink: async () => { calls.push("link"); return { signInId, expiresAt: 5 }; },
+      signInLinkState: () => { calls.push("state"); return { state: "waiting", expiresAt: 5, link }; },
+      cancelSignInLink: () => { calls.push("cancel"); return true; },
+    });
+    const session = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId);
+    expect(await session.operate("AGENT_SIGN_IN_LINK", destination, { provider: "codex" })).toMatchObject({ ok: true, result: { signInId, expiresAt: 5 } });
+    expect(await session.read("agents.signIn", destination, { signInId })).toEqual({ ok: true, result: { state: "waiting", expiresAt: 5, link } });
+    expect(await session.operate("AGENT_SIGN_IN_CANCEL", destination, { signInId })).toMatchObject({ ok: true, result: { cancelled: true } });
+    expect(calls).toEqual(["link", "state", "cancel"]);
+    // Only a provider whose login gives a link, checked before anything is sent.
+    expect(await session.operate("AGENT_SIGN_IN_LINK", destination, { provider: "claude" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(calls).toHaveLength(3);
   });
 
   it("takes any refusal, and an answer naming what it didn't announce, as nothing accepted", async () => {

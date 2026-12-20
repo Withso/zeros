@@ -6,6 +6,7 @@ import {
   RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
   remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
   type RemoteAgentRow, type RemotePermissionOption,
+  RemoteAgentLinkProviderSchema, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema,
 } from '../remote-agents';
 import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
 import { remoteOperationCapability, RemoteGrantSchema, type RemoteGrant, type RemotePrincipal } from '../remote-host';
@@ -106,6 +107,32 @@ describe('agents.list', () => {
     expect(RemoteAgentRowSchema.safeParse(row({ unavailable: ['changed', 'changed'] })).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ models: [{ id: 'has space', name: 'x' }] })).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ permissionModes: [{ id: '1plan', name: 'x' }] })).success).toBe(false);
+  });
+});
+
+describe('link sign-ins', () => {
+  const link = { provider: 'codex', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234' };
+  it("carries only each provider's own address and a code of its shape", () => {
+    expect(RemoteAgentLinkProviderSchema.options).toEqual(['codex']);
+    expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link }).success).toBe(true);
+    for (const bad of [
+      { ...link, url: 'https://auth.openai.com/codex/device?next=https://example.invalid' },
+      { ...link, url: 'http://auth.openai.com/codex/device' },
+      { ...link, provider: 'claude' },
+      { ...link, code: 'abcd-1234' },
+      { ...link, code: 'AB' },
+      { ...link, extra: true },
+    ]) expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link: bad }).success, JSON.stringify(bad)).toBe(false);
+  });
+
+  it('names a sign-in by a lowercase id, and ends with an outcome or none', () => {
+    const id = '0000000a-0000-4000-8000-00000000000b';
+    expect(RemoteAgentSignInLinkResultSchema.safeParse({ signInId: id, expiresAt: 1 }).success).toBe(true);
+    expect(RemoteAgentSignInLinkResultSchema.safeParse({ signInId: id.toUpperCase(), expiresAt: 1 }).success).toBe(false);
+    for (const state of [{ state: 'starting', expiresAt: 1 }, { state: 'checking' }, { state: 'ended', outcome: null }, { state: 'ended', outcome: 'device-code-unavailable' }])
+      expect(RemoteAgentSignInStateSchema.safeParse(state).success, JSON.stringify(state)).toBe(true);
+    for (const state of [{ state: 'ended' }, { state: 'checking', link }, { state: 'starting', expiresAt: 1, link }])
+      expect(RemoteAgentSignInStateSchema.safeParse(state).success, JSON.stringify(state)).toBe(false);
   });
 });
 

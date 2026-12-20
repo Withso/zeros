@@ -55,6 +55,7 @@ import { devAgentLogin } from "../dev-agent-login";
 import { generateDeviceKey } from "../device-keys";
 import { HostTextTurns } from "../text-turns";
 import { HostTerminals } from "../terminals";
+import type { LinkDriver } from "../agent-link-sign-in";
 import { HostSignIns } from "../agent-sign-in";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
@@ -2217,6 +2218,75 @@ describe("a served host signs in to a provider for one controller", () => {
         .toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
       // The next sign-in may be anyone's.
       expect(await signIn(b)).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+    } finally {
+      await running.stop();
+    }
+  }, 30_000);
+
+  it("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    let signedIn = false;
+    let finish!: () => void;
+    const runtime = { provider: "codex", source: "installed", executable: "/opt/codex", sha256: "0".repeat(64), version: "0.175.0" } as const;
+    const inventory = {
+      list: async () => ({ checkedAt: Date.now(), agents: [{
+        provider: "codex", installed: null, runtime: null, signIn: signedIn ? "signed-in" : "signed-out", allowed: true, unavailable: [],
+      }] }),
+      runtime: () => undefined,
+      signInTarget: (provider: string) => provider === "codex" ? { runtime, path: "/usr/bin:/bin", homes: { HOME: w.home } } : undefined,
+      invalidate: () => {},
+      recordSignIn: () => {},
+    } as unknown as HostAgentInventory;
+    // Codex's login as the host runs it: a link at once, then done once the person finishes.
+    const codex: LinkDriver = () => {
+      const ended = new Promise<{ failure: null }>(resolve => { finish = () => { signedIn = true; resolve({ failure: null }); }; });
+      return { link: Promise.resolve({ provider: "codex", url: "https://auth.openai.com/codex/device", code: "WXYZ-9876" }), ended, stop: () => finish() };
+    };
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null,
+          new HostTerminals(() => { throw new Error("no shell"); }), undefined, undefined, inventory, undefined,
+          new HostSignIns(inventory, { links: { codex }, verify: () => {} })),
+      }),
+    });
+    const hostDb = hostStateDbFile(hostProfileLayout(w.profile));
+    const stored = () => Buffer.concat([hostDb, `${hostDb}-wal`].filter(f => fs.existsSync(f)).map(f => fs.readFileSync(f))).toString("latin1");
+    try {
+      running.services.admin.approveRepository("repo-1", w.repo);
+      const first = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const second = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, first.controllerId, first.secret);
+      const b = await controllerOn(running.services.transport.socketPath!, second.controllerId, second.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const who of [first, second]) for (const session of sessions.get(who.controllerId)!) session.agentSessions = true;
+      const start = (who: typeof a) => who.client.call("operate", operation(who.principal, "AGENT_SIGN_IN_LINK", destination, { provider: "codex" }));
+      const state = (who: typeof a, signInId: string) =>
+        who.client.call("read", { request: { principal: who.principal, operation: "agents.signIn", destination, params: { signInId } } });
+
+      const opened = await start(a);
+      expect(opened).toMatchObject({ ok: true, result: { signInId: expect.any(String), expiresAt: expect.any(Number) } });
+      const { signInId } = (opened as { result: { signInId: string } }).result;
+      await vi.waitFor(async () => expect(await state(a, signInId)).toMatchObject({ ok: true, result: { state: "waiting", link: { code: "WXYZ-9876" } } }));
+      // Another controller with the same grants is told nothing of it, can't cancel it, and can't start another.
+      expect(await state(b, signInId)).toEqual({ ok: true, result: { state: "ended", outcome: null } });
+      expect(await b.client.call("operate", operation(b.principal, "AGENT_SIGN_IN_CANCEL", destination, { signInId })))
+        .toMatchObject({ ok: true, result: { cancelled: false } });
+      expect(await start(b)).toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+      // Nor does its own controller open a terminal sign-in to the same provider meanwhile.
+      expect(await a.client.call("operate", operation(a.principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })))
+        .toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+
+      finish();
+      await vi.waitFor(async () => expect(await state(a, signInId)).toEqual({ ok: true, result: { state: "ended", outcome: "signed-in" } }));
+      expect(stored()).toContain(signInId);
+      expect(stored()).not.toContain("WXYZ-9876");
+      expect(await start(b)).toMatchObject({ ok: true });
     } finally {
       await running.stop();
     }

@@ -13,8 +13,8 @@ import type { HostTranscriptEntry } from "../host/transcript";
 //   them with `session.capabilities` and the host accepted (the transport's
 //   `Session.agentSessions`); no version number stands for them, since a
 //   Relay session's own version 4 is the Relay protocol's.
-// - Such a session is refused the operations only agent sessions have
-//   (`AGENT_SIGN_IN`), and `agents.list` rows reach it without `lastSignIn`.
+// - Such a session is refused the operations and reads only agent sessions
+//   have (the sign-ins), and `agents.list` rows reach it without `lastSignIn`.
 // A left-out event or entry is skipped, as an event a controller can't see
 // is: cursor sequences and transcript seqs only grow, with gaps allowed.
 
@@ -66,10 +66,10 @@ export function snapshotForSession(result: object, structured: boolean, agentSes
 
 const operationOf = (request: unknown) => (request as { operation?: unknown } | null)?.operation;
 
-/** Operations only a session that speaks agent sessions may send. */
-const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set(["AGENT_SIGN_IN"]);
+/** Operations and reads only a session that speaks agent sessions may send. */
+const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
 
-/** The refusal a session gets for an operation its version doesn't have, before the host sees it; null to go ahead. */
+/** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
 export function operationForSession(request: unknown, agentSessions: boolean): HostResult | null {
   return !agentSessions && AGENT_SESSION_OPERATIONS.has(operationOf(request)) ? { ok: false, reason: "not-available" } : null;
 }

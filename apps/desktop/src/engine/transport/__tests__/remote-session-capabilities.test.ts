@@ -35,6 +35,8 @@ async function admit(h: Harness, controllerId: string, secret: string) {
 const capabilities = (principal: RemotePrincipal, announce: unknown) =>
   ({ request: { principal, operation: "session.capabilities", params: { announce } } });
 const AGENT = [...FULL, "read", "edit", "terminal"] as typeof FULL;
+const SIGN_IN_ID = "00000000-0000-4000-8000-000000000001";
+const LINK_OPERATIONS = [["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId: SIGN_IN_ID }]] as const;
 
 /** What a session is shown of a turn whose provider reported a tool call and then failed. */
 async function failedTurn(h: Harness, client: Client, principal: RemotePrincipal) {
@@ -55,7 +57,12 @@ describe("session capabilities", () => {
     const events = await failedTurn(h, client, principal);
     expect(events.map(event => event.kind)).toEqual(["text", "done"]);
     expect(events.at(-1)).toMatchObject({ stopReason: "cancelled" });
-    expect(await client.call("operate", operation(principal, "AGENT_SIGN_IN", workspaceDestination(events[0]!.workspaceId), { provider: "codex", cols: 80, rows: 24 })))
+    const destination = workspaceDestination(events[0]!.workspaceId);
+    expect(await client.call("operate", operation(principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })))
+      .toEqual({ ok: false, reason: "not-available" });
+    for (const [name, params] of LINK_OPERATIONS)
+      expect(await client.call("operate", operation(principal, name, destination, params)), name).toEqual({ ok: false, reason: "not-available" });
+    expect(await client.call("read", { request: { principal, operation: "agents.signIn", destination, params: { signInId: SIGN_IN_ID } } }))
       .toEqual({ ok: false, reason: "not-available" });
   });
 
@@ -80,6 +87,12 @@ describe("session capabilities", () => {
     const sign = await client.call("operate", operation(principal, "AGENT_SIGN_IN", workspaceDestination(events[0]!.workspaceId), { provider: "codex", cols: 80, rows: 24 }));
     // It reaches the host, which runs no sign-ins here.
     expect(sign).not.toEqual({ ok: false, reason: "not-available" });
+    const destination = workspaceDestination(events[0]!.workspaceId);
+    for (const [name, params] of LINK_OPERATIONS)
+      expect(await client.call("operate", operation(principal, name, destination, params)), name).toMatchObject({ ok: false, reason: "failed" });
+    Object.assign(h.port, { signInLinkState: () => ({ state: "ended", outcome: null }) });
+    expect(await client.call("read", { request: { principal, operation: "agents.signIn", destination, params: { signInId: SIGN_IN_ID } } }))
+      .toEqual({ ok: true, result: { state: "ended", outcome: null } });
     expect(await client.call("read", { request: { principal, operation: "agents.list", params: {} } }))
       .toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
 
