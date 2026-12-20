@@ -533,10 +533,11 @@ describe("host agent sessions", () => {
     const spawn = vi.fn();
     h.gateway.newSession = async (_agentId, opts) => {
       h.revoke();
-      opts.onExecutionCreated?.("session");
+      const sessionId = randomUUID();
+      opts.onExecutionCreated?.(sessionId);
       opts.admissionSignal?.throwIfAborted();
       spawn();
-      return { sessionId: "session" };
+      return { sessionId };
     };
     const { turnId } = h.start();
     expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
