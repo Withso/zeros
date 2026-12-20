@@ -925,10 +925,14 @@ export function spawnSubprocessTransport(
   // cwd is deliberately a non-repo dir — see resolveHostCwd(). NEVER inherit the
   // engine's cwd here, or a missing per-agent cwd corrupts the Zeros repo.
   const hostCwd = options?.cwd ?? resolveHostCwd();
+  // A host's runtime runs only the files it names: a require those don't
+  // satisfy never reaches the account's global module folders, which its
+  // agents may write.
+  const args = files ? ["--no-global-search-paths", script] : [script];
 
   const launch = options?.executionBoundary.wrapSpawn({
     command: cmd,
-    args: [script],
+    args,
     cwd: hostCwd,
     env,
     stdio: "pipe",
@@ -937,7 +941,7 @@ export function spawnSubprocessTransport(
 
   let child: ChildProcess;
   try {
-    child = spawn(launch?.command ?? cmd, launch?.args ?? [script], {
+    child = spawn(launch?.command ?? cmd, launch?.args ?? args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: launch?.env ?? env,
       cwd: launch?.cwd ?? hostCwd,

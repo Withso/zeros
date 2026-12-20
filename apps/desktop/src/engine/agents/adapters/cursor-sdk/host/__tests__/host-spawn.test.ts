@@ -260,7 +260,7 @@ describe("spawnSubprocessTransport — files a host names", () => {
       env: { PATH: "/usr/bin:/bin", ZEROS_CURSOR_SDK_ENTRY: "/elsewhere/sdk.cjs", ELECTRON_RUN_AS_NODE: "1",
         CURSOR_SDK_SANDBOX_BINARY: "/elsewhere/cursorsandbox", CURSOR_TREE_SITTER_VENDOR_DIR: "/elsewhere/vendor" } })).not.toBeNull();
     const [command, args, options] = spawnSpy.mock.calls[0]!;
-    expect([command, args]).toEqual([runtime, [script]]);
+    expect([command, args]).toEqual([runtime, ["--no-global-search-paths", script]]);
     expect(options.env).toEqual({ PATH: "/usr/bin:/bin", ZEROS_CURSOR_SDK_ENTRY: files.sdkEntry });
   });
 
