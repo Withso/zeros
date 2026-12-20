@@ -185,9 +185,9 @@ export class HostAgentInventory {
   private readonly repinnedAt = new Map<Provider, number>();
   private readonly untrusted = new Set<Provider>();
   private readonly installedAt = new Map<Provider, string>();
-  private readonly runtimes = new Map<Provider, HostAgentRuntime>();
+  private runtimes = new Map<Provider, HostAgentRuntime>();
   /** Providers whose runtime is pinned, trusted, supported and allowed, signed in or not. */
-  private readonly signable = new Set<Provider>();
+  private signable = new Set<Provider>();
   private cached: RemoteAgentsList | null = null;
   /** Set after a sign-in: the next list checks again. */
   private stale = false;
@@ -238,6 +238,9 @@ export class HostAgentInventory {
   /** A sign-in changed a login: the next list checks every provider again. */
   invalidate(): void {
     this.stale = true;
+    this.cached = null;
+    this.runtimes.clear();
+    this.signable.clear();
   }
 
   /** How a sign-in to `provider` ended, reported on its row until the next one. */
@@ -262,19 +265,30 @@ export class HostAgentInventory {
   private async detect(): Promise<RemoteAgentsList> {
     const checkedAt = this.now();
     const searchPath = await this.searchPath();
-    this.searched = searchPath;
+    // Keep paths and launch authority private to this probe until every
+    // login has settled. Never pair a new binary with a previous login.
+    const runtimes = new Map<Provider, HostAgentRuntime>();
+    const signable = new Set<Provider>();
     let settings: HostAgentSettings | null;
     try { settings = await (this.options.settings ?? (() => readHostAgentSettings(this.options.home)))(); } catch {
       settings = null;
       this.options.log?.("Host agent settings are not private or not readable; no provider can start until they are fixed");
     }
-    const agents = await Promise.all(REMOTE_AGENT_PROVIDERS.map(provider => this.row(provider, searchPath, settings)));
+    const agents = await Promise.all(REMOTE_AGENT_PROVIDERS.map(provider => this.row(provider, searchPath, settings, runtimes, signable)));
     const list = RemoteAgentsListResultSchema.parse({ agents, checkedAt });
-    this.cached = list;
+    if (!this.stale) {
+      this.searched = searchPath;
+      this.runtimes = runtimes;
+      this.signable = signable;
+      this.cached = list;
+    }
     return list;
   }
 
-  private async row(provider: Provider, searchPath: string, settings: HostAgentSettings | null): Promise<RemoteAgentRow> {
+  private async row(
+    provider: Provider, searchPath: string, settings: HostAgentSettings | null,
+    runtimes: Map<Provider, HostAgentRuntime>, signable: Set<Provider>,
+  ): Promise<RemoteAgentRow> {
     const { options } = this;
     const policy = options.policy?.() ?? {};
     const allowed = policy.allowed?.[provider] ?? true;
@@ -296,6 +310,10 @@ export class HostAgentInventory {
     if (located) this.installedAt.set(provider, located);
     const installed = installedPath ? await this.observe(provider, installedPath, dirs, searchPath) : null;
 
+    // The selected path can also be on PATH. A second observation would
+    // see the pin we just wrote and lose the change notice.
+    const observe = (file: string) => file === installedPath ? installed : this.observe(provider, file, dirs, searchPath);
+
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
     const chosen = settings?.executables[provider];
     if (provider === "cursor") {
@@ -303,14 +321,14 @@ export class HostAgentInventory {
       const packaged = options.packaged?.cursor;
       if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
     } else if (chosen) {
-      runtime = { source: "override", path: chosen, observed: await this.observe(provider, chosen, dirs, searchPath) ?? { refused: "not-installed" } };
+      runtime = { source: "override", path: chosen, observed: await observe(chosen) ?? { refused: "not-installed" } };
     } else {
       const candidates: [Source, string | undefined][] = [
         ["packaged", options.packaged?.[provider]], ["managed", (options.managed ?? defaultManaged)(provider)],
       ];
       for (const [source, path] of candidates) {
         if (!path) continue;
-        const observed = await this.observe(provider, path, dirs, searchPath);
+        const observed = await observe(path);
         if (!observed || "refused" in observed) continue;
         runtime = { source, path, observed };
         break;
@@ -339,13 +357,12 @@ export class HostAgentInventory {
 
     // The packaged Cursor SDK entry runs under the host's own Node: it is pinned alone, with no version of its own.
     const cursorSha256 = provider === "cursor" && runtime ? await this.packagedDigest(runtime.path) : null;
-    if (usable(observed)) this.runtimes.set(provider, {
+    if (usable(observed)) runtimes.set(provider, {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
     });
-    else if (cursorSha256) this.runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
-    else this.runtimes.delete(provider);
+    else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
 
     const present = provider === "cursor" ? !!cursorSha256 : usable(observed);
     const startable = present && !platformRefused && supported(version);
@@ -363,8 +380,7 @@ export class HostAgentInventory {
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
     if (!allowed) unavailable.push("not-allowed");
-    if (settings !== null && (usable(observed) || !!cursorSha256) && !changed && !refused && !platformRefused && supported(version) && allowed) this.signable.add(provider);
-    else this.signable.delete(provider);
+    if (settings !== null && (usable(observed) || !!cursorSha256) && !changed && !refused && !platformRefused && supported(version) && allowed) signable.add(provider);
     const actsWithoutAsking = provider === "cursor" ? policy.cursorActsWithoutAsking === true : undefined;
     if (actsWithoutAsking === false) unavailable.push("needs-opt-in");
     const repinnedAt = this.repinnedAt.get(provider);
