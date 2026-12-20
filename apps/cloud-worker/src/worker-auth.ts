@@ -7,6 +7,8 @@ export const WORKER_AUTH_FILE = "/opt/zeros/worker-auth.json";
 const SKEW_SECONDS = 30;
 /** A `life` claim shorter than this would close the socket within its own skew allowance. */
 const MIN_LIFE_SECONDS = 60;
+/** sync-repositories-v1: the one repository of a workspace of several that a sync grant names. */
+export type SyncRepositoryClaim = { position: number; repositoryId: string; folder: string };
 type Options = { workspaceId: string; bootId: string; publicKeys: readonly string[]; now?: () => number; capacity?: number };
 
 /** A replay entry lives through the allowed expiry skew. At capacity we refuse
@@ -28,9 +30,10 @@ export class WorkerTokenVerifier {
 
   /** Order 3: a single-use grant for one Mac's sync socket: the control claims
    * plus scope "sync", the user (sub) and the device (dev). */
-  acceptSync(token: unknown): { sub: string; dev: string; iat: number; ctx?: string } | null {
+  acceptSync(token: unknown): { sub: string; dev: string; iat: number; ctx?: string; repository?: SyncRepositoryClaim } | null {
     const result = this.verify(token);
-    return result?.scope === "sync" ? { sub: result.sub!, dev: result.dev!, iat: result.iat, ...(result.ctx ? { ctx: result.ctx } : {}) } : null;
+    return result?.scope === "sync" ? { sub: result.sub!, dev: result.dev!, iat: result.iat, ...(result.ctx ? { ctx: result.ctx } : {}),
+      ...(result.repository ? { repository: result.repository } : {}) } : null;
   }
 
   /** direct-terminals-v1: the sync grant's claims with scope "terminal"; it opens only the terminal path. */
@@ -48,7 +51,8 @@ export class WorkerTokenVerifier {
       ...(result.life ? { life: result.life } : {}) } : null;
   }
 
-  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read"; iat: number; sub?: string; dev?: string; ctx?: string; life?: number } | null {
+  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read"; iat: number; sub?: string; dev?: string; ctx?: string; life?: number;
+    repository?: SyncRepositoryClaim } | null {
     if (typeof token !== "string" || token.length > 4096) return null;
     const parts = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token);
     if (!parts) return null;
@@ -60,7 +64,9 @@ export class WorkerTokenVerifier {
       if (!claims || typeof claims !== "object") return null;
       // direct-grant-life-v1: a terminal or read grant may name its socket's life in seconds.
       const life: unknown = claims.life;
-      const keys = Object.keys(claims).filter(key => key !== "life").sort().join(",");
+      // sync-repositories-v1: a sync grant may name one repository of a workspace of several.
+      const repo: unknown = claims.repo;
+      const keys = Object.keys(claims).filter(key => key !== "life" && key !== "repo").sort().join(",");
       // sync-context-v1 (team sharing 3A): an activated workspace's grant also names its client handle, ctx.
       const scoped = keys === "aud,boot,ctx,dev,exp,iat,iss,jti,scope,sub";
       const sync = scoped || keys === "aud,boot,dev,exp,iat,iss,jti,scope,sub";
@@ -73,6 +79,8 @@ export class WorkerTokenVerifier {
         || typeof claims.dev !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.dev))) return null;
       if (life !== undefined && (!sync || (claims.scope !== "terminal" && claims.scope !== "read") || !Number.isSafeInteger(life)
         || (life as number) < MIN_LIFE_SECONDS || (life as number) > DIRECT_GRANT_LIFE.lifeSeconds)) return null;
+      const repository = repo === undefined ? undefined : repositoryClaim(repo);
+      if (repo !== undefined && (!sync || claims.scope !== "sync" || !repository)) return null;
       if (scoped && (typeof claims.ctx !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(claims.ctx))) return null;
       const now = Math.floor((this.options.now?.() ?? Date.now()) / 1000);
       if (iat > now + SKEW_SECONDS || exp < now - SKEW_SECONDS) return null;
@@ -80,9 +88,18 @@ export class WorkerTokenVerifier {
       if (this.used.has(jti) || this.used.size >= (this.options.capacity ?? 4096)) return null;
       this.used.set(jti, exp + SKEW_SECONDS);
       return sync ? { scope: claims.scope as "sync" | "terminal" | "read", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}),
-        ...(life !== undefined ? { life: life as number } : {}) } : { scope: "control", iat };
+        ...(life !== undefined ? { life: life as number } : {}), ...(repository ? { repository } : {}) } : { scope: "control", iat };
     } catch { return null; }
   }
+}
+
+/** A `repo` claim exactly as the control plane signs it ({ pos, id, folder }), or undefined. */
+function repositoryClaim(value: unknown): SyncRepositoryClaim | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "folder,id,pos") return undefined;
+  const { pos, id, folder } = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(pos) || (pos as number) < 0 || (pos as number) > 9 || typeof id !== "string" || !/^[1-9][0-9]{0,15}$/.test(id)
+    || typeof folder !== "string" || !/^[A-Za-z0-9_.-]{1,100}$/.test(folder) || [".", "..", ".git"].includes(folder)) return undefined;
+  return { position: pos as number, repositoryId: id, folder };
 }
 
 /** Public keys are not secrets, but only the root-owned runtime installation

@@ -78,3 +78,19 @@ it("direct-grant-life-v1: accepts a life of 60 to 300 s on a terminal or read gr
   // The acceptance window is unchanged: a life never lengthens exp.
   expect(verify.acceptRead(token({ scope: "read", ...person, life: 300, exp: now + 61 }))).toBeNull();
 });
+
+it("sync-repositories-v1: accepts one exact repo claim on a sync grant only", () => {
+  const verify = verifier(), person = { sub: "p1", dev: "22222222-2222-4222-8222-222222222222" }, repo = { pos: 1, id: "43", folder: "api" };
+  expect(verify.acceptSync(token({ scope: "sync", ...person, repo }))).toEqual({ sub: "p1", dev: person.dev, iat: now,
+    repository: { position: 1, repositoryId: "43", folder: "api" } });
+  expect(verify.acceptSync(token({ scope: "sync", ...person, ctx: "66666666-6666-4666-8666-666666666666", repo })))
+    .toMatchObject({ ctx: "66666666-6666-4666-8666-666666666666", repository: { position: 1 } });
+  // Without the claim, a grant is today's.
+  expect(verify.acceptSync(token({ scope: "sync", ...person }))).toEqual({ sub: "p1", dev: person.dev, iat: now });
+  for (const bad of [{ ...repo, pos: 10 }, { ...repo, pos: "1" }, { ...repo, id: "043" }, { ...repo, id: 43 }, { ...repo, folder: ".git" },
+    { ...repo, folder: "a/b" }, { ...repo, folder: ".." }, { pos: 1, id: "43" }, { ...repo, extra: true }, [1, "43", "api"], null, "api"])
+    expect(verify.acceptSync(token({ scope: "sync", ...person, repo: bad })), JSON.stringify(bad)).toBeNull();
+  expect(verify.acceptTerminal(token({ scope: "terminal", ...person, repo }))).toBeNull();
+  expect(verify.acceptRead(token({ scope: "read", ...person, repo }))).toBeNull();
+  expect(verify.accept(token({ repo }))).toBe(false);
+});

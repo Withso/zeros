@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { withSystemTx } from "../../db.js";
+import { workerRepositories } from "../workspace-repositories.js";
 import { syncFixture, type SyncFixture } from "./test-fixture.js";
 
 // sync-repositories-v1: a workspace of several repositories syncs each one into its own subfolder, one grant per
@@ -57,6 +59,17 @@ suite("sync of a workspace of several repositories (sync-repositories-v1) throug
     await fixture.cp.store.transition(fixture.workspaceId, ["stopping"], "stopped");
     expect((await list(fixture, mac.headers)).status).toBe(200);
     expect((await refusal(await fixture.grant(mac.headers, { repository: api }))).body.error.code).toBe("cloud_workspace_not_running");
+  });
+
+  it("names each repository by the same folder the worker's checkout for it ends in", async () => {
+    // The worker matches a grant's folder against its checkout's last segment; the control plane's configuration builds
+    // that checkout from the folder it lists (the first repository's from the workspace's own checkout folder).
+    const { fixture, mac } = await setup(true);
+    expect((await fixture.hello(FEATURES)).status).toBe(200);
+    const listed = (await (await list(fixture, mac.headers)).json()) as { repositories: { folder: string }[] };
+    const workspace = await fixture.cp.store.get(fixture.workspaceId, fixture.owner.id);
+    const configured = await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked: false }));
+    expect(configured.repositories!.map(entry => entry.checkoutPath.split("/").at(-1))).toEqual(listed.repositories.map(entry => entry.folder));
   });
 
   it("limits each repository's grants on its own, so ten repositories renewing do not starve each other", async () => {

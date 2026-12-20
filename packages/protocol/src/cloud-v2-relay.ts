@@ -339,6 +339,9 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     terminal: z.literal(true).optional(),
     /** The worker's own inbound bridge only: a Mac's direct read socket, limited to the read list (direct-reads-v1). */
     reader: z.literal(true).optional(),
+    /** The worker's own inbound bridge only (sync-repositories-v1): the one repository a syncing client's grant names. */
+    repository: z.object({ position: z.number().int().min(0).max(9), repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+      folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/) }).strict().optional(),
     /** The worker's own inbound bridge only: the control plane's id for this client, its lease authority, kept beside the per-carrier local routing id. */
     authorityClientId: clientId.optional(),
     /** Activated acting-user-v1 only: the CP-authored person and client context; a worker never trusts a client's claim. */

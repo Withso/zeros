@@ -85,6 +85,9 @@ export const SyncRenewFrameSchema = z.object({ t: z.literal("renew"), grant: Syn
  *   those before it keep syncing. fileBytes and the `.context/` budget stay per repository.
  */
 export const SYNC_REPOSITORIES_FEATURE = "sync-repositories-v1";
+/** The close code of a sync socket whose repository is not (or no longer) the worker's at that position under that
+ * folder, or whose grant names none on a workspace of several repositories. A client stops that subfolder only. */
+export const SYNC_REPOSITORY_CLOSE_CODE = 4009;
 /** A repository folder as the control plane names it (cloud_v2_workspace_repositories.folder). */
 const repositoryFolder = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => ![".", "..", ".git"].includes(value));
 export const SyncRepositorySchema = z.object({
