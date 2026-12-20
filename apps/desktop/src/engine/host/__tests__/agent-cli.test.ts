@@ -40,6 +40,17 @@ it.skipIf(process.platform === "win32")("lists known binaries without executing 
   expect(existsSync(join(options.home,"ran"))).toBe(true);
 });
 
+it.skipIf(process.platform === "win32")("leaves the Antigravity install unchanged on version check and login", async () => {
+  const { options, bin } = harness();
+  writeFileSync(join(bin, "agy"), `#!/bin/sh
+    test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 3
+    test "$1" = "--version" && { echo "1.5.23"; exit 0; }
+    echo "$*" > "$HOME/argv"
+  `, { mode: 0o700 });
+  expect(await agentCli(["login", "antigravity"], options)).toBe(0);
+  expect(readFileSync(join(options.home, "argv"), "utf8").trim()).toBe("acp --login");
+});
+
 it.skipIf(process.platform === "win32")("signs in to OpenCode without starting its background service", async () => {
   const { options, bin } = harness();
   writeFileSync(join(bin,"opencode"), '#!/bin/sh\ntest "$1" = "--version" && { echo "opencode v2.4.4"; exit 0; }\necho "$*" > "$HOME/argv"', {mode:0o700});

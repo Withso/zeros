@@ -61,6 +61,7 @@ it.skipIf(process.platform === "win32")("runs an npm launcher with the trusted N
 it.skipIf(process.platform === "win32")("checks Antigravity usage only on versions that cannot treat it as a prompt", async () => {
   const target = fixture(`
     test "$*" = "usage --json" || exit 3
+    test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 4
     echo '{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"private","buckets":[]}]}}}'
   `);
   const input = { ...target, provider: "antigravity" as const };
