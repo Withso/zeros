@@ -8,6 +8,9 @@ import {
 import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE, DirectGrantLifeReplySchema,
   SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
+import {
+  DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest,
+} from "@zeros/protocol/device-commands";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 import type { CloudControlRoute } from "../../shared/cloud-request-census";
 
@@ -111,6 +114,26 @@ export class DeviceControl {
       throw new DeviceControlError(response.status, code);
     }
     return response.body;
+  }
+
+  /** Pairing a device from a Cloud chat (`zeros connect zc-…`), from this app as its approver. */
+  private pairing(workspaceId: string, pairingId?: string, action?: string) {
+    return `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/device-pairings${pairingId ? `/${encodeURIComponent(pairingId)}` : ""}${action ? `/${action}` : ""}`;
+  }
+  pairingIssue(device: LocalCommandDevice, workspaceId: string, body: DevicePairingIssueRequest) {
+    return this.send("POST", this.pairing(workspaceId), { route: "device_pairing", device, body, schema: DevicePairingIssueReplySchema });
+  }
+  pairingRead(device: LocalCommandDevice, workspaceId: string, pairingId: string) {
+    return this.send("GET", this.pairing(workspaceId, pairingId), { route: "device_pairing", device, schema: DevicePairingAppViewSchema });
+  }
+  pairingReveal(device: LocalCommandDevice, workspaceId: string, pairingId: string, body: DevicePairingNonceRequest) {
+    return this.send("POST", this.pairing(workspaceId, pairingId, "nonce"), { route: "device_pairing", device, body, schema: DevicePairingAppViewSchema });
+  }
+  pairingConfirm(device: LocalCommandDevice, workspaceId: string, pairingId: string, body: DevicePairingConfirmRequest) {
+    return this.send("POST", this.pairing(workspaceId, pairingId, "confirm"), { route: "device_pairing", device, body, schema: DevicePairingAppViewSchema });
+  }
+  pairingCancel(device: LocalCommandDevice, workspaceId: string, pairingId: string) {
+    return this.send<void>("DELETE", this.pairing(workspaceId, pairingId), { route: "device_pairing", device });
   }
 
   get(device: LocalCommandDevice, requestId: string) { return this.send("GET", this.request(device, requestId), { route: "command_get", device, schema: LocalCommandNoticeSchema }); }

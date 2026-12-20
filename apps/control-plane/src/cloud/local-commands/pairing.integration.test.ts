@@ -1,8 +1,8 @@
-import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { AuthedUser } from "../../auth.js";
-import { deviceApproverProofMessage, deviceMachineProofMessage, normalizeDevicePairingCode, type DeviceApproverProof,
+import { deviceApproverProofMessage, deviceMachineProofMessage, devicePairingCommitmentMessage, normalizeDevicePairingCode, type DeviceApproverProof,
   type DeviceMachineProof } from "./machine-contract.js";
 import { DEVICE_PAIRING_ERASE_AT } from "./pairings.js";
 import { localCommandsFixture, type LocalCommandsFixture } from "./test-fixture.js";
@@ -16,6 +16,8 @@ function newKey(): Key {
 const machineSigned = (key: Key, proof: DeviceMachineProof) => sign(null, deviceMachineProofMessage(proof), key.privateKey).toString("base64url");
 const approverSigned = (key: Key, proof: DeviceApproverProof) => sign(null, deviceApproverProofMessage(proof), key.privateKey).toString("base64url");
 const code = (error: string) => ({ error: expect.objectContaining({ code: error }) });
+const newNonce = () => randomBytes(32).toString("base64url");
+const commitment = (approverKey: string, nonce: string) => createHash("sha256").update(devicePairingCommitmentMessage(approverKey, nonce)).digest("hex");
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 database("pairing a device from a Cloud chat", () => {
@@ -45,15 +47,31 @@ database("pairing a device from a Cloud chat", () => {
   // Each call comes from its own address, so the per-address redeem limit is exercised only where a test means it.
   const as = (user: AuthedUser, ip = `198.51.100.${++address % 250}`) => ({ "x-test-actor": user.id, "x-test-session": user.authentication.sessionId, "x-real-ip": ip });
   const pairings = () => `/v1/cloud-v2/workspaces/${f.workspaceId}/device-pairings`;
+  /** Each pairing's two nonces, as its app and device hold them. */
+  const nonces = new Map<string, { approver: string; machine: string }>();
+  let lastApproverNonce = "";
   async function issue(chatId = "chat", key = approver, user = f.owner) {
+    lastApproverNonce = newNonce();
+    const approverCommitment = commitment(key.publicKey, lastApproverNonce);
     const signature = approverSigned(key, { action: "issue", userId: user.id, sessionId: user.authentication.sessionId, deviceId: app.device.deviceId,
-      workspaceId: f.workspaceId, chatId, approverKey: key.publicKey });
-    return f.call(pairings(), "POST", { chatId, approverKey: key.publicKey, signature }, { ...app.headers, ...as(user) });
+      workspaceId: f.workspaceId, chatId, approverKey: key.publicKey, approverCommitment });
+    return f.call(pairings(), "POST", { chatId, approverKey: key.publicKey, approverCommitment, signature }, { ...app.headers, ...as(user) });
   }
   async function issued(chatId = "chat") {
     const response = await issue(chatId);
     expect(response.status).toBe(201);
-    return await response.json() as { pairingId: string; code: string; expiresAt: string };
+    const reply = await response.json() as { pairingId: string; code: string; expiresAt: string };
+    nonces.set(reply.pairingId, { approver: lastApproverNonce, machine: newNonce() });
+    return reply;
+  }
+  const machineNonce = (pairingId: string, nonce = nonces.get(pairingId)!.machine, user = cli) =>
+    f.call(`/v1/cloud-v2/device-pairings/${pairingId}/nonce`, "POST", { nonce }, as(user));
+  const reveal = (pairingId: string, nonce = nonces.get(pairingId)!.approver) =>
+    f.call(`${pairings()}/${pairingId}/nonce`, "POST", { nonce }, { ...app.headers, ...as(f.owner) });
+  /** The device's nonce, then the app's reveal, in the only order the routes take. */
+  async function exchange(pairingId: string) {
+    expect((await machineNonce(pairingId)).status).toBe(200);
+    expect((await reveal(pairingId)).status).toBe(200);
   }
   function redeemBody(value: string, user = cli, key = machine, fields: { requestId?: string; name?: string; machineId?: string | null } = {}) {
     const { requestId = randomUUID(), name = "Build box", machineId = null } = fields;
@@ -63,9 +81,11 @@ database("pairing a device from a Cloud chat", () => {
   }
   const redeem = (body: object, user = cli, ip?: string) => f.call("/v1/cloud-v2/device-pairings/redeem", "POST", body, as(user, ip));
   const deviceConfirm = (pairingId: string, key = machine, approverKey = approver.publicKey, user = cli) => f.call(`/v1/cloud-v2/device-pairings/${pairingId}/confirm`, "POST",
-    { signature: machineSigned(key, { action: "confirm", userId: user.id, pairingId, sessionId: user.authentication.sessionId, approverKey }) }, as(user));
+    { signature: machineSigned(key, { action: "confirm", userId: user.id, pairingId, sessionId: user.authentication.sessionId, approverKey,
+      approverNonce: nonces.get(pairingId)!.approver, machineNonce: nonces.get(pairingId)!.machine }) }, as(user));
   const appConfirm = (pairingId: string, key = approver, machineKey = machine.publicKey, chatId = "chat") => f.call(`${pairings()}/${pairingId}/confirm`, "POST",
-    { signature: approverSigned(key, { action: "confirm", userId: f.owner.id, pairingId, workspaceId: f.workspaceId, chatId, machineKey }) },
+    { signature: approverSigned(key, { action: "confirm", userId: f.owner.id, pairingId, workspaceId: f.workspaceId, chatId, machineKey,
+      approverNonce: nonces.get(pairingId)!.approver, machineNonce: nonces.get(pairingId)!.machine }) },
     { ...app.headers, ...as(f.owner) });
   const appView = async (pairingId: string) => (await f.call(`${pairings()}/${pairingId}`, "GET", undefined, as(f.owner))).json() as Promise<any>;
   const deviceView = async (pairingId: string, user = cli) => (await f.call(`/v1/cloud-v2/device-pairings/${pairingId}`, "GET", undefined, as(user))).json() as Promise<any>;
@@ -136,7 +156,10 @@ database("pairing a device from a Cloud chat", () => {
     const pairing = wire("DevicePairingIssueReplySchema", await issued());
     wire("DevicePairingDeviceViewSchema", await (await redeem(redeemBody(pairing.code))).json());
     expect(await appView(pairing.pairingId)).toMatchObject({ state: "redeemed", machine: { key: machine.publicKey, name: "Build box", platform: "linux",
-      shell: "posix", hardwareHash: null }, deviceConfirmed: false, appConfirmed: false, machineId: null });
+      shell: "posix", hardwareHash: null }, machineNonce: null, approverNonce: null, deviceConfirmed: false, appConfirmed: false, machineId: null });
+    // Neither side confirms before both nonces are in.
+    expect(await (await deviceConfirm(pairing.pairingId)).json()).toEqual(code("pairing_nonce_early"));
+    await exchange(pairing.pairingId);
     // Each side signs what it was shown: a confirmation over another key is refused.
     expect(await (await deviceConfirm(pairing.pairingId, machine, newKey().publicKey)).json()).toEqual(code("machine_proof_invalid"));
     expect(await (await appConfirm(pairing.pairingId, approver, newKey().publicKey)).json()).toEqual(code("approver_proof_invalid"));
@@ -166,20 +189,20 @@ database("pairing a device from a Cloud chat", () => {
 
   it("adds a workspace to an already paired machine under its own identity", async () => {
     const first = await issued();
-    await redeem(redeemBody(first.code)); await deviceConfirm(first.pairingId); await appConfirm(first.pairingId);
+    await redeem(redeemBody(first.code)); await exchange(first.pairingId); await deviceConfirm(first.pairingId); await appConfirm(first.pairingId);
     const machineId = (await appView(first.pairingId)).machineId as string;
     const second = await issued("chat-2");
     // Another key cannot claim the machine.
     expect(await (await redeem(redeemBody(second.code, cli, newKey(), { machineId }))).json()).toEqual(code("machine_proof_invalid"));
     expect((await redeem(redeemBody(second.code, cli, machine, { machineId }))).status).toBe(200);
-    await deviceConfirm(second.pairingId); await appConfirm(second.pairingId, approver, machine.publicKey, "chat-2");
+    await exchange(second.pairingId); await deviceConfirm(second.pairingId); await appConfirm(second.pairingId, approver, machine.publicKey, "chat-2");
     expect(await appView(second.pairingId)).toMatchObject({ state: "confirmed", machineId });
     expect((await pool.query("SELECT count(*)::int AS count FROM cloud_v2_device_machines WHERE user_id=$1", [f.owner.id])).rows[0].count).toBe(1);
   });
 
   it("needs both confirmations within the 10 minutes, and either side can cancel", async () => {
     const late = await issued();
-    await redeem(redeemBody(late.code)); await deviceConfirm(late.pairingId);
+    await redeem(redeemBody(late.code)); await exchange(late.pairingId); await deviceConfirm(late.pairingId);
     await pool.query("UPDATE cloud_v2_device_pairings SET created_at=created_at-interval '11 minutes',expires_at=expires_at-interval '11 minutes' WHERE id=$1", [late.pairingId]);
     expect(await (await appConfirm(late.pairingId)).json()).toEqual(code("pairing_expired"));
     expect(await links()).toEqual([]);
@@ -196,16 +219,56 @@ database("pairing a device from a Cloud chat", () => {
   it("takes the approver key only with proof, from the app's own registration", async () => {
     const forged = await f.call(pairings(), "POST", { chatId: "chat", approverKey: newKey().publicKey,
       signature: approverSigned(approver, { action: "issue", userId: f.owner.id, sessionId: f.owner.authentication.sessionId, deviceId: app.device.deviceId,
-        workspaceId: f.workspaceId, chatId: "chat", approverKey: approver.publicKey }) }, { ...app.headers, ...as(f.owner) });
+        workspaceId: f.workspaceId, chatId: "chat", approverKey: approver.publicKey, approverCommitment: "0".repeat(64) }), approverCommitment: "0".repeat(64) },
+    { ...app.headers, ...as(f.owner) });
     expect(await forged.json()).toEqual(code("approver_proof_invalid"));
+    // A proof over another commitment is no proof of this one.
+    const nonce = newNonce();
+    const swapped = await f.call(pairings(), "POST", { chatId: "chat", approverKey: approver.publicKey, approverCommitment: commitment(approver.publicKey, newNonce()),
+      signature: approverSigned(approver, { action: "issue", userId: f.owner.id, sessionId: f.owner.authentication.sessionId, deviceId: app.device.deviceId,
+        workspaceId: f.workspaceId, chatId: "chat", approverKey: approver.publicKey, approverCommitment: commitment(approver.publicKey, nonce) }) },
+    { ...app.headers, ...as(f.owner) });
+    expect(await swapped.json()).toEqual(code("approver_proof_invalid"));
     // Without the app's registration there is no approver.
-    expect((await f.call(pairings(), "POST", { chatId: "chat", approverKey: approver.publicKey, signature: "A".repeat(86) }, as(f.owner))).status).toBe(400);
+    expect((await f.call(pairings(), "POST", { chatId: "chat", approverKey: approver.publicKey, approverCommitment: "0".repeat(64), signature: "A".repeat(86) },
+      as(f.owner))).status).toBe(400);
     // Another person's workspace is not found.
     const other = await f.register(randomUUID(), f.other);
     const stranger = await f.call(pairings(), "POST", { chatId: "chat", approverKey: approver.publicKey,
+      approverCommitment: "0".repeat(64),
       signature: approverSigned(approver, { action: "issue", userId: f.other.id, sessionId: f.other.authentication.sessionId, deviceId: other.device.deviceId,
-        workspaceId: f.workspaceId, chatId: "chat", approverKey: approver.publicKey }) }, { ...other.headers, "x-real-ip": "198.51.100.253" });
+        workspaceId: f.workspaceId, chatId: "chat", approverKey: approver.publicKey, approverCommitment: "0".repeat(64) }) },
+    { ...other.headers, "x-real-ip": "198.51.100.253" });
     expect(stranger.status).toBe(404);
+  });
+
+  it("takes each nonce once, in order: the device's after redeem, then only the app's committed one", async () => {
+    const pairing = await issued();
+    const { approver: na, machine: nm } = nonces.get(pairing.pairingId)!;
+    // Before redeem the device has no pairing to send to, and the app cannot reveal first.
+    expect(await (await machineNonce(pairing.pairingId)).json()).toEqual(code("not_found"));
+    expect(await (await reveal(pairing.pairingId)).json()).toEqual(code("pairing_not_redeemed"));
+    const redeemed = wire("DevicePairingDeviceViewSchema", await (await redeem(redeemBody(pairing.code))).json());
+    // The device holds the commitment before it sends its nonce.
+    expect(redeemed).toMatchObject({ approverCommitment: commitment(approver.publicKey, na), machineNonce: null, approverNonce: null });
+    expect(await (await reveal(pairing.pairingId)).json()).toEqual(code("pairing_nonce_early"));
+    // Another login of the person is not the device.
+    expect(await (await machineNonce(pairing.pairingId, nm, f.owner)).json()).toEqual(code("not_found"));
+    expect((await machineNonce(pairing.pairingId)).status).toBe(200);
+    // A second nonce, even the same one, is refused, and the first stays.
+    expect(await (await machineNonce(pairing.pairingId, newNonce())).json()).toEqual(code("pairing_nonce_set"));
+    expect(await (await machineNonce(pairing.pairingId)).json()).toEqual(code("pairing_nonce_set"));
+    expect(await appView(pairing.pairingId)).toMatchObject({ machineNonce: nm, approverNonce: null });
+    // The app reveals only the nonce it committed to, once.
+    expect(await (await reveal(pairing.pairingId, newNonce())).json()).toEqual(code("approver_commitment_invalid"));
+    expect(wire("DevicePairingAppViewSchema", await (await reveal(pairing.pairingId)).json())).toMatchObject({ machineNonce: nm, approverNonce: na });
+    expect(await (await reveal(pairing.pairingId)).json()).toEqual(code("pairing_nonce_set"));
+    expect(await deviceView(pairing.pairingId)).toMatchObject({ machineNonce: nm, approverNonce: na });
+    // The table holds the order too.
+    const other = await issued("chat-2");
+    await expect(pool.query("UPDATE cloud_v2_device_pairings SET machine_nonce=$2 WHERE id=$1", [other.pairingId, nm])).rejects.toThrow();
+    await redeem(redeemBody(other.code));
+    await expect(pool.query("UPDATE cloud_v2_device_pairings SET approver_nonce=$2 WHERE id=$1", [other.pairingId, na])).rejects.toThrow();
   });
 
   it("erases a pairing a day after it ended", async () => {

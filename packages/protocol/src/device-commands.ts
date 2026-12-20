@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { remoteComparisonCode, type RemoteCryptoSuite } from "./remote-pairing";
 
 // A paired machine (a CLI on Linux, Windows or a Mac) and the proofs its key gives the control plane. The control plane
 // deploys without @zeros/protocol: cloud/local-commands/machine-contract.ts mirrors this module, held by a parity test.
@@ -49,8 +50,9 @@ export type DeviceMachineProof =
   /** Redeeming a pairing code: proves the key it brings, under the redeeming login. `code` is the normalized body. */
   | { action: "redeem"; userId: string; sessionId: string; code: string; requestId: string; machineKey: string; name: string; platform: string;
       shell: string; hardwareHash: string | null; machineId: string | null }
-  /** The person accepted the pairing on the device after comparing codes; names the approver key it was shown. */
-  | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string };
+  /** The person accepted the pairing on the device after comparing codes; names the approver key it was shown and both
+   * nonces the code was computed over. */
+  | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string; approverNonce: string; machineNonce: string };
 
 /**
  * The exact bytes a machine key signs. Both sides rebuild them from the fields they hold, never from bytes the other
@@ -64,7 +66,7 @@ export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array
     : proof.action === "session" ? [proof.userId, proof.machineId, proof.from, proof.sessionId, proof.requestId]
     : proof.action === "redeem" ? [proof.userId, proof.sessionId, proof.code, proof.requestId, proof.machineKey, proof.name, proof.platform,
       proof.shell, proof.hardwareHash, proof.machineId]
-    : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey];
+    : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce];
   return new TextEncoder().encode(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, proof.action, ...fields]));
 }
 
@@ -73,14 +75,16 @@ export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array
 export const DEVICE_APPROVER_PROOF_CONTEXT = "zeros-device-approver-v1";
 export type DeviceApproverProof =
   /** Issuing a code: proof of possession of the key the app pins into the pairing, from its own registration. */
-  | { action: "issue"; userId: string; sessionId: string; deviceId: string; workspaceId: string; chatId: string; approverKey: string }
+  | { action: "issue"; userId: string; sessionId: string; deviceId: string; workspaceId: string; chatId: string; approverKey: string;
+      approverCommitment: string }
   /** The person accepted the pairing in the app after comparing codes; names the machine key it was shown. The device
    * verifies this itself before it pins the approver key. */
-  | { action: "confirm"; userId: string; pairingId: string; workspaceId: string; chatId: string; machineKey: string };
+  | { action: "confirm"; userId: string; pairingId: string; workspaceId: string; chatId: string; machineKey: string; approverNonce: string;
+      machineNonce: string };
 export function deviceApproverProofMessage(proof: DeviceApproverProof): Uint8Array {
   const fields = proof.action === "issue"
-    ? [proof.userId, proof.sessionId, proof.deviceId, proof.workspaceId, proof.chatId, proof.approverKey]
-    : [proof.userId, proof.pairingId, proof.workspaceId, proof.chatId, proof.machineKey];
+    ? [proof.userId, proof.sessionId, proof.deviceId, proof.workspaceId, proof.chatId, proof.approverKey, proof.approverCommitment]
+    : [proof.userId, proof.pairingId, proof.workspaceId, proof.chatId, proof.machineKey, proof.approverNonce, proof.machineNonce];
   return new TextEncoder().encode(JSON.stringify([DEVICE_APPROVER_PROOF_CONTEXT, proof.action, ...fields]));
 }
 
@@ -102,8 +106,23 @@ const text = (max: number) => z.string().min(1).max(max).refine(value => [...val
 export const DevicePairingCodeSchema = z.string().max(64).refine(value => normalizeDevicePairingCode(value) !== null, "Not a pairing code");
 export const DevicePairingStates = ["pending", "redeemed", "confirmed", "cancelled", "expired"] as const;
 
+/**
+ * The comparison code is short (30 bits), and the control plane relays both keys, so each side's code must be fixed
+ * before the other side's random value is known (commit-reveal). The app commits to its nonce when it issues the code;
+ * the device sends its nonce only after it holds that commitment; the app reveals its nonce only after the device's
+ * nonce is in. A relay that substitutes a key or pairing id then matches the two codes with chance 2^-30 per attempt.
+ */
+export const DEVICE_PAIRING_COMMIT_CONTEXT = "zeros-device-pairing-commit-v1";
+/** 32 random bytes, unpadded base64url. */
+export const DevicePairingNonceSchema = b64url(32);
+/** SHA-256 (hex) of devicePairingCommitmentMessage. */
+export const DevicePairingCommitmentSchema = z.string().regex(/^[0-9a-f]{64}$/);
+/** The bytes the app's commitment hashes: its approver key and its nonce, so a revealed nonce fits one key only. */
+export function devicePairingCommitmentMessage(approverKey: string, approverNonce: string): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify([DEVICE_PAIRING_COMMIT_CONTEXT, approverKey, approverNonce]));
+}
 export const DevicePairingIssueRequestSchema = z.object({ chatId: text(256), approverKey: DeviceMachineKeySchema,
-  signature: DeviceMachineSignatureSchema }).strict();
+  approverCommitment: DevicePairingCommitmentSchema, signature: DeviceMachineSignatureSchema }).strict();
 export type DevicePairingIssueRequest = z.infer<typeof DevicePairingIssueRequestSchema>;
 export const DevicePairingRedeemRequestSchema = z.object({
   code: DevicePairingCodeSchema, requestId: uuid, machineKey: DeviceMachineKeySchema, name: DeviceMachineNameSchema,
@@ -114,15 +133,30 @@ export const DevicePairingRedeemRequestSchema = z.object({
 export type DevicePairingRedeemRequest = z.infer<typeof DevicePairingRedeemRequestSchema>;
 export const DevicePairingConfirmRequestSchema = z.object({ signature: DeviceMachineSignatureSchema }).strict();
 export type DevicePairingConfirmRequest = z.infer<typeof DevicePairingConfirmRequestSchema>;
+/** The device's nonce (after redeem), or the app's revealed nonce (after the device's): each set once. */
+export const DevicePairingNonceRequestSchema = z.object({ nonce: DevicePairingNonceSchema }).strict();
+export type DevicePairingNonceRequest = z.infer<typeof DevicePairingNonceRequestSchema>;
 
 export const DevicePairingIssueReplySchema = z.object({ pairingId: uuid, code: z.string(), expiresAt: iso }).strict();
-/** What the redeeming device reads: the approver key to compare (remoteComparisonCode over pairing id and both keys) and,
- * once both sides confirmed, the app's signature it verifies before pinning, and the machine id. */
+/** What the redeeming device reads: the approver key and the app's commitment; its own nonce once sent; the app's
+ * nonce once revealed; and, once both sides confirmed, the app's signature it verifies before pinning, and the machine id. */
 export const DevicePairingDeviceViewSchema = z.object({ pairingId: uuid, state: z.enum(DevicePairingStates),
-  workspace: z.object({ id: uuid, name: z.string().max(200) }).strict(), chatId: z.string(), approverKey: DeviceMachineKeySchema, expiresAt: iso,
-  deviceConfirmed: z.boolean(), appSignature: DeviceMachineSignatureSchema.nullable(), machineId: uuid.nullable() }).strict();
-/** What the issuing app reads: the machine it was redeemed by, to compare and confirm. */
+  workspace: z.object({ id: uuid, name: z.string().max(200) }).strict(), chatId: z.string(), approverKey: DeviceMachineKeySchema,
+  approverCommitment: DevicePairingCommitmentSchema, machineNonce: DevicePairingNonceSchema.nullable(), approverNonce: DevicePairingNonceSchema.nullable(),
+  expiresAt: iso, deviceConfirmed: z.boolean(), appSignature: DeviceMachineSignatureSchema.nullable(), machineId: uuid.nullable() }).strict();
+/** What the issuing app reads: the machine it was redeemed by and its nonce, to reveal its own, compare and confirm. */
 export const DevicePairingAppViewSchema = z.object({ pairingId: uuid, state: z.enum(DevicePairingStates), chatId: z.string(), expiresAt: iso,
   machine: z.object({ key: DeviceMachineKeySchema, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS),
     shell: z.enum(DEVICE_MACHINE_SHELLS), hardwareHash: z.string().nullable() }).strict().nullable(),
+  machineNonce: DevicePairingNonceSchema.nullable(), approverNonce: DevicePairingNonceSchema.nullable(),
   deviceConfirmed: z.boolean(), appConfirmed: z.boolean(), machineId: uuid.nullable() }).strict();
+
+/** What both sides of a device pairing compare: the pairing, both public keys and both nonces, in a fixed order. */
+export type DevicePairingTranscript = { pairingId: string; approverKey: string; machineKey: string; approverNonce: string; machineNonce: string };
+export function devicePairingTranscript(t: DevicePairingTranscript): string {
+  return JSON.stringify(["zeros-device-pairing-v2", t.pairingId, t.approverKey, t.machineKey, t.approverNonce, t.machineNonce]);
+}
+/** The six-character comparison code the app and the device each show (remoteComparisonCode over the transcript). */
+export function devicePairingComparisonCode(crypto: Pick<RemoteCryptoSuite, "sha256">, t: DevicePairingTranscript): string {
+  return remoteComparisonCode({ sha256: crypto.sha256, verify: () => false }, devicePairingTranscript(t), t.pairingId);
+}

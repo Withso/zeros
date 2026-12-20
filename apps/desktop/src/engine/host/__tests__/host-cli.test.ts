@@ -746,7 +746,8 @@ posixOnly("zeros host pairing review and repositories", () => {
     await confirmed(profile);
     expect(await run("connect", pairing.code, "--yes")).toBe(HOST_CLI_EXIT.usage);
     expect(prompt).not.toHaveBeenCalled();
-    expect(await run("connect", pairing.code)).toBe(0);
+    // `zeros host pair` is the approval's name; `zeros connect <code> --profile` stays as its alias.
+    expect(await runHostCli(["pair", pairing.code, "--profile", profile], { prompt, io: { out: s => lines.push(s), err: s => lines.push(s) } })).toBe(0);
     expect(prompt).toHaveBeenCalledTimes(2);
     expect(lines.join("")).not.toContain(pairing.code);
     const verdict = await pairing.verdict();

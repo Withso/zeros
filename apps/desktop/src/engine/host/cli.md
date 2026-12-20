@@ -41,18 +41,32 @@ Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use 
 
 During continuous sync, a network interruption, sleep, a lapsed login or a change during a download is retried after 1, 3, 10 and 30 seconds, then every minute, while the command runs. When Zeros or the sync connection answers that it is briefly unavailable (503) or busy (429), including while it confirms the account at start, the mirror waits as long as its Retry-After (seconds or a date) asks, at most five minutes, renewing the CLI login as it waits; an open sync connection keeps syncing while a grant renewal waits, and the next renewal tries again. Only a sign-in that Zeros ended stops it. A stopped workspace is checked every minute and never woken. The mirror resumes when it runs again. Each attempt needs a fresh grant for the original device. A successful pull resets the delay. An access refusal or divergence stops the mirror. A file it cannot mirror (too large, a link outside the workspace, a special file, a name this computer cannot hold, or a local file in the way) is named once with its reason and skipped, and the mirror keeps syncing the rest; so does a Git checkout that is missing or fails to update. A failed update is retried after 1, 5 and 15 minutes, then hourly. A new cloud HEAD may be tried once sooner in each wait. The CLI prints the next scheduled attempt's time. A one-time snapshot with skipped files exits with an error after saving the rest. If the login ended or the network was down during cleanup, sign in if needed and run `zeros disconnect --cloud` with the original workspace ID and preview. One-time snapshots do not retry. The mirror does not start by itself after a restart. To keep it running after closing the terminal, start it inside a terminal multiplexer such as tmux.
 
+## Pair this computer from a Cloud chat
+
+A Dev preview with device pairing turned on can pair a Mac, Linux or Windows computer with a Cloud workspace you created. Ask for a code in the workspace's chat, then run this in an interactive terminal on the computer, signed in to the same account:
+
+```sh
+zeros connect zc-<code> --preview <slot>/<lease> [--name <name>]
+zeros machine status --preview <slot>/<lease>
+zeros machine forget --preview <slot>/<lease> [--local-only]
+```
+
+A code works once, for 10 minutes, and only for the account that asked for it. The CLI shows the workspace, exchanges a random value with the Zeros app (the app commits to its value before it sees this computer's), then shows a six-character comparison code. The Zeros app shows its own code for the same pairing. Type `yes` only when they match; anything else cancels the pairing. Each side then confirms by signing the other's key. The computer verifies the app's signature itself before it trusts that app's key to approve its commands, so the server cannot complete a pairing alone.
+
+The first pairing makes this computer's machine key, sealed like the CLI login key (Keychain, DPAPI, systemd-creds, or a file only this user can read), beside a record of what it is paired with. `zeros logout` keeps both. After the next `zeros login` the computer moves its pairing to the new login with a proof from its key. `status` shows the pairing and the app keys it trusts. `forget` removes the pairing in Zeros first, then both files; `--local-only` removes only the files. If either file is missing or damaged, run `forget`, then pair again with a new code. Pairing does not run commands yet.
+
 ## Review an existing pairing
 
 Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.
 
 ```sh
-zeros connect <comparison-code> --profile <host-directory>
+zeros host pair <comparison-code> --profile <host-directory>
 zeros devices --profile <host-directory> --json
 zeros disconnect <controller-id> --profile <host-directory>
 zeros host stop --profile <host-directory>
 ```
 
-The six characters compare a single pending signed pairing. They cannot locate a host, establish transport or grant access alone. The owner still selects the permissions for each repository and approves explicitly. Use `zeros host pairing review` to enter the comparison code at a prompt instead of on the command line.
+The six characters compare a single pending signed pairing. They cannot locate a host, establish transport or grant access alone. The owner still selects the permissions for each repository and approves explicitly. `zeros connect <comparison-code> --profile <host-directory>` remains as the older name of `zeros host pair`. Use `zeros host pairing review` to enter the comparison code at a prompt instead of on the command line.
 
 The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 

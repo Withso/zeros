@@ -1540,3 +1540,55 @@ it("names the device limit when a mirror enrollment is refused for it", async ()
   expect(await runCloudCli([...args.slice(0, -1), "--service"], { ...deps, dial })).toBe(8);
   expect(dial).not.toHaveBeenCalled();
 });
+
+it("reaches only the paired-machine routes, with post()'s reply contract, the shared Retry-After and the login's session id", async () => {
+  const { run, deps, account, session } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const machine = randomUUID(), pairing = randomUUID();
+  const sent: Array<[string, string, unknown]> = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    const path = new URL(url).pathname.replace(/^\/p\/[^/]+\/[^/]+/, ""), method = init.method ?? "GET";
+    sent.push([method, path, init.body === undefined ? undefined : JSON.parse(String(init.body))]);
+    if (path.endsWith("/redeem")) return Response.json({ pairing: true });
+    if (path.endsWith("/session")) return Response.json({ error: { code: "rate_limited" } }, { status: 429, headers: { "retry-after": "60" } });
+    if (path.endsWith("/registration")) return Response.json({ created: true }, { status: 201 });
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    if (path.endsWith("/confirm")) return new Response("<html>", { status: 502 });
+    return Response.json({ machines: [] });
+  });
+  const replies: unknown[] = [];
+  const refused: string[] = [];
+  const outcome = await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    expect(verified.sessionId).toBe(session.sessionId);
+    replies.push(await verified.deviceRequest("POST", "/v1/cloud-v2/device-pairings/redeem", { code: "zc-x" }));
+    replies.push(await verified.deviceRequest("GET", `/v1/cloud-v2/device-pairings/${pairing}`));
+    replies.push(await verified.deviceRequest("POST", `/v1/cloud-v2/device-pairings/${pairing}/nonce`, { nonce: "n" }));
+    replies.push(await verified.deviceRequest("POST", `/v1/cloud-v2/device-pairings/${pairing}/confirm`, { signature: "s" }));
+    replies.push(await verified.deviceRequest("DELETE", `/v1/cloud-v2/device-pairings/${pairing}`));
+    replies.push(await verified.deviceRequest("GET", "/v1/cloud-v2/machines"));
+    replies.push(await verified.deviceRequest("PUT", `/v1/cloud-v2/machines/${machine}/registration`, { requestId: machine }));
+    replies.push(await verified.deviceRequest("POST", `/v1/cloud-v2/machines/${machine}/session`, { from: "a" }));
+    replies.push(await verified.deviceRequest("DELETE", `/v1/cloud-v2/machines/${machine}`));
+    for (const [method, path] of [["GET", "/v1/cloud-v2/device-pairings/redeem"], ["POST", "/v1/cloud-v2/machines"],
+      ["DELETE", `/v1/cloud-v2/machines/${machine.toUpperCase()}`], ["GET", `/v1/cloud-v2/machines/${machine}/../../workspaces`],
+      ["POST", `/v1/cloud-v2/device-pairings/${pairing}/confirm?x=1`], ["PUT", `/v1/cloud-v2/device-pairings/${pairing}/nonce`], ["PATCH", `/v1/cloud-v2/machines/${machine}`],
+      ["GET", `/v1/cloud-v2/workspaces/${machine}/sync/grant`]] as const)
+      await verified.deviceRequest(method as "GET", path).then(() => refused.push("sent " + path), () => refused.push("refused"));
+    return 0;
+  });
+  expect(outcome).toBe(0);
+  expect(refused.every(entry => entry === "refused")).toBe(true);
+  expect(sent.map(([method, path]) => `${method} ${path}`)).toEqual([
+    "POST /v1/cloud-v2/device-pairings/redeem", `GET /v1/cloud-v2/device-pairings/${pairing}`, `POST /v1/cloud-v2/device-pairings/${pairing}/nonce`,
+    `POST /v1/cloud-v2/device-pairings/${pairing}/confirm`,
+    `DELETE /v1/cloud-v2/device-pairings/${pairing}`, "GET /v1/cloud-v2/machines", `PUT /v1/cloud-v2/machines/${machine}/registration`,
+    `POST /v1/cloud-v2/machines/${machine}/session`, `DELETE /v1/cloud-v2/machines/${machine}`]);
+  // A body travels only with PUT and POST.
+  expect(sent.filter(([method]) => method === "GET" || method === "DELETE").every(([, , body]) => body === undefined)).toBe(true);
+  expect(replies).toEqual([
+    { status: 200, data: { pairing: true } }, { status: 200, data: { machines: [] } }, { status: 200, data: { machines: [] } }, { status: 502, data: null },
+    { status: 204, data: null }, { status: 200, data: { machines: [] } }, { status: 201, data: { created: true } },
+    { status: 429, data: null, code: "rate_limited", retryAfter: 60_000 }, { status: 204, data: null }]);
+});
