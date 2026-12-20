@@ -11,6 +11,7 @@ import type { DeviceSyncConnectionsReply, SyncFlags } from "../workspace-sync/co
 import { DEVICE_LIVENESS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, type ConnectedMac, type LocalDevice, type LocalDeviceBinding, type LocalDevicePresence, type LocalDeviceRegistration } from "./contract.js";
 import { localCommandDiagnostic } from "./diagnostics.js";
 import { commandLinkLive, syncLinkLive } from "./connection-window.js";
+import { machinePresenceSql } from "./machine-links.js";
 
 export const DEVICE_HEARTBEAT_MS = 25_000;
 export const DEVICE_LIVENESS_HEARTBEAT_MS = 300_000;
@@ -57,9 +58,11 @@ const IDLE = `(d.online_until IS NULL OR d.online_until<=clock_timestamp()) AND 
     AND r.target_registration_id=d.registration_id AND r.device_ack_at IS NULL)`;
 const connectionLive = commandLinkLive("c", "d.registration_id");
 const syncLive = syncLinkLive("c", "d.registration_id");
-export const presenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
+const macPresenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
   WHERE c.user_id=d.user_id AND c.device_id=d.device_id AND ${connectionLive} AND w.state NOT IN ('deleting','deleted')
     AND ${CLOUD_V2_LIVE_ACCESS} AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=d.user_id))`;
+/** A Mac's live connection, or a paired machine's live workspace link (machine-links.ts). */
+export const presenceSql = `(${macPresenceSql} OR ${machinePresenceSql})`;
 const streamLiveness = (row: DeviceRow) => row.liveness_instance_id === row.instance_id && row.reason_instance_id === row.instance_id;
 const device = (row: DeviceRow): LocalDevice => ({ deviceId: row.device_id, registrationId: row.registration_id, instanceId: row.instance_id,
   name: row.name, capabilities: streamLiveness(row) ? [LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE]
