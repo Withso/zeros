@@ -19,7 +19,12 @@ export interface SyncTrackerOptions {
   listContext?(): Promise<{ paths: string[]; overflow: boolean }>;
   now?(): number;
   limits?: Partial<Record<"fileBytes" | "totalBytes" | "totalFiles" | "pageEntries" | "retainedDeltas", number>>;
+  /** sync-repositories-v1: what the whole mirror's totals leave this repository, read at each scan (SyncBudget). */
+  allowance?(): SyncUsage;
+  /** After a scan that changed this repository's usage, so later repositories are measured again. */
+  onMeasured?(): void;
 }
+export type SyncUsage = { files: number; bytes: number };
 
 /** Order 3: the checkout's inventory as a Mac mirrors it. An epoch names one
  * continuous view (a boot, a checkout generation, a watcher without loss); seq
@@ -80,6 +85,9 @@ export class SyncTracker {
     return { ...base, changes, deletes, ...(this.skipped.length ? { skipped: this.skipped.slice(0, this.limits.pageEntries) } : {}) };
   }
 
+  /** What this repository holds of the whole mirror's totals: nothing before its first scan or while it is stopped. */
+  usage(): SyncUsage { return !this.scanned || this.stopped ? { files: 0, bytes: 0 } : { files: this.entries.size, bytes: this.totalBytes() }; }
+
   /** Bytes of the mirrored files (the bundle shares the 5 GB cap). */
   totalBytes(): number { let total = 0; for (const entry of this.entries.values()) total += entry.size; return total; }
 
@@ -121,23 +129,31 @@ export class SyncTracker {
     const next = new Map<string, SyncEntry>(), skipped: Skip[] = [];
     const paths = [...new Set(listed)].filter(isSyncPath).sort();
     let bytes = 0, stopped: Stop | undefined;
+    // Measured at every scan: a repository's first (its admission), and each rescan after it or an earlier one changed.
+    const allowed = this.options.allowance?.();
+    const totalFiles = Math.min(this.limits.totalFiles, allowed?.files ?? Infinity), totalBytes = Math.min(this.limits.totalBytes, allowed?.bytes ?? Infinity);
     const results = await pool(paths, HASH_CONCURRENCY, path => this.entry(path));
     for (const [index, result] of results.entries()) {
       if (!result) continue;
       if ("reason" in result) { skipped.push({ path: paths[index]!, reason: result.reason }); continue; }
       next.set(result.path, result); bytes += result.size;
-      if (next.size > this.limits.totalFiles) { stopped = "too_many_files"; break; }
-      if (bytes > this.limits.totalBytes) { stopped = "too_many_bytes"; break; }
+      if (next.size > totalFiles) { stopped = "too_many_files"; break; }
+      if (bytes > totalBytes) { stopped = "too_many_bytes"; break; }
     }
     if (context.overflow) skipped.push({ path: ".context", reason: "context_limit" });
     for (const path of this.hashes.keys()) if (!next.has(path)) this.hashes.delete(path);
-    const first = !this.scanned;
+    const first = !this.scanned, before = this.usage();
+    // Stopping or resuming is news to the client even when no path changed (another repository's change, or a crossing
+    // at the last file): it is recorded as a batch, so the client is hinted and asks again.
+    const stopChanged = !first && this.stopped !== stopped;
     this.scanned = true; this.skipped = skipped; this.stopped = stopped;
     const changed = new Set<string>();
     for (const [path, entry] of next) { const before = this.entries.get(path); if (!before || !sameEntry(before, entry)) changed.add(path); }
     for (const path of this.entries.keys()) if (!next.has(path)) changed.add(path);
     this.entries = next;
-    if (first || !changed.size) return !first && changed.size > 0;
+    const after = this.usage();
+    if (after.files !== before.files || after.bytes !== before.bytes) this.options.onMeasured?.();
+    if (first || (!changed.size && !stopChanged)) return false;
     this.seq++;
     this.deltas.push({ seq: this.seq, paths: changed });
     while (this.deltas.length > this.limits.retainedDeltas) this.deltas.shift();

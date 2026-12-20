@@ -10,7 +10,7 @@ import { requestLocalCommand } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
-import { InboundBridge, type SyncContexts } from "./inbound-bridge";
+import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
 import type { PromptOperation, Transport, TransportHandlers } from "./transport";
 import type { McpAuthorization } from "./mcp/gateway";
@@ -149,6 +149,7 @@ export class HybridTransport implements Transport {
         release: contextId => { this.syncContexts?.release(contextId); },
         live: contextId => this.syncContexts?.live(contextId) ?? false,
       },
+      syncLayout: () => this.syncLayout,
       onRuntimeUpdate: () => this.handlers?.runtimeUpdate?.(),
       onPushChange: () => {
         for (const controller of this.promptPolls) controller.abort();
@@ -536,6 +537,8 @@ export class HybridTransport implements Transport {
   /** Team sharing 3A: the sync socket's handle goes through the worker's execution contexts. */
   setSyncContexts(contexts: SyncContexts): void { this.syncContexts = contexts; }
   private syncContexts?: SyncContexts;
+  setSyncLayout(layout: SyncLayout): void { this.syncLayout = layout; this.listener.syncLayoutChanged(); }
+  private syncLayout?: SyncLayout;
 
   async mcpAuthorization(id: string, force = false, signal?: AbortSignal, contextId?: string): Promise<McpAuthorization> {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error("Invalid MCP server identity.");
