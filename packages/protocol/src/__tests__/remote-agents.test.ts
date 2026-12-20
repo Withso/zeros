@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_SESSIONS_VERSION, REMOTE_AGENT_UPDATE_MAX_BYTES,
+  acceptedSessionCapabilities, authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_UPDATE_MAX_BYTES, REMOTE_SESSION_CAPABILITIES_READ,
+  RemoteSessionCapabilitiesParamsSchema, RemoteSessionCapabilitiesResultSchema,
   RemoteAgentPathSchema, RemoteAgentRowSchema, RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema,
   RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
-  remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonForVersion, remoteUpdateText, speaksAgentSessions,
+  remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
   type RemoteAgentRow, type RemotePermissionOption,
 } from '../remote-agents';
 import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
@@ -26,12 +27,25 @@ const row = (change: Partial<RemoteAgentRow> = {}): RemoteAgentRow => ({
   ...change,
 });
 
-describe('agent sessions version', () => {
-  it('is defined but not yet offered by either side', () => {
-    expect(REMOTE_AGENT_SESSIONS_VERSION).toBe(REMOTE_STRUCTURED_REFUSALS_VERSION + 1);
-    expect(REMOTE_DEVICE_KEY_VERSIONS).not.toContain(REMOTE_AGENT_SESSIONS_VERSION);
-    expect(speaksAgentSessions(3)).toBe(false);
-    expect(speaksAgentSessions(4)).toBe(true);
+describe('session capabilities', () => {
+  it('accepts only what was both announced and implemented, never a version', () => {
+    expect(acceptedSessionCapabilities(['agent-sessions'], ['agent-sessions'])).toEqual(['agent-sessions']);
+    expect(acceptedSessionCapabilities(['later-thing', 'agent-sessions', 'agent-sessions'], ['agent-sessions'])).toEqual(['agent-sessions']);
+    expect(acceptedSessionCapabilities(['later-thing'], ['agent-sessions'])).toEqual([]);
+    expect(acceptedSessionCapabilities(['agent-sessions'], [])).toEqual([]);
+    // No device-key version stands for agent sessions.
+    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+  });
+
+  it('bounds what may be announced and answered', () => {
+    const params = RemoteSessionCapabilitiesParamsSchema;
+    expect(params.safeParse({ announce: ['agent-sessions', 'later-thing'] }).success).toBe(true);
+    for (const announce of [[], ['Agent'], ['a'.repeat(33)], Array(9).fill('x'), [4]])
+      expect(params.safeParse({ announce }).success, JSON.stringify(announce)).toBe(false);
+    expect(params.safeParse({ announce: ['agent-sessions'], extra: 1 }).success).toBe(false);
+    expect(RemoteSessionCapabilitiesResultSchema.safeParse({ accepted: ['later-thing'] }).success).toBe(false);
+    expect(REMOTE_SESSION_CAPABILITIES_READ).toBe('session.capabilities');
+    expect(remoteOperationCapability(REMOTE_SESSION_CAPABILITIES_READ)).toBeUndefined();
   });
 
   it('registers agents.list under Run agent', () => {
@@ -121,10 +135,10 @@ describe('permission options', () => {
 
 describe('stop reasons', () => {
   it('shows earlier sessions failed and interrupted turns as cancelled', () => {
-    expect(remoteStopReasonForVersion('end_turn', 3)).toBe('end_turn');
-    expect(remoteStopReasonForVersion('failed', 3)).toBe('cancelled');
-    expect(remoteStopReasonForVersion('interrupted', 2)).toBe('cancelled');
-    expect(remoteStopReasonForVersion('interrupted', 4)).toBe('interrupted');
+    expect(remoteStopReasonFor('end_turn', false)).toBe('end_turn');
+    expect(remoteStopReasonFor('failed', false)).toBe('cancelled');
+    expect(remoteStopReasonFor('interrupted', false)).toBe('cancelled');
+    expect(remoteStopReasonFor('interrupted', true)).toBe('interrupted');
   });
 });
 

@@ -7,13 +7,12 @@ import type { HostTranscriptEntry } from "../host/transcript";
 // version takes, live, replayed, in a snapshot and in `messages.window`:
 // - A session negotiated before structured refusals is sent fixed agent text
 //   in place of a refusal, at the same cursor sequence and transcript seq.
-// - A session that doesn't speak agent sessions (version 4) is sent a
-//   provider update as its reply text, or nothing at all, and a turn that
-//   failed or was interrupted as cancelled. No session negotiates agent
-//   sessions yet: the change that does passes `agentSessions` per session,
-//   from an explicit capability the controller announces and the host
-//   accepts. It must never be derived from a version number such as
-//   `version >= 4`: a Relay session's own version 4 is the Relay protocol's.
+// - A session that doesn't speak agent sessions is sent a provider update as
+//   its reply text, or nothing at all, and a turn that failed or was
+//   interrupted as cancelled. A session speaks them only once it announced
+//   them with `session.capabilities` and the host accepted (the transport's
+//   `Session.agentSessions`); no version number stands for them, since a
+//   Relay session's own version 4 is the Relay protocol's.
 // - Such a session is refused the operations only agent sessions have
 //   (`AGENT_SIGN_IN`), and `agents.list` rows reach it without `lastSignIn`.
 // A left-out event or entry is skipped, as an event a controller can't see

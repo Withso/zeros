@@ -34,7 +34,15 @@ import {
   type RemoteIntroduction,
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
-import { RemoteAgentsListResultSchema } from "@zeros/protocol/remote-agents";
+import {
+  REMOTE_SESSION_CAPABILITIES_READ,
+  REMOTE_SESSION_CAPABILITIES_WAIT_MS,
+  RemoteAgentsListResultSchema,
+  RemoteAgentUpdateSchema,
+  RemoteSessionCapabilitiesResultSchema,
+  RemoteStopReasonSchema,
+  type RemoteSessionCapability,
+} from "@zeros/protocol/remote-agents";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -182,6 +190,12 @@ export type ConnectOutcome =
 export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
 
 export interface ConnectOptions {
+  /**
+   * What this connection announces it speaks, once, right after admission;
+   * `CONTROLLER_SESSION_CAPABILITIES` (nothing) when absent. The session's
+   * `agentSessions` says whether the host accepted agent sessions.
+   */
+  announce?: readonly RemoteSessionCapability[];
   onEvent?: (event: RemoteHostEventView, cursor: RemoteEventCursor) => void;
   /**
    * Called once the session caught up, before any event that came after the
@@ -308,7 +322,15 @@ const TranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
   z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
-const transcriptWindow = { chatId: uuid, entries: z.array(TranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional() };
+/** A session that negotiated agent sessions is also shown a provider's activity. */
+const AgentSessionEntrySchema = z.discriminatedUnion("kind", [
+  ...TranscriptEntrySchema.options,
+  z.object({ ...entry, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+]);
+const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =>
+  ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
+const transcriptWindow = windowOf(TranscriptEntrySchema);
+const agentSessionWindow = windowOf(AgentSessionEntrySchema);
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
@@ -317,34 +339,54 @@ const PromptSchema = z.discriminatedUnion("kind", [
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
 export type RemoteHostPrompt = RemotePrompt;
+const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict();
+const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
+  textEvent,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
-  z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
+  refusedEvent,
 ]);
-export type RemoteHostEventView = z.infer<typeof RemoteHostEventSchema>;
-const EventFrameSchema = z.object({
+/** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
+export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
+  textEvent,
+  ...PromptSchema.options,
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
+  refusedEvent,
+  z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+]);
+/**
+ * An event as a consumer receives it. Only a connection that announced agent
+ * sessions (`ConnectOptions.announce`) can be given an `update` or a stop
+ * reason other than `end_turn` and `cancelled`; the app announces nothing.
+ */
+export type RemoteHostEventView = z.infer<typeof RemoteAgentSessionEventSchema>;
+const eventFrame = (event: z.ZodType<RemoteHostEventView>) => z.object({
   type: z.literal("event"),
   cursor: RemoteEventCursorSchema,
-  event: RemoteHostEventSchema,
+  event,
 }).strict();
+const EventFrameSchema = eventFrame(RemoteHostEventSchema);
+const AgentSessionEventFrameSchema = eventFrame(RemoteAgentSessionEventSchema);
 const ResumeResultSchema = z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   replayed: count,
 }).strict();
-const SnapshotResultSchema = z.object({
+const snapshotOf = (window: typeof agentSessionWindow) => z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   workspaces: z.array(SnapshotWorkspaceSchema),
   requests: z.array(PromptSchema),
-  transcripts: z.array(z.object({ workspaceId: uuid, ...transcriptWindow }).strict()),
+  transcripts: z.array(z.object({ workspaceId: uuid, ...window }).strict()),
   transcriptsTruncated: z.boolean(),
   workspacesTruncated: z.literal(true).optional(),
 }).strict();
-export type RemoteHostSnapshot = z.infer<typeof SnapshotResultSchema>;
+const SnapshotResultSchema = snapshotOf(transcriptWindow);
+const AgentSessionSnapshotSchema = snapshotOf(agentSessionWindow);
+/** Its transcripts hold `update` entries only on a connection that announced agent sessions. */
+export type RemoteHostSnapshot = z.infer<typeof AgentSessionSnapshotSchema>;
 
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
@@ -376,6 +418,20 @@ const READ_RESULTS = {
   "agents.list": RemoteAgentsListResultSchema,
 } as const;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
+/** The same reads on a connection that announced agent sessions. */
+const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.ZodType>> = {
+  ...READ_RESULTS,
+  "messages.window": z.object(agentSessionWindow).strict(),
+};
+/** Operations only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
+const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN"]);
+
+/**
+ * What this app's controller announces after admission
+ * (`session.capabilities`): nothing, until its renderer shows agent sessions.
+ * Only a development driver announces more, through `ConnectOptions.announce`.
+ */
+export const CONTROLLER_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([]);
 
 const PendingResultSchema = z.object({ requests: z.array(PromptSchema) }).strict();
 const AnsweredSchema = z.object({ answered: z.boolean() }).strict();
@@ -1247,6 +1303,7 @@ export class RemoteHostController {
         timeoutMs: this.timeoutMs,
         alive: current,
         relay,
+        announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
@@ -1455,6 +1512,8 @@ export class RemoteHostController {
 export interface RemoteHostSessionOptions {
   relay?: ControllerRelay;
   timeoutMs: number;
+  /** See `ConnectOptions.announce`. */
+  announce?: readonly RemoteSessionCapability[];
   /** False once the host was forgotten: nothing from this session reaches anyone after that. */
   alive: () => boolean;
   onEvent?: ConnectOptions["onEvent"];
@@ -1627,7 +1686,7 @@ export class RemoteHostSession {
   mode: "replayed" | "resynced" | null = null;
   replayed = 0;
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
-  snapshot: z.infer<typeof SnapshotResultSchema> | null = null;
+  snapshot: RemoteHostSnapshot | null = null;
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
@@ -1659,6 +1718,8 @@ export class RemoteHostSession {
    */
   private readonly refreshes = new Set<Set<string>>();
   private ids = 0;
+  /** Set once, before catching up, from the host's answer to `session.capabilities`. */
+  private agentSessionsAccepted = false;
 
   constructor(
     private readonly controller: RemoteHostController,
@@ -1680,6 +1741,20 @@ export class RemoteHostSession {
 
   get closed(): boolean {
     return this.link.closed;
+  }
+
+  /**
+   * The host accepted agent sessions on this connection: it may send
+   * `AGENT_SIGN_IN` and is shown `lastSignIn`. A connection that announced
+   * them parses a provider's activity either way, so a host that accepted
+   * after this controller stopped waiting is still understood.
+   */
+  get agentSessions(): boolean {
+    return this.agentSessionsAccepted;
+  }
+
+  private get announcedAgentSessions(): boolean {
+    return !!this.options.announce?.includes("agent-sessions");
   }
 
   close(): void {
@@ -1706,7 +1781,7 @@ export class RemoteHostSession {
 
   private claim(frame: Frame): boolean {
     if (frame.type === "event") {
-      const parsed = EventFrameSchema.safeParse(frame);
+      const parsed = (this.announcedAgentSessions ? AgentSessionEventFrameSchema : EventFrameSchema).safeParse(frame);
       if (!parsed.success || !this.owned(parsed.data.cursor)) {
         this.link.close();
         return true;
@@ -1803,6 +1878,10 @@ export class RemoteHostSession {
     };
     // Each catch-up request is a send like any other: the owner's hold applies to it too.
     const holding = () => !!this.options.mayDispatch && !this.options.mayDispatch();
+    if (this.options.announce?.length) {
+      if (holding()) return invalid("revalidating");
+      await this.negotiate(this.options.announce);
+    }
     if (previous && this.owned(previous)) {
       if (holding()) return invalid("revalidating");
       const resumed = await this.call("resume", { bootId: previous.bootId, cursor: previous });
@@ -1833,7 +1912,7 @@ export class RemoteHostSession {
     const snapshot = await this.call("snapshot", {});
     if (!snapshot) return { ok: false, reason: "no-answer" };
     if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
-    const parsed = SnapshotResultSchema.safeParse(snapshot.result);
+    const parsed = (this.announcedAgentSessions ? AgentSessionSnapshotSchema : SnapshotResultSchema).safeParse(snapshot.result);
     if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return invalid("invalid-snapshot");
     this.mode = "resynced";
     this.snapshot = deepFreeze(parsed.data);
@@ -1870,6 +1949,27 @@ export class RemoteHostSession {
     }
     if (this.catchUp && (!this.last || this.catchUp.sequence > this.last.sequence)) this.last = this.catchUp;
     if (this.last && this.options.alive() && !this.closed) this.options.onCursor(this.last);
+  }
+
+  /**
+   * Announces what this connection speaks, once and without retrying. Any
+   * answer but an accepted list of names it announced (a refusal such as an
+   * earlier host's `unknown-operation`, no answer within
+   * `REMOTE_SESSION_CAPABILITIES_WAIT_MS`, a dropped connection) leaves
+   * nothing accepted, and catching up goes on.
+   */
+  private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<void> {
+    const id = `c${++this.ids}`;
+    const request = { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } };
+    if (!this.link.send({ type: "read", id, request })) return;
+    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id,
+      Math.min(REMOTE_SESSION_CAPABILITIES_WAIT_MS, this.options.timeoutMs));
+    const outer = frame ? ResultFrameSchema.safeParse(frame) : null;
+    const result = outer?.success ? ResultSchema.safeParse(outer.data.result) : null;
+    if (!result?.success || !result.data.ok) return;
+    const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
+    if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
+    this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
@@ -1936,7 +2036,7 @@ export class RemoteHostSession {
   async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
-    if (!isOperationName(operation)) return refuse("not-available");
+    if (!isOperationName(operation) || (AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions)) return refuse("not-available");
     const frozen = frozenJson(params);
     if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
@@ -2103,7 +2203,7 @@ export class RemoteHostSession {
     const result = await this.call("read", { request });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
-    const parsed = READ_RESULTS[operation].safeParse(result.result);
+    const parsed = (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation].safeParse(result.result);
     if (!parsed.success || !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
     if (this.options.alive()) {
       if (operation === "workspace.list") {

@@ -1,8 +1,9 @@
 /**
- * Real provider sessions on a remote host (`zeros.remote` device-key version 4):
- * the agents a host reports, what a session needs of its owner, and the shapes
- * of the agent activity, permission options and outcomes a host may offer.
- * Schemas are strict and bounded so either side can refuse anything else.
+ * Real provider sessions on a remote host: the agents a host reports, what a
+ * session needs of its owner, and the shapes of the agent activity, permission
+ * options and outcomes a host may offer to a session that negotiated agent
+ * sessions (`session.capabilities`, below). Schemas are strict and bounded so
+ * either side can refuse anything else.
  */
 import { z } from 'zod';
 import type { PermissionOptionKind, ToolCallStatus, ToolKind } from './agent-events';
@@ -15,15 +16,33 @@ import {
   type RemotePrincipal,
 } from './remote-host';
 
-/**
- * Version 3 plus real provider sessions. Neither side negotiates it yet:
- * `REMOTE_DEVICE_KEY_VERSIONS` gains it in the change that makes a host and a
- * controller both speak it, so no peer is offered events it cannot parse.
- */
-export const REMOTE_AGENT_SESSIONS_VERSION = 4;
+// ── Session capabilities ────────────────────────────────
 
-export function speaksAgentSessions(version: number): boolean {
-  return version >= REMOTE_AGENT_SESSIONS_VERSION;
+/**
+ * Agent sessions are negotiated per connection, never implied by a version:
+ * a Relay session's version 4 is the Relay protocol's. Right after admission,
+ * before it resumes or asks for a snapshot, a controller may send one read,
+ * `session.capabilities`, announcing what it speaks. The host accepts what it
+ * also implements and records that on the session alone, for that connection
+ * only. A host from before this answers `unknown-operation` and keeps the
+ * session, and a controller that announces nothing sends nothing, so either
+ * side of any age works with the other.
+ */
+export const REMOTE_SESSION_CAPABILITIES_READ = 'session.capabilities';
+/** `agent-sessions`: provider activity (`update`), every stop reason, `AGENT_SIGN_IN` and `lastSignIn`. */
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions']);
+export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
+/** Names a later controller may announce: a host ignores any it doesn't implement. */
+const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(8) }).strict();
+export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(8) }).strict();
+export type RemoteSessionCapabilitiesResult = z.infer<typeof RemoteSessionCapabilitiesResultSchema>;
+/** How long a controller waits for the answer before it carries on with nothing accepted. */
+export const REMOTE_SESSION_CAPABILITIES_WAIT_MS = 2_000;
+
+/** What a host accepts: each name both announced and implemented, once, in the host's order. */
+export function acceptedSessionCapabilities(announced: readonly string[], implemented: readonly RemoteSessionCapability[]): RemoteSessionCapability[] {
+  return implemented.filter(name => announced.includes(name));
 }
 
 export const REMOTE_AGENT_PROVIDERS = ['claude', 'codex', 'cursor', 'opencode', 'antigravity'] as const;
@@ -175,7 +194,7 @@ export const RemotePermissionOptionsSchema = z.array(RemotePermissionOptionSchem
   .refine(options => distinct(options.map(option => option.optionId)), 'Each option once');
 export type RemotePermissionOption = z.infer<typeof RemotePermissionOptionSchema>;
 
-/** A version 4 permission answer: one of the options the prompt offered. */
+/** An agent-sessions permission answer: one of the options the prompt offered. */
 export const RemoteOptionAnswerSchema = z.object({ optionId: nativeId }).strict();
 
 /** The option an earlier controller's allow or deny selects: the first once-only option of that kind. */
@@ -195,9 +214,9 @@ export const REMOTE_TERMINAL_REFUSAL_FALLBACK_TEXT = 'Terminal was not granted f
 export const RemoteStopReasonSchema = z.enum(['end_turn', 'cancelled', 'failed', 'interrupted']);
 export type RemoteStopReason = z.infer<typeof RemoteStopReasonSchema>;
 
-/** Earlier sessions know only `end_turn` and `cancelled`: any other ending reads as cancelled. */
-export function remoteStopReasonForVersion(reason: RemoteStopReason, version: number): RemoteStopReason {
-  return speaksAgentSessions(version) || reason === 'end_turn' ? reason : 'cancelled';
+/** A session without agent sessions knows only `end_turn` and `cancelled`: any other ending reads as cancelled. */
+export function remoteStopReasonFor(reason: RemoteStopReason, agentSessions: boolean): RemoteStopReason {
+  return agentSessions || reason === 'end_turn' ? reason : 'cancelled';
 }
 
 const TOOL_KINDS: Record<ToolKind, true> = {
@@ -263,7 +282,7 @@ const updateKinds = z.discriminatedUnion('sessionUpdate', [
 const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 
 /**
- * The agent activity a version 4 host publishes: a bounded subset of the
+ * The agent activity a host publishes to agent sessions: a bounded subset of the
  * Local session updates, so a controller can render it with the same
  * components. Anything a host can't fit is left out, never truncated mid-field.
  */
