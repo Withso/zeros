@@ -38,8 +38,9 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
     const token = await f.store.rotateWorkerToken(f.workspaceId), boot = randomUUID();
     await f.store.acceptWorkerHello(token, boot);
     await pool.query("UPDATE cloud_v2_workspaces SET local_command_boot_ids=ARRAY[$2::uuid] WHERE id=$1", [f.workspaceId, boot]);
-    const worker = (suffix = "", method = "GET", body?: unknown) => f.call(`/v2/cloud/worker/local-commands${suffix}`, method, body,
-      { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": "local-commands-v1" });
+    // A worker that offers paired computers (device-commands-v1) unless a test names an older one.
+    const worker = (suffix = "", method = "GET", body?: unknown, features = "local-commands-v1,device-commands-v1") =>
+      f.call(`/v2/cloud/worker/local-commands${suffix}`, method, body, { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": features });
     return { mac, worker };
   }
 
@@ -188,5 +189,52 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
     expect((await macCall("claim", { decision: "approve", signature: "B".repeat(86) })).status).toBe(400);
     expect((await macCall("claim", { decision: "approve" })).status).toBe(200);
     expect((await macCall("result", { result: { outcome: "interrupted", mayHaveRun: true } })).status).toBe(400);
+  });
+
+  it("takes `device` only from a worker that offers paired computers", async () => {
+    const { worker } = await setup(), m = await machine();
+    await link(m.machineId); await beat(f.owner, m.device);
+    expect((await worker("", "POST", input({ device: "Build box" }), "local-commands-v1")).status).toBe(400);
+    expect((await worker("", "POST", input({ device: "Build box" }), "local-commands-v1,device-commands-v10")).status).toBe(400);
+    expect((await worker("", "POST", input({ device: "Build box" }))).status).toBe(201);
+    // A Mac request from an older worker is unchanged.
+    expect((await worker("", "POST", input({}), "local-commands-v1")).status).toBe(201);
+  });
+
+  it("lists the sender's connected Macs and linked machines as targets, and nothing for another person or an invalid sender", async () => {
+    const { worker } = await setup(), targets = (chatId = "chat", features?: string) => worker("/targets", "POST", { chatId }, features);
+    // The sender's Mac only, before any machine is linked.
+    expect(await (await targets()).json()).toEqual({ targets: [{ kind: "mac", name: "Fixture Mac", platform: "darwin", shell: "posix", reachable: expect.any(Boolean), isDefault: true }] });
+    const m = await machine(), unlinked = await machine(f.owner, "Spare box");
+    await link(m.machineId); await beat(f.owner, m.device); await beat(f.owner, unlinked.device);
+    // Another person's machine linked to this workspace is never theirs to list.
+    const other = await machine(f.other, "Their box");
+    await link(other.machineId, f.other); await beat(f.other, other.device);
+    const listed = (await (await targets()).json()) as { targets: { kind: string; name: string }[] };
+    expect(listed.targets.filter(target => target.kind === "device")).toEqual([{ kind: "device", name: "Build box", platform: "linux", shell: "posix", reachable: true, isDefault: false }]);
+    // A chat whose latest message came from no Zeros app has no sender, so no targets.
+    expect(await (await targets("another-chat")).json()).toEqual({ targets: [] });
+    // Only a worker that offers paired computers reaches it, and a malformed body is refused.
+    expect((await targets("chat", "local-commands-v1")).status).toBe(404);
+    expect((await worker("/targets", "POST", { chatId: "chat", extra: 1 })).status).toBe(400);
+    // Organization off: none.
+    await pool.query("UPDATE organizations SET local_commands_allowed=false WHERE id=(SELECT org_id FROM cloud_v2_workspaces WHERE id=$1)", [f.workspaceId]);
+    expect(await (await targets()).json()).toEqual({ targets: [] });
+  });
+
+  it("with device commands off, lists Macs only", async () => {
+    const { worker } = await setup(false), m = await machine();
+    await link(m.machineId); await beat(f.owner, m.device);
+    expect(((await (await worker("/targets", "POST", { chatId: "chat" })).json()) as { targets: { kind: string }[] }).targets.map(target => target.kind)).toEqual(["mac"]);
+  });
+
+  it("limits target lists per worker and chat with a fixed refusal", async () => {
+    const { worker } = await setup(), targets = (chatId: string) => worker("/targets", "POST", { chatId });
+    for (let i = 0; i < 20; i++) expect((await targets("chat")).status).toBe(200);
+    const refused = await targets("chat");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: { code: "rate_limited", message: "Too many requests — slow down" } });
+    // Another chat of the same worker has its own budget.
+    expect((await targets("another-chat")).status).toBe(200);
   });
 });

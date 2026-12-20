@@ -286,6 +286,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     liveWaiting: z.literal(1).optional(),
     localCommands: z.literal(1).optional(),
     localCommandReason: z.literal(1).optional(),
+    deviceCommands: z.literal(1).optional(),
     notifyUser: z.literal(1).optional(),
     actingUser: z.literal(1).optional(),
     agentLogins: cloudV2AgentRecord(z.literal(true)).optional(),

@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "vitest";
-import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_LIMITS, LOCAL_COMMAND_OUTCOMES, LOCAL_DEVICE_HEADERS,
+import { DEVICE_COMMANDS_FEATURE, DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_LIMITS, LOCAL_COMMAND_OUTCOMES, LOCAL_DEVICE_HEADERS,
   LOCAL_MACHINE_HEADER, LocalMachineIdSchema, MAC_MACHINES_FEATURE,
   LocalCommandInputSchema, LocalCommandResultSchema, LocalMacResultSchema, LocalDeviceRegistrationSchema } from "./contract.js";
 import { NewLocalCommandSchema } from "./requests.js";
@@ -21,6 +21,7 @@ it("mirrors the optional top-level configuration field without changing N-1 fram
   parity(CloudV2ControlFrameSchema,control,frame,true);
   for (const localCommands of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,localCommands },localCommands === 1);
   for (const localCommandReason of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,localCommandReason },localCommandReason === 1);
+  for (const deviceCommands of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,deviceCommands },deviceCommands === 1);
 });
 function parity(left: Schema, right: Schema, value: unknown, valid: boolean) {
   const a = left.safeParse(value), b = right.safeParse(value);
@@ -30,6 +31,7 @@ function parity(left: Schema, right: Schema, value: unknown, valid: boolean) {
 it("matches feature, limits, outcomes, closed failure reasons and device headers", () => {
   expect(LOCAL_COMMANDS_FEATURE).toEqual(protocol.LOCAL_COMMANDS_FEATURE);
   expect(LOCAL_COMMANDS_REASON_FEATURE).toEqual(protocol.LOCAL_COMMANDS_REASON_FEATURE);
+  expect(DEVICE_COMMANDS_FEATURE).toEqual(protocol.DEVICE_COMMANDS_FEATURE);
   expect(LOCAL_COMMAND_LIMITS).toEqual(protocol.LOCAL_COMMAND_LIMITS);
   expect(LOCAL_COMMAND_OUTCOMES).toEqual(protocol.LOCAL_COMMAND_OUTCOMES);
   expect(LOCAL_COMMAND_FAILURE_REASONS).toEqual(protocol.LOCAL_COMMAND_FAILURE_REASONS);
