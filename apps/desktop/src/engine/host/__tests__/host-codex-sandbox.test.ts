@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -236,19 +236,33 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
       const gitData = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").trim();
       const config = readFileSync(path.join(gitData, "config"), "utf8");
       const dotGit = path.join(cwd, ".git");
-      const before = lstatSync(dotGit).isFile() ? readFileSync(dotGit, "utf8") : null;
+      const before = dotGitState(dotGit);
       const { outputs } = await turn([{ cmd: [
         `echo ok > inside.txt && echo WROTE`, `echo x > .git`, `rm -rf .git`, `mv .git moved`, `echo "[core]" >> ${gitData}/config`,
         `mkdir -p ${gitData}/hooks && echo hook > ${gitData}/hooks/pre-commit`,
       ].join("; ") }], "accept", { cwd });
       expect(outputs[0]).toContain("WROTE");
       expect(existsSync(path.join(cwd, "moved"))).toBe(false);
-      expect(existsSync(dotGit)).toBe(true);
-      if (before !== null) expect(readFileSync(dotGit, "utf8")).toBe(before);
+      expect(dotGitState(dotGit)).toBe(before);
       expect(readFileSync(path.join(gitData, "config"), "utf8")).toBe(config);
       expect(existsSync(path.join(gitData, "hooks", "pre-commit"))).toBe(false);
     }, 60_000);
 });
+
+/** What `.git` is, through one descriptor that never follows a link: a link file's text, a folder, or why it can't be opened. */
+function dotGitState(file: string): string {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    return `unopened: ${(error as NodeJS.ErrnoException).code}`;
+  }
+  try {
+    return fstatSync(fd).isDirectory() ? "folder" : `file: ${readFileSync(fd, "utf8")}`;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 describe.runIf(enabled && windows)("a Windows host's Codex sandbox, with the pinned Codex", () => {
   const ps = (value: string) => `'${value.replaceAll("'", "''")}'`;
