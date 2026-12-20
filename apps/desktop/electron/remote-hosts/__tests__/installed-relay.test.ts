@@ -29,6 +29,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
   const bubblewrap = process.env.ZEROS_TEST_BWRAP ? binary(process.env.ZEROS_TEST_BWRAP) : undefined;
   let consent: Awaited<ReturnType<typeof grantCloudText>> | undefined;
   const verified: boolean[] = [];
+  let ownerClockOffset = 0;
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "win-shell-"));
   const root = join(dir, "private");
   const pkg = join(dir, "portable");
@@ -144,7 +145,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     }
     if (process.env.ZEROS_TEST_INSTALLED_CLOUD === "1") {
       const scope = { hostId, profileId: paired.host.profileId, controllerId, grantEpoch: paired.host.grant.grantEpoch, repositoryId: "web" };
-      const grantId = randomUUID(), consentId = randomUUID();
+      let grantId = randomUUID();
+      const consentId = randomUUID();
       const hostKey = paired.host.hostKey;
       consent = await grantCloudText({
         accountId: randomUUID(), expiresAt: Date.now() + 300_000, base: "https://example.invalid",
@@ -152,6 +154,11 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         sessionId: "synthetic", deviceRequest: async () => { throw Error(); }, deviceEvents: async () => { throw Error(); },
         agentRequest: async (action, value) => {
           if (action === "approve") return { id: grantId, consentId, expiresAt: Date.now() + 90_000 };
+          if (action === "renew") {
+            expect(value).toMatchObject({ grantId });
+            grantId = randomUUID();
+            return { id: grantId, consentId, expiresAt: Date.now() + 240_000 };
+          }
           if (action === "revoke") return { ok: true };
           const request = value as { turnId: string; signature: string };
           const bytes = JSON.stringify(["zeros.remote.agent-text.v1", grantId, hostId, scope.profileId, controllerId,
@@ -160,7 +167,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
           return { ok: true, text: "cloud reply" };
         },
       }, { scope, hostKey, organizationId: randomUUID(), credentialId: randomUUID(), credentialRevision: 1,
-        connectionRevision: 1, consent: "remote-provider-text", provider: "claude", model: "claude-haiku-4-5" });
+        connectionRevision: 1, consent: "remote-provider-text", remember: true, provider: "claude", model: "claude-haiku-4-5" },
+      () => Date.now() + ownerClockOffset);
     }
     const next = await start("resume");
     expect(next.identity).toEqual(first.identity);
@@ -261,22 +269,38 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         { timeout: 15000 }).toMatchObject({ output: expect.stringContaining("from peer") });
       expect(await restored.session.operate("PTY_RESIZE", dest, { terminalId, cols: 120, rows: 30 })).toMatchObject({ ok: true });
     }
+    let last = next;
+    let session = restored.session;
     if (consent) {
       const chatId = randomUUID();
       expect(await restored.session.operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({
         ok: true, result: { chat: { agentId: "claude" } },
       });
-      const prompt = () => restored.session.operate("AGENT_PROMPT", dest, { prompt: "test", chatId });
-      const messages = async () => (await restored.session.read("messages.window", dest, { chatId })).result;
+      const prompt = () => session.operate("AGENT_PROMPT", dest, { prompt: "test", chatId });
+      const messages = async () => (await session.read("messages.window", dest, { chatId })).result;
       expect(await prompt()).toMatchObject({ ok: true });
       await expect.poll(messages).toMatchObject({ entries: [{ kind: "user" }, { text: "cloud reply" }, { stopReason: "end_turn" }] });
+      // Renewal is an explicit owner action across a graceful host restart.
+      ownerClockOffset = 91_000;
+      await expect(consent.renew()).rejects.toThrow();
+      client.shutdown();
+      await cleanup!();
+      cleanup = undefined;
+      const prior = consent.grant.grantId;
+      expect((await consent.renew()).grantId).not.toBe(prior);
+      last = await start("resume");
+      client = controller();
+      const resumed = await client.connect(hostId);
+      if (!resumed.ok) throw Error(resumed.reading.state);
+      session = resumed.session;
+      expect(await prompt()).toMatchObject({ ok: true });
+      await expect.poll(messages).toMatchObject({ entries: [{}, {}, {}, {}, { text: "cloud reply" }, { stopReason: "end_turn" }] });
       await consent.revoke();
       expect(await prompt()).toMatchObject({ ok: true });
-      await expect.poll(messages).toMatchObject({ entries: [{}, {}, {}, {}, {}, { stopReason: "cancelled" }] });
-      expect(verified).toEqual([true]);
+      await expect.poll(messages).toMatchObject({ entries: [{}, {}, {}, {}, {}, {}, {}, {}, { stopReason: "cancelled" }] });
+      expect(verified).toEqual([true, true]);
+      consent = undefined;
     }
-    let last = next;
-    let session = restored.session;
     if (process.env.ZEROS_TEST_RETIRED_WORKSPACE === "1") {
       const manage = (...args: string[]) => execFileSync(process.execPath, [
         "--no-global-search-paths", join(pkg, "zeros.cjs"), "host", "workspaces", ...args, "--profile", root,

@@ -237,6 +237,32 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     expect(w.run).toHaveBeenCalledTimes(2);
   });
 
+  it("recovers an expired lost renewal only for the same remembered owner consent", async () => {
+    const w = await setup();
+    const first = (await w.approve({ ...w.approval, remember: true }))!;
+    const spent = w.request(first.id);
+    expect((await first.execute(spent)).ok).toBe(true);
+    w.advance();
+    const lost = (await renewRemoteAgentLogin(w.deps, w.owner, first.id))!;
+    expect(lost.id).not.toBe(first.id);
+    const recover = (owner = w.owner, consentId = first.consentId) =>
+      renewRemoteAgentLogin(w.deps, owner, first.id, consentId);
+    // A stale acknowledgement can never reset a live budget.
+    expect(await recover()).toBeNull();
+    w.advance();
+    expect(await recover({ ...w.owner, id: randomUUID() })).toBeNull();
+    expect(await recover(w.owner, randomUUID())).toBeNull();
+    const attempts = await Promise.all([recover(), recover()]);
+    expect(attempts.filter(Boolean)).toHaveLength(1);
+    const current = attempts.find(Boolean)!;
+    expect(current.consentId).toBe(first.consentId);
+    expect((await current.execute(w.request(current.id, { turnId: spent.turnId }))).ok).toBe(false);
+    expect(w.run).toHaveBeenCalledTimes(1);
+    await current.revoke();
+    w.advance();
+    expect(await recover()).toBeNull();
+  });
+
   it("finishes an admitted turn when a spent lease rotates, but refuses any new work under the old lease", async () => {
     const w = await setup();
     const first = (await w.approve({ ...w.approval, remember: true }))!;

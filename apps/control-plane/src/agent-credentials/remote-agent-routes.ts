@@ -8,7 +8,7 @@ import {
   type Dependencies,
 } from "./remote-agent-login.js";
 
-const lease = z.strictObject({ grantId: z.uuid() });
+const lease = z.strictObject({ grantId: z.uuid(), consentId: z.uuid().optional() });
 const consent = z.strictObject({ consentId: z.uuid() });
 
 function boundary(host: boolean) {
@@ -37,9 +37,10 @@ export function createRemoteAgentRoutes(deps: Dependencies, requireOwnerSession 
   for (const action of ["approve", "current", "renew"] as const) {
     owner.post("/v1/remote-agent/" + action, async c => {
       const input = await read(c);
+      const renewal = action === "renew" ? lease.parse(input) : null;
       const grant = action === "approve" ? await approveRemoteAgentLogin(deps, c.get("user"), input)
         : action === "current" ? await currentRemoteAgentLogin(deps, c.get("user"), consent.parse(input).consentId)
-        : await renewRemoteAgentLogin(deps, c.get("user"), lease.parse(input).grantId);
+        : await renewRemoteAgentLogin(deps, c.get("user"), renewal!.grantId, renewal!.consentId);
       if (!grant) return c.json({ ok: false }, 403);
       const { id, consentId, expiresAt } = grant;
       return c.json({ id, consentId, expiresAt });

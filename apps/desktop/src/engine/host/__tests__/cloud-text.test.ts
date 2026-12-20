@@ -18,7 +18,7 @@ function harness() {
   const promise = new Promise<Reply>(done => { resolve = done; });
   const pending = { promise, resolve };
   const turn = vi.fn(() => pending.promise);
-  const stop = forwardCloudText(child as unknown as ChildProcess, { grant, turn, revoke: async () => {} });
+  const stop = forwardCloudText(child as unknown as ChildProcess, { turn });
   function request() {
     const id = randomUUID();
     child.emit("message", { channel, id, request: { ...scope, grantId: grant.grantId, provider: grant.provider,
