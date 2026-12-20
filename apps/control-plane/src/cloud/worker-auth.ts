@@ -48,4 +48,22 @@ export class CloudV2WorkerSigner {
       ...(repository ? { repo: { pos: repository.position, id: repository.repositoryId, folder: repository.folder } } : {}) })).toString("base64url")}`;
     return `${body}.${sign(null, Buffer.from(body), this.key).toString("base64url")}`;
   }
+
+  /** file-link-v1: the single-use grant of one link client (scope "link"), sent in its `link-open` frame on a
+   * connection opened with a control grant. It names the link, the role, the creator (sub), the access epoch the pass
+   * checked, the SHA-256 of the link's ordered paths and, for a workspace of several repositories, the repository. */
+  mintLink(workspaceId: string, bootId: string, claims: { userId: string; linkId: string; role: "source" | "destination";
+    accessEpoch: string; pathsSha256: string; repository?: { position: number; repositoryId: string; folder: string } | null }): string {
+    const { userId, linkId, role, accessEpoch, pathsSha256, repository } = claims;
+    if (![workspaceId, bootId, userId, linkId].every(value => /^[a-f0-9-]{36}$/i.test(value)) || !["source", "destination"].includes(role)
+      || !/^(0|[1-9][0-9]{0,19})$/.test(accessEpoch) || !/^[a-f0-9]{64}$/.test(pathsSha256)) throw new Error("Invalid link grant identity");
+    if (repository && (!Number.isSafeInteger(repository.position) || repository.position < 0 || repository.position > 9
+      || !/^[1-9][0-9]{0,15}$/.test(repository.repositoryId) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repository.folder)
+      || [".", "..", ".git"].includes(repository.folder))) throw new Error("Invalid link grant repository");
+    const iat = Math.floor(Date.now() / 1000);
+    const body = `v1.${Buffer.from(JSON.stringify({ iss: "zeros-cp", aud: workspaceId, boot: bootId, iat, exp: iat + 60, jti: randomUUID(),
+      scope: "link", sub: userId, link: linkId, role, epoch: accessEpoch, paths: pathsSha256,
+      ...(repository ? { repo: { pos: repository.position, id: repository.repositoryId, folder: repository.folder } } : {}) })).toString("base64url")}`;
+    return `${body}.${sign(null, Buffer.from(body), this.key).toString("base64url")}`;
+  }
 }

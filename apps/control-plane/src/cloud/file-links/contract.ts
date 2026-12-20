@@ -1,0 +1,151 @@
+// Mirror of packages/protocol/src/cloud-v2-file-links.ts for the standalone control plane (contract.test.ts checks
+// parity); the CP deploys alone.
+import { z } from "zod";
+
+/**
+ * file-link-v1: a server-owned, one-way link that copies up to 100 text files from one personal Cloud workspace (or
+ * one repository of it) to another of the same person. The control plane runs a pass about every minute while both
+ * workspaces run; it never wakes either.
+ *
+ * A pass dials each worker over its protected route with an ordinary control grant and opens one link client there
+ * with `link-open`. That frame carries a single-use grant the control plane signed (scope "link") naming the link, the
+ * client's role, the creator, the workspace's access epoch, its repository and the digest of the link's paths. The
+ * worker serves that client only the role's operations on exactly those paths, and never counts it as activity.
+ *
+ * Content passes through the control plane in memory only, within one pass's bound; it stores digests, sizes and
+ * closed codes.
+ */
+export const FILE_LINK_FEATURE = "file-link-v1";
+
+export const FILE_LINK_LIMITS = {
+  /** Paths per link. */
+  paths: 100,
+  /** The worker's own text limit for one file. */
+  fileBytes: 2_000_000,
+  /** File bytes one pass reads, from both workspaces together. The rest wait for the next pass. */
+  passBytes: 20_000_000,
+  /** File bytes one read reply carries at most; the worker defers the rest of the request. */
+  readBytes: 4_000_000,
+  /** Links a person may hold that are not stopped. */
+  activePerPerson: 20,
+} as const;
+
+/** The CLI copy's path rules: relative, no hidden or dependency folders, no credential-like names. */
+export const FileLinkPathSchema = z.string().min(1).max(512).refine(value => value.split("/").every(part =>
+  /^[a-zA-Z0-9_][a-zA-Z0-9 _.-]{0,119}$/.test(part) && !/[ .]$/.test(part) &&
+  !/^(?:node_modules|credentials|secrets?|id_rsa|id_ed25519)(?:[.]|$)/i.test(part) &&
+  !/\.(?:pem|key|p12|pfx|env)$/i.test(part)), "Invalid file path");
+export const FileLinkPathListSchema = z.array(FileLinkPathSchema).min(1).max(FILE_LINK_LIMITS.paths)
+  .refine(paths => new Set(paths).size === paths.length, "Duplicate file path");
+
+const encoder = new TextEncoder();
+function byBytes(a: string, b: string): number {
+  const left = encoder.encode(a), right = encoder.encode(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i]! - right[i]!;
+  return left.length - right.length;
+}
+/** The paths in the order a grant's digest covers: sorted by their UTF-8 bytes. */
+export const fileLinkPathOrder = (paths: readonly string[]): string[] => [...paths].sort(byBytes);
+/** What a link grant's `paths` claim is the SHA-256 (hex) of: the ordered paths as JSON. */
+export const fileLinkPathsDigestInput = (paths: readonly string[]): string => JSON.stringify(fileLinkPathOrder(paths));
+
+/** One repository of a workspace of several: its position, GitHub repository id and folder (as sync-repositories-v1). */
+export const FileLinkRepositorySchema = z.strictObject({
+  position: z.number().int().min(0).max(9),
+  repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+  folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => ![".", "..", ".git"].includes(value)),
+});
+export type FileLinkRepository = z.infer<typeof FileLinkRepositorySchema>;
+
+export const FileLinkRoleSchema = z.enum(["source", "destination"]);
+export type FileLinkRole = z.infer<typeof FileLinkRoleSchema>;
+
+/** Control plane to worker, on a connection opened with a control grant. A worker without file-link-v1 has no such
+ * frame and closes the connection. `paths` are the link's paths in fileLinkPathOrder; the grant names their digest. */
+export const FileLinkOpenFrameSchema = z.strictObject({
+  t: z.literal("link-open"),
+  clientId: z.uuid(),
+  grant: z.string().regex(/^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/).max(4096),
+  paths: FileLinkPathListSchema,
+});
+export type FileLinkOpenFrame = z.infer<typeof FileLinkOpenFrameSchema>;
+
+/** Either role reads the link's own paths with one consistent read. */
+export const FILE_LINK_READ_OP = "sync.readPaths";
+/** Only the destination writes, guarded by the exact text it read (or its absence). */
+export const FILE_LINK_WRITE_OP = "file.write";
+
+export const FileLinkReadParamsSchema = z.strictObject({
+  paths: FileLinkPathListSchema,
+  maxBytes: z.number().int().min(1).max(FILE_LINK_LIMITS.readBytes),
+});
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const bytes = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/** One requested path, in request order. `deferred`: it did not fit this reply's maxBytes, or would have taken the
+ * serialized reply past the bridge's frame limit; ask again. The first requested file is never deferred (one file of
+ * at most fileBytes fits a frame however its text escapes). */
+export const FileLinkReadEntrySchema = z.discriminatedUnion("kind", [
+  z.strictObject({ path: FileLinkPathSchema, kind: z.literal("text"), bytes: bytes.max(FILE_LINK_LIMITS.fileBytes), sha256: digest,
+    content: z.string() }),
+  z.strictObject({ path: FileLinkPathSchema, kind: z.literal("missing") }),
+  z.strictObject({ path: FileLinkPathSchema, kind: z.literal("binary"), bytes }),
+  z.strictObject({ path: FileLinkPathSchema, kind: z.literal("too-large"), bytes }),
+  z.strictObject({ path: FileLinkPathSchema, kind: z.literal("deferred") }),
+]);
+export type FileLinkReadEntry = z.infer<typeof FileLinkReadEntrySchema>;
+/** `git-busy`: the checkout has a merge, rebase, cherry-pick or revert in progress, or a requested path is unmerged.
+ * `changing`: a file changed while it was read, so the reply would not be one consistent read. */
+export const FileLinkReadResultSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("ready"), files: z.array(FileLinkReadEntrySchema).min(1).max(FILE_LINK_LIMITS.paths) }),
+  z.strictObject({ state: z.literal("git-busy") }),
+  z.strictObject({ state: z.literal("changing") }),
+]);
+export type FileLinkReadResult = z.infer<typeof FileLinkReadResultSchema>;
+
+/** Replaces the exact text the destination read, or creates a file that was missing; nothing else. */
+export const FileLinkWriteParamsSchema = z.union([
+  z.strictObject({ path: FileLinkPathSchema, mirrorText: z.string(), expectedContent: z.string() }),
+  z.strictObject({ path: FileLinkPathSchema, mirrorText: z.string(), expectedMissing: z.literal(true) }),
+]);
+export type FileLinkWriteParams = z.infer<typeof FileLinkWriteParamsSchema>;
+/** `changed`: the destination is no longer what the pass read, so nothing was written. */
+export const FileLinkWriteResultSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("success"), path: FileLinkPathSchema, bytes }),
+  z.strictObject({ kind: z.literal("changed"), path: FileLinkPathSchema }),
+  z.strictObject({ kind: z.literal("too-large"), path: FileLinkPathSchema, bytes }),
+  z.strictObject({ kind: z.literal("git-busy") }),
+]);
+export type FileLinkWriteResult = z.infer<typeof FileLinkWriteResultSchema>;
+/** A worker's WORKSPACE_ERROR code for any operation or path outside the link client's role. */
+export const FILE_LINK_REFUSED = "FILE_LINK_REFUSED";
+
+/** The API (desktop sessions, the link's creator only). */
+export const FileLinkStateSchema = z.enum(["active", "paused", "stopped"]);
+/** Why a stopped link stopped. The person fixes the cause and resumes. */
+export const FileLinkStopCodeSchema = z.enum(["conflict", "missing_file", "not_text", "too_large", "access_changed",
+  "repository_changed", "worker_error"]);
+export type FileLinkStopCode = z.infer<typeof FileLinkStopCodeSchema>;
+/** Why an active link is not copying right now; it resumes on its own. */
+export const FileLinkWaitingSchema = z.enum(["waiting_source", "waiting_destination", "worker_unsupported", "git_busy"]);
+export type FileLinkWaiting = z.infer<typeof FileLinkWaitingSchema>;
+export const FileLinkEndSchema = z.strictObject({ workspaceId: z.uuid(), repository: FileLinkRepositorySchema.optional() });
+export const FileLinkCreateRequestSchema = z.strictObject({ source: FileLinkEndSchema, destination: FileLinkEndSchema,
+  paths: FileLinkPathListSchema });
+export const FileLinkPathsRequestSchema = z.strictObject({ add: FileLinkPathListSchema.optional(), remove: FileLinkPathListSchema.optional() })
+  .refine(value => value.add || value.remove, "Nothing to change");
+const end = z.strictObject({ workspaceId: z.uuid(), repository: FileLinkRepositorySchema.nullable() });
+export const FileLinkViewSchema = z.strictObject({
+  id: z.uuid(),
+  state: FileLinkStateSchema,
+  waiting: FileLinkWaitingSchema.nullable(),
+  stop: z.strictObject({ code: FileLinkStopCodeSchema, path: FileLinkPathSchema.nullable() }).nullable(),
+  source: end,
+  destination: end,
+  /** `confirmed`: the destination held the source's text at the last pass that read it. `sending`: a write's reply
+   * was lost; the next pass confirms it. */
+  paths: z.array(z.strictObject({ path: FileLinkPathSchema, status: z.enum(["pending", "sending", "confirmed"]) })).max(FILE_LINK_LIMITS.paths),
+  lastPassAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type FileLinkView = z.infer<typeof FileLinkViewSchema>;
+export const FileLinkListSchema = z.strictObject({ links: z.array(FileLinkViewSchema).max(50) });
