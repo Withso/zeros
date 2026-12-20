@@ -186,6 +186,22 @@ describe("the local command channel survives token expiry", () => {
     await f.service.stop();
   });
 
+  it("logs the server's stated reason for a clean end, and still reopens at once as for any clean end", async () => {
+    const ending = (reason: "deploy_drain" | "token_end"): DeviceEvent => ({ event: "ending", data: { reason } });
+    const f = await fixture([[ready(false), ending("deploy_drain"), "end"], [ready(false), ending("token_end"), "end"], [ready(false), "end"], [ready(false), "hang"]]);
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 3_000));
+    try {
+      await f.service.start();
+      await vi.waitFor(() => expect(f.calls.filter(call => call === "events")).toHaveLength(4));
+      await f.service.stop();
+    } finally { clock.mockRestore(); }
+    const closes = f.logs.filter(line => line.startsWith("channel closed"));
+    expect(closes.map(line => line.split(" ")[2])).toEqual(["reason=deploy_drain", "reason=token_end", "reason=ended"]);
+    // Each clean end after ready reopened at once.
+    expect(f.logs.filter(line => line.startsWith("reconnect scheduled")).every(line => line.endsWith("delay_ms=0"))).toBe(true);
+  });
+
   it("logs each state change with closed codes only", async () => {
     const f = await fixture([[ready(false), revoked], [ready(false), "hang"]]);
     await f.service.start();

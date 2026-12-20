@@ -24,7 +24,9 @@ import {
 import {
   isTurnCommitSha,
   TURN_COMMIT_LOOKUP_LIMIT,
+  cleanTurnRun,
   type TurnCommitLink,
+  type TurnRunInfo,
 } from "@zeros/protocol/turns";
 
 export type TurnFileStatus = "added" | "modified" | "deleted" | "renamed";
@@ -87,6 +89,8 @@ export interface TurnRow {
   usage: TurnUsageJson | null;
   /** Full SHAs this turn's own tools committed (see TurnInfo.commits). */
   commits: string[];
+  /** The model, effort and API time it ran with (see TurnInfo.run). */
+  run: TurnRunInfo | null;
 }
 
 export interface TurnDbRow {
@@ -108,6 +112,8 @@ export interface TurnDbRow {
   /** Absent from reset-undo rows captured before migration v45. */
   commits?: string | null;
   observation?: string | null;
+  /** Absent from reset-undo rows captured before migration v48. */
+  run?: string | null;
   rev: number;
 }
 
@@ -129,6 +135,11 @@ function readStoredFiles(raw: string | null): TurnFile[] {
   } catch {
     return [];
   }
+}
+
+function readRun(raw: string | null | undefined): TurnRunInfo | null {
+  if (!raw) return null;
+  try { return cleanTurnRun(JSON.parse(raw)); } catch { return null; }
 }
 
 type TurnObservation = Pick<TurnRow, "files" | "postSnapshot">;
@@ -188,11 +199,12 @@ function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
     files: observation?.files ?? readStoredFiles(r.files),
     usage: parseUsage(r.usage),
     commits: parseCommits(r.commits),
+    run: readRun(r.run),
   };
 }
 
 const SELECT_COLS = `chat_id, turn_id, workspace_id, folder, agent_id, ord, summary,
-  started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot, files, usage, commits, observation, rev`;
+  started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot, files, usage, commits, observation, run, rev`;
 
 /** Record a turn as it STARTS (status='running'), before the agent runs. `ord`
  *  is MAX+1 within the chat so turns sort chronologically even across sessions.
@@ -382,6 +394,8 @@ export function finishTurn(
     usage?: TurnUsageJson | null;
     /** Resolved full SHAs this turn committed; omitted/empty when none. */
     commits?: string[];
+    /** What ran the turn; omitted keeps what an earlier settle recorded. */
+    run?: TurnRunInfo | null;
   },
 ): void {
   if (!chatId || !turnId) return;
@@ -401,7 +415,7 @@ export function finishTurn(
     ? JSON.stringify({ files: patch.files, postSnapshot: patch.postSnapshot }) : null;
   db.prepare(
     `UPDATE turns SET ended_at = ?, stop_reason = ?, status = ?, post_snapshot = ?,
-       files = ?, observation = ?, usage = ?, commits = ?, rev = ?
+       files = ?, observation = ?, usage = ?, commits = ?, run = COALESCE(?, run), rev = ?
      WHERE chat_id = ? AND turn_id = ?`,
   ).run(
     patch.endedAt,
@@ -412,6 +426,7 @@ export function finishTurn(
     observation,
     usage ? JSON.stringify(usage) : null,
     patch.commits?.length ? JSON.stringify(patch.commits) : null,
+    (() => { const run = cleanTurnRun(patch.run); return run ? JSON.stringify(run) : null; })(),
     nextRev(),
     chatId,
     turnId,
@@ -627,17 +642,17 @@ export function reinsertTurns(rows: TurnDbRow[]): void {
     `INSERT OR REPLACE INTO turns
        (chat_id, turn_id, workspace_id, folder, agent_id, ord, summary,
         started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot,
-        files, usage, commits, observation, rev)
+        files, usage, commits, observation, run, rev)
      VALUES
        (@chat_id, @turn_id, @workspace_id, @folder, @agent_id, @ord, @summary,
         @started_at, @ended_at, @stop_reason, @status, @pre_snapshot,
-        @post_snapshot, @files, @usage, @commits, @observation, @rev)`,
+        @post_snapshot, @files, @usage, @commits, @observation, @run, @rev)`,
   );
   const tx = db.transaction((items: TurnDbRow[]) => {
     // Older Undo records omit columns added after they were captured.
     for (const r of items) {
       stmt.run({ ...r, usage: r.usage ?? null, commits: r.commits ?? null,
-        observation: r.observation ?? null, rev: nextRev() });
+        observation: r.observation ?? null, run: r.run ?? null, rev: nextRev() });
     }
   });
   tx(rows);

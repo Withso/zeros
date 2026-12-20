@@ -84,7 +84,7 @@ export async function runArtifactLinksSmoke({ page, check }) {
     "file:.context/demo/Generated image.png",
   );
   await fixture
-    .getByRole("button", { name: "MCP Create report", exact: true })
+    .getByRole("button", { name: "reports · create Create report", exact: true })
     .click();
   const card = fixture.locator("[data-tool-detail]").last();
   await expect(

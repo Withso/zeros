@@ -53,6 +53,11 @@ const buttonVariants = cva(
         // red-text text carries the danger cue.
         "destructive-secondary":
           "border-border3 bg-transparent text-red-text hover:border-border4 hover:bg-selected-bg",
+        // ACCENT — accent words with no edge or fill at rest: a menu trigger
+        // that reads as part of a heading ("Install MCPs for Myself ⌄").
+        // Hover is the page's hover; open is the selected fill.
+        accent:
+          "bg-transparent text-accent-text hover:bg-bg1-hover data-[state=open]:bg-selected-bg aria-pressed:bg-selected-bg",
       },
       // Three control heights (P7):
       //   standard 28px — every button by default, identical to the Select
@@ -67,6 +72,8 @@ const buttonVariants = cva(
         standard: "",
         compact: "py-0.5 [&_:where(svg:not([class*='size-']))]:size-3",
         inline: "h-5 rounded-sm px-1.5 py-0 text-3xxs leading-4",
+        // title — a control set in a 16/24 heading line, with 16px glyphs.
+        title: "px-1.5 py-0 text-base leading-6 [&_:where(svg:not([class*='size-']))]:size-4",
         icon: "size-7 p-0",
         "icon-compact":
           "size-6 p-0 [&_:where(svg:not([class*='size-']))]:size-3",

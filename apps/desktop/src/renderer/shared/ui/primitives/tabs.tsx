@@ -5,12 +5,13 @@ import { cn } from "@/renderer/shared/ui/cn";
 
 const Tabs = TabsPrimitive.Root;
 
-type TabsVariant = "default" | "chrome";
+type TabsVariant = "default" | "chrome" | "pill";
 
 interface TabsListProps extends React.ComponentPropsWithoutRef<
   typeof TabsPrimitive.List
 > {
-  /** Chrome tabs match the app's column tab strips without an outer segment. */
+  /** Chrome tabs match the app's column tab strips without an outer segment.
+   *  Pill tabs are separate rounded chips for a page's top-level sections. */
   variant?: TabsVariant;
 }
 
@@ -24,7 +25,9 @@ const TabsList = React.forwardRef<
       "text-fg2 inline-flex items-center",
       variant === "chrome"
         ? "h-10 justify-start gap-0.5 bg-transparent p-1"
-        : "bg-bg2 justify-center gap-0.5 rounded-lg p-0.5",
+        : variant === "pill"
+          ? "justify-start gap-2 bg-transparent p-0"
+          : "bg-bg2 justify-center gap-0.5 rounded-lg p-0.5",
       className,
     )}
     {...props}
@@ -52,7 +55,10 @@ const TabsTrigger = React.forwardRef<
       "focus-visible:border-accent data-[state=active]:text-fg1 inline-flex items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-xs leading-4.5 whitespace-nowrap focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-[state=active]:font-medium [&_svg]:size-3.5 [&_svg]:shrink-0",
       variant === "chrome"
         ? "hover:bg-bg1-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:hover:bg-selected-bg h-7 transition-none"
-        : "hover:text-fg1 data-[state=active]:bg-selected-bg h-6 transition-colors",
+        : variant === "pill"
+          // The edge is the same at rest and active: only the fill marks the active pill.
+          ? "border-border2 hover:bg-bg1-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:hover:bg-selected-bg h-7 rounded-full px-3.5 transition-colors"
+          : "hover:text-fg1 data-[state=active]:bg-selected-bg h-6 transition-colors",
       className,
     )}
     {...props}

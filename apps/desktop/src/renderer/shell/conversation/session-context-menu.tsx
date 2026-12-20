@@ -1,26 +1,33 @@
 // Right-click on a session copies its transcript or a link to it: a parent or
 // child session in the workspace header and its session menus, a split pane's
-// session row, and a side chat's Workbench tab. The same three items for Local
-// and cloud workspaces, live or archived; the transcript is read from saved
-// history, so a session never shown on this device still copies in full.
+// session row, and a side chat's Workbench tab. The same items for Local and
+// cloud workspaces, live or archived; the transcript is read from saved
+// history, so a session never shown on this device still copies in full. A
+// live session can also be marked unread or forked through its latest
+// finished turn.
 import type { ReactElement } from "react";
 import type { Workspace } from "../../platform/git";
-import { ClipboardList, Copy, Link } from "lucide-react";
+import { CircleDot, ClipboardList, Copy, GitFork, Link } from "lucide-react";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { TranscriptMode } from "../../features/agent/transcript-format";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/renderer/shared/ui/primitives/context-menu";
+import { KbdKeys } from "@/renderer/shared/ui/primitives/kbd";
+import { markChatUnread, useChatUnread } from "../../features/agent/chat-unread";
+import { canForkChat, forkChatFromLatestTurn } from "../../features/agent/fork-chat-tab";
+import { useCloudFolderIsReader } from "../../state/cloud-workspace-creators";
 import {
   copyCloudChatLink,
   isCloudChatOfWorkspace,
   useCanCopyCloudChatLink,
 } from "../../state/cloud-workspace-link-actions";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
-import type { ChatThread } from "../../state/store";
+import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { buildLocalMainWorkspace, canRestoreFolderWorkspace } from "../../state/local-main-workspace";
 import type { Project } from "../../state/projects-store";
 import { useArchivedWorkspaces, useLiveWorkspaces, useProjects } from "../../state/use-projects";
@@ -58,8 +65,32 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
     : null;
   const copy = (mode: TranscriptMode) =>
     void copyChatTranscript(chat.id, mode, { title: chat.title, folder: chat.folder, exportedAt: Date.now() });
+  // A teammate's workspace this account only reads, and archived history,
+  // keep the copy items only.
+  const reader = useCloudFolderIsReader(chat.folder);
+  const editable = !chat.archived && chat.kind !== "terminal" && !reader &&
+    !!(findWorkspaceForFolder(chat.folder, live) ?? plainFolderWorkspace(chat.folder, projects));
+  const unread = useChatUnread(chat.id);
+  // The chords act on the focused session only.
+  const focused = useWorkspaceStore((state) => state.activeChatId === chat.id);
   return (
     <>
+      {editable && (
+        <>
+          {!unread && (
+            <ContextMenuItem onSelect={() => markChatUnread(chat.id)}>
+              <CircleDot />
+              <span>Mark as unread</span>
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem disabled={!canForkChat(chat)} onSelect={() => forkChatFromLatestTurn(chat)}>
+            <GitFork />
+            <span>Fork to new tab</span>
+            {focused && <KbdKeys keys="⌥⌘↵" className="ml-auto" />}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      )}
       <ContextMenuItem onSelect={() => copy("concise")}>
         <ClipboardList />
         <span>Copy concise transcript</span>
@@ -76,6 +107,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
         >
           <Link />
           <span>Copy link</span>
+          {focused && <KbdKeys keys="⇧⌘C" className="ml-auto" />}
         </ContextMenuItem>
       )}
     </>

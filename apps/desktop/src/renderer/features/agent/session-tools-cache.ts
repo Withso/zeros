@@ -2,6 +2,9 @@ import {
   sessionToolsInventorySnapshotSchema,
   SESSION_TOOL_GROUPS,
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
+  LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
   type SessionToolQuery,
   type SessionToolsInventorySnapshot,
   type SessionToolGroup,
@@ -154,7 +157,7 @@ export function createSessionInventoryReader(
   read: (op: string, query: SessionToolQuery) => Promise<unknown>,
   identity: () => string,
 ) {
-  const grouped = [SCOPED_SESSION_INVENTORY_OP, "tools.session.inventory"] as const;
+  const grouped = [REPOSITORY_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, COUNTED_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP, "tools.session.inventory"] as const;
   let capability: { owner: string; firstSupported: number } | undefined;
   return async (query: SessionToolQuery): Promise<unknown> => {
     const owner = identity();

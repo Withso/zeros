@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { cloudAgentModels, cloudAgentModelAllowed, cloudAgentCatalog } from "./agent-models.js";
+import { cloudAgentModels, cloudAgentModelAllowed, cloudAgentCatalog, cloudAgentPickerCatalog } from "./agent-models.js";
 
 describe("standalone control-plane provider catalog", () => {
   it("mirrors API effort levels from the same catalog without inventing provider capabilities", () => {
@@ -8,6 +8,18 @@ describe("standalone control-plane provider catalog", () => {
     expect(cloudAgentCatalog()).toEqual(Object.entries(catalog.families).map(([agent, models]) => ({ agent,
       models: (models as { value: string; effortLevels?: string[] }[]).map(model => ({ id: model.value,
         ...(model.effortLevels?.length ? { effortLevels: model.effortLevels } : {}) })),
+    })));
+  });
+  it("mirrors the desktop picker's labels, effort defaults, live-only rows and default models", () => {
+    const catalog = JSON.parse(readFileSync(new URL("../../../../catalogs/models-v1.json", import.meta.url), "utf8"));
+    type Row = { value: string; label: string; effortLevels?: string[]; defaultEffort?: string; liveRequired?: boolean; supportsFast?: boolean };
+    expect(cloudAgentPickerCatalog()).toEqual(Object.entries(catalog.families).map(([agent, models]) => ({ agent,
+      defaultModel: catalog.defaultFavorites[agent], aliases: catalog.aliases?.[agent] ?? {},
+      models: (models as Row[]).map(model => ({ id: model.value, label: model.label,
+        ...(model.effortLevels?.length ? { effortLevels: model.effortLevels } : {}),
+        ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+        ...(model.supportsFast ? { supportsFast: true } : {}),
+        ...(model.liveRequired ? { liveRequired: true } : {}) })),
     })));
   });
   it("matches the curated model identities shipped to the desktop", () => {

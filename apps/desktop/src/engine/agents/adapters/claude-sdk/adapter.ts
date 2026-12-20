@@ -4,9 +4,9 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
-import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
@@ -90,10 +90,9 @@ import { isClaudeParentProgress } from "../claude/event-feedback";
 
 import type {
   AdvertisedModel,
-  AvailableCommand,
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
-import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, CLAUDE_MID_RUN_CONTEXT_REFRESH_MS, claudeAutoCompactWindowFromEnv, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import { BROWSER_TOOL_NAMESPACE } from "@zeros/protocol/browser-tools";
 import { LOCAL_ORCHESTRATION_TOOL_SERVER } from "@zeros/protocol/local-orchestration";
@@ -131,7 +130,7 @@ import {
   withProviderConnection,
 } from "../shared/provider-connection";
 import { claudeMcpStdio } from "../../mcp-working-directory";
-import { materializeMcpServerRegistrations } from "../../mcp-registration";
+import { configuredMcpServerUrl, materializeMcpServerRegistrations } from "../../mcp-registration";
 import {
   isNativeCodeActor,
   nativeMcpPassthroughEnabled,
@@ -180,6 +179,12 @@ import {
 import type { PreparedBoundary } from "../../containment/types";
 import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-authority";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
+import {
+  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  claudeHostSandboxStatus, claudeHostWriteRefusal,
+  claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
+} from "./host-sandbox";
 
 /** Which CLI tier we last logged, so the breadcrumb lands once per engine boot
  *  (and again if the tier ever changes mid-run) instead of once per turn. */
@@ -203,8 +208,69 @@ const CLAUDE_INSTRUCTION_FILES: NonNullable<Settings["pluginConfigs"]> = {
  *  would: CLAUDE.md and AGENTS.md, rules, skills, hooks, plugins and MCP
  *  servers declared in local settings. Restricted actors keep only their
  *  admitted configuration. */
-function claudeSettingSources(boundary?: PreparedBoundary): ClaudeSettingSources {
-  return isNativeCodeActor(boundary) ? ["user", "project", "local"] : [];
+function claudeSettingSources(boundary?: PreparedBoundary, host = false): ClaudeSettingSources {
+  if (!isNativeCodeActor(boundary)) return [];
+  // A remote host loads only its account's own settings: a checkout's hooks,
+  // permissions and MCP servers, which a controller can edit, never load.
+  return host ? ["user"] : ["user", "project", "local"];
+}
+
+/**
+ * Asks before any command Claude would run outside a host's sandbox, even one
+ * an allow rule covers: Claude Code 2.1.341 applies a rule, such as one in the
+ * account's settings, to a command's retry outside the sandbox too.
+ */
+const claudeOutsideSandboxHook: NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] = {
+  matcher: "^(Bash|PowerShell)$",
+  hooks: [async (input) =>
+    input.hook_event_name === "PreToolUse" && claudeToolRunsOutsideSandbox(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>)
+      ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Runs outside the sandbox." } }
+      : {}],
+};
+
+/**
+ * Refuses a file write into the host's own folders outside the checkout. A
+ * hook runs before Claude's rules, so an allow rule for the chat or in the
+ * account's settings can't let one through.
+ */
+function claudeHostWriteHook(denied: () => readonly string[], cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    matcher: CLAUDE_WRITE_TOOLS_MATCHER,
+    hooks: [async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const reason = claudeHostWriteRefusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, denied(), cwd);
+      return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+    }],
+  };
+}
+
+/** Refuses a tool that would take a host session out of its checkout; it runs for a subagent's calls too. */
+const claudeHostCheckoutHook: NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] = {
+  matcher: CLAUDE_CHECKOUT_TOOLS_MATCHER,
+  hooks: [async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const reason = claudeHostCheckoutRefusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
+    return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+  }],
+};
+
+/**
+ * Names a read tool's path where it leads, so Claude's own deny rules, which
+ * it checks again on the rewritten input, see the real path; refuses one the
+ * host can't follow.
+ */
+function claudeHostReadHook(cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    matcher: CLAUDE_READ_TOOLS_MATCHER,
+    hooks: [async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const read = claudeHostReadPath(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd);
+      if (!read) return {};
+      return "refusal" in read
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: read.refusal } }
+        : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: read.input } };
+    }],
+  };
 }
 
 type ClaudeOAuthTokenProvider = (options: {
@@ -640,6 +706,8 @@ interface SdkSession {
    * receives the same non-user instruction. */
   designSkill?: boolean;
   systemInstruction?: string;
+  /** On a remote host: whether Claude's own sandbox runs this session's commands. Unknown counts as unavailable. */
+  hostSandbox?: ClaudeHostSandboxStatus;
   browserUse: boolean;
   permissionMode: ClaudeMode;
   /** Live model override set via setModel(). Wins over env.ANTHROPIC_MODEL
@@ -649,6 +717,8 @@ interface SdkSession {
   modelSelection: FallbackModelSelection;
   pendingModelReapply: { model: string } | null;
   reviewModelActive?: boolean;
+  /** The repository's review effort or Fast is live on the query for a /review turn. */
+  reviewFlagsActive?: boolean;
   pendingModelControlStop: (() => void) | null;
   /** The SDK's own session id, captured from `system/init`. Used for
    *  `resume`; null until the first turn has started. Persisted to the
@@ -664,6 +734,15 @@ interface SdkSession {
    * generation. Neither resets at ordinary per-turn system/init boundaries. */
   contextUsageRevision: number;
   contextUsageModelControl?: { query: NonNullable<SdkSession["query"]> };
+  /** Reads in flight and the last read start for one query generation. A
+   * mid-run read starts only when none is pending; a settled-run read waits
+   * for a pending mid-run read (at most 5s), so reads never overlap. */
+  contextUsageReads?: {
+    query: NonNullable<SdkSession["query"]>;
+    pending: number;
+    startedAt: number;
+    midRun?: { followUp: boolean; timer?: ReturnType<typeof setTimeout> };
+  };
   /** Push channel feeding the query's prompt iterable. */
   input: InputQueue<SDKUserMessage>;
   /** Long-lived consumer loop draining the query's output. */
@@ -687,12 +766,12 @@ interface SdkSession {
   sawFirstContent: boolean;
   /** The in-flight turn's deferred, settled when the consumer sees `result`
    *  (or the query errors). Null when idle. */
-  turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage }> | null;
+  turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage; apiDurationMs?: number }> | null;
   /** Passive exact foreground observation. Query+turn+UUID fence late native
    * writes/receipts; enqueue and startup never stand in for transport receipt. */
   nativePromptObservation?: {
     query: Query;
-    turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage }>;
+    turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage; apiDurationMs?: number }>;
     uuid: string;
     callback?: (stage: NativePromptStage) => void;
     outputCallback?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void;
@@ -858,7 +937,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         configurationProvenanceFor("claude", {
           protectedTerritory: Boolean(opts.territory),
           suppressUnsafeSources: false,
-          nativeSettingSources: claudeSettingSources(opts.executionBoundary),
+          nativeSettingSources: claudeSettingSources(opts.executionBoundary, Boolean(this.ctx.hostSandboxDenied)),
         }),
     },
   } satisfies AgentCapabilityPorts;
@@ -897,9 +976,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         readConnectorMembership: state.queryConnectorMembership,
         includeInventory,
         plugins: this.queryPlugins.get(query),
-        markLocalServers: claudeSettingSources(
-          state.executionBoundary,
-        ).includes("project"),
+        markLocalServers: claudeSettingSources(state.executionBoundary, Boolean(this.ctx.hostSandboxDenied)).includes("project"),
       });
       if (this.sessions.get(sessionId) !== state || state.query !== query)
         throw new Error("The chat connection changed. Refresh to retry.");
@@ -1165,6 +1242,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       createdAt: Date.now(),
     });
     const state = this.makeState(zerosSessionId, opts, modelState);
+    await this.checkHostSandbox(state);
     this.sessions.set(zerosSessionId, state);
     const session: NewSessionResponse = {
       executionId: zerosSessionId,
@@ -1237,12 +1315,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           existing.pendingRestart = true;
         }
         existing.browserUse = browserUse;
+        await this.checkHostSandbox(existing);
         this.refreshIdleTeardown(existing);
         return loadResponseWithModes(existing.permissionMode, false);
       }
     }
     await ensureSessionDir(executionId);
     const state = this.makeState(executionId, opts, modelState);
+    await this.checkHostSandbox(state);
     // Re-attach the SDK session id so the next prompt resumes the real
     // conversation (the renderer hydrates the transcript from its own
     // SQLite — we never re-replay Claude's JSONL). Survives engine restart.
@@ -1663,11 +1743,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (review?.startsWith("claude-")) {
         state.pendingModelReapply = { model: review };
         state.reviewModelActive = true;
+        await this.applyReviewFlags(state, true);
       } else if (state.reviewModelActive) {
         const previous = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
         if (previous) state.pendingModelReapply = { model: previous };
         else if (state.query) await this.setQueryModelWithinDeadline(state.query);
         state.reviewModelActive = false;
+        await this.applyReviewFlags(state, false);
       }
 
       while (state.pendingModelReapply && state.query) {
@@ -1697,6 +1779,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const turn = createDeferred<{
         stopReason: StopReason;
         usage?: TurnUsage;
+        apiDurationMs?: number;
       }>();
       const turnIdle = createDeferred<void>();
       state.turn = turn;
@@ -1727,7 +1810,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           parent_tool_use_id: null,
           uuid: userMessageUuid,
         } as SDKUserMessage);
-        const { stopReason, usage } = await turn.promise;
+        const { stopReason, usage, apiDurationMs } = await turn.promise;
         // Prefer the session's configured model. Claude's perModel list is
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
@@ -1749,6 +1832,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             stopReason,
             ...(effectiveModel ? { effectiveModel } : {}),
             ...(usage ? { usage } : {}),
+            ...(apiDurationMs ? { apiDurationMs } : {}),
           } as PromptResponse,
         };
       } finally {
@@ -1916,13 +2000,40 @@ export class ClaudeSdkAdapter implements AgentAdapter {
    * the SDK's last-response usage/local estimates without per-category token
    * counting calls. Only the current query generation's latest refresh may
    * publish; failures leave the last confirmed renderer snapshot untouched.
-   * Older CLIs may lack this optional control, so refreshes are best-effort. */
-  private async emitContextUsage(state: SdkSession): Promise<void> {
+   * Older CLIs may lack this optional control, so refreshes are best-effort.
+   * A mid-run refresh is skipped while a read is pending or one started
+   * within CLAUDE_MID_RUN_CONTEXT_REFRESH_MS; other refreshes queue one
+   * follow-up behind it. */
+  private async emitContextUsage(state: SdkSession, midRun = false): Promise<void> {
     const query = state.query;
     const q = query as unknown as {
       getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
     } | null;
-    if (state.disposed || !q || state.contextUsageModelControl?.query === query || typeof q.getContextUsage !== "function") return;
+    if (state.disposed || !query || !q || state.contextUsageModelControl?.query === query || typeof q.getContextUsage !== "function") return;
+    const reads = state.contextUsageReads?.query === query
+      ? state.contextUsageReads
+      : (state.contextUsageReads = { query, pending: 0, startedAt: 0 });
+    if (midRun) {
+      if (reads.pending > 0 || Date.now() - reads.startedAt < CLAUDE_MID_RUN_CONTEXT_REFRESH_MS) return;
+    } else if (reads.midRun) {
+      reads.midRun.followUp = true;
+      state.contextUsageRevision++;
+      return;
+    }
+    const mid: NonNullable<typeof reads.midRun> | undefined = midRun ? (reads.midRun = { followUp: false }) : undefined;
+    // A stuck mid-run read releases its queued follow-up after 5s.
+    const release = () => {
+      if (!mid || reads.midRun !== mid) return;
+      clearTimeout(mid.timer);
+      reads.midRun = undefined;
+      if (mid.followUp && !state.disposed && state.query === query) void this.emitContextUsage(state);
+    };
+    if (mid) {
+      mid.timer = setTimeout(release, 5_000);
+      mid.timer.unref?.();
+    }
+    reads.pending++;
+    reads.startedAt = Date.now();
     const revision = ++state.contextUsageRevision;
     try {
       const usage = await q.getContextUsage({ detail: "summary" });
@@ -1938,6 +2049,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       });
     } catch {
       /* best-effort — the gauge just keeps its previous reading */
+    } finally {
+      reads.pending--;
+      release();
     }
   }
 
@@ -2371,6 +2485,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           }
         }
 
+        // Long runs move the gauge between replies too. Child agents do not.
+        if (m.type === "assistant" && !m.parent_tool_use_id && !m.agent_id && !state.cancelRequested) {
+          void this.emitContextUsage(state, true);
+        }
+
         if (result && correlatedMessageUuids) {
           // Refresh the real context-window reading for the
           // gauge on EVERY settled run — including turnless ones (the
@@ -2494,7 +2613,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           const stopReason: StopReason = state.cancelRequested
             ? ("cancelled" as StopReason)
             : (state.translator.stopReason as StopReason);
-          turn.resolve({ stopReason, usage: accountedUsage });
+          // Claude's API time excludes tool runs, so output over it is a speed.
+          const apiDurationMs = typeof result?.duration_api_ms === "number" && Number.isFinite(result.duration_api_ms) &&
+            result.duration_api_ms > 0 ? result.duration_api_ms : undefined;
+          turn.resolve({ stopReason, usage: accountedUsage, ...(apiDurationMs ? { apiDurationMs } : {}) });
         }
       }
     } catch (err) {
@@ -2637,6 +2759,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (!refreshSkills || skills || typeof q.reloadSkills !== "function")
         state.commandsReadyQuery = q;
       this.emitCommands(state, cmds);
+      const agents = typeof q.supportedAgents === "function" ? await q.supportedAgents() : null;
+      if (!Array.isArray(agents) || !this.commandReadCurrent(state, q, revision)) return;
+      this.ctx.emit.onSessionUpdate(this.agentId, {
+        sessionId: state.zerosSessionId,
+        update: { sessionUpdate: "available_subagents_update", availableSubagents: claudeAvailableSubagents(agents) },
+      });
     } catch {
       // Best-effort metadata; provider errors can contain account information.
     }
@@ -2688,7 +2816,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       sessionId: state.zerosSessionId,
       update: {
         sessionUpdate: "available_commands_update",
-        availableCommands: mapSlashCommands(cmds, state.skillNames),
+        availableCommands: claudeAvailableCommands(cmds, state.skillNames),
       } as never,
     });
   }
@@ -2960,6 +3088,48 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
+  async readBackgroundTaskOutput(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<BackgroundTaskOutput> {
+    const state = this.mustState(opts.sessionId);
+    // The SDK reads the tail the terminal's /tasks view shows; it is a runtime
+    // method its type declarations do not list yet.
+    const getTaskOutput = (
+      state.query as unknown as {
+        getTaskOutput?: (taskId: string) => Promise<{ output?: unknown; total_bytes?: unknown; truncated?: unknown }>;
+      } | null
+    )?.getTaskOutput;
+    if (!state.query || typeof getTaskOutput !== "function") {
+      throw new AgentFailureError({
+        kind: state.query ? "protocol-error" : "transport-closed",
+        message: state.query
+          ? "This Claude version cannot show background task output; update Claude Code."
+          : "This task's output is no longer available.",
+        stage: "readBackgroundTaskOutput",
+        agentId: this.agentId,
+      });
+    }
+    let reply: { output?: unknown; total_bytes?: unknown; truncated?: unknown };
+    try {
+      reply = await getTaskOutput.call(state.query, opts.taskId);
+    } catch {
+      // Native error text can carry private paths or commands.
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        message: "Claude could not read that background task's output.",
+        stage: "readBackgroundTaskOutput",
+        agentId: this.agentId,
+      });
+    }
+    return {
+      taskId: opts.taskId,
+      output: typeof reply?.output === "string" ? reply.output : "",
+      totalBytes: typeof reply?.total_bytes === "number" && reply.total_bytes >= 0 ? reply.total_bytes : 0,
+      truncated: reply?.truncated === true,
+    };
+  }
+
   async setMode(opts: { sessionId: string; modeId: string }): Promise<void> {
     const state = this.mustState(opts.sessionId);
     const requestedMode = normalizeModeId(opts.modeId);
@@ -3198,6 +3368,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     delete carried[CLAUDE_AUTO_MEMORY_ENV_VAR];
     delete carried[CLAUDE_IDLE_COMPACTION_ENV_VAR];
     delete carried[CLAUDE_OUTPUT_STYLE_ENV_VAR];
+    delete carried[CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR];
     state.env = { ...carried, ...opts.env };
     delete state.env.CLAUDE_FALLBACK_MODEL;
     delete state.env.CLAUDE_MAX_BUDGET_USD;
@@ -3226,6 +3397,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           // On restores the lower-precedence native policy. Omission cannot
           // clear a live false override, and true cannot force-enable it.
           idleCompaction: state.env[CLAUDE_IDLE_COMPACTION_ENV_VAR] === "1" ? null : false,
+          // Default clears the flag-layer window so Claude's own rule applies.
+          autoCompactWindow: claudeAutoCompactWindowFromEnv(state.env) ?? null,
         };
         await state.query?.applyFlagSettings(
           state.env.ZEROS_THINKING_EFFORT?.trim()
@@ -3365,7 +3538,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ) {
         return Promise.resolve({ behavior: "allow", updatedInput: input });
       }
-      const requiresExplicitApproval = claudeRequiresExplicitApproval(options);
+      // A rule for this chat or project would also cover a later retry outside the host's sandbox.
+      const requiresExplicitApproval = claudeRequiresExplicitApproval(options) ||
+        (Boolean(this.ctx.hostSandboxDenied) && state.hostSandbox?.available === true && claudeToolRunsOutsideSandbox(toolName, input));
       const permissionId = randomUUID();
       const toolCallId = options.toolUseID ?? `${Date.now()}`;
       // "Allow for this project" persists an ALLOW RULE to localSettings
@@ -3751,6 +3926,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         toolCallId,
         request: native,
         expiresAt: Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+        serverUrl: configuredMcpServerUrl(state.mcpServers ?? this.ctx.mcpServers, native.serverName),
       });
 
       return new Promise<ElicitationResult>((resolve) => {
@@ -4394,6 +4570,36 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     return state;
   }
 
+  /** A /review turn with the repository's review model takes its review effort
+   *  and Fast; the next turn puts the chat's back. Only live-mutable efforts
+   *  apply ("max" is creation-time), so the settings screen offers only those. */
+  private async applyReviewFlags(state: SdkSession, review: boolean): Promise<void> {
+    const effort = state.env?.ZEROS_REVIEW_EFFORT?.trim();
+    const effortLevel = effort && ["low", "medium", "high", "xhigh"].includes(effort) ? effort as Settings["effortLevel"] : undefined;
+    const fast = state.env?.ZEROS_REVIEW_FAST === "1";
+    if (review ? !effortLevel && !fast : !state.reviewFlagsActive) return;
+    state.reviewFlagsActive = review;
+    const chat = this.buildFlagSettings(state);
+    try {
+      await state.query?.applyFlagSettings(review
+        ? { ...chat, ...(effortLevel ? { effortLevel } : {}), ...(fast ? { fastMode: true } : {}) }
+        // Explicit null clears a review effort the chat itself does not set.
+        : { ...chat, effortLevel: chat.effortLevel ?? null });
+    } catch {
+      /* older CLI: the review runs with the chat's settings */
+    }
+  }
+
+  /** On a remote host, whether Claude's own sandbox can run this session's commands; an unavailable one runs commands as Local does. */
+  private async checkHostSandbox(state: SdkSession): Promise<void> {
+    if (!this.ctx.hostSandboxDenied) return;
+    const cli = resolveClaudeCli({ override: state.cliBinary, pathValue: state.env?.PATH });
+    const env = preserveAmbientConfigRoots({ ...(process.env as Record<string, string>), ...state.env });
+    state.hostSandbox = cli.path ? await claudeHostSandboxStatus(cli.path, env) : { available: false, reason: "Claude Code isn't installed." };
+    if (!state.hostSandbox.available)
+      this.ctx.emit.onAgentStderr(this.agentId, `[claude-sdk] Claude's sandbox is unavailable on this host: ${state.hostSandbox.reason}`);
+  }
+
   /** Derive the live-mutable knobs (effort ≤ xhigh, fast, ultracode, and the
    *  COMPLETE permissions set) from state.env into a flag-settings object.
    *  This is the single source of truth shared by buildOptions (creation-time,
@@ -4430,7 +4636,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       env?.ZEROS_ADDITIONAL_DIRS,
     );
     const allow = parseToolList(env?.CLAUDE_ALLOWED_TOOLS);
-    const deny = parseToolList(env?.CLAUDE_DISALLOWED_TOOLS);
+    const deny = [
+      ...parseToolList(env?.CLAUDE_DISALLOWED_TOOLS),
+      ...(this.ctx.hostSandboxDenied ? claudeHostDenyRules(this.ctx.hostSandboxDenied(), state.cwd) : []),
+    ];
     return {
       // effortLevel is omitted for the "max"/invalid/absent tier. updateConfig
       // turns an absent effort into explicit null before live apply so the SDK
@@ -4448,6 +4657,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // SDK Settings.idleCompaction only disables. On leaves native policy
       // in charge; an absent/legacy preference keeps Zeros' default Off.
       ...(env?.[CLAUDE_IDLE_COMPACTION_ENV_VAR] === "1" ? {} : { idleCompaction: false }),
+      ...autoCompactWindowSetting(env),
       permissions: {
         additionalDirectories:additionalDirectories,
         allow:allow,
@@ -4472,7 +4682,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // ride the flag-settings layer so updateConfig can mutate them mid-session
     // via applyFlagSettings — buildFlagSettings is the shared derivation.
     const settings = this.buildFlagSettings(state);
-    const settingSources = claudeSettingSources(state.executionBoundary);
+    const settingSources = claudeSettingSources(state.executionBoundary, Boolean(this.ctx.hostSandboxDenied));
+    const denied = this.ctx.hostSandboxDenied;
+    const host = denied ? {
+      // Restricted actors load no instruction files anywhere.
+      instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
+      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
+      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
+    } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
     // (low/medium/high/xhigh/ultracode⇒xhigh) is carried inside `settings`.
@@ -4491,7 +4708,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.territory
         ? buildCodeAgentDesignTerritoryNotice(state.territory.designDirectory)
         : "");
-    const systemAppend = [appendSys, nativeInstruction]
+    const systemAppend = [appendSys, nativeInstruction, host?.instructions]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
     // Zeros no longer configures an overload backup or a spend ceiling.
@@ -4624,7 +4841,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             state.browserUse && !sessionMcp.some((server) => server.name === "claude-in-chrome"),
             new Set(
               sessionMcp
-                .filter((server) => server.transport === "http" && ZEROS_CONTROL_NAMESPACES.includes(server.name))
+                .filter((server) => server.transport === "http" && (ZEROS_CONTROL_NAMESPACES.includes(server.name) ||
+                  // D52: the Zeros gateway asks for tools set to Ask itself.
+                  (server.name === MCP_GATEWAY_SERVER_NAME && server.defaultToolsApproval === "approve")))
                 .map((server) => server.name),
             ),
           ),
@@ -4652,7 +4871,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // remains untouched. A loop wake clears its now-fired timer before the
       // new turn starts.
       hooks: {
-        ...(fullAccessQuestions ? { PreToolUse: [{ matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
+        ...(host ? { PreToolUse: host.hooks } : {}),
+        ...(fullAccessQuestions ? { PreToolUse: [...(host?.hooks ?? []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
           hooks: [async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};
             const payload = input.tool_input;
@@ -4719,6 +4939,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // restricted actors and the host opt-out; it would also disable claude.ai
       // connector discovery, so ordinary chats never use it.
       settingSources,
+      ...(host ? { disallowedTools: [...CLAUDE_HOST_DISALLOWED_TOOLS] } : {}),
+      ...(host?.sandbox ? { sandbox: host.sandbox } : {}),
       ...(nativeMcpPassthroughEnabled(undefined, state.executionBoundary)
         ? {}
         : { strictMcpConfig: true }),
@@ -4897,6 +5119,12 @@ const MODES = [
   },
 ] as const;
 
+/** Absent (Default) leaves Claude's own auto-compact rule and the user's own settings. */
+function autoCompactWindowSetting(env: Record<string, string> | undefined): Pick<Settings, "autoCompactWindow"> {
+  const window = claudeAutoCompactWindowFromEnv(env);
+  return window === undefined ? {} : { autoCompactWindow: window };
+}
+
 /** The chosen output style; Default sends nothing so the user's own Claude
  *  configuration applies. */
 function startupOutputStyle(env: Record<string, string> | undefined): Pick<Settings, "outputStyle"> {
@@ -4918,32 +5146,6 @@ function loadResponseWithModes(
     },
     ...(resumedFresh ? { resumedFresh: true } : {}),
   } as never as LoadSessionResponse;
-}
-
-/** SDK SlashCommand → Zeros AvailableCommand. `argumentHint` (always a
- *  string, often "") becomes input.hint only when non-empty, which drives
- *  the picker's "takes input" tag. Aliases are dropped — the user picks the
- *  canonical name. */
-function mapSlashCommands(
-  cmds: SlashCommand[],
-  skillNames?: ReadonlySet<string>,
-): AvailableCommand[] {
-  const out: AvailableCommand[] = [];
-  for (const c of cmds) {
-    if (!c || typeof c.name !== "string" || !c.name) continue;
-    const cmd: AvailableCommand = {
-      name: c.name,
-      description: typeof c.description === "string" ? c.description : "",
-      // The SDK merges skills + commands into one list. Use the skill-name
-      // subset from init or reloadSkills to classify entries.
-      kind: skillNames?.has(c.name) ? "skill" : "command",
-    };
-    const hint =
-      typeof c.argumentHint === "string" ? c.argumentHint.trim() : "";
-    if (hint) cmd.input = { hint };
-    out.push(cmd);
-  }
-  return out;
 }
 
 /** Parse the ZEROS_ADDITIONAL_DIRS env value (a JSON array of absolute paths

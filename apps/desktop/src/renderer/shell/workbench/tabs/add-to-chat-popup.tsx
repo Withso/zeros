@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Button, ButtonShortcut } from "@/renderer/shared/ui/primitives";
 import { MessageSquarePlus } from "lucide-react";
 import { Popover, PopoverAnchor, PopoverContent } from "@/renderer/shared/ui/primitives/popover";
@@ -8,7 +8,10 @@ import { useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store"
 import { formatLineReference, readCodeSelection, type CodeSelection } from "./code-selection";
 
 let appendCounter = 0;
-const OFF_SCREEN = new DOMRect(-10_000, -10_000, 0, 0);
+let offScreen: DOMRect | undefined;
+/** The anchor for a selection scrolled out of view. Built on first use: views
+ *  that import this load in tests without a DOM. */
+export const offScreenRect = () => (offScreen ??= new DOMRect(-10_000, -10_000, 0, 0));
 
 const sameLines = (a: CodeSelection | null, b: CodeSelection | null) =>
   a === b || (!!a && !!b && a.start === b.start && a.end === b.end && a.removed === b.removed);
@@ -112,7 +115,7 @@ export function AddToChatPopup({
       rect.bottom > bounds.top && rect.top < bounds.bottom &&
       rect.right > bounds.left && rect.left < bounds.right
       ? rect
-      : OFF_SCREEN;
+      : offScreenRect();
   }, []);
 
   // Capture so the editors' own Mod-L (CodeMirror selects a line) never runs.
@@ -120,7 +123,7 @@ export function AddToChatPopup({
     if (!active || !root || !shown) return;
     const keydown = (event: KeyboardEvent) => {
       // A selection scrolled out of view leaves ⌘L to the editor.
-      if (!isAddToChatKey(event) || anchorRect() === OFF_SCREEN) return;
+      if (!isAddToChatKey(event) || anchorRect() === offScreenRect()) return;
       event.preventDefault();
       event.stopPropagation();
       add();
@@ -129,13 +132,41 @@ export function AddToChatPopup({
     return () => root.removeEventListener("keydown", keydown, true);
   }, [active, root, shown, add, anchorRect]);
 
+  return (
+    <AddToChatPopover
+      open={!!shown}
+      anchorRect={anchorRect}
+      contentRef={content}
+      onAdd={add}
+      onDismiss={() => { if (selection) setDismissed({ path, lines: selection }); }}
+    />
+  );
+}
+
+/** The floating "Add to chat ⌘L" action over a selection: code in a file or
+ *  diff, or text in a terminal. The selection's owner keeps focus and handles
+ *  ⌘L itself; `anchorRect` returns an off-screen rect once the selection
+ *  scrolls away, so the popup hides instead of being left behind. */
+export function AddToChatPopover({
+  open,
+  anchorRect,
+  contentRef,
+  onAdd,
+  onDismiss,
+}: {
+  open: boolean;
+  anchorRect: () => DOMRect;
+  contentRef?: Ref<HTMLDivElement>;
+  onAdd: () => void;
+  onDismiss: () => void;
+}) {
   const anchor = useMemo(() => ({ current: { getBoundingClientRect: anchorRect } }), [anchorRect]);
 
   return (
-    <Popover open={!!shown} onOpenChange={(open) => { if (!open && selection) setDismissed({ path, lines: selection }); }}>
+    <Popover open={open} onOpenChange={(next) => { if (!next) onDismiss(); }}>
       <PopoverAnchor virtualRef={anchor} />
       <PopoverContent
-        ref={content}
+        ref={contentRef}
         side="top"
         align="start"
         size="fit"
@@ -155,7 +186,7 @@ export function AddToChatPopup({
             size="inline"
             aria-keyshortcuts="Meta+L Control+L"
             onPointerDown={(event) => event.preventDefault()}
-            onClick={add}
+            onClick={onAdd}
           >
             <MessageSquarePlus />
             Add to chat

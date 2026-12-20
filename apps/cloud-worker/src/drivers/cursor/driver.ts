@@ -8,8 +8,12 @@ import { cursorContextWindow } from "@zeros/protocol/model-context";
 import { cursorCliConfigPath } from "@zeros/protocol/cursor-commit-credit";
 import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpServers } from "@zeros/protocol/cursor-mcp-policy";
 import type { SteerOutcome } from "@zeros/protocol/messages";
-import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
+import { wrapSystemInstruction } from "@zeros/protocol/system-instructions";
+import { botParentRole } from "../bot-parent";
+import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import type { DriverMcpServers } from "../../mcp/gateway";
+import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
@@ -52,6 +56,10 @@ export class CursorDriver implements Driver {
   private readonly listeners = new Set<(event: SessionNotification) => void>();
   private input?: DriverOpen;
   private nativeSessionId?: string;
+  /** Cursor has no instruction channel: like Local, a new session's first prompt carries them in-band. */
+  private pendingInstructions?: string;
+  /** A Bot parent's role, sent in-band before every turn's owner JSON: SDK `systemPrompt` is account-gated and not persisted. */
+  private parentRole?: string;
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
   private context?: string;
@@ -75,6 +83,8 @@ export class CursorDriver implements Driver {
     if (this.input || this.disposed) throw new Error("Cursor driver has already been opened.");
     if (!input.apiKey) throw new Error("Missing Cursor API key.");
     this.input = input; this.nativeSessionId = input.nativeSessionId;
+    if (!input.botParent && !input.nativeSessionId && input.instructions?.trim()) this.pendingInstructions = wrapSystemInstruction(cloudAgentInstructions(input));
+    if (input.botParent) this.parentRole = wrapSystemInstruction(botParentRole(input.botParent));
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
@@ -86,7 +96,10 @@ export class CursorDriver implements Driver {
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.ready();
     if (this.active || this.stopping) throw new Error("Cursor already has an active turn.");
-    const message = nativeContent(content), id = randomUUID();
+    const parent = this.parentRole ? [{ type: "text" as const, text: this.parentRole }, { type: "text" as const, text: parentPayload(content) }] : undefined;
+    const instructions = this.pendingInstructions;
+    this.pendingInstructions = undefined;
+    const message = nativeContent(parent ?? (instructions ? [{ type: "text", text: instructions }, ...content] : content)), id = randomUUID();
     const transcripts = new CursorSubagentTranscriptReader({ cwd: this.input!.cwd,
       home: this.options.environment?.HOME, parentAgentId: this.nativeSessionId });
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;
@@ -100,6 +113,15 @@ export class CursorDriver implements Driver {
     this.active = turn;
     void this.start(turn, message);
     return result;
+  }
+
+  /** Cursor reports no MCP connection status, as in Local. The worker adds
+   * what its gateway saw of each connection. */
+  async toolsInventory(): Promise<SessionToolsInventorySnapshot> {
+    this.ready();
+    return mcpInventory(Object.keys(this.input!.mcpServers ?? {}).map(name => this.blockedMcp.has(name)
+      ? { ...mcpRowIdentity(name), status: "error" as const, detail: "Your Cursor team blocks this server." }
+      : { ...mcpRowIdentity(name), status: "unverified" as const, detail: "Cursor does not report whether this server connected." }), "ready");
   }
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {
@@ -117,6 +139,7 @@ export class CursorDriver implements Driver {
 
   async setMode(modeId: string): Promise<void> {
     this.ready();
+    if (this.input?.botParent && modeId !== "plan") throw new Error("Invalid parent mode.");
     if (modeId !== "agent" && modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = modeId;
     for (const emit of this.listeners) emit({ sessionId: this.input!.sessionId,
@@ -177,10 +200,11 @@ export class CursorDriver implements Driver {
     if (this.process) return;
     this.ready();
     const input = this.input!;
-    const env = agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, this.options.environment,
+    const env = input.botParent ? agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, { HOME: input.cwd, PATH: "/usr/bin:/bin" })
+      : agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, this.options.environment,
       input.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, input.gitEnvironment) : this.options.gitEnvironment,
       input.application?.variables, input.zerosEnvironment);
-    const shells = process.platform === "linux" && input.onBackgroundWorkChange
+    const shells = !input.botParent && process.platform === "linux" && input.onBackgroundWorkChange
       ? new CursorBackgroundShells(env.HOME ?? homedir(), input.cwd, env.CURSOR_DATA_DIR, input.onBackgroundWorkChange)
       : undefined;
     this.backgroundShells = shells;
@@ -199,7 +223,7 @@ export class CursorDriver implements Driver {
     const opening = (async () => {
       try {
         const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
-          cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
+          ...(input.botParent ? { botParent: input.botParent } : {}), cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
           ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId))
@@ -376,6 +400,14 @@ function validModel(model: string): string {
   if (!model.trim() || model.length > 200 || /\s/.test(model)) throw new Error("Invalid Cursor model.");
   return model;
 }
+/** The owner's turn stays one JSON value after the in-band role. Re-serialized with markup characters escaped, its
+ * data is unchanged but its text cannot close the role block or open another. Anything else fails before sending. */
+function parentPayload(content: ContentBlock[]): string {
+  const value: unknown = content.length === 1 && content[0].type === "text" ? JSON.parse(content[0].text) : undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Bot parent prompt.");
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 function nativeContent(content: ContentBlock[]): SDKUserMessage {
   if (!content.length) throw new Error("A Cursor prompt must contain input.");
   const texts: string[] = [], images: NonNullable<SDKUserMessage["images"]> = [];

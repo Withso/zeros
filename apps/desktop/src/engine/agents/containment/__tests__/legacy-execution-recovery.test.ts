@@ -1,5 +1,5 @@
 import * as fs from "node:fs/promises";
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,8 @@ let sessions: string;
 let previousDataDir: string | undefined;
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "zeros-legacy-recovery-"));
+  // The Cursor state root must be canonical, and macOS keeps TMPDIR behind the /var symlink.
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), "zeros-legacy-recovery-")));
   sessions = path.join(root, "sessions");
   previousDataDir = process.env.ZEROS_DATA_DIR;
   process.env.ZEROS_DATA_DIR = root;

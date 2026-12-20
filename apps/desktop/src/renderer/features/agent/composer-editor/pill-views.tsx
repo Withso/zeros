@@ -11,8 +11,9 @@
 import { cn } from "../../../shared/ui/cn";
 import { FileTypeIcon } from "./file-type-icon";
 import type { ReactNode } from "react";
-import { X } from "lucide-react";
+import { Book, X } from "lucide-react";
 import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import { skillFileName } from "../mentions";
 
 // Unified pill recipe: the neutral inline Pill (20px, 4px corners, bg2 +
 // border2, 13/16, 4px gap, 6px padding) — the SAME chrome as the tool-row
@@ -90,11 +91,24 @@ export function MentionPillView({
   path: string;
   kind: "file" | "folder" | "selection";
 }) {
+  const skill = kind === "file" ? skillFileName(path) : null;
   return (
     <Tooltip label={path || label}>
       <span data-mention-pill="" className={cn(PILL_SHELL, COMPOSER_PILL_SPACING)}>
-        <FileTypeIcon name={path || label} kind={kind} size={13} />
-        <span className="max-w-[18rem] truncate">{label}</span>
+        {skill ? <Book className="size-3 shrink-0" /> : <FileTypeIcon name={path || label} kind={kind} size={13} />}
+        <span className="max-w-[18rem] truncate">{skill ?? label}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
+/** A sent skill, as the composer's skill chip showed it. */
+export function SkillPillView({ name }: { name: string }) {
+  return (
+    <Tooltip label={`/${name}`}>
+      <span data-skill-pill="" className={cn(PILL_SHELL, COMPOSER_PILL_SPACING)}>
+        <Book className="size-3 shrink-0" />
+        <span className="max-w-[18rem] truncate">{name}</span>
       </span>
     </Tooltip>
   );

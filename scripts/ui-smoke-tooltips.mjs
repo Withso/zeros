@@ -161,23 +161,4 @@ export async function runTooltipSmoke({ page, harnessBase, check }) {
       true,
     );
   }
-
-  await page.goto(
-    `${harnessBase}/harness-design-workspace.html?motionOwner=1`,
-    { waitUntil: "networkidle" },
-  );
-  const property = page.getByLabel("Motion property", { exact: true });
-  await property.fill("not a property");
-  await property.press("Enter");
-  await expect(property).toHaveAttribute("aria-invalid", "true");
-  await expect(property).toBeFocused();
-  await property.press("ControlOrMeta+A");
-  await page.keyboard.type("opacity");
-  await expect(property).toHaveValue("opacity");
-  await expect(property).toHaveAttribute("aria-invalid", "false");
-  await expect(property).toBeFocused();
-  check(
-    "Conditional validation hints preserve input focus while correcting a motion property",
-    true,
-  );
 }

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { LockBusyError, acquireExclusiveLock, heldByThisProcess, pidAlive, readRegularFile } from "./exclusive-file-lock.mjs";
+import { LockBusyError, acquireExclusiveLock, ownerAlive, readRegularFile } from "./exclusive-file-lock.mjs";
 
 const require = createRequire(import.meta.url);
 const paths = require("../apps/desktop/src/engine/db/local-development-paths.cjs");
@@ -76,15 +76,15 @@ function registryLock(file, timeoutMs) {
       return acquireExclusiveLock({
         file: `${file}.lock`,
         busyMessage: "The Zeros Local instance registry is busy.",
-        // Only positive evidence retires a holder: a dead pid. A live one, even
-        // a suspended one, keeps the lock however old it is; an owner that
+        // Only positive evidence retires a holder: a dead pid, or a pid that
+        // now names another run, as after a reboot. A live one, even a
+        // suspended one, keeps the lock however old it is; an owner that
         // cannot be read is retired only after it has been old for a while.
         classify: ({ owner, stat }) => {
           const age = stat ? Date.now() - stat.mtimeMs : Infinity;
           if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid <= 0)
             return age > LOCK_STALE_MS ? "stale" : "live";
-          if (heldByThisProcess(owner)) return "live";
-          return pidAlive(owner.pid) ? "live" : "stale";
+          return ownerAlive(owner) ? "live" : "stale";
         },
       });
     } catch (error) {

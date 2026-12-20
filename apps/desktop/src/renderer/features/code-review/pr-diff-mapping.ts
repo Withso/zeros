@@ -172,7 +172,7 @@ export function mapAnchorToPrDiff(
    *  the comparison doesn't show that line. */
   localLine: (line: number) => string | null = () => null,
 ): PrDiffMapping {
-  if (anchor.side === "file")
+  if (anchor.side === "file" || anchor.scope === "file")
     return { ok: false, reason: "Select lines in a diff to comment on the pull request." };
   if (anchor.context === undefined)
     return { ok: false, reason: "Select fewer lines to post this comment to the pull request." };

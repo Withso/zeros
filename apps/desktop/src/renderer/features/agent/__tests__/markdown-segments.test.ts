@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 // node test env — markdown.ts pulls in DOMPurify, which needs a DOM. The
 // rendering/split path is exercised in the app; this locks the detection +
 // safety boundary, the part most likely to regress.
-import { fileRefPath } from "../markdown-file-path";
+import { fileRefLocation, fileRefPath } from "../markdown-file-path";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
 
 describe("chat markdown file targets", () => {
@@ -28,6 +28,16 @@ describe("chat markdown file targets", () => {
 // fileRefPath decides which inline-code spans (and which `[name](href)` links)
 // become clickable "open in workbench" references — and is the safety boundary:
 // absolute paths, drive letters and `..` traversal must never resolve.
+describe("fileRefLocation", () => {
+  it("reads the cited line and column, ignoring line 0 and plain paths", () => {
+    expect(fileRefLocation("src/app.tsx:42")).toEqual({ line: 42 });
+    expect(fileRefLocation("src/app.tsx:42:7")).toEqual({ line: 42, column: 7 });
+    expect(fileRefLocation("/repo/src/app%20x.tsx%3A3")).toEqual({ line: 3 });
+    expect(fileRefLocation("src/app.tsx:42:0")).toEqual({ line: 42 });
+    for (const value of ["src/app.tsx", "src/app.tsx:0", "src/app.tsx:", "%E0%A4%A"]) expect(fileRefLocation(value)).toBeUndefined();
+  });
+});
+
 describe("fileRefPath", () => {
   it("recognizes home-relative paths without admitting another user's home or traversal", () => {
     expect(fileRefPath("~/notes/login.md")).toBeNull();

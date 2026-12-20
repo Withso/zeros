@@ -29,9 +29,22 @@ import {
   refreshGitCredentialAfterAuthenticationFailure,
   type GitCredentialRequest,
 } from "./credential-broker";
+import {
+  forgetGithubHttps,
+  GITHUB_SSH_CONNECT_TIMEOUT_SECONDS,
+  githubHttpsEffectiveUrl,
+  githubHttpsOffer,
+  githubHttpsRemembered,
+  githubHttpsRewriteArgs,
+  githubSshConfig,
+  githubSshHttpsUrl,
+  isSshConnectBlocked,
+  type GithubSshRemote,
+} from "./github-https-fallback";
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
 import { gitProcessOptions } from "./git-process-options";
+import { gitUserHome, hostGitEnvironment } from "./host-git-environment";
 import { withWorkspaceCeiling } from "./workspace-ceiling";
 import { hasLocalDevelopmentEnvironment, withoutLocalDevelopment } from "../env/local-development";
 import { currentGitReadLane, type GitReadLane } from "./git-read-lane";
@@ -92,6 +105,7 @@ export function runGitProbeSync(
 }
 
 export interface RunFileOptions {
+  beforeSpawn?: () => void;
   cwd?: string;
   maxBufferBytes?: number;
   timeoutMs?: number;
@@ -99,11 +113,19 @@ export interface RunFileOptions {
   env?: Record<string, string | undefined>;
   /** Abort the process and its request when the owning capability is revoked. */
   signal?: AbortSignal;
+  /**
+   * A scratch index this call means to use. Host mode drops an inherited
+   * GIT_INDEX_FILE, so a caller that wants one names it here.
+   */
+  gitIndexFile?: string;
+  /** Keep stdout as bytes (`bytes`, with an empty `stdout`), for a blob that is not text. */
+  binary?: boolean;
 }
 
 export interface RunFileResult {
   stdout: string;
   stderr: string;
+  bytes?: Buffer;
 }
 
 interface BunSubprocess {
@@ -146,6 +168,12 @@ async function readBunOutput(
   stream: ReadableStream<Uint8Array> | null,
 ): Promise<string> {
   return stream ? new Response(stream).text() : "";
+}
+
+async function readBunBytes(
+  stream: ReadableStream<Uint8Array> | null,
+): Promise<Buffer> {
+  return Buffer.from(stream ? await new Response(stream).arrayBuffer() : new ArrayBuffer(0));
 }
 
 function subprocessFailure(args: {
@@ -193,7 +221,11 @@ export async function runFile(
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
   }
   if (path.basename(command) === "git") {
-    const env = withWorkspaceCeiling(gitProcessOptions(opts.env).env, opts.cwd, args);
+    const env = withWorkspaceCeiling(
+      gitProcessOptions(opts.env, opts.gitIndexFile ? { indexFile: opts.gitIndexFile } : {}).env,
+      opts.cwd,
+      args,
+    );
     if (command === "git") {
       // Resolve once per effective PATH, excluding broker scripts and aliases.
       // Explicit shim paths (shell/credential tests) keep their path.
@@ -212,6 +244,7 @@ export async function runFile(
       ? opts.signal.reason
       : new DOMException("The operation was aborted", "AbortError");
   }
+  opts.beforeSpawn?.();
   const bun = bunSubprocessRuntime();
   if (bun) {
     const maxBufferBytes = opts.maxBufferBytes ?? 16 * 1024 * 1024;
@@ -247,10 +280,13 @@ export async function runFile(
     let exitCode: number;
     let stdout: string;
     let stderr: string;
+    let bytes: Buffer | undefined;
     try {
       [exitCode, stdout, stderr] = await Promise.all([
         child.exited,
-        readBunOutput(child.stdout),
+        opts.binary
+          ? readBunBytes(child.stdout).then((value) => { bytes = value; return ""; })
+          : readBunOutput(child.stdout),
         readBunOutput(child.stderr),
       ]);
     } finally {
@@ -266,7 +302,7 @@ export async function runFile(
       // ERR_CHILD_PROCESS_STDIO_MAXBUFFER. Normalize the error shape so callers
       // can distinguish an oversized result from an ordinary Git failure.
       const outputBytes =
-        Buffer.byteLength(stdout, "utf8") + Buffer.byteLength(stderr, "utf8");
+        (bytes?.length ?? Buffer.byteLength(stdout, "utf8")) + Buffer.byteLength(stderr, "utf8");
       const exceededOutputCap =
         child.killed &&
         child.signalCode !== null &&
@@ -284,7 +320,19 @@ export async function runFile(
         stderr,
       });
     }
-    return { stdout, stderr };
+    return { stdout, stderr, ...(bytes ? { bytes } : {}) };
+  }
+
+  if (opts.binary) {
+    const { stdout, stderr } = await execFileAsync(command, args, {
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      encoding: "buffer",
+      maxBuffer: opts.maxBufferBytes ?? 16 * 1024 * 1024,
+      ...(opts.timeoutMs && opts.timeoutMs > 0 ? { timeout: opts.timeoutMs } : {}),
+      ...(opts.env ? { env: opts.env } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    return { stdout: "", stderr: stderr.toString("utf8"), bytes: stdout };
   }
 
   const child = execFileAsync(command, args, {
@@ -315,6 +363,8 @@ export async function runFile(
 }
 
 export interface RunGitOptions {
+  /** Revalidate at each dispatch, including retries after index lock contention. */
+  beforeSpawn?: () => void;
   /** Treat the named git error categories as "expected" — they're
    *  returned to the caller via `expectedError` instead of thrown.
    *  Used by pull/rebase to surface conflicts without raising. */
@@ -340,6 +390,9 @@ export interface RunGitOptions {
   env?: Record<string, string | undefined>;
   /** Revoke an in-flight integration operation with its boundary. */
   signal?: AbortSignal;
+  /** A person's own push, pull or fetch: when GitHub over SSH is blocked,
+   * attach an offer to use HTTPS. Internal probes leave this off. */
+  offerGithubHttps?: boolean;
   /** This invocation only observes repository state. Git status normally writes
    * refreshed stat data back to the index; background UI reads opt out so they
    * cannot contend with agent/terminal writes or wake Git metadata watchers. */
@@ -1094,7 +1147,7 @@ function resolveIncludePaths(
 ): string[] {
   let candidates: string[];
   if (value.startsWith("~/")) {
-    const home = process.env.HOME;
+    const home = gitUserHome().home;
     if (!home) return [];
     candidates = [path.join(home, value.slice(2))];
   } else if (value.includes("%(prefix)")) {
@@ -1242,9 +1295,10 @@ function engineExecutable(name: string, enginePath = process.env.PATH ?? ""): st
         const entry: EngineExecutableCacheEntry = { binary: resolved };
         if (localGit) {
           const paths: string[] = [];
+          const executable = path.basename(candidate);
           for (const directory of enginePath.split(path.delimiter)) {
-            paths.push(directory, path.join(directory, name));
-            if (path.join(directory, name) === candidate) break;
+            paths.push(directory, path.join(directory, executable));
+            if (path.join(directory, executable) === candidate) break;
           }
           paths.push(resolved);
           const fingerprint = executableSelectionFingerprint(paths);
@@ -1355,18 +1409,23 @@ function configSourcePaths(
       }
     }
   }
-  const home = process.env.HOME;
-  if (home) {
+  const { home, xdgConfigHome } = gitUserHome();
+  const hostGit = hostGitEnvironment();
+  if (hostGit) {
+    candidates.add(hostGit.globalConfig);
+  } else if (home) {
     candidates.add(path.join(home, ".gitconfig"));
+  }
+  if (home) {
     candidates.add(
       path.join(
-        process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"),
+        xdgConfigHome ?? path.join(home, ".config"),
         "git",
         "config",
       ),
     );
   }
-  candidates.add("/etc/gitconfig");
+  if (!hostGit) candidates.add("/etc/gitconfig");
   for (const metadata of territory?.metadata ?? []) {
     candidates.add(path.join(metadata, "config"));
     candidates.add(path.join(metadata, "config.worktree"));
@@ -1470,9 +1529,11 @@ async function engineGitPolicyArgs(
   env: Record<string, string | undefined>,
   command: string,
   allowSsh: boolean,
+  boundSshConnect = false,
 ): Promise<string[]> {
   const dynamic = await dynamicEngineGitPolicy(cwd, callerGlobalArgs, env);
   const empty = engineGitEmptyDirectory();
+  const ssh = allowSsh ? engineSshBinary() : "";
   return configArgs([
     ...dynamic,
     ["commit.gpgSign", "false"],
@@ -1483,7 +1544,14 @@ async function engineGitPolicyArgs(
     ["core.gitProxy", "none"],
     ["core.hooksPath", empty],
     ["core.pager", "cat"],
-    ["core.sshCommand", allowSsh ? engineSshBinary() : "false"],
+    [
+      "core.sshCommand",
+      !allowSsh
+        ? "false"
+        : boundSshConnect
+          ? `'${ssh.replaceAll("'", `'\\''`)}' -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}`
+          : ssh,
+    ],
     ["core.useReplaceRefs", "false"],
     ["credential.helper", ""],
     ["diff.external", ""],
@@ -1724,15 +1792,27 @@ function hasEmbeddedRemoteCredential(target: string): boolean {
   return ssh instanceof URL && Boolean(ssh.password || ssh.search || ssh.hash);
 }
 
-async function networkCredentialRequest(
-  cwd: string,
-  args: string[],
-): Promise<{
+/** Local runner for the HTTPS fallback's config probes. */
+const githubHttpsGit = (args: string[], cwd: string) =>
+  runFile("git", ["-C", cwd, ...args], {
+    timeoutMs: 5_000,
+    env: gitChildEnv(),
+  });
+
+interface NetworkTarget {
   network: boolean;
   transport: "http" | "ssh" | null;
   request: GitCredentialRequest | null;
   hasEmbeddedCredential: boolean;
-}> {
+  github?: GithubSshRemote;
+  /** This repository chose HTTPS for that remote. */
+  githubHttps?: boolean;
+}
+
+async function networkCredentialRequest(
+  cwd: string,
+  args: string[],
+): Promise<NetworkTarget> {
   const candidateIndex = subcommandIndex(args);
   const commandIndex =
     candidateIndex >= 0 && NETWORK_GIT_COMMANDS.has(args[candidateIndex]!)
@@ -1760,15 +1840,19 @@ async function networkCredentialRequest(
       hasEmbeddedCredential: false,
     };
   }
+  const remoteArgument = target;
+  let named = false;
 
   if (command === "clone") {
     embeddedCredentialBeforeRewrite = hasEmbeddedRemoteCredential(target);
     target = await resolveCloneUrlWithInsteadOf(cwd, target);
   } else if (!isNetworkRemote(target)) {
+    named = true;
     try {
+      // A push goes to the remote's push URL when one is configured.
       const resolved = await runFile(
         "git",
-        ["-C", cwd, "remote", "get-url", target],
+        ["-C", cwd, "remote", "get-url", ...(command === "push" ? ["--push"] : []), target],
         { timeoutMs: 5_000, env: gitChildEnv() },
       );
       target = resolved.stdout.trim();
@@ -1784,6 +1868,19 @@ async function networkCredentialRequest(
 
   const hasEmbeddedCredential =
     embeddedCredentialBeforeRewrite || hasEmbeddedRemoteCredential(target);
+  // Clone runs before a repository exists, outside the engine's sign-in.
+  const github: GithubSshRemote | undefined =
+    command !== "clone" && githubSshHttpsUrl(target)
+      ? { remote: remoteArgument, named, push: command === "push", sshUrl: target }
+      : undefined;
+  let githubHttps = false;
+  if (github && (await githubHttpsRemembered(cwd, github.sshUrl, githubHttpsGit))) {
+    const effective = await githubHttpsEffectiveUrl(cwd, github, githubHttpsGit);
+    if (effective) {
+      target = effective;
+      githubHttps = true;
+    }
+  }
   const parsed = parseHttpRemote(target);
   if (!parsed) {
     const ssh = parseSshRemote(target);
@@ -1792,6 +1889,7 @@ async function networkCredentialRequest(
       transport: ssh ? "ssh" : null,
       request: null,
       hasEmbeddedCredential,
+      ...(github ? { github } : {}),
     };
   }
   const protocol = parsed.protocol.slice(0, -1) as "http" | "https";
@@ -1805,6 +1903,7 @@ async function networkCredentialRequest(
     // broker answers with the selected credential. Rejecting it made push,
     // fetch, ls-remote, and Create PR all fail on those repositories.
     hasEmbeddedCredential,
+    ...(github ? { github, githubHttps } : {}),
     request: {
       contextId: `cwd:${cwd}`,
       protocol,
@@ -1899,16 +1998,17 @@ export async function runGit(
         "Remove credential material from the remote URL and connect the host through a supported credential method.",
     });
   }
+  const { home: ambientHome, xdgConfigHome: ambientXdgConfigHome } = gitUserHome();
   const credentialInvocation = networkTarget.request
     ? await prepareGitCredentialInvocation(networkTarget.request, {
-        ...(process.env.HOME && path.isAbsolute(process.env.HOME)
+        ...(ambientHome && path.isAbsolute(ambientHome)
           ? {
               ambient: {
                 gitBinary: engineGitBinary(),
-                home: process.env.HOME,
-                ...(process.env.XDG_CONFIG_HOME &&
-                path.isAbsolute(process.env.XDG_CONFIG_HOME)
-                  ? { xdgConfigHome: process.env.XDG_CONFIG_HOME }
+                home: ambientHome,
+                ...(ambientXdgConfigHome &&
+                path.isAbsolute(ambientXdgConfigHome)
+                  ? { xdgConfigHome: ambientXdgConfigHome }
                   : {}),
               },
             }
@@ -1919,17 +2019,28 @@ export async function runGit(
     // Policy probes must share this release boundary: a config failure can
     // occur before the final Git command starts.
     const baseChildEnv = gitChildEnv(opts.env);
+    // The rewrite moves only github.com URLs; another host's SSH push URL on
+    // the same remote keeps working.
+    const allowSsh = networkTarget.transport === "ssh" || Boolean(networkTarget.githubHttps);
+    const githubSsh =
+      networkTarget.transport === "ssh" && networkTarget.github
+        ? await githubSshConfig(engineSshBinary(), (command, args) =>
+            runFile(command, args, { timeoutMs: 5_000 }),
+          )
+        : null;
     const policyArgs = await engineGitPolicyArgs(
       cwd,
       parsedCommand.globalArgs,
       baseChildEnv,
       parsedCommand.command,
-      networkTarget.transport === "ssh",
+      allowSsh,
+      Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
     );
     const childArgs = [
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,
       ...safeDiffArgs(parsedCommand.command, parsedCommand.commandArgs),
@@ -1937,7 +2048,7 @@ export async function runGit(
     const controlledEnv: Record<string, string | undefined> = {
       ...(opts.readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
       ...(networkTarget.network ? { GIT_TERMINAL_PROMPT: "0" } : {}),
-      ...(networkTarget.transport === "ssh" &&
+      ...(allowSsh &&
       process.env.SSH_AUTH_SOCK &&
       path.isAbsolute(process.env.SSH_AUTH_SOCK) &&
       !process.env.SSH_AUTH_SOCK.includes("\0")
@@ -1951,12 +2062,16 @@ export async function runGit(
       try {
         const result = await runFile("git", childArgs, {
           cwd,
+          beforeSpawn: opts.beforeSpawn,
           maxBufferBytes: opts.maxBufferBytes,
           timeoutMs: opts.timeoutMs,
           // The caller is filtered first; the engine-owned broker coordinates
           // are applied afterward so settings/env can never redirect askpass or
           // the credential socket.
           env: { ...baseChildEnv, ...controlledEnv },
+          // Only the caller's own scratch index is passed on: in a host
+          // profile an index inherited from the engine's environment is dropped.
+          ...(opts.env?.GIT_INDEX_FILE ? { gitIndexFile: opts.env.GIT_INDEX_FILE } : {}),
           input: opts.input,
           signal: opts.signal,
         });
@@ -2019,6 +2134,22 @@ export async function runGit(
             return { stdout, stderr, expectedError: category };
           }
         }
+        const github = networkTarget.github;
+        // A deploy-key-only repository cannot use the person's sign-in.
+        if (
+          github &&
+          networkTarget.githubHttps &&
+          classifyGitTransportError(stderr) === "NOT_AUTHENTICATED"
+        ) {
+          await forgetGithubHttps(cwd, github.sshUrl, githubHttpsGit);
+        }
+        const githubHttpsOfferId =
+          opts.offerGithubHttps &&
+          github &&
+          !networkTarget.githubHttps &&
+          isSshConnectBlocked(stderr, githubSsh)
+            ? await githubHttpsOffer(cwd, github, githubHttpsGit)
+            : null;
         const code = opts.mapErrorCode?.(stderr) ?? "GIT_COMMAND_FAILED";
         const remediation = gitTransportRemediation(code, stderr);
         throw new GitError({
@@ -2033,6 +2164,7 @@ export async function runGit(
           context: {
             stderr: redactSensitive(stderr.slice(0, 4000)),
             exitCode: e.code,
+            ...(githubHttpsOfferId ? { githubHttpsOffer: githubHttpsOfferId } : {}),
           },
         });
       }

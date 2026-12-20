@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { conflictAnnotations } from "@/renderer/features/code-review/merge-conflict-pierre";
 import { gitDiff } from "@/renderer/platform/git";
-import { readWorkspaceFile } from "@/renderer/platform/files";
+import { readWorkspaceBlobImage, readWorkspaceFile } from "@/renderer/platform/files";
 import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
 
 import {
@@ -26,10 +26,12 @@ import {
   initialChangesDiff,
   loadingDiffContents,
   loadChangesDiffData,
+  partialChangesDiff,
   peekChangesDiffData,
   placeholderFileContents,
   resetChangesDiffDataForTests,
   withChangesDiffCopyText,
+  withoutListPatches,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
 import {
@@ -40,7 +42,7 @@ import {
 } from "../changes-diff-options";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
-vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
+vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn(), readWorkspaceBlobImage: vi.fn() }));
 
 const JSDOM = (
   createRequire(import.meta.url)("jsdom") as {
@@ -130,7 +132,7 @@ describe("Changes complete diff data", () => {
         patch: "",
         binary: false,
       };
-      const final = completeChangesDiff(completePatch("", contents), file.path, true);
+      const final = partialChangesDiff(completePatch("", contents), file);
       expect(final.fileDiff?.additionLines).toHaveLength(lineCount);
       if (!final.fileDiff) throw new Error("Missing final untracked diff");
       const renderRows = (fileContents: string) =>
@@ -356,6 +358,65 @@ describe("Changes complete diff data", () => {
     expect(peekChangesDiffData(key)).toBe(value);
   });
 
+  it.each([
+    ["Local", "/repo"],
+    ["cloud", "cloud://org/workspace"],
+  ])(
+    "draws a one-line edit in a 10 MB %s file without a list patch from its three-line patch",
+    async (_, workspaceId) => {
+      const line = `${"x".repeat(99)}\n`;
+      const before = line.repeat(100_000);
+      const after = `${line.repeat(50_000)}changed\n${line.repeat(49_999)}`;
+      const threeLine = createTwoFilesPatch("big.txt", "big.txt", before, after);
+      const full = createTwoFilesPatch("big.txt", "big.txt", before, after, undefined, undefined, {
+        context: 1_000_000,
+      });
+      expect(full.length).toBeGreaterThan(8 * 1024 * 1024);
+      vi.mocked(gitDiff).mockImplementation(async (opts) => ({
+        hunks: [],
+        patch: opts.fullContext ? full : threeLine,
+      }));
+      const file: ChangedFile = {
+        path: "big.txt",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch: "",
+        binary: false,
+      };
+      const query = { workspaceId, path: file.path, diffScope: "all" as const };
+
+      const value = await loadChangesDiffData(
+        changesDiffDataKey(query, file, 0, "patch"),
+        query,
+        file,
+        "/repo",
+        "patch",
+      );
+
+      expect(gitDiff).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(gitDiff).mock.calls[0]?.[0].fullContext).toBeUndefined();
+      expect(value.message).toBeUndefined();
+      expect(value.fileDiff?.isPartial).toBe(true);
+      expect(value.fileDiff?.additionLines.join("")).toContain("changed\n");
+      expect(value.loadedFiles).toBeUndefined();
+
+      // Full context is a separate read, made only when hidden lines expand.
+      const expanded = await loadChangesDiffData(
+        changesDiffDataKey(query, file, 0),
+        query,
+        file,
+        "/repo",
+      );
+      expect(vi.mocked(gitDiff).mock.calls[1]?.[0].fullContext).toBe(true);
+      expect(expanded.notice).toBe("Unchanged lines are unavailable for this large file.");
+      expect(expanded.message).toBeUndefined();
+      expect(changesDiffDataKey(query, file, 0, "patch")).not.toBe(
+        changesDiffDataKey(query, file, 0),
+      );
+    },
+  );
+
   it("loads a restored turn without an inline patch through its exact snapshot range", async () => {
     const file: ChangedFile = {
       path: "long.txt",
@@ -382,7 +443,7 @@ describe("Changes complete diff data", () => {
       file,
       "/repo",
     );
-    expect(value.fileDiff?.additionLines.join("")).toBe("after\n");
+    expect(value.loadedFiles?.newFile.contents).toBe("after\n");
     expect(gitDiff).toHaveBeenCalledWith(
       expect.objectContaining({
         fullContext: true,
@@ -395,7 +456,57 @@ describe("Changes complete diff data", () => {
     );
   });
 
-  it("replaces the loading state with an explanation when a lazy patch exceeds the display limit", async () => {
+  it("reads a whitespace-blind patch with Hide whitespace and names a whitespace-only file", async () => {
+    const file: ChangedFile = { path: "a.ts", status: "modified", additions: 1, deletions: 1, patch: "", binary: false };
+    const query = { workspaceId: "workspace", path: file.path, diffScope: "uncommitted" as const, ignoreWhitespace: true };
+    vi.mocked(gitDiff).mockResolvedValue({ hunks: [], patch: "" });
+    const value = await loadChangesDiffData(changesDiffDataKey(query, file, 0), query, file, "/repo");
+    expect(value).toEqual({ message: "Only whitespace changed" });
+    expect(gitDiff).toHaveBeenCalledWith(expect.objectContaining({ ignoreWhitespace: true, mode: "worktree-vs-head" }));
+    expect(changesDiffDataKey(query, file, 0)).not.toBe(changesDiffDataKey({ ...query, ignoreWhitespace: undefined }, file, 0));
+  });
+
+  it("reads a turn through its snapshot range when hiding whitespace, at the first-draw depth", async () => {
+    const file: ChangedFile = { path: "a.ts", status: "modified", additions: 1, deletions: 1, patch: "", binary: false };
+    const query = { workspaceId: "workspace", path: file.path, diffScope: "turn" as const, turnChatId: "chat", turnId: "turn", ignoreWhitespace: true };
+    vi.mocked(gitDiff).mockResolvedValue({ hunks: [], patch: completePatch("a\n", "b\n") });
+    await loadChangesDiffData(changesDiffDataKey(query, file, 0, "patch"), query, file, "/repo", "patch");
+    const args = vi.mocked(gitDiff).mock.calls[0][0];
+    expect(args).toMatchObject({ ignoreWhitespace: true, history: { kind: "turn-range" } });
+    expect(args.fullContext).toBeUndefined();
+  });
+
+  it("drops list patches for Hide whitespace but keeps each file's content hash", () => {
+    const text: ChangedFile = { path: "a.ts", status: "modified", additions: 1, deletions: 1, patch: "diff --git a/a.ts b/a.ts\n", binary: false };
+    const hashed: ChangedFile = { ...text, path: "b.ts", hash: "h" };
+    const binary: ChangedFile = { ...text, path: "c.png", binary: true };
+    const conflict: ChangedFile = { ...text, path: "d.ts", status: "conflicted" };
+    const [a, b, c, d] = withoutListPatches([text, hashed, binary, conflict]);
+    expect(a).toMatchObject({ patch: "", hash: expect.any(String) });
+    expect(a.hash).not.toBe("");
+    expect(b).toMatchObject({ patch: "", hash: "h" });
+    expect(c).toBe(binary);
+    expect(d).toBe(conflict);
+  });
+
+  it("loads a changed image's pictures instead of saying a binary file changed", async () => {
+    const patch = "diff --git a/logo.png b/logo.png\nindex 1a2b3c4..5d6e7f8 100644\nBinary files a/logo.png and b/logo.png differ\n";
+    const file: ChangedFile = { path: "logo.png", status: "modified", additions: 0, deletions: 0, patch, binary: true };
+    const other: ChangedFile = { ...file, path: "font.woff2" };
+    expect(initialChangesDiff(file)).toEqual({ loading: true });
+    expect(initialChangesDiff(other)).toEqual({ message: "Binary file changed" });
+    vi.mocked(readWorkspaceBlobImage).mockImplementation(async (_cwd, path, blob) => ({ kind: "image", path, bytes: 3, dataUrl: `data:image/png;base64,${blob}`, blobId: blob }));
+    const query = { workspaceId: "workspace", path: file.path, diffScope: "commit" as const, diffSha: "abc" };
+    expect(await loadChangesDiffData(changesDiffDataKey(query, file, 0), query, file, "/repo")).toEqual({
+      images: {
+        before: { src: "data:image/png;base64,1a2b3c4", bytes: 3 },
+        after: { src: "data:image/png;base64,5d6e7f8", bytes: 3 },
+      },
+    });
+    expect(gitDiff).not.toHaveBeenCalled();
+  });
+
+  it("keeps the size cap as a last resort when a first-draw patch exceeds the display limit", async () => {
     const file: ChangedFile = {
       path: "long.txt",
       status: "modified",
@@ -410,10 +521,11 @@ describe("Changes complete diff data", () => {
       patch: "x".repeat(8 * 1024 * 1024 + 1),
     });
     const value = await loadChangesDiffData(
-      changesDiffDataKey(query, file, 0),
+      changesDiffDataKey(query, file, 0, "patch"),
       query,
       file,
       "/repo",
+      "patch",
     );
     expect(value.message).toBe("This file is too large to display.");
     expect(value.fileDiff).toBeUndefined();
@@ -510,7 +622,7 @@ describe("Changes complete diff data", () => {
   );
 
   it.each(["modified", "added", "deleted"] as const)(
-    "renders a lazily loaded %s row without an inline patch",
+    "draws a lazily loaded %s row without an inline patch from its three-line patch",
     async (status) => {
       const contents = `${Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join("\n")}\n`;
       const before = status === "added" ? "" : contents;
@@ -531,22 +643,38 @@ describe("Changes complete diff data", () => {
       };
       vi.mocked(gitDiff).mockResolvedValue({
         hunks: [],
-        patch: completePatch(before, after),
+        patch: createTwoFilesPatch(
+          status === "added" ? "/dev/null" : "long.txt",
+          status === "deleted" ? "/dev/null" : "long.txt",
+          before,
+          after,
+          undefined,
+          undefined,
+          { context: 3 },
+        ),
       });
 
       expect(initialChangesDiff(file).fileDiff).toBeUndefined();
       const value = await loadChangesDiffData(
-        changesDiffDataKey(query, file, 0),
+        changesDiffDataKey(query, file, 0, "patch"),
         query,
         file,
         "/repo",
+        "patch",
       );
 
-      expect(value.fileDiff?.isPartial).toBe(false);
-      expect(value.fileDiff?.deletionLines.join("")).toBe(before);
-      expect(value.fileDiff?.additionLines.join("")).toBe(after);
-      if (status === "modified")
+      expect(vi.mocked(gitDiff).mock.calls[0]?.[0].fullContext).toBeUndefined();
+      expect(value.loadedFiles).toBeUndefined();
+      if (status === "modified") {
+        expect(value.fileDiff?.isPartial).toBe(true);
         expect(value.fileDiff?.hunks[0]?.collapsedBefore).toBeGreaterThan(0);
+        expect(value.fileDiff?.additionLines.join("")).toBe(
+          "line 37\nline 38\nline 39\nchanged\nline 41\nline 42\nline 43\n",
+        );
+      } else {
+        expect(value.fileDiff?.deletionLines.join("")).toBe(before);
+        expect(value.fileDiff?.additionLines.join("")).toBe(after);
+      }
       expect(value.message).toBeUndefined();
     },
   );

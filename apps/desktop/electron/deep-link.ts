@@ -4,8 +4,11 @@
 
 import { app, shell } from "electron";
 import {
+  CREATE_LINK_ACTION,
+  formatCreateLink,
   formatLocalLink,
   formatParsedLocalLink,
+  parseCreateLink,
   parseLocalLink,
 } from "@zeros/protocol/local-orchestration";
 import {
@@ -13,6 +16,7 @@ import {
   formatCloudWorkspaceLink,
   parseCloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import {
@@ -97,6 +101,13 @@ export async function handleUrl(rawUrl: string): Promise<void> {
     return;
   }
 
+  // No remote host is reachable from a link yet. Never let one open as a Local
+  // chat, a project path or a renderer-handled action.
+  if (action === "remote") {
+    console.warn("[Zeros] deep-link: remote workspace links are not supported");
+    return;
+  }
+
   if (action === "chat" || action === "workspace") {
     const link = parseLocalLink(rawUrl);
     if (!link || link.scheme !== scheme()) {
@@ -104,6 +115,16 @@ export async function handleUrl(rawUrl: string): Promise<void> {
       return;
     }
     emitLocalNavigation(formatLocalLink(link.scheme, link.kind, link.id));
+    return;
+  }
+  if (action === CREATE_LINK_ACTION) {
+    // Pre-fills Create only; the renderer never creates from a link.
+    const link = parseCreateLink(rawUrl);
+    if (!link || link.scheme !== scheme()) {
+      console.warn("[Zeros] deep-link: invalid Create link");
+      return;
+    }
+    emitLocalNavigation(formatCreateLink(link.scheme, link));
     return;
   }
   if (IS_LOCAL_DEVELOPMENT) return;
@@ -226,6 +247,10 @@ export async function handleUrl(rawUrl: string): Promise<void> {
         root: null,
         reason: "The link didn't include a folder to open.",
       });
+      return;
+    }
+    if (isRemoteDestinationValue(pathParam)) {
+      console.warn("[Zeros] deep-link: remote workspace links are not supported");
       return;
     }
     try {

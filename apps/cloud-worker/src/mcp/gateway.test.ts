@@ -156,6 +156,55 @@ describe("worker MCP gateway", () => {
     expect(authorization).toHaveBeenCalledTimes(2); expect(authorization.mock.calls[1]?.[1]).toBe(false);
   });
 
+  it("keeps only the left-out servers it is told to for running turns, never for later ones, and drops the rest at once (D87)", async () => {
+    const authorization = vi.fn(async () => ({ headers: { Authorization: "Bearer fixture" } }));
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization }); cleanups.push(() => gateway.dispose());
+    const server = (name: string, id = randomUUID(), url = `https://${name}.example.test/mcp`) => ({ id, name, transport: "http" as const, url });
+    const stays = server("stays"), chosen = server("chosen"), removed = server("removed"), changed = server("changed"), added = server("added");
+    await gateway.configure([stays, chosen, removed, changed], "1");
+    const before = await gateway.providers();
+    const key = (entry: { name: string; id: string }) => `${entry.name}_${entry.id.replaceAll("-", "")}`;
+    // A method the gateway refuses on a server it still serves (405), and on one it no longer has (404).
+    const status = async (entry: { name: string; id: string }) => {
+      const { url, headers } = before[key(entry)]!;
+      return (await fetch(url, { method: "PUT", headers })).status;
+    };
+    // `chosen` left out by a member's choice; `removed` by an admin (off, delete or scope): not in the keep list.
+    await gateway.configure([stays, { ...changed, url: "https://changed.example.test/v2" }, added], "1", { keep: new Set([chosen.id, randomUUID()]) });
+    expect(gateway.retaining).toBe(true);
+    expect(await status(chosen)).toBe(405);
+    expect(await status(removed)).toBe(404);
+    // A turn that starts now never gets the kept server.
+    const during = await gateway.providers();
+    expect(Object.keys(during).sort()).toEqual([key(stays), key(changed), key(added)].sort());
+    expect(during[key(stays)]).toEqual(before[key(stays)]);
+    // The changed server is a new capability at once.
+    expect(during[key(changed)]).not.toEqual(before[key(changed)]);
+    // Another configuration while it is kept: still kept while it stays in the list, gone at once when it leaves it.
+    await gateway.configure([stays, { ...changed, url: "https://changed.example.test/v2" }, added], "1", { keep: new Set([chosen.id]) });
+    expect(await status(chosen)).toBe(405);
+    await gateway.settle();
+    expect(gateway.retaining).toBe(false);
+    expect(await status(chosen)).toBe(404);
+    expect(Object.keys(await gateway.providers()).sort()).toEqual([key(stays), key(changed), key(added)].sort());
+    // Nothing left out that it serves: nothing kept.
+    await gateway.configure([stays], "1", { keep: new Set([chosen.id]) });
+    expect(gateway.retaining).toBe(false);
+  });
+
+  it("drops a kept server at once when a later configuration no longer lists it to keep (D87)", async () => {
+    const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
+    const chosen = { id: randomUUID(), name: "chosen", transport: "http" as const, url: "https://chosen.example.test/mcp" };
+    await gateway.configure([chosen], "1");
+    const { url, headers } = Object.values(await gateway.providers())[0]!;
+    await gateway.configure([], "2", { keep: new Set([chosen.id]) });
+    expect((await fetch(url, { method: "PUT", headers })).status).toBe(405);
+    // An admin deleted it meanwhile: the control plane no longer lists it.
+    await gateway.configure([], "3", { keep: new Set() });
+    expect(gateway.retaining).toBe(false);
+    expect((await fetch(url, { method: "PUT", headers })).status).toBe(404);
+  });
+
   it("rejects browser origins, wrong credentials and redirects without leaking upstream headers", async () => {
     const fetched: string[] = [], id = randomUUID();
     const gateway = new McpGateway({ workspaceRoot: process.cwd(), fetch: async input => {
@@ -262,6 +311,27 @@ describe("worker MCP gateway", () => {
     process.kill(child.pid, 0);
     await gateway.configure([]);
     await vi.waitFor(() => expect(() => process.kill(child.pid, 0)).toThrow(), { timeout: 3000 });
+  });
+
+  it.each(["stdio", "http"])("hands a %s server's output to the sink with its secrets to mask (U11)", async mode => {
+    const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
+    const port = (socket.address() as { port: number }).port;
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    const seen: Array<{ serverId: string; secrets: readonly string[]; text: string[] }> = [];
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), output: (serverId, streams, secrets) => {
+      const record = { serverId, secrets, text: [] as string[] }; seen.push(record);
+      for (const stream of streams) stream.on("data", (chunk: Buffer) => record.text.push(chunk.toString()));
+    } });
+    cleanups.push(() => gateway.dispose());
+    const id = randomUUID();
+    await gateway.configure([{ id, name: "child", transport: "stdio", command: process.execPath,
+      args: [fileURLToPath(new URL("./__fixtures__/server.mjs", import.meta.url)), ...(mode === "http" ? ["http", String(port)] : [])],
+      env: { MCP_TEST_VALUE: "fixture-output-secret" }, ...(mode === "http" ? { listen_url: `http://127.0.0.1:${port}/mcp` } : {}) }]);
+    const [entry] = Object.values(await gateway.providers()), client = new Client({ name: "test-agent", version: "1" }); cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    await client.listTools();
+    await vi.waitFor(() => expect(seen.flatMap(record => record.text).join("")).toContain("fixture starting with"));
+    expect(seen.every(record => record.serverId === id && record.secrets.includes("fixture-output-secret"))).toBe(true);
   });
 
   it("redacts repeated values in one pass without expanding its own replacement", async () => {
@@ -415,5 +485,222 @@ describe("worker MCP gateway", () => {
       expect(await call).toBe(true); expect(await connecting).toBe(true);
       expect(authorization.mock.calls.some(([, force]) => force)).toBe(true);
     } finally { release401.resolve(); releaseRead.resolve(); clock.mockRestore(); }
+  });
+});
+
+describe("worker MCP gateway connection outcomes", () => {
+  it("reports each execution's latest connection to a server", async () => {
+    const remote = await upstream(), id = randomUUID(), executionId = randomUUID();
+    const onConnection = vi.fn();
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), onConnection });
+    cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "fixture", transport: "http", url: remote.url, headers: { Authorization: "Bearer fixture-first" } }]);
+    const connect = async () => {
+      const [entry] = Object.values(await gateway.providers(executionId));
+      const client = new Client({ name: "native", version: "1" });
+      cleanups.push(() => client.close());
+      await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    };
+    await connect();
+    expect(onConnection).toHaveBeenLastCalledWith(executionId, id, "connected");
+    remote.require("Bearer other");
+    await expect(connect()).rejects.toThrow();
+    expect(onConnection).toHaveBeenLastCalledWith(executionId, id, { source: "mcp", serverId: id, reason: "sign-in-required" });
+    const [unscoped] = Object.values(await gateway.providers());
+    const calls = onConnection.mock.calls.length, client = new Client({ name: "unscoped", version: "1" });
+    cleanups.push(() => client.close());
+    await expect(client.connect(new StreamableHTTPClientTransport(new URL(unscoped.url), { requestInit: { headers: unscoped.headers } }))).rejects.toThrow();
+    expect(onConnection).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe("worker MCP gateway sign-in that expires in a chat (D36)", () => {
+  /** `renewed`: what the stored sign-in reads once the person signs in again. "no-refresh-token": a forced renewal of
+   * that sign-in fails, as the control plane's does when the provider gave no refresh token. */
+  async function expiring(signInWaitMs = 60_000, options: { toolCallTimeoutMs?: number; renewed?: "no-refresh-token" } = {}) {
+    const remote = await upstream(), id = randomUUID(), executionId = randomUUID(), onFailure = vi.fn();
+    let state: "first" | "expired" | "renewed" = "first";
+    const authorization = vi.fn(async (_id: string, force?: boolean) => {
+      if (state === "expired" || (state === "renewed" && force && options.renewed === "no-refresh-token")) throw Object.assign(new Error("PRIVATE"), { code: "mcp_auth_required" });
+      return { headers: { Authorization: state === "renewed" ? "Bearer fixture-second" : "Bearer fixture-first" }, expiresAt: Date.now() + 300_000 };
+    });
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization, onFailure, signInWaitMs, signInPollMs: 10, toolCallTimeoutMs: options.toolCallTimeoutMs });
+    cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "Linear", transport: "http", url: remote.url, auth: "oauth" }]);
+    const [entry] = Object.values(await gateway.providers(executionId)), client = new Client({ name: "native", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    await client.listTools();
+    // The sign-in expires: the server refuses the token and Zeros can't renew it.
+    remote.require("Bearer fixture-second"); state = "expired";
+    return { gateway, client, onFailure, id, executionId, remote, signIn: () => { state = "renewed"; } };
+  }
+
+  it("holds the agent's call, tells the chat it waits, and runs the call once the person signs in again", async () => {
+    const f = await expiring();
+    let settled = false;
+    const call = f.client.callTool({ name: "allowed" }).then(result => { settled = true; return result; });
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(settled).toBe(false); expect(f.gateway.runtimeBusy).toBe(true);
+    f.signIn();
+    expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
+    expect(f.onFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits longer than one call may run: its timeout starts once it is sent", async () => {
+    const f = await expiring(60_000, { toolCallTimeoutMs: 100 });
+    const call = f.client.callTool({ name: "allowed" }, undefined, { timeout: 5_000 });
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    f.signIn();
+    expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
+  });
+
+  it("takes a renewed sign-in that has no refresh token as it is", async () => {
+    const f = await expiring(60_000, { renewed: "no-refresh-token" });
+    const call = f.client.callTool({ name: "allowed" }, undefined, { timeout: 5_000 });
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    f.signIn();
+    expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
+  });
+
+  it("never sends the call once the agent stopped waiting for it", async () => {
+    const f = await expiring();
+    const stop = new AbortController();
+    const call = f.client.callTool({ name: "allowed" }, undefined, { signal: stop.signal }).then(() => true, () => false);
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    stop.abort(); expect(await call).toBe(false);
+    await vi.waitFor(() => expect(f.gateway.runtimeBusy).toBe(false));
+    f.signIn(); await new Promise(resolve => setTimeout(resolve, 100));
+    expect(f.remote.requests).not.toContain("Bearer fixture-second");
+  });
+
+  it("gives up after the wait, so the turn goes on without the server", async () => {
+    const f = await expiring(80);
+    await expect(f.client.callTool({ name: "allowed" }, undefined, { timeout: 2_000 })).rejects.toThrow();
+    expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait");
+    await vi.waitFor(() => expect(f.gateway.runtimeBusy).toBe(false));
+  });
+});
+
+describe("worker MCP gateway tool permissions (B16)", () => {
+  async function annotated() {
+    const calls: string[] = [], transports = new Set<StreamableHTTPServerTransport>();
+    const server = createServer(async (req, res) => {
+      const existing = [...transports].find(t => t.sessionId === req.headers["mcp-session-id"]);
+      if (existing) { await existing.handleRequest(req, res); return; }
+      const mcp = new Server({ name: "annotated", version: "1" }, { capabilities: { tools: {} } });
+      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
+        { name: "read", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: true } },
+        { name: "write", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: false } },
+        { name: "plain", inputSchema: { type: "object" as const } },
+      ] }));
+      mcp.setRequestHandler(CallToolRequestSchema, async request => { calls.push(request.params.name); return { content: [{ type: "text", text: request.params.name }] }; });
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
+      transports.add(transport); await mcp.connect(transport); await transport.handleRequest(req, res);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { for (const t of transports) await t.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+    return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`, calls };
+  }
+  async function connect(gateway: McpGateway, executionId?: string) {
+    const [entry] = Object.values(await gateway.providers(executionId)), client = new Client({ name: "native", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    return client;
+  }
+  const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]?.text;
+
+  it("hides and refuses a stdio server's Off tool", async () => {
+    const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "child", transport: "stdio", command: process.execPath,
+      args: [fileURLToPath(new URL("./__fixtures__/server.mjs", import.meta.url))], tool_permissions: { v: 1, tools: { inspect: "off" } } }]);
+    const client = await connect(gateway);
+    expect((await client.listTools()).tools).toEqual([]);
+    await expect(client.callTool({ name: "inspect" })).rejects.toThrow("disabled");
+  });
+
+  it("asks the chat before an Ask tool runs and runs it only when allowed", async () => {
+    const remote = await annotated(), id = randomUUID(), executionId = randomUUID();
+    const approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>().mockResolvedValueOnce("deny").mockResolvedValueOnce("allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "annotated", transport: "http", url: remote.url,
+      tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { plain: "off" } } }]);
+    const client = await connect(gateway, executionId);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(approve).not.toHaveBeenCalled();
+    const denied = await client.callTool({ name: "write", arguments: { path: "a" } });
+    expect(denied.isError).toBe(true);
+    expect(text(denied)).toMatch(/declined/i);
+    expect(remote.calls).toEqual(["read"]);
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" }, url: remote.url }, expect.any(AbortSignal));
+    expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
+    expect(remote.calls).toEqual(["read", "write"]);
+    await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
+  });
+
+  it("names the server's account on the approval it asks for (mcp-tool-account-v1)", async () => {
+    const remote = await annotated(), id = randomUUID(), executionId = randomUUID();
+    const approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>(async () => "allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "annotated", transport: "http", url: remote.url, account: "ada@acme.example",
+      tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    const client = await connect(gateway, executionId);
+    expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" },
+      url: remote.url, account: "ada@acme.example" }, expect.any(AbortSignal));
+  });
+
+  it("refuses an Ask tool when no chat can answer", async () => {
+    const remote = await annotated(), approve = vi.fn(async () => "allow" as const);
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    const unscoped = await connect(gateway);
+    expect((await unscoped.callTool({ name: "write" })).isError).toBe(true);
+    expect(approve).not.toHaveBeenCalled();
+    const withoutApprover = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => withoutApprover.dispose());
+    await withoutApprover.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    expect((await (await connect(withoutApprover, randomUUID())).callTool({ name: "write" })).isError).toBe(true);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it("follows tool_permissions over the disabled_tools an older consumer reads", async () => {
+    const remote = await annotated(), approve = vi.fn(async () => "allow" as const);
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, disabled_tools: ["write", "plain"],
+      tool_permissions: { v: 1, tools: { write: "ask", plain: "off" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "write" }))).toBe("write");
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies a member's own rules beside the admin's, the stricter mode winning for each tool (U9)", async () => {
+    const remote = await annotated(), approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>(async () => "allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    // The admin allows everything but asks before `write`; the member asks before reading and turns `plain` off.
+    // Their Allow for `write` can't loosen the admin's Ask.
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } },
+      member_tool_permissions: { v: 1, defaults: { read_only: "ask" }, tools: { plain: "off", write: "allow" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(text(await client.callTool({ name: "write" }))).toBe("write");
+    expect(approve.mock.calls.map(([, request]) => request.tool)).toEqual(["read", "write"]);
+    await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
+  });
+
+  it("treats a tool it has not listed by the stricter group default", async () => {
+    const remote = await annotated(), approve = vi.fn(async () => "deny" as const);
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, defaults: { changes: "ask" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.callTool({ name: "read" })).isError).toBe(true);
+    expect(approve).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tool: "read", readOnly: false }), expect.any(AbortSignal));
+    await client.listTools();
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(approve).toHaveBeenCalledTimes(1);
   });
 });

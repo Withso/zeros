@@ -18,6 +18,7 @@ import { CloudTerminalIndicator } from "./cloud-terminal-indicator";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { WorkbenchTabToolbar, useWorkbenchStatusManaged } from "../workbench/tab-status";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { SeamLine } from "../seam-line";
 
 export interface TerminalNavigationEntry {
   id: string;
@@ -131,6 +132,7 @@ export function TerminalWorkbenchLayout({
           {activeEntry?.running && activeEntry.runActionId && (
             <RunSessionButtons
               folderKey={folder}
+              runActionId={activeEntry.runActionId}
               title={activeEntry.title}
               previewUrl={activeEntry.previewUrl}
               showLabels
@@ -204,11 +206,13 @@ export function TerminalWorkbenchLayout({
                 role="separator"
                 aria-label="Resize terminal sidebar"
                 aria-orientation="vertical"
-                className="absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
+                className="group/seam absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
                 onPointerDown={onResize}
                 onMouseDown={(event) => event.preventDefault()}
                 {...hintHandlers}
-              />
+              >
+                <SeamLine orientation="vertical" className="inset-y-0 left-[3px]" />
+              </div>
               {hint}
             </div>
             <div
@@ -344,6 +348,7 @@ export function TerminalWorkbenchLayout({
                             <RunSessionButtons
                               compact
                               folderKey={folder}
+                              runActionId={entry.runActionId}
                               title={entry.title}
                               previewUrl={entry.previewUrl}
                               onOpenPreview={() =>

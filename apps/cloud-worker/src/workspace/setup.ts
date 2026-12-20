@@ -54,6 +54,8 @@ interface SetupOptions {
   recordNoop?: boolean;
   unborn?: boolean;
   startRun?(): Promise<void>;
+  /** Starts the run actions marked Run on create, once this new disk's setup succeeds (or it has none). Best effort. */
+  startRunOnCreate?(): Promise<void>;
   beforeRun?(): Promise<void>;
   /** `setup`: a selected setup (or LFS pull) was durably admitted. `noop`: nothing is selected and the recovery
    * no-op proof is durable; that is not a restored boot's completion (see `selected`). */
@@ -124,6 +126,27 @@ export async function readSetupOutput(directory: string, workspaceId: string, ma
   } finally { await file.close(); }
 }
 
+/** The Setup tab's view of a workspace's setup (workspace.setupInfo, as Local's engine answers it). */
+export interface SetupInfo {
+  hasCommand: boolean; command: string | null; state: "running" | "passed" | "failed" | "stopped" | null;
+  log: string; truncated: boolean;
+}
+
+/** The whole saved setup log, already redacted and capped at MAX_LOG_BYTES as it was written. Line ends become CRLF
+ * for the tab's terminal, which does not convert them. */
+async function readSetupLog(directory: string, workspaceId: string): Promise<{ log: string; truncated: boolean }> {
+  let file: FileHandle;
+  try { file = await open(join(directory, "workspace-setup", `${workspaceId}.log`), constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch { return { log: "", truncated: false }; }
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) return { log: "", truncated: false };
+    const length = Math.min(stat.size, MAX_LOG_BYTES), buffer = Buffer.alloc(length);
+    const { bytesRead } = await file.read(buffer, 0, length, 0);
+    return { log: buffer.subarray(0, bytesRead).toString("utf8").replace(/\r?\n/g, "\r\n"), truncated: stat.size >= MAX_LOG_BYTES };
+  } finally { await file.close(); }
+}
+
 export class WorkspaceSetup {
   private readonly controller = new AbortController();
   private operation?: Promise<void>;
@@ -166,10 +189,12 @@ export class WorkspaceSetup {
       // A later configuration should not turn this completed no-op into setup on wake.
       try { rmSync(cloneMarker, { force: true }); }
       catch { this.options.onStorageError?.(); }
+      void this.startRunOnCreate();
       return;
     }
     this.running = true; this.options.activity();
-    this.operation = (this.noop ? this.recordNoop() : this.execute()).finally(() => { this.running = false; this.options.activity(); });
+    this.operation = (this.noop ? this.recordNoop().then(() => this.startRunOnCreate()) : this.execute())
+      .finally(() => { this.running = false; this.options.activity(); });
   }
 
   /** Resume a setup skipped solely because this checkout started unborn. */
@@ -221,6 +246,19 @@ export class WorkspaceSetup {
     const status = await this.readStatus();
     if (!status) return "unknown";
     return status.state === "running" ? "interrupted" : status.state;
+  }
+
+  /** What the Setup tab shows. A run a hard stop interrupted reads as stopped; it has no result. */
+  async info(options: { statusOnly?: boolean; omitLog?: boolean } = {}): Promise<SetupInfo> {
+    const selection = this.options.unborn ? null
+      : selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+    const status = await this.readStatus();
+    const state = this.running ? "running" : !status ? null
+      : status.state === "succeeded" ? "passed" : status.state === "failed" ? "failed" : "stopped";
+    const saved = options.statusOnly || options.omitLog ? { log: "", truncated: false }
+      : await readSetupLog(this.options.directory, this.options.workspace.id);
+    return { hasCommand: this.selected(), command: selection?.kind === "script" ? selection.path : selection?.command ?? null,
+      state, ...saved };
   }
 
   private environment(): NodeJS.ProcessEnv {
@@ -280,6 +318,11 @@ export class WorkspaceSetup {
     this.cancel(); this.options.signal?.removeEventListener("abort", this.cancel);
     await this.deferredStart;
     await this.operation;
+  }
+
+  private async startRunOnCreate(): Promise<void> {
+    if (this.controller.signal.aborted) return;
+    await this.options.startRunOnCreate?.().catch(() => {});
   }
 
   /** A recovery's control plane also holds turns. Persist its no-op proof so
@@ -396,6 +439,7 @@ export class WorkspaceSetup {
       void this.enqueueReport(() => ({ ...status }));
       if (status.state === "succeeded" && workspace.behavior?.auto_run_after_setup && !this.controller.signal.aborted)
         await this.options.startRun?.();
+      if (status.state === "succeeded") await this.startRunOnCreate();
     } catch { this.options.onStorageError?.(); }
     finally { await writes; await source?.close().catch(() => {}); await snapshot?.close().catch(() => {}); await log?.close().catch(() => {}); await statusFile?.close().catch(() => {}); }
   }

@@ -18,6 +18,7 @@ import {
   RESOURCE_TREND_WINDOW_MS,
   resolveResourceScope,
   selectResourceSnapshot,
+  splitWorkspaceLabel,
   systemSummaryParts,
   type ResourceTrendSample,
 } from "../resource-monitor-model";
@@ -793,5 +794,14 @@ describe("Mac context and other Zeros apps", () => {
     expect(report).toContain("Memory: physical footprint");
     expect(report).toContain("Mac: Memory pressure Critical · 4% free");
     expect(report).toContain("Other Zeros apps\n  Zeros Alpha ×4");
+  });
+});
+
+describe("workspace labels in rows", () => {
+  it("splits the owning workspace from the program name", () => {
+    expect(splitWorkspaceLabel("Claude Code · w-310 · zeros")).toEqual({ name: "Claude Code", workspace: "w-310 · zeros" });
+    expect(splitWorkspaceLabel("zsh · w-7")).toEqual({ name: "zsh", workspace: "w-7" });
+    expect(splitWorkspaceLabel("Claude Code")).toEqual({ name: "Claude Code", workspace: null });
+    expect(splitWorkspaceLabel("vite · dev")).toEqual({ name: "vite · dev", workspace: null });
   });
 });

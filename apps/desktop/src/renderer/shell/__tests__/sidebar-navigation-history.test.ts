@@ -21,6 +21,8 @@ import { setActiveOrganizationSelection } from "../../features/team/active-team"
 import type { ChatThread, WorkspaceState } from "../../state/store";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import type { WorkspaceNavigationTarget } from "../prefetch-workspace-surface";
+import { goBackInShellHistory } from "../shell-tabs-actions";
+import { connectShellTabs, resetShellTabsForTests } from "../shell-tabs-store";
 import {
   getSidebarNavigationHistory,
   recordSidebarDestination,
@@ -360,5 +362,20 @@ describe("sidebar history recording", () => {
     } finally {
       setActiveOrganizationSelection(null, null);
     }
+  });
+});
+
+describe("going back from a page without the sidebar's button", () => {
+  it("steps back through the connected sidebar's history, and not before it connects", () => {
+    resetShellTabsForTests();
+    dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
+    dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
+    expect(goBackInShellHistory()).toBe(false);
+    expect(page()).toBe("create");
+
+    connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+    expect(goBackInShellHistory()).toBe(true);
+    expect(page()).toBe("customize");
+    resetShellTabsForTests();
   });
 });

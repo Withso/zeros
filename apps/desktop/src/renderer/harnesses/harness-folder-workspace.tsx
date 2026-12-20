@@ -196,6 +196,8 @@ Object.assign(window, {
         id: "review-agent", name: "Review Agent", description: "Review the source", icon: "FileText",
         body: "Review carefully.", path: `${folder}/skills/review-agent/SKILL.md`, content: "# Review source\nReview carefully.",
       }] : [];
+      if (op === "agent_commands_list") return new URLSearchParams(location.search).has("composer-suggestions") && params?.cwd === folder
+        ? [{ name: "hello", description: "Say hello", kind: "command" }] : [];
       if (cloudEnabled && op === "gh_cloud" && params?.action === "source") return {installationId:"33333333-3333-4333-8333-333333333333",repository:{id:"123",owner:"example",name:"project",defaultBranch:"main",private:true}};
       if (cloudEnabled && op === "auth_get_access_token") return { access_token: "fixture-only-access-token" };
       if (cloudEnabled && op === "auth_get_session_user") return { sub: "fixture-user", email: "fixture@example.test", name: "Fixture", provider: "workos" };
@@ -435,14 +437,13 @@ Object.assign(window, {
       return;
     }
     if (selection === "personal-cloud-pro" || selection === "personal-cloud-free") {
-      // A control plane offering the account's Personal organization's cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED).
+      // The account's default organization, whose row offers cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED).
       const seat = selection === "personal-cloud-pro" ? "pro" as const : "free" as const;
-      const personal = { ...createOrganizations[0]!, slug: "fixture", name: "Fixture", isPersonal: true,
-        workspaceCapabilities: { local: true as const, cloud: false }, seat };
+      const personal = { ...createOrganizations[0]!, slug: "fixture", name: "Fixture", isPersonal: true, isDefault: true,
+        workspaceCapabilities: { local: true as const, cloud: true }, seat };
       acceptOrganizationSnapshot({
         user: { id: CLOUD_USER, email: "fixture@example.test", displayName: "Fixture", staffRole: null },
         organizations: [personal], teams: [personal],
-        personalCloud: { organizationId: CLOUD_ORG, slug: "fixture", seat },
       });
       setActiveOrganizationSelection(null, true);
       return;
@@ -557,6 +558,7 @@ function Harness() {
   const activeChatId = useWorkspaceStore((state) => state.activeChatId);
   const drafts = useWorkspaceStore((state) => state.chatComposerDrafts);
   const pendingAutoSend = useWorkspaceStore((state) => state.pendingAutoSend);
+  const parked = useWorkspaceStore((state) => state.parkedTurns);
   const pendingValidation = useWorkspaceStore(
     (state) => state.pendingWorkspaceValidationFolder,
   );
@@ -653,6 +655,7 @@ function Harness() {
                 fullChats: chats,
                 drafts,
                 pendingAutoSend,
+                parked,
                 pendingValidation,
               }
             : {}),

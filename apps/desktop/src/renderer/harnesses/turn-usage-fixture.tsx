@@ -25,6 +25,7 @@ export function TurnUsageFixture() {
             cacheReadTokens: 213376,
             totalCostUsd: cost,
           }}
+          run={{ model: "claude-sonnet-5-5", effort: "high", apiDurationMs: 14_600 }}
         />
       </div>
       <div data-usage-provider="codex">

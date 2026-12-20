@@ -6,7 +6,6 @@
 // only write control; commit, push and pull are agent-driven.
 
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
-import { copyToClipboard } from "../../../shared/lib/clipboard";
 import { plainGitFailure } from "../../../platform/plain-git-failure";
 import { FileItemContextMenu } from "../file-item-menu";
 import { upsertProject } from "../../../state/projects-store";
@@ -63,6 +62,10 @@ import {
   type ChangedFile,
   type TreeNode,
 } from "./changes-parse";
+import {
+  setChangesFolderCollapsed,
+  useChangesCollapsedFolders,
+} from "./changes-collapsed-folders";
 import {
   CHANGE_ROW_HEIGHT,
   LARGE_CHANGE_FILE_LIMIT,
@@ -1100,7 +1103,7 @@ export function useChangesModel({
           setError(failure.summary);
           toast.error(`Couldn't discard ${pathBaseName(file.path)}`, {
             description: failure.summary,
-            action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
+            details: failure.detail,
           });
           // Staged-new discard is unstage → clean. If clean fails, the index
           // still changed; refresh the authoritative generation on failures as
@@ -1185,6 +1188,7 @@ export function ChangesList({
   rowActions,
   scrollKey,
   searchQuery = "",
+  foldKey = "",
 }: {
   sections: Section[];
   detailEmptyStateVisible: boolean;
@@ -1203,8 +1207,11 @@ export function ChangesList({
   /** A path search reveals matching folders without overwriting their normal
    * expansion state. Very large results keep the usual collapsed default. */
   searchQuery?: string;
+  /** Git target whose folded folders persist (changes-collapsed-folders). */
+  foldKey?: string;
 }) {
   const memoryRef = useScrollMemoryRef(scrollKey ?? null);
+  const foldedFolders = useChangesCollapsedFolders(foldKey);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
   const listScrollRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -1317,6 +1324,8 @@ export function ChangesList({
             searchQuery={
               flatFileCount <= LARGE_CHANGE_FILE_LIMIT ? searchQuery : ""
             }
+            foldKey={foldKey}
+            foldedFolders={foldedFolders}
             {...rowActions}
           />
         ))
@@ -1601,14 +1610,11 @@ const FileRow = React.memo(function FileRow({
           )}
         >
           {!committed && <StatusGlyph status={file.status} />}
-          <span className="text-2xxs tabular-nums">
-            {file.lineCountsKnown !== false && file.additions > 0 && (
-              <span className="text-green-text">+{file.additions}</span>
-            )}
-            {file.lineCountsKnown !== false && file.deletions > 0 && (
-              <span className="text-red-text ml-1">−{file.deletions}</span>
-            )}
-          </span>
+          {file.lineCountsKnown === false ? (
+            <span className="text-2xxs tabular-nums" />
+          ) : (
+            <LineCounts additions={file.additions} deletions={file.deletions} />
+          )}
           {/* Square COLOUR is per-file when the scope sets it (All changes mixes
               committed + uncommitted), else the section default. */}
           <StatusSquare
@@ -1636,6 +1642,28 @@ const FileRow = React.memo(function FileRow({
     </FileItemContextMenu>
   ) : row;
 });
+
+/** "+N −M" in the file row's green/red count style; zero sides are omitted. */
+export function LineCounts({
+  additions,
+  deletions,
+  className,
+}: {
+  additions: number;
+  deletions: number;
+  className?: string;
+}) {
+  return (
+    <span className={cn("text-2xxs shrink-0 tabular-nums", className)}>
+      {additions > 0 && <span className="text-green-text">+{additions}</span>}
+      {deletions > 0 && (
+        <span className={cn("text-red-text", additions > 0 && "ml-1")}>
+          −{deletions}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function RowBtn({
   title,
@@ -1789,11 +1817,34 @@ function useTreeExpansion(defaultOpen: boolean, searchQuery: string) {
   return { expanded, toggle };
 }
 
+type FolderFolds = {
+  /** Empty for a list without persisted folds. */
+  foldKey: string;
+  foldedFolders: ReadonlySet<string>;
+};
+
+/** A folder's fold: persisted per workspace, except while a search reveals
+ *  matches or a very large list keeps its session-only collapsed default. */
+function useFolderExpansion(
+  path: string | undefined,
+  collapseFolders: boolean,
+  searchQuery: string,
+  { foldKey, foldedFolders }: FolderFolds,
+) {
+  const session = useTreeExpansion(!collapseFolders, searchQuery);
+  if (!foldKey || !path || collapseFolders || searchQuery) return session;
+  const expanded = !foldedFolders.has(path);
+  return {
+    expanded,
+    toggle: () => setChangesFolderCollapsed(foldKey, path, expanded),
+  };
+}
+
 function TreeSection({
   section,
   searchQuery,
   ...a
-}: { section: Section; searchQuery: string } & RowActions) {
+}: { section: Section; searchQuery: string } & FolderFolds & RowActions) {
   const tree = useMemo(() => buildFileTree(section.files), [section.files]);
   const { expanded, toggle } = useTreeExpansion(true, searchQuery);
   const collapseFolders = section.files.length > LARGE_CHANGE_FILE_LIMIT;
@@ -1826,6 +1877,8 @@ function TreeRow({
   depth,
   collapseFolders,
   searchQuery,
+  foldKey,
+  foldedFolders,
   selected,
   viewedKey,
   viewedVersion,
@@ -1835,8 +1888,13 @@ function TreeRow({
   depth: number;
   collapseFolders: boolean;
   searchQuery: string;
-} & RowActions) {
-  const { expanded, toggle } = useTreeExpansion(!collapseFolders, searchQuery);
+} & FolderFolds & RowActions) {
+  const { expanded, toggle } = useFolderExpansion(
+    node.path,
+    collapseFolders,
+    searchQuery,
+    { foldKey, foldedFolders },
+  );
   if (node.file) {
     return (
       <FileRow
@@ -1862,8 +1920,19 @@ function TreeRow({
         ) : (
           <ChevronRight className="size-3" />
         )}
-        <Folder className="size-3.5" />
-        <span className="truncate">{node.name}</span>
+        <Folder className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{node.name}</span>
+        {/* A folded folder sums its files, aligned with the file rows' counts
+            (the spacer stands in for their status square). */}
+        {!expanded && (
+          <>
+            <LineCounts
+              additions={node.additions ?? 0}
+              deletions={node.deletions ?? 0}
+            />
+            <span aria-hidden className="size-3 shrink-0" />
+          </>
+        )}
       </button>
       {expanded &&
         node.children.map((c) => (
@@ -1873,6 +1942,8 @@ function TreeRow({
             depth={depth + 1}
             collapseFolders={collapseFolders}
             searchQuery={searchQuery}
+            foldKey={foldKey}
+            foldedFolders={foldedFolders}
             selected={selected}
             viewedKey={viewedKey}
             viewedVersion={viewedVersion}

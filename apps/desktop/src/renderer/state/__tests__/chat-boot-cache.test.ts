@@ -137,4 +137,14 @@ describe("synchronous chat boot cache", () => {
     ]);
     expect(loadCachedChatsForBoot().map((chat) => chat.id)).toEqual(["good"]);
   });
+  it("never restores a remote workspace conversation as Local", () => {
+    const local = { id: "local", folder: "/repo", title: "Here" };
+    const remote = { id: "remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", folder: "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002", title: "Elsewhere" };
+    const malformed = { id: "x", folder: "REMOTE:broken", title: "Broken" };
+    setSetting(CHATS_STORAGE_KEY, [remote, malformed]);
+    setSetting(CHATS_BACKUP_KEY, [remote, local]);
+    expect(loadCachedChatsForBoot().map((chat) => chat.id)).toEqual(["local"]);
+    setSetting(CHATS_STORAGE_KEY, [remote, local]);
+    expect(loadCachedChatsForBoot().map((chat) => chat.id)).toEqual(["local"]);
+  });
 });

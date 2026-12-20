@@ -17,6 +17,9 @@ import { SideChatBranchBanner } from "../features/agent/side-chat-banner";
 import { rememberColumnChat, setSideChatSeed } from "../features/agent/side-chat";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import type { WorkbenchTab } from "../shell/workbench/tab-model";
+import { BridgeContext } from "../platform/bridge/use-bridge";
+import { ActionsCtx } from "../features/agent/sessions-context";
+import type { RuntimeClient } from "../platform/bridge/runtime-client";
 
 const now = Date.now();
 const chat = (id: string, title: string, extra: Partial<ChatThread> = {}): ChatThread => ({
@@ -68,6 +71,34 @@ useSessionsStore.getState().setSession("p2", {
   messages: [{ id: "agent", kind: "tool", toolCallId: "agent", title: "Explore the repo", toolKind: "subagent", status: "completed", createdAt: now, updatedAt: now }],
 } as never);
 noteChatsFinished(["c-done"]);
+// p1's background shell commands: a running dev server and a finished test run.
+const backgroundTask = (id: string, command: string, status: "in_progress" | "completed", startedAt: number) => ({
+  id, kind: "tool", toolCallId: id, title: "Background Task", toolKind: "background_task", status,
+  rawInput: { taskId: id, name: command, command }, rawOutput: status === "completed" ? { status: "completed" } : {},
+  createdAt: startedAt, updatedAt: startedAt + 60_000, ...(status === "completed" ? { settledAt: now - 12 * 60_000 } : {}),
+});
+useSessionsStore.getState().setSession("p1", {
+  ...BLANK, cwd: "/repo", agentId: "claude", sessionId: "p1-execution",
+  messages: [
+    backgroundTask("task-test", "pnpm test --filter auth", "completed", now - 20 * 60_000),
+    backgroundTask("task-dev", "pnpm dev", "in_progress", now - 4 * 60_000),
+  ],
+} as never);
+const outputReads: string[] = [];
+// Only background output reads answer; every subscription is inert.
+const bridge = new Proxy({
+  status: "connected",
+  request: async (message: { type: string; taskId?: string }) => {
+    outputReads.push(message.taskId ?? "");
+    return { type: "WORKSPACE_RESPONSE", op: message.type, result: message.taskId === "task-dev"
+      ? { taskId: "task-dev", truncated: false, totalBytes: 400,
+          output: "\u001b[2m$ pnpm dev\u001b[0m\n\n> atlas@0.1.0 dev\n> vite --port 5173\n\n  \u001b[32mVITE v7.1.4\u001b[0m  ready in 412 ms\n\n  Local:   http://localhost:5173/\n  Network: use --host to expose\n\n12:41:07 [vite] page reload src/routes/login.ts\n12:41:09 [vite] hmr update /src/lib/redirect.ts\n" }
+      : { taskId: message.taskId, truncated: false, totalBytes: 0, output: "" } };
+  },
+} as Record<string | symbol, unknown>, { get: (target, key) => (key in target ? target[key] : () => () => {}) }) as unknown as RuntimeClient;
+const stops: string[] = [];
+const actions = { stopBackgroundTask: async (_chatId: string, taskId: string) => { stops.push(taskId); } } as never;
+Object.assign(window, { __agentsTabFixture: { outputReads, stops } });
 
 const tab = { id: "agents", type: "agents", title: "Agents" } as WorkbenchTab;
 const seed = {
@@ -77,7 +108,7 @@ const seed = {
 };
 
 createRoot(document.getElementById("root")!).render(
-  <TooltipProvider>
+  <BridgeContext.Provider value={bridge}><ActionsCtx.Provider value={actions}><TooltipProvider>
     <main className="bg-bg1 text-fg1 flex min-h-screen items-start gap-6 p-6">
       <section id="agents-tab-panel" className="border-border1 h-[820px] w-[600px] overflow-hidden rounded-lg border">
         <AgentsTab tab={tab} active scope="/repo" />
@@ -87,5 +118,5 @@ createRoot(document.getElementById("root")!).render(
         <SideChatBranchBanner seed={{ ...seed, quote: "Ran pnpm test --filter auth · 42 passed" }} />
       </section>
     </main>
-  </TooltipProvider>,
+  </TooltipProvider></ActionsCtx.Provider></BridgeContext.Provider>,
 );

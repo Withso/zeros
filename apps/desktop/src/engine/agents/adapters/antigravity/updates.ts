@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { ErrorNoticeUpdate } from "@zeros/protocol/agent-events";
 import { antigravityApiKeyDir } from "./launch";
+import { MCP_LOCAL_GATEWAY, mcpGatewayServerKey } from "../../../../../shared/mcp-tool-identity";
 
 const planInput = z.object({
   Path: z.string(),
@@ -84,6 +85,22 @@ export function enrichAntigravityUpdate(
       },
     },
   ];
+}
+
+/** agy names an MCP tool `mcp_<server>_<tool>` and reports its calls as kind
+ * other. Mark one an MCP call, titled by the server it reached as the shared
+ * reader spells it (`mcp__<server>__<tool>`), so its row reads as one and a
+ * failed call earns the chat's notice (B1). `servers`: the MCP servers this
+ * chat gave agy, by name; the longest that fits wins. */
+export function markAntigravityMcpCall(update: Record<string, unknown>, servers: readonly string[]): void {
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return;
+  if (typeof update.name !== "string" || !update.name.startsWith("mcp_")) return;
+  const native = update.name.slice("mcp_".length);
+  const server = [...new Set([MCP_LOCAL_GATEWAY, ...servers])].sort((a, b) => b.length - a.length)
+    .find((name) => native.length > name.length + 1 && native.startsWith(`${name}_`));
+  if (!server) return;
+  update.kind = "mcp";
+  update.title = `mcp__${mcpGatewayServerKey(server)}__${native.slice(server.length + 1)}`;
 }
 
 // agy reports a turn it could not start as an ordinary agent message, e.g.

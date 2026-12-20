@@ -14,6 +14,8 @@ describe("reviewFilesStillFresh", () => {
   it("re-reads when the head or base moved", () => {
     expect(reviewFilesStillFresh({ ...cached, meta: { refreshKey: 0, at: now }, publishedDiff: true, prHeadSha: "c".repeat(40) })).toBe(false);
     expect(reviewFilesStillFresh({ ...cached, meta: { refreshKey: 0, at: now }, publishedDiff: true, reviewBaseSha: "c".repeat(40) })).toBe(false);
+    expect(reviewFilesStillFresh({ ...cached, publishedDiff: true, prHeadSha: head, prBaseSha: "c".repeat(40) })).toBe(false);
+    expect(reviewFilesStillFresh({ ...cached, publishedDiff: true, prHeadSha: head, prBaseSha: base })).toBe(true);
   });
 
   it("ages out a diff with no known head, and a local base diff", () => {

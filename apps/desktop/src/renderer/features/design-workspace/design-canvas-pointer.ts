@@ -96,7 +96,7 @@ export class DesignCanvasPointer {
     }
     const body = target === this.viewport || target === this.world || target === this.world.parentElement ||
       nativeFrame?.parentElement === this.world;
-    if (!body || target?.closest("[data-design-controls], [data-design-canvas-tools-rail], [data-design-motion-timeline]")) {
+    if (!body || target?.closest("[data-design-controls], [data-design-canvas-tools-rail]")) {
       this.leave();
       return;
     }

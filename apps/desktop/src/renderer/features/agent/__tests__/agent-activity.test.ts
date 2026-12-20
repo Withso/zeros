@@ -3,7 +3,9 @@ import {
   agentActivity,
   agentExecutionActivity,
   chatAgentActivity,
+  chatCompacting,
   chatWorkingActivity,
+  cloudSendInFlight,
   combinedAgentActivity,
   parkedOnUser,
   workingActivity,
@@ -213,5 +215,52 @@ describe("a chat tab the moment its message is sent", () => {
         }),
       ).toBeNull();
     }
+  });
+});
+
+// R13-10: a stopped cloud row stays working while this Mac still holds a send for one of its chats.
+describe("cloudSendInFlight", () => {
+  const cloud = { ...BLANK, cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
+  it("holds a cloud send in flight, waiting for acceptance or for the workspace to start", () => {
+    expect(cloudSendInFlight(cloud)).toBe(false);
+    expect(cloudSendInFlight(cloud, "turn")).toBe(true);
+    expect(cloudSendInFlight({ ...cloud, cloudPromptPending: true })).toBe(true);
+    expect(cloudSendInFlight({ ...cloud, cloudSendWait: { state: "waiting", phase: "starting-workspace" } })).toBe(true);
+    expect(cloudSendInFlight({ ...cloud, cloudSendWait: { state: "failed" } })).toBe(false);
+  });
+  it("is never true for a Local chat or a missing session", () => {
+    expect(cloudSendInFlight(undefined, "turn")).toBe(false);
+    expect(cloudSendInFlight({ ...BLANK, cwd: "/repo", cloudPromptPending: true }, "turn")).toBe(false);
+  });
+});
+
+describe("a chat compacting its context", () => {
+  const compaction = (status: "pending" | "in_progress" | "completed" | "failed", trigger = "auto") => ({
+    id: `compact-${status}`, kind: "tool" as const, toolCallId: `compact-${status}`, title: "Compacting..",
+    toolKind: "compaction", status, rawInput: { trigger },
+  });
+  const text = { id: "reply", kind: "text" as const, role: "agent" as const, text: "Done." };
+  const chat = (status: AgentSessionState["status"], messages: unknown[]) =>
+    ({ ...BLANK, agentId: "codex", status, messages }) as unknown as AgentSessionState;
+
+  it("follows the latest compaction row, during a turn or from Compact now outside one", () => {
+    expect(chatCompacting(chat("streaming", [text, compaction("in_progress")]))).toBe(true);
+    expect(chatCompacting(chat("ready", [compaction("pending", "manual")]))).toBe(true);
+    expect(chatCompacting(chat("streaming", [compaction("in_progress"), text]))).toBe(true);
+    expect(chatCompacting(chat("streaming", [compaction("completed"), text]))).toBe(false);
+    expect(chatCompacting(chat("ready", [compaction("in_progress"), compaction("failed")]))).toBe(false);
+    expect(chatCompacting(chat("streaming", [text]))).toBe(false);
+    expect(chatCompacting(undefined)).toBe(false);
+  });
+
+  it("ignores a running row left behind by a chat with no live agent", () => {
+    for (const status of ["idle", "failed", "auth-required"] as const)
+      expect(chatCompacting(chat(status, [compaction("in_progress")]))).toBe(false);
+  });
+
+  it("reads a replaced message list again", () => {
+    const running = chat("streaming", [compaction("in_progress")]);
+    expect(chatCompacting(running)).toBe(true);
+    expect(chatCompacting({ ...running, messages: [compaction("completed")] } as unknown as AgentSessionState)).toBe(false);
   });
 });

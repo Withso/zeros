@@ -2,6 +2,9 @@
 // (`pnpm electron:dev --env <slot>/<lease>`). Mirrors the preview branch of
 // apps/desktop/electron/dev-workos-auth-policy.ts; nothing here reads or
 // writes the shared Alpha profile.
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { fetchPublicAuthValues, publicAuthValues } from "./dev-auth-profile.mjs";
 
 export const PREVIEW_API_ORIGIN = "https://dev-api.zeros.build";
@@ -69,4 +72,40 @@ export function previewInstanceAuthEnvironment(rawTarget, processEnv) {
 export function previewInstanceSlugs(target, count) {
   if (!Number.isInteger(count) || count < 1 || count > MAX_PREVIEW_INSTANCES) throw new Error("Invalid preview instance count");
   return Array.from({ length: count }, (_, index) => `preview-${target.lease}-${String.fromCharCode(97 + index)}`);
+}
+
+/** The fixture (a–f) each copy opens signed in as, one per copy, in order.
+ * Only on-demand previews (`zd-<8 characters>`) have fixture sessions. */
+export function parsePreviewFixtures(raw, count, target) {
+  const fixtures = typeof raw === "string" ? raw.split(",") : [];
+  if (!/^zd-[a-z0-9]{8}$/.test(target.slot)) throw new Error("--fixture needs an on-demand preview, zd-<8 characters>/<lease>");
+  if (fixtures.length !== count || fixtures.some(fixture => !/^[a-f]$/.test(fixture)))
+    throw new Error(`--fixture needs one fixture from a to f per copy (${count}), for example ${"abcd".slice(0, count).split("").join(",")}`);
+  return fixtures;
+}
+
+/** A private assignment file per copy holding a random proof that only that
+ * copy presents to Zeros Internal; only SHA-256 challenges are returned for
+ * the agent to register. Files are created 0600 and never overwritten. */
+export function writePreviewSessionAssignments(target, slugs, fixtures, directory) {
+  const stat = fs.lstatSync(directory);
+  if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()) || (stat.mode & 0o077) !== 0)
+    throw new Error("Fixture session assignments need a private directory");
+  const preview = target.slot.slice(3);
+  return slugs.map((slug, index) => {
+    const proof = randomBytes(32).toString("hex");
+    const file = path.join(directory, `${slug}.json`);
+    const body = JSON.stringify({ kind: "desktop-session", preview, lease: target.lease, fixture: fixtures[index], proof });
+    fs.writeFileSync(file, body, { mode: 0o600, flag: "wx" });
+    return { slug, fixture: fixtures[index], file, challenge: createHash("sha256").update(proof).digest("hex") };
+  });
+}
+
+/** Tool calls for the agent, one per fixture; challenges only, never proofs. */
+export function previewSessionRegistrations(target, assignments) {
+  const byFixture = new Map();
+  for (const { fixture, challenge } of assignments) byFixture.set(fixture, [...(byFixture.get(fixture) ?? []), challenge]);
+  return [...byFixture].map(([fixture, challenges]) => ({
+    environment: "dev", preview_id: target.slot.slice(3), lease_generation: "<full lease generation>", fixture, challenges,
+  }));
 }

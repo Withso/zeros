@@ -1,9 +1,10 @@
+import { activityChannels, signalActivity } from "./api/activity.js";
 import { repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
-import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, recordWorkspaceMcpDelivery, resolveWorkspaceMcpConfiguration, resolveWorkspaceMcpTurn } from "./workspace-repository-mcp.js";
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
@@ -37,6 +38,12 @@ import { CloudV2SharedBaseResolver, CloudV2SharedBases, CloudV2SharedBaseSweeper
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
+import { revokeGithubInstallationToken } from "../github-installation-tokens.js";
+import { readBotSource } from "./bot-source.js";
+import { CloudBotEvents } from "./bot-events.js";
+import { CloudBotConversations } from "./bot-conversations.js";
+import { CloudBots } from "./bots.js";
+import { readBotAgents } from "./bot-options.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
 import { organizationCloneToken, organizationSubmoduleRepository } from "./organization-github.js";
 import { readSubmoduleLevel } from "./submodules.js";
@@ -91,6 +98,8 @@ import { CloudApiCredentials } from "./api/credentials.js";
 import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
+import { CloudDeviceMachines } from "./local-commands/machines.js";
+import { CloudDevicePairings } from "./local-commands/pairings.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
@@ -101,6 +110,7 @@ import { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { CloudWorkspaceGithubReadTokens } from "./workspace-sync/github-read-token.js";
 import { CLOUD_V2_LIVE_ACCESS, requireWorkspaceCreator } from "./workspace-access.js";
 
+import { executionWorkerRequired } from "./execution/errors.js";
 import { CloudExecutionContexts, type CachedTokenContext } from "./execution/store.js";
 import { ExecutionAuthorizationCache, authorizationHint } from "./execution/authorization-cache.js";
 import { ProviderStopCheck } from "./provider-stop.js";
@@ -112,8 +122,12 @@ import { CloudExecutionAuthority } from "./execution/authority.js";
 import { AuthorityBarrier } from "./execution/authority-barrier.js";
 import { AuthorityPull } from "./execution/authority-pull.js";
 import { CloudExecutionLogins } from "./execution/logins.js";
+import { readCloudAgentOptions } from "./agent-options.js";
 import { startWorkerSessionCache } from "./worker-session-cache.js";
 import { activityLoginRefresh } from "./activity-logins.js";
+import { CloudFileLinks } from "./file-links/store.js";
+import { CloudFileLinkPasses, startFileLinkRunner } from "./file-links/passes.js";
+import { fileLinkDialer } from "./file-links/worker-session.js";
 
 const PROXY_TOKEN_TTL_MS = 24 * 60 * 60_000;
 
@@ -153,6 +167,12 @@ export async function answerCloudV2Offline(store: HistoryStore,
     if (!(error instanceof HttpError)) throw error;
     return { ...reply, type: "WORKSPACE_ERROR", code: error.code, message: error.message };
   }
+}
+
+/** The desktop copy of Zeros paired with this deployment, which a worker's
+ * ZEROS_WORKSPACE_URL opens. */
+export function workerLinkScheme(channel: Config["deploymentChannel"]): "zeros" | "zeros-alpha" | "zeros-dev" {
+  return channel === "production" ? "zeros" : channel === "alpha" ? "zeros-alpha" : "zeros-dev";
 }
 
 /** How long a new replica waits before returning creates early. */
@@ -207,8 +227,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // One lease per process, whichever flags use it.
   const processLease = v2.devicePresenceLease || v2.relayClientLease ? new ProcessLease(leasePool, PROCESS_LEASE_HOLDERS, { logger: console }) : undefined;
   const presenceLease = v2.devicePresenceLease ? processLease : undefined;
-  const deployDrain = v2.deployDrain ? new DeployDrain() : undefined;
+  const deployDrain = v2.deployDrain ? new DeployDrain({ log: line => console.log(line) }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
+  // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
+  const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
+  // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
+  localCommands.machineTargets = devicePairings !== undefined && v2.deviceCommands === true;
+  const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
+  // File links stay in Dev previews too: off, nothing below is built, so no route answers and no runner queries.
+  const fileLinks = config.previewWorkOS && v2.fileLinks ? new CloudFileLinks(pool) : undefined;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;
@@ -242,17 +269,39 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       (result, generation) => github.metadata.recordPr(context, result, generation));
   };
   const environments = new CloudEnvironments(pool, keys, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
+  const botAssignment = async (workspace: CloudV2Workspace) => {
+    if (!routes.bots?.conversations) throw new HttpError(409, "bot_delivery_unavailable", "Bot delivery is unavailable.");
+    return routes.bots.conversations.assignment(workspace);
+  };
   const githubToken = async (workspace: CloudV2Workspace, purpose: "git" | "gh" = "git", failedTokenSha256?: string, repository?: string, holdMs?: number) => {
     if (isDevFixture(workspace)) throw new HttpError(403, "github_access_denied", "This Dev fixture uses the assigned broker.");
+    if (workspace.botParent) {
+      const bot = await botAssignment(workspace);
+      const target = bot.repositories.find(r => r.repository === (repository ?? workspace.repository).toLowerCase());
+      if (purpose !== "git" || !target) throw new HttpError(403, "github_access_denied", "This operation is unavailable.");
+      // Only an installation token restricted to reading this one checkout may enter the parent VM.
+      return github.token({ organizationId: bot.organizationId, userId: bot.ownerUserId },
+        { repository: target.repository, repositoryId: target.repositoryId }, "read", "sync", async () => { await botAssignment(workspace); });
+    }
     if (!repository || repository.toLowerCase() === workspace.repository.toLowerCase())
       return github.workspaceToken(workspace, "user", purpose, failedTokenSha256, ...(holdMs ? [holdMs] : []));
     // Another repository of a workspace of several, checked as its creator, or a submodule it fetches (read-only).
     return workspaceRepositoryToken(pool, github.token, workspace, repository, purpose, () => authorizeSource(workspace), failedTokenSha256, holdMs);
   };
-  const githubWorkerToken: NonNullable<CloudV2WorkerRouteDeps["githubWorkerToken"]> = (session, purpose, holdMs) => github.workerToken(async tx => {
-    const workspace = await session(tx);
-    return workspace?.creatorUserId && !isDevFixture(workspace) ? { workspaceId: workspace.id, userId: workspace.creatorUserId } : null;
-  }, purpose, holdMs);
+  const githubWorkerToken: NonNullable<CloudV2WorkerRouteDeps["githubWorkerToken"]> = (session, purpose, holdMs) => {
+    let first: CloudV2WorkerSession | undefined;
+    return github.workerToken(async tx => {
+      const workspace = await session(tx);
+      first ??= workspace ?? undefined;
+      return workspace?.creatorUserId && !workspace.botParent && !isDevFixture(workspace) ? { workspaceId: workspace.id, userId: workspace.creatorUserId } : null;
+    }, purpose, holdMs, async () => {
+      // The route's own source step before githubToken, with the session's revisions as the proof; a stopping workspace
+      // has none and is served there.
+      if (!first || first.state === "stopping") return false;
+      await continueSource(first, first);
+      return true;
+    });
+  };
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
   // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
   // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
@@ -269,8 +318,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     sharedBaseSeen.set(name, { at: Date.now(), present });
     return present;
   };
+  const previewBotHomes = !!preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id
+    && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
-    { readyCopies: v2.readyCopies === true, sharedBase,
+    { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
@@ -293,7 +344,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const projectRoutes = repositoryLevels && projects ? {
     levels: repositoryLevels,
     projects,
-    warm: (organizationId: string, userId: string, targets: readonly CloudSourceTarget[]) => github.source.targets(organizationId, userId, targets, true),
+    // The same named check a project create runs, so Create can show which repository is out of reach.
+    warm: (organizationId: string, userId: string, targets: readonly CloudSourceTarget[]) =>
+      github.source.targets(organizationId, userId, targets, true, { nameDenied: true, parallel: true }),
     resolveMemberRepository,
     visibleInstallation: async (organizationId: string, userId: string, installationId: number) => {
       const http = (await memberGithub(organizationId, userId)).api.http;
@@ -383,6 +436,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return target;
   };
   const authorizeSource: typeof github.authorizeSource = async (workspace, options) => {
+    if (workspace.botParent?.projectless) { await botAssignment(workspace); return; }
     if (isDevFixture(workspace)) { await fixtureRun(workspace); return; }
     return github.authorizeSource(workspace, options);
   };
@@ -390,6 +444,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const runtimeUpdates = new RuntimeAdoption({ handoffs: runtimeHandoffs, store, compute, runtimeForWorkspace,
     drainActive: () => buildDrainActive(pool), logger: console, liveUpdates: v2.runtimeLiveUpdates !== false });
   const continueSource: typeof github.continueSource = async (workspace, proof) => {
+    if (workspace.botParent?.projectless) {
+      await botAssignment(workspace);
+      return { recheckAt: Date.now() + 60_000 };
+    }
     if (isDevFixture(workspace)) {
       const run = await fixtureRun(workspace);
       return { recheckAt: Math.min(run.expiresAt, Date.now() + 60_000) };
@@ -398,10 +456,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const workspaceSync = new CloudWorkspaceSync(pool, localDevices, store, keys, signer, continueSource);
   workspaceSync.terminals = v2.directTerminals === true;
+  workspaceSync.design = v2.directDesign === true;
   workspaceSync.reads = v2.directReads === true;
   workspaceSync.grantLife = v2.directGrantLife === true;
+  workspaceSync.repositories = v2.syncRepositories === true;
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token,
     config.github?.accountConnection === true);
+  workspaceGithubReadTokens.repositories = v2.syncRepositories === true;
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);
   const execution: CloudExecutionContexts = new CloudExecutionContexts(pool, {
@@ -423,12 +484,17 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return submodule ? readOnlyToken(await github.token(scope, repositoryTarget, "read", "sync", () => check(), failed))
         : github.token(scope, repositoryTarget, "user", purpose, () => check(), failed);
     },
-    ...(mcp ? { mcpAuthorization: async (context, check, id, force) => {
+    ...(mcp ? { mcpAuthorization: async (context, check, id, force, startedWith, account) => {
       const { workspace } = await execution.workspace(context.workspace_id, context.user_id!);
       const target = await github.identities.primary(workspace); await check();
-      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force);
+      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force, startedWith,
+        account !== undefined ? { account } : {});
       await check(); return result;
     } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAuthorization"> : {}),
+    // The same save, and the same authority check, as the organization route's Always allow.
+    ...(mcp ? { mcpAlwaysAllow: async (context, id, input) => {
+      return mcp.store.allowTool(context.org_id, context.user_id!, id, input);
+    } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAlwaysAllow"> : {}),
     material: (context, check, transaction) => {
       const read = async (tx: Tx) => {
         const row = (await tx.query<Parameters<typeof cloudV2WorkspaceFromRow>[0]>(
@@ -437,11 +503,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         const workspace = cloudV2WorkspaceFromRow(row);
         const gitIdentity = await storedGitIdentity(tx, { organizationId: context.org_id, userId: context.user_id! });
         const environment = context.kind === "client" ? undefined : await environments.resolveExecution(workspace, context.user_id!, context.id, tx);
-        // A workspace of several repositories: each repository's servers, together.
-        const mcpServers = context.kind === "turn" && mcp ? await resolveWorkspaceMcpServers(mcp.store, tx, workspace, context.user_id!,
+        // A workspace of several repositories: each repository's servers, together, with the account each signs in with.
+        const mcpTurn = context.kind === "turn" && mcp ? await resolveWorkspaceMcpTurn(mcp.store, tx, workspace, context.user_id!,
           await github.identities.primary(workspace, tx), line => console.warn(line)) : undefined;
         await check(tx);
-        return { ...(environment ? { environment } : {}), ...(mcpServers ? { mcpServers } : {}), gitIdentity };
+        return { ...(environment ? { environment } : {}), ...(mcpTurn ? { mcpServers: mcpTurn.servers, mcpAccounts: mcpTurn.accounts } : {}), gitIdentity };
       };
       return transaction ? read(transaction) : withSystemTx(pool, read);
     },
@@ -466,6 +532,42 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }) } : {};
   const workerConfig = async (workspace: CloudV2Workspace & Partial<Pick<CloudV2WorkerSession, "loginRevision" | "executionMode">>, mode: "admission" | "continuation" = "admission",
     proof?: CloudSourceProof): Promise<ConfigFrame> => {
+    if (workspace.botParent) {
+      const { chatId, fast, agent } = workspace.botParent;
+      if (workspace.executionMode === "active" || !workspace.loginRevision) throw executionWorkerRequired();
+      const bot = await botAssignment(workspace);
+      const login = await logins(bot.ownerUserId, bot.organizationId, agent);
+      const agents = await cloudV2AgentConfig({ [agent]: login }, proxyBase, async () => { throw executionWorkerRequired(); });
+      if (!agents[agent]) throw new HttpError(409, "bot_model_unavailable", "Reconnect the Bot's agent.");
+      if (workspace.botParent.projectless) return {
+        t: "config", botParent: { chatId, fast, projectless: true }, agents, loginRevision: workspace.loginRevision,
+        agentInteractions: 1, promptOutbox: 1, pushSignals: 1,
+        workspace: {
+          id: workspace.id, organizationId: workspace.organizationId, repository: "bot",
+          checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [],
+        },
+      };
+      const { layout, primary, baseCommit } = await withSystemTx(pool, async tx => ({
+        layout: await workerRepositories(tx, workspace, { forked: false }),
+        primary: await github.identities.primary(workspace, tx),
+        baseCommit: await store.baseCommit(workspace.id, tx),
+      }), { consistentRead: true });
+      const first = { ...primary, previousRepositories: [workspace.repository] };
+      const repos = repositoriesConfig(layout, first);
+      return {
+        t: "config", botParent: { chatId, fast }, agents, loginRevision: workspace.loginRevision,
+        agentInteractions: 1, promptOutbox: 1, pushSignals: 1,
+        workspace: {
+          id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
+          checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
+          github: first, ...(baseCommit ? { baseCommit } : {}),
+          ...(repos.repositories ? { root: repos.root, repositories: repos.repositories.map(
+            ({ repository, checkoutPath, branch, baseBranch, github, baseCommit }) => ({
+              repository, checkoutPath, branch, baseBranch, ...(github ? { github } : {}), ...(baseCommit ? { baseCommit } : {}),
+            })) } : {}),
+        },
+      };
+    }
     const fixture = isDevFixture(workspace) ? await fixtureRun(workspace) : undefined;
     const devFixture = fixture ? { url: devGithub!.gitUrl, capability: fixture.capability } : undefined;
     if (workspace.executionMode === "active" || workspace.executionMode === undefined && await execution.active(workspace.id)) {
@@ -515,15 +617,19 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
     const { repositoryBinding, behavior } = access;
     const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
-    const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
+    const { selectedLogins, baseCommit, environment, mcp: mcpConfiguration, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
       layout: await workerRepositories(tx, workspace, { forked }),
       // Creator path: each later repository's own pinned environment.
       repositoryEnvironments: await environments.resolveRepositories(workspace, tx),
       selectedLogins: await logins.all(workspace.creatorUserId, workspace.organizationId, tx),
       baseCommit: await store.baseCommit(workspace.id, tx),
       environment: await environments.resolve(workspace, tx),
-      mcpServers: mcp ? await resolveWorkspaceMcpServers(mcp.store, tx, workspace, workspace.creatorUserId, repositoryBinding, line => console.warn(line)) : undefined,
+      mcp: mcp ? await resolveWorkspaceMcpConfiguration(mcp.store, tx, workspace, workspace.creatorUserId, repositoryBinding, line => console.warn(line)) : undefined,
     }), { consistentRead: true });
+    const mcpServers = mcpConfiguration?.servers;
+    // D87: of the servers the creator's choices leave out, those this worker had; a running turn may keep calling them.
+    const mcpKeepRunning = mcpConfiguration ? await withSystemTx(pool, tx => recordWorkspaceMcpDelivery(tx, workspace.id,
+      mcpConfiguration.servers.map(server => server.id), mcpConfiguration.leftOut)) : [];
     const agents = await cloudV2AgentConfig(selectedLogins, proxyBase, proxy);
     const gitIdentity = await access.gitIdentity();
     return {
@@ -552,6 +658,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       agents,
       ...(environment ? { environment } : {}),
       ...(mcpServers ? { mcpServers } : {}),
+      ...(mcpKeepRunning.length ? { mcpKeepRunning } : {}),
+      ...(mcpConfiguration?.offHere.length ? { mcpOffHere: mcpConfiguration.offHere } : {}),
     };
   };
 
@@ -565,7 +673,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // same flag folds a send's two checks into one statement (routes.ts promptGate).
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
+  const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
+  const noBotProject = (): never => { throw new HttpError(404, "project_not_found", "Project not found."); };
   const routes: CloudV2RouteDeps = {
+    ...(botEvents ? { botEvents } : {}),
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
     ...(devChatWrites ? { devChatWrites } : {}),
@@ -579,6 +690,33 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.asyncCreate !== false ? { asyncCreate: () => Date.now() >= asyncCreateFrom } : {}),
     installedRepositories: organizationId => store.installedRepositories(organizationId),
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
+    ...(botEvents ? { bots: {
+      store: new CloudBots(pool),
+      listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
+      readSource: async (bot, target, query, revision, check) => {
+        if (!projects) noBotProject();
+        if (!config.github) throw new HttpError(503, "github_unavailable", "GitHub is unavailable.");
+        const { repository, repositoryId } = target;
+        const { token, expiresAt } = await github.token({ organizationId: bot.organizationId, userId: bot.ownerUserId },
+          { repository, repositoryId }, "read", "sync", check);
+        try {
+          // The installation grant is bound to one repository. Intermediate Git objects stay here.
+          // The turn and project are checked again before any bytes reach the worker.
+          const http = new CloudGithubHttp({ apiBaseUrl: config.github.apiBaseUrl, token, assertCurrent: async () => {
+            if (Date.now() >= expiresAt) throw new HttpError(409, "github_authorization_expired", "Try the project read again.");
+          } });
+          return await readBotSource(http, target, query, revision);
+        } finally {
+          await revokeGithubInstallationToken(fetch, config.github, token).catch(() => {});
+        }
+      },
+      getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
+      authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
+        projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
+      options: (org: string, user: string) => readBotAgents(pool, org, user),
+      // Synthetic Dev preview owners hold no staff role.
+      ...(config.deploymentChannel !== "development" ? { internalOnly: true } : {}),
+    } } : {}),
     ...(projects && readyCopies ? { projectSubmodules } : {}),
     ...(readyCopies ? { readyCopies: { status: (organizationId: string, viewer?: string | null) => readyCopies.status(organizationId, viewer ?? null),
       failures: (organizationId: string) => readyCopies.failureSummaries(organizationId, new Date()),
@@ -605,11 +743,20 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(v2.deviceSyncHints ? { syncHints: true } : {}),
       ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}), ...(deployDrain ? { drain: deployDrain } : {}) },
     workspaceSync,
+    ...(config.previewWorkOS ? { cliMirrors: true } : {}),
+    // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
+    ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings } : {}),
+    // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
+    ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines } } : {}),
+    ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
+    agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
+  const observer = new CloudV2PromptSignals();
+  if (routes.bots) routes.bots.conversations = new CloudBotConversations(pool, store, routes, routes.bots);
   const api = { credentials: apiCredentials,
-    service: new CloudApiService({ store, routes, credentials: apiCredentials, appBaseUrl: new URL(config.inviteLinkBase).origin }) };
+    service: new CloudApiService({ store, routes, observer, credentials: apiCredentials, appBaseUrl: new URL(config.inviteLinkBase).origin }) };
   const workerRoute = async (id: string) => {
     const route = await store.workerRoute(id);
     if (!route) return null;
@@ -617,6 +764,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return { ...route, bootId: handoff.blocked ? null : route.bootId, ...(handoff.stopBootIds ? { stopBootIds: handoff.stopBootIds } : {}),
       token: route.portToken ? openPortToken(route.portToken, id, keys) : null };
   };
+  const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
+    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
   const liveSignals = new LiveRecoverySignals(pool, listenerPool);
   const liveStore = new LiveRecoveryStore(pool);
   const liveRecovery = roles.relay ? new CloudLiveRecovery({ route: workerRoute,
@@ -642,8 +791,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const appAccessCache = roles.relay ? startAppAccessCache(v2.appAccessCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
-    apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
-    localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
+    apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
+    localCommandsEnabled: id => localCommands.enabled(id), deviceCommands: () => localCommands.machineTargets, historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
     historyGzip: v2.historyGzip === true,
@@ -678,13 +827,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
   const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+    ...(routes.bots?.conversations && v2.promptOutbox ? { botConversations: routes.bots.conversations } : {}),
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
       readySignals.applied(id, boot);
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     recovery: recoveryStore,
-    outboundProof: binding => liveSignals.worker(binding),
+    outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),
     apiConfiguration,
     localCommands: { requests: localCommands, signals: localCommandSignals },
@@ -709,17 +859,28 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
-      return authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, await github.identities.primary(workspace), id, force);
+      const first = await github.identities.primary(workspace);
+      const authorize = (kept?: ReadonlySet<string>) => authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, first, id, force, kept);
+      try { return await authorize(); } catch (error) {
+        if (!(error instanceof HttpError && error.code === "not_found")) throw error;
+        // D87: a server its creator's choices left out signs in only while the worker may keep it for a running turn.
+        // Read only once the choices refuse it, so an ordinary sign-in costs no extra query.
+        const kept = keptForSignIn(await withSystemTx(pool, tx => keptWorkspaceMcpServers(tx, workspace.id)), id);
+        if (!kept) throw error;
+        return authorize(kept);
+      }
     } } : {}),
     promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
     historyGzip: v2.historyGzip === true,
     waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
-    channels: ["zeros_cloud_v2_prompts"],
-    onReady: () => { promptSignals.wakeAll(); connections?.promptNotifications(true); },
-    onDisconnect: () => { connections?.promptNotifications(false); promptSignals.wakeAll(); },
+    channels: ["zeros_cloud_v2_prompts", ...activityChannels, ...(botEvents?.channels ?? [])],
+    onReady: () => { botEvents?.wakeAll(); observer.wakeAll(); promptSignals.wakeAll(); connections?.promptNotifications(true); },
+    onDisconnect: () => { botEvents?.wakeAll(); connections?.promptNotifications(false); observer.wakeAll(); promptSignals.wakeAll(); },
     onNotification: notice => {
+      if (botEvents?.channels.includes(notice.channel)) return botEvents.notify(notice.channel, notice.payload);
+      if (notice.channel !== "zeros_cloud_v2_prompts") return signalActivity(observer, notice.channel, notice.payload);
       if (!/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) return;
       promptSignals.wake(notice.payload!); connections?.hintPrompts(notice.payload!);
     },
@@ -779,7 +940,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.environmentReloadQuiet ? { onDisconnect: () => environmentSignals.wakeAll() } : {}),
     onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
-      if (notice.channel === CLOUD_V2_BOOT_CHANNEL) { readySignals.notification(notice.payload ?? ""); return; }
+      if (notice.channel === CLOUD_V2_BOOT_CHANNEL) {
+        // A new boot's hello ends a relay connect waiting out a boot that refused its grant (an in-VM worker restart).
+        const hello = readySignals.notification(notice.payload ?? "");
+        if (hello) connections?.hintBoot(hello);
+        return;
+      }
       if (notice.channel === CLOUD_ENVIRONMENT_RELOAD_CHANNEL) {
         if (/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) environmentSignals.wake(notice.payload!);
         return;
@@ -886,7 +1052,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     open: (sealed: unknown, id: string, object: string) => openCheckpointKey(sealed, id, object, keys),
   };
   const recovery = roles.lifecycle ? new CloudRecovery({
-    store: recoveryStore, compute, runtime, publicKeys: signer.publicKeys, checkpoints,
+    store: recoveryStore, compute, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, checkpoints,
     ...(config.workerEventScheduling ? { listener: { healthy: (): boolean => lifecycleChanges?.healthy() === true } } : {}),
     authorize: async workspace => {
       if (!workspace.recoveryAttemptId || !await lifecycleExecution(execution, workspace, { recoveryId: workspace.recoveryAttemptId }))
@@ -912,7 +1078,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return github.token({ organizationId: workspace.organizationId, userId: actor.userId }, target, "read", "sync", actor.check);
     }),
     recordUnrestoredSubmodules: (id, change) => store.recordUnrestoredSubmodules(id, change),
-    bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl, CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: workspace.id }),
+    bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl, CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: workspace.id,
+      CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),
     sandboxName: (workspace, attempt) => `${cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner)}-r${attempt.slice(0, 8)}`,
     sealToken: (token, id) => sealPortToken(token, id, keys), openToken: (envelope, id) => openPortToken(envelope, id, keys),
     ready: async (workspace, attempt) => {
@@ -924,7 +1091,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const builder = roles.lifecycle ? new CloudV2ComputerBuilder({
-    computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
+    designPreview: v2.directDesign === true,
+    computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true,
     cloneToken: async (organizationId, userId, target) => {
       return (await github.token({ organizationId, userId }, target, "read", "computer",
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
@@ -944,6 +1112,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The shared base: built for each pinned runtime, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
+      workerWatchdog: v2.workerWatchdog === true, designPreview: v2.directDesign === true,
       ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}), override: v2.sharedBaseOverride ?? null, logger: console }),
     logger: console,
   }) : null;
@@ -952,7 +1121,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       () => authorizeSourceTargets(organizationId, userId, [target]))).token;
   // Every role queues generations through it (Build now, Retry now, saves); only the lifecycle role runs its loop.
   const readyCopyBuilder = readyCopies ? new CloudV2ReadyCopyBuilder({
-    copies: readyCopies, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
+    copies: readyCopies, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true,
     cloneToken: copyCloneToken, ...(v2.readyCopyVerifyFork ? { verifyArchiveByFork: true } : {}),
     ...(repositoryLevels ? { sharedCloneToken: organizationCloneToken({ levels: repositoryLevels, config: config.github ?? null }) } : {}),
     ...(readyCopySecrets ? { secrets: (organizationId: string, projectId: string) => readyCopySecrets.open(organizationId, projectId) } : {}),
@@ -973,11 +1142,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (readyCopies) computers.baseActivated = async (organizationId: string) => {
     if (readyCopyBuilder) await readyCopyBuilder.baseActivated(organizationId, "manual");
   };
+  const creatorCheckout = (workspace: CloudV2LifecycleWorkspace) =>
+    workspace.botParent ? githubToken(workspace) : github.workspaceToken(workspace);
   const readyCopyForks = roles.lifecycle && readyCopies ? new CloudV2ReadyCopyForks({
     copies: readyCopies, compute,
     ...(readyCopyBuilder ? { queueFirst: (organizationId: string, projectId: string) => readyCopyBuilder.queueFirst(organizationId, projectId) } : {}),
     githubToken: async (workspace: CloudV2LifecycleWorkspace, repository?: string) => repository ? otherRepositoryToken(workspace, repository)
-      : (await lifecycleSource(workspace, "computer"))?.credential ?? github.workspaceToken(workspace),
+      : (await lifecycleSource(workspace, "computer"))?.credential ?? creatorCheckout(workspace),
     logger: console,
   }) : null;
   // Data only and idempotent, so it runs whether or not ready copies are on:
@@ -1011,6 +1182,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     runtimeForWorkspace,
     authorizeWorkspace: async workspace => {
+      if (workspace.botParent) {
+        await botAssignment(workspace);
+        return;
+      }
       if (await lifecycleExecution(execution, workspace)) return;
       requireWorkspaceCreator(workspace);
       await store.get(workspace.id, workspace.creatorUserId);
@@ -1028,8 +1203,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         return;
       }
       const actor = await lifecycleSource(workspace);
-      const credential = actor?.credential ?? await github.workspaceToken(workspace);
-      const repository = actor?.repository ?? (await github.binding(workspace)).repository;
+      const credential = actor?.credential ?? await creatorCheckout(workspace);
+      // A private parent cannot use the ordinary workspace metadata endpoint.
+      const repository = actor?.repository ?? (workspace.botParent
+        ? (await github.identities.primary(workspace)).repository
+        : (await github.binding(workspace)).repository);
       const input = `Authorization: Basic ${Buffer.from(`x-access-token:${credential.token}`).toString("base64")}\n`;
       await actor?.check();
       const result = await compute.execLong(sandboxId, hydrateCloudRepository(workspace, repository), 900, input);
@@ -1060,10 +1238,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.retention === true ? { retention: true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
       ...(v2.maintenancePerHour ? { maintenancePerHour: v2.maintenancePerHour } : {}), ...(v2.maintenancePerDay ? { maintenancePerDay: v2.maintenancePerDay } : {}),
       ...(readyCopies ? { restoreSource: readyCopyRestoreSource(readyCopies) } : {}) } : {}),
-    publicKeys: signer.publicKeys, sealPortToken: (token, id) => sealPortToken(token, id, keys),
+    publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, sealPortToken: (token, id) => sealPortToken(token, id, keys),
     stopWorker: workspace => connections!.stopWorkspace(workspace),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
-      CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id }),
+      CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id,
+      CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),
     sandboxName: workspace => cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner),
     checkpoints,
     remoteHead: async workspace => {
@@ -1078,7 +1257,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await actor?.check(); return head;
     },
     githubToken: async (workspace, repository) => repository ? otherRepositoryToken(workspace, repository)
-      : (await lifecycleSource(workspace,"computer"))?.credential ?? github.workspaceToken(workspace),
+      : (await lifecycleSource(workspace,"computer"))?.credential ?? creatorCheckout(workspace),
     repositories: workspace => withSystemTx(pool, tx => otherRepositories(tx, workspace)),
     // C4: the same repositories and the submodules it fetched, in one statement (no query without either).
     checkouts: lifecycleCheckouts(pool),
@@ -1107,8 +1286,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
-      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true);
+      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
-      return async () => { await Promise.all([local(), acting()]); };
+      const links = fileLinkPasses ? startFileLinkRunner(fileLinkPasses) : async () => {};
+      return async () => { await Promise.all([local(), acting(), links()]); };
     } };
 }

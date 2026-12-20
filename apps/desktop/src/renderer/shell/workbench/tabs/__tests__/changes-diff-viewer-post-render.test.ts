@@ -107,10 +107,11 @@ describe("Changes diff viewer post-render lifecycle", () => {
     });
 
     const load = loadChangesDiffData(
-      changesDiffDataKey(query, file, 0),
+      changesDiffDataKey(query, file, 0, "patch"),
       query,
       file,
       "/repo",
+      "patch",
     );
     await vi.waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
 

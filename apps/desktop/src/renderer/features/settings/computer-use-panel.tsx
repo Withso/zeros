@@ -18,6 +18,7 @@ import {
   getActiveOrganizationIdSnapshot,
   useActiveOrganization,
 } from "../team/team-store";
+import { isDeviceOrganizationEntry } from "../team/personal-organization";
 import { useAgentControlFeatureActive } from "./agent-control-rollout";
 import {
   refreshComputerUseStatus,
@@ -68,7 +69,7 @@ function useDevicePlacement(): "local" | "cloud" | "loading" {
   const organization = useActiveOrganization();
   const { workspace } = useActiveWorkspace();
   if (!organization && getActiveOrganizationIdSnapshot()) return "loading";
-  if (!organization || organization.isPersonal) return "local";
+  if (!organization || isDeviceOrganizationEntry(organization)) return "local";
   return workspace?.organizationId === organization.id &&
     workspace.placement !== "cloud" &&
     !isCloudWorkspace(workspace.path)

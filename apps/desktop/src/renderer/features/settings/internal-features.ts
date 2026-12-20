@@ -35,6 +35,8 @@ export type InternalFeature =
   | "resourceSummary"
   | "designGpuCanvas"
   | "releaseCandidates"
+  | "remoteWorkspaces"
+  | "bots"
   | AgentControlFeature;
 
 // This persisted key also identifies the preference in the shared cache.
@@ -46,11 +48,14 @@ const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
   "resourceSummary",
   "designGpuCanvas",
   "releaseCandidates",
+  "remoteWorkspaces",
+  "bots",
   ...AGENT_CONTROL_FEATURES,
 ]);
 const ON_BY_DEFAULT: ReadonlySet<string> = new Set<InternalFeature>([
   "copyLogs",
   "resourceSummary",
+  "bots",
   ...AGENT_CONTROL_FEATURES,
 ]);
 

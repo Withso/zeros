@@ -14,6 +14,10 @@ import { useWorkspaceDispatch } from "../state/store";
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import {
+  stepSettingsHistory,
+  useSettingsHistory,
+} from "./settings-navigation-history";
+import {
   getSidebarNavigationHistory,
   sidebarHistoryTarget,
   stepSidebarHistory,
@@ -21,12 +25,12 @@ import {
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
 
-// The resource monitor's 28px title-band button. A step with nowhere to go is
+// The title bar's 24px control. A step with nowhere to go is
 // aria-disabled, not disabled: a disabled button drops pointer events, so a
 // quick second click at the end of the history would reach the title band and
 // zoom the window (use-custom-window-drag.ts).
 const HISTORY_BUTTON_CLS =
-  "h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-bg1-raised-hover hover:text-fg1 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg2";
+  "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1 aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg3";
 
 interface SidebarHistoryButtonsProps {
   scope: SidebarHistoryScope;
@@ -84,6 +88,32 @@ export const SidebarHistoryButtons = memo(function SidebarHistoryButtons({
   );
 });
 
+/** Back and Forward on Settings: through the Settings pages opened this
+ * visit, and Back from the first one returns to the app. */
+export const SettingsHistoryButtons = memo(function SettingsHistoryButtons() {
+  const history = useSettingsHistory();
+  return (
+    <>
+      <HistoryButton
+        label="Go back"
+        icon={ArrowLeft}
+        available
+        onStep={() => stepSettingsHistory(-1)}
+        onWarm={noop}
+      />
+      <HistoryButton
+        label="Go forward"
+        icon={ArrowRight}
+        available={history.index < history.entries.length - 1}
+        onStep={() => stepSettingsHistory(1)}
+        onWarm={noop}
+      />
+    </>
+  );
+});
+
+function noop() {}
+
 function HistoryButton({
   label,
   icon: Icon,
@@ -100,7 +130,7 @@ function HistoryButton({
   return (
     <IconButton
       type="button"
-      size="standard"
+      size="dense"
       className={HISTORY_BUTTON_CLS}
       label={label}
       aria-disabled={!available || undefined}
@@ -108,7 +138,7 @@ function HistoryButton({
       onFocus={onWarm}
       onClick={onStep}
     >
-      <Icon className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
+      <Icon strokeWidth={1.75} aria-hidden="true" />
     </IconButton>
   );
 }

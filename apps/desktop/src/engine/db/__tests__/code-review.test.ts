@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CodeReviewStore } from "../code-review";
 import { MIGRATIONS, runMigrations } from "../migrations";
-import { CODE_REVIEW_DELETION_SCHEMA, CODE_REVIEW_SCHEMA, mergeCodeReviewThreads, type CodeReviewActor } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETION_SCHEMA, CODE_REVIEW_FILE_REVISION, CODE_REVIEW_SCHEMA, mergeCodeReviewThreads, type CodeReviewActor } from "@zeros/protocol/code-review";
 
 const human: CodeReviewActor = { id: "human:one", name: "Reviewer", kind: "human" };
 const agent: CodeReviewActor = { id: "agent:codex:conversation", name: "Codex", kind: "agent", provider: "codex" };
@@ -230,6 +230,36 @@ describe("durable workspace code review store", () => {
     expect(() => db.prepare("UPDATE code_review_threads SET workspace_id = ? WHERE id = ?").run("B", thread.id)).toThrow(/immutable/i);
     expect(() => db.prepare("UPDATE code_review_comments SET author_json = ? WHERE id = ?").run(JSON.stringify(agent), thread.comments[0]!.id)).toThrow(/immutable/i);
     expect(store.get("A", thread.id)).toEqual(thread);
+  });
+
+  it("lets a person edit only their own comment and keeps the original row immutable", () => {
+    const thread = store.create(create, human);
+    const reply = store.reply({ workspaceId: "A", threadId: thread.id, body: "Agent reply" }, agent);
+    const target = { workspaceId: "A", threadId: thread.id };
+    const rootId = thread.comments[0]!.id;
+    expect(() => store.editComment({ ...target, commentId: rootId, body: "Hijack" }, agent)).toThrow(/own review comments/i);
+    expect(() => store.editComment({ ...target, commentId: reply.comments[1]!.id, body: "Not mine" }, human)).toThrow(/own review comments/i);
+    expect(() => store.editComment({ ...target, workspaceId: "B", commentId: rootId, body: "Elsewhere" }, human)).toThrow(/not found/i);
+    expect(store.editComment({ ...target, commentId: rootId, body: "Please review" }, human)).toEqual(store.get("A", thread.id));
+    const edited = store.editComment({ ...target, commentId: rootId, body: "Please review again" }, human);
+    expect(edited.version).toBe(reply.version + 1);
+    expect(edited.comments[0]).toMatchObject({ id: rootId, body: "Please review again", author: human, editedAt: expect.any(Number) });
+    expect(edited.comments[1]).not.toHaveProperty("editedAt");
+    expect(db.prepare("SELECT body FROM code_review_comments WHERE id = ?").get(rootId)).toEqual({ body: "Please review" });
+    expect(store.list({ workspaceId: "A" }).threads[0]!.comments[0]!.body).toBe("Please review again");
+    expect(mergeCodeReviewThreads([thread], [edited])[0]!.comments[0]!.body).toBe("Please review again");
+    store.deleteComment({ ...target, commentId: rootId }, human);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM code_review_comment_edits").get()).toEqual({ count: 0 });
+    expect(() => store.editComment({ ...target, commentId: rootId, body: "Gone" }, human)).toThrow(/deleted/i);
+  });
+
+  it("stores a whole-file discussion in the anchor shape older stores read", () => {
+    const thread = store.create({ ...create, anchor: { path: "src/example.ts", side: "new", startLine: 1, endLine: 1, revision: "sha256:any", scope: "file" } }, human);
+    expect(thread.anchor).toEqual({ path: "src/example.ts", side: "new", startLine: 1, endLine: 1, revision: CODE_REVIEW_FILE_REVISION, scope: "file" });
+    const stored = JSON.parse((db.prepare("SELECT anchor_json FROM code_review_threads WHERE id = ?").get(thread.id) as { anchor_json: string }).anchor_json);
+    expect(stored).not.toHaveProperty("scope");
+    expect(stored).toEqual({ path: "src/example.ts", side: "new", startLine: 1, endLine: 1, revision: CODE_REVIEW_FILE_REVISION });
+    expect(store.list({ workspaceId: "A", path: "src/example.ts" }).threads[0]!.anchor.scope).toBe("file");
   });
 
   it("upgrades the previous schema without changing legacy diff comments", () => {

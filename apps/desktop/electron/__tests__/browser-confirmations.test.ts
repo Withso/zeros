@@ -177,6 +177,19 @@ describe("Zeros browser consequential-action confirmations", () => {
     await expect(first).resolves.toBe("deny");
   });
 
+  it("tells the session each time a full queue denies a request", async () => {
+    const onRequest = vi.fn();
+    const onOverflow = vi.fn(() => {
+      throw new Error("notice channel closed");
+    });
+    const broker = new BrowserConfirmationBroker({ onRequest, onOverflow, maxPending: 1 });
+    void broker.confirm(request("browser-a", "payment"));
+    await expect(broker.confirm(request("browser-b", "publishing"))).resolves.toBe("deny");
+    await expect(broker.confirm(request("browser-b", "payment"))).resolves.toBe("deny");
+    expect(onOverflow.mock.calls).toEqual([["browser-b"], ["browser-b"]]);
+    expect(onRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed without stranding work when a confirmation event callback throws", async () => {
     const broker = new BrowserConfirmationBroker({
       onRequest: () => {
@@ -205,6 +218,38 @@ describe("Zeros browser consequential-action confirmations", () => {
     );
     await expect(pending).resolves.toBe("allow-once");
     expect(broker.pendingRequests()).toEqual([]);
+  });
+
+  it("says why each confirmation settled, so a timeout can be reported", async () => {
+    vi.useFakeTimers();
+    try {
+      const onRequest = vi.fn();
+      const onSettled = vi.fn();
+      const broker = new BrowserConfirmationBroker({
+        onRequest,
+        onSettled,
+        timeoutMs: 1_000,
+      });
+      const answered = broker.confirm(request("browser-a", "payment"));
+      broker.respond(onRequest.mock.calls[0]![0].id, "deny");
+      await expect(answered).resolves.toBe("deny");
+      expect(onSettled.mock.calls[0]![1].reason).toBe("answered");
+
+      const timedOut = broker.confirm(request("browser-a", "payment"));
+      vi.advanceTimersByTime(1_000);
+      await expect(timedOut).resolves.toBe("deny");
+      expect(onSettled.mock.calls[1]![1]).toMatchObject({
+        reason: "timeout",
+        request: { browserSessionId: "browser-a", conversationId: "conversation-a" },
+      });
+
+      const cleared = broker.confirm(request("browser-a", "payment"));
+      broker.clearSession("browser-a");
+      await expect(cleared).resolves.toBe("deny");
+      expect(onSettled.mock.calls[2]![1].reason).toBe("cleared");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("denies pending work and clears grants when a Zeros browser session closes", async () => {

@@ -22,6 +22,7 @@
 
 import type { ComponentType } from "react";
 import type { ToolKind } from "../../../platform/bridge/agent-events";
+import type { FileRefLocation } from "../markdown-file-path";
 import type {
   AgentMessage,
   AgentMessageRole,
@@ -113,7 +114,11 @@ export interface RendererContext {
    *  so the per-card lookup is O(1). Empty map when no subagent is
    *  active. */
   subagentChildren: Map<string, AgentMessage[]>;
-  openChild?: (parentToolId: string, childSessionId: string) => void;
+  /** Claude's task list across the chat's own TaskCreate / TaskUpdate rows;
+   *  the latest of those rows expands to it. Kept referentially stable while
+   *  the list is unchanged. */
+  claudeTaskChecklist?: import("./claude-task-list").ClaudeTaskChecklist | null;
+  openChild?: (parentToolId: string, childSessionId?: string) => void;
   /** Click-to-edit on past user messages. The renderer calls this with
    *  `(messageId, editedText)`;
    *  agent-chat truncates SQLite + the in-memory store at messageId
@@ -134,6 +139,9 @@ export interface RendererContext {
   /** Opens a side chat branched at a message; absent where the transcript
    *  is read-only or detached from a chat. */
   openSideChat?: (from: import("../side-chat").SideChatSource) => void;
+  /** Start a new chat that implements this plan; absent where the transcript
+   *  is read-only or detached from a chat. */
+  implementPlanInNewChat?: (planText: string) => void;
   warmSideChat?: (from: import("../side-chat").SideChatSource) => void;
   /** Opening prompt of the turn being rendered: a side chat's fallback cut
    *  when its exact message is outside the loaded history. */
@@ -143,16 +151,23 @@ export interface RendererContext {
    *  composer uses; lifted to the chat level so any sent image is
    *  clickable for preview without entering edit mode. */
   previewImage?: (src: string) => void;
+  /** The same lightbox on one of a sent message's images, with ← → between
+   *  them. */
+  previewImages?: (items: readonly import("../image-preview-gallery").ImagePreviewItem[], index: number) => void;
   /** Workspace root used to resolve disk-backed transcript image paths. */
   attachmentCwd?: string | null;
+  /** The chat's "/" list, so a sent prompt shows its commands and skills as
+   *  the composer did. */
+  slashCommands?: readonly import("../../../platform/bridge/agent-events").AvailableCommand[];
   /** False while a retained chat surface is hidden; invisible transcripts must
    *  release full-resolution blob URLs until they are surfaced again. */
   attachmentImagesActive?: boolean;
   /** Open a workspace-relative file in the workbench viewer (the same preview
    *  tab the Source tree drives). Wired by agent-chat; used by clickable
    *  file-path chips / links in the agent's output markdown. Undefined on
-   *  surfaces with no workbench (e.g. the empty-state composer). */
-  openFile?: (path: string) => void;
+   *  surfaces with no workbench (e.g. the empty-state composer). A cited
+   *  `:line[:col]` opens the file scrolled to that line. */
+  openFile?: (path: string, location?: FileRefLocation) => void;
   /** Route a clicked URL to the Review tab when it's the ACTIVE
    *  workspace's PR link ("PR created: https://github.com/…/pull/13").
    *  Returns true when handled (caller preventDefaults); false lets the
@@ -164,6 +179,8 @@ export interface RendererContext {
   /** Navigate to the owning account's Settings → Browser use. */
   openBrowserSettings?: () => void;
   openMcpConnection?: (failure: import("@zeros/protocol/cloud-v2-relay").CloudMcpFailure) => void;
+  /** Rows inside a folded run of one MCP server's calls name only the tool. */
+  foldedMcpServer?: string;
 }
 
 export type Renderer<M extends AgentMessage> = ComponentType<{

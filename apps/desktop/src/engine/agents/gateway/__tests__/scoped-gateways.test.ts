@@ -2,15 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthVault } from "../oauth-provider";
 import type { GatewayBackend } from "../../mcp-registry";
 
-const mocks = vi.hoisted(() => ({ start: vi.fn(), reload: vi.fn(), stop: vi.fn() }));
+const mocks = vi.hoisted(() => ({ start: vi.fn(), reload: vi.fn(), stop: vi.fn(), getStatuses: vi.fn(() => []) }));
 vi.mock("../server", () => ({
   McpGateway: class {
     start = mocks.start;
     reload = mocks.reload;
     stop = mocks.stop;
+    getStatuses = mocks.getStatuses;
   },
 }));
-import { ScopedMcpGateways } from "../scoped-gateways";
+import { ScopedMcpGateways, sameGatewayBackends } from "../scoped-gateways";
 
 const backend: GatewayBackend = { name: "one", url: "https://example.test/mcp", auth: "oauth", source: "user" };
 describe("project MCP gateway lifetime", () => {
@@ -18,6 +19,17 @@ describe("project MCP gateway lifetime", () => {
     mocks.start.mockReset().mockResolvedValue(undefined);
     mocks.reload.mockReset().mockResolvedValue(undefined);
     mocks.stop.mockReset().mockResolvedValue(undefined);
+  });
+  it("reloads for a new account name, so an Ask card names the current account", () => {
+    expect(sameGatewayBackends([backend], [{ ...backend, account: "ada@acme.example" }])).toBe(false);
+    expect(sameGatewayBackends([{ ...backend, account: "ada@acme.example" }], [{ ...backend, account: "ada@acme.example" }])).toBe(true);
+    expect(sameGatewayBackends([backend], [{ ...backend, url: "https://example.test/other" }])).toBe(false);
+  });
+  it("reloads only when Always allow is offered or withdrawn, not for each resolve's new callback", () => {
+    const allow = () => ({ ...backend, alwaysAllow: async () => {} });
+    expect(sameGatewayBackends([allow()], [allow()])).toBe(true);
+    expect(sameGatewayBackends([backend], [allow()])).toBe(false);
+    expect(sameGatewayBackends([allow()], [backend])).toBe(false);
   });
   it("shares the admitted initialization without extra startup work", async () => {
     const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);
@@ -53,6 +65,26 @@ describe("project MCP gateway lifetime", () => {
     expect(gateways.roots()).toEqual(["project"]);
     expect(await gateways.get("project", [backend])).toBe(replacement);
     expect(mocks.start).toHaveBeenCalledTimes(2);
+    await gateways.stop();
+  });
+  it("lists its connected gateways, projects' and workspaces' organization ones, for Retry (C5)", async () => {
+    mocks.start.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Couldn't start"));
+    const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);
+    const project = await gateways.get("project", [backend]);
+    const organization = await gateways.get("organization:workspace-1", [backend]);
+    await gateways.get("broken", [backend]).catch(() => {});
+    expect(await gateways.gateways()).toEqual([project, organization]);
+    await gateways.stop();
+  });
+  it("reads one open gateway's statuses without opening one (U1)", async () => {
+    const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);
+    expect(gateways.statuses("organization:workspace")).toBeUndefined();
+    const status = { name: "one", url: backend.url, state: "connected", toolCount: 2 };
+    mocks.getStatuses.mockReturnValue([status] as never);
+    await gateways.get("organization:workspace", [backend]);
+    expect(gateways.statuses("organization:workspace")).toEqual([status]);
+    expect(gateways.statuses("other")).toBeUndefined();
+    expect(mocks.start).toHaveBeenCalledTimes(1);
     await gateways.stop();
   });
 });

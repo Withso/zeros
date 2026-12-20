@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, machineIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
+import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, deviceNameFor, machineIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
 
 describe("local command device identity", () => {
   it("keeps one id per account and install, and never shares it between accounts", () => {
@@ -29,6 +29,36 @@ describe("local command device identity", () => {
     expect(cleanDeviceName(" a\u0007b ")).toBe("ab");
     expect(cleanDeviceName("x".repeat(200))!.length).toBe(128);
     expect(cleanDeviceName("\u0001")).toBeUndefined();
+  });
+
+  // Run 13: a VM's ComputerName became its EC2 host name after a reboot, and the Mac was renamed to it everywhere.
+  it("keeps the registered name when the Mac's name becomes its network host name, and follows a person's rename", async () => {
+    const values = new Map<string, string>(), store = { get: (key: string) => values.get(key) ?? "", set: (key: string, value: string) => { values.set(key, value); } };
+    // scutil answers the ComputerName, and a HostName only when one is set; host() is the network host name.
+    const mac = (computer: string | null, host: string, hostName?: string) => ({ platform: "darwin" as const, host: () => host,
+      run: async (_file: string, args: string[]) => {
+        const value = args[1] === "ComputerName" ? computer : args[1] === "HostName" ? hostName : undefined;
+        if (value == null) throw new Error("not set");
+        return `${value}\n`;
+      } });
+    const vm = "ip-172-16-255-2.us-west-2.compute.internal";
+    expect(await deviceNameFor(store, mac("Apple Virtual Machine 1", vm))).toBe("Apple Virtual Machine 1");
+    // Run 13: a reboot set the VM's ComputerName to its network host name.
+    expect(await deviceNameFor(store, mac(vm, vm))).toBe("Apple Virtual Machine 1");
+    expect(await deviceNameFor(store, mac(`${vm.toUpperCase()}.`, vm))).toBe("Apple Virtual Machine 1");
+    expect(await deviceNameFor(store, mac("builder.example.internal", "other.internal", "builder.example.internal"))).toBe("Apple Virtual Machine 1");
+    // No ComputerName: the network host name it falls back to keeps the registered name too.
+    expect(await deviceNameFor(store, mac(null, "builder.example.internal"))).toBe("Apple Virtual Machine 1");
+    // A person's renames show, dotted or not, unless the name is this machine's own network host name.
+    expect(await deviceNameFor(store, mac("Alex's MacBook Pro", vm))).toBe("Alex's MacBook Pro");
+    expect(await deviceNameFor(store, mac("Alex.MBP", vm))).toBe("Alex.MBP");
+    expect(await deviceNameFor(store, mac("alex-mbp.lan", "ip-10-0-0-1.ec2.internal"))).toBe("alex-mbp.lan");
+    // Bonjour's .local name is derived from the ComputerName itself, so it never makes a rename a host name.
+    expect(await deviceNameFor(store, mac("alexmbp", "alexmbp.local"))).toBe("alexmbp");
+    expect(await deviceNameFor(store, mac("ip-10-0-0-1.ec2.internal", "ip-10-0-0-1.ec2.internal"))).toBe("alexmbp");
+    // With no name registered before, a host name is still better than none.
+    const fresh = new Map<string, string>(), empty = { get: (key: string) => fresh.get(key) ?? "", set: (key: string, value: string) => { fresh.set(key, value); } };
+    expect(await deviceNameFor(empty, mac(vm, vm))).toBe(vm);
   });
 
   it("hashes the hardware UUID per account, so every install on one Mac shares it and accounts cannot be linked", async () => {

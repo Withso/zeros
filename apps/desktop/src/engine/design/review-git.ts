@@ -6,8 +6,9 @@ import type {
   DesignReviewFileDetail,
   DesignReviewFile,
 } from "@zeros/protocol/design-review";
-import { diff, status, type DiffMode } from "../git/diff";
-import { gitIndexFingerprint } from "../git/index-fingerprint";
+import type { DiffMode } from "../git/diff";
+import { diff, status } from "./host/git-diff";
+import { gitIndexFingerprint } from "./host/git-index-fingerprint";
 import { designDirectoryNameFor } from "./document";
 import { designDirectoryEntry, designMetadataGitPaths } from "./metadata";
 import { DesignRequestStore } from "./request-store";

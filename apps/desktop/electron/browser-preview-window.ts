@@ -20,6 +20,7 @@
 // origins (cloud and contained agent previews) are refused at every navigation
 // so an existing admission can never be widened to a second window.
 
+import { onWindowClosed } from "./window-closed";
 import { BrowserWindow, screen, shell, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { setCommand } from "./ipc/router";
@@ -295,7 +296,7 @@ export function registerBrowserPreviewWindowCommands(opts: {
     }
     return openBrowserPreviewWindow(args);
   });
-  opts.mainWindow.on("closed", () => {
+  onWindowClosed(opts.mainWindow, () => {
     if (mainWindowRef !== opts.mainWindow) return;
     mainWindowRef = null;
     closeBrowserPreviewWindows();

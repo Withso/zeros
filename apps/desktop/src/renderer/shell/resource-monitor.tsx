@@ -34,8 +34,9 @@ import {
   processMetricsSnapshot,
   type ProcessMetricsSnapshot,
   type ProcessResourceTotals,
+  type ProcessWorkspaceLabel,
 } from "../platform/process-metrics";
-import { ptyProcessPids, onPtyTerminalsChanged } from "../platform/pty";
+import { ptyProcessCensus, onPtyTerminalsChanged } from "../platform/pty";
 import { useNativeRuntime } from "../platform/runtime";
 import { useInternalFeatureActive } from "../features/settings/internal-features";
 import {
@@ -61,6 +62,7 @@ import {
   buildResourceTrend,
   buildOtherAppNodes,
   buildResourceView,
+  splitWorkspaceLabel,
   collectResourceNodeIds,
   copyResourceReport,
   flattenResourceView,
@@ -101,6 +103,8 @@ interface TerminalOwnership {
   pids: number[];
   /** False while the exact engine census is unavailable or unsettled. */
   known: boolean;
+  /** Agent and terminal roots the engine placed in a numbered workspace. */
+  workspaces?: ProcessWorkspaceLabel[];
 }
 
 interface ResourceSortButtonProps {
@@ -210,6 +214,7 @@ const ResourceProcessRow = memo(function ResourceProcessRow({
       ? `${pidLabel} · current values are the aggregate of ${node.count} live processes`
       : details;
   const indent = Math.min(depth, MAX_VISIBLE_TREE_DEPTH) * 16;
+  const label = splitWorkspaceLabel(node.name);
 
   return (
     <div
@@ -241,7 +246,7 @@ const ResourceProcessRow = memo(function ResourceProcessRow({
         ) : (
           <span className="size-6 shrink-0" aria-hidden="true" />
         )}
-        <Tooltip label={rowDetails} side="left" align="start">
+        <Tooltip label={label.workspace ? `${label.workspace} · ${rowDetails}` : rowDetails} side="left" align="start">
           <span className="text-fg1 flex min-w-0 items-center gap-2 text-xs">
             {node.kind === "app" ? (
               <Cpu className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
@@ -256,7 +261,10 @@ const ResourceProcessRow = memo(function ResourceProcessRow({
                 aria-hidden="true"
               />
             ) : null}
-            <span className="truncate">{node.name}</span>
+            <span className={label.workspace ? "max-w-full shrink-0 truncate" : "truncate"}>{label.name}</span>
+            {label.workspace && (
+              <span className="text-fg3 min-w-0 truncate">{label.workspace}</span>
+            )}
             {node.count > 1 && (
               <span className="text-fg3 shrink-0">×{node.count}</span>
             )}
@@ -513,16 +521,17 @@ export const ResourceMonitor = memo(function ResourceMonitor({
       }
       const generation = ++terminalGeneration.current;
       try {
-        const processPids = await ptyProcessPids(timeoutMs);
+        const census = await ptyProcessCensus(timeoutMs);
         if (generation !== terminalGeneration.current || !getActiveBridge())
           return;
-        if (!processPids) {
+        if (!census) {
           terminalOwnership.current = {
             ...terminalOwnership.current,
             known: false,
           };
           return;
         }
+        const processPids = census.pids;
         terminalOwnership.current = {
           // A newly-created node-pty session can briefly report PID 0 while its
           // host acknowledges the spawn. Treat that as an unsettled snapshot so
@@ -533,6 +542,7 @@ export const ResourceMonitor = memo(function ResourceMonitor({
           pids: [...new Set(processPids)].filter(
             (pid) => Number.isSafeInteger(pid) && pid > 0,
           ),
+          workspaces: [...census.workspaces].map(([pid, workspace]) => ({ pid, workspace })),
         };
       } catch {
         // Keep the PIDs for diagnostics but do not combine an unconfirmed key
@@ -637,12 +647,13 @@ export const ResourceMonitor = memo(function ResourceMonitor({
         // Private Setup/ephemeral PTYs do not publish registry events.
         if (open) await refreshTerminalOwnership();
         if (!canSample() || generation !== requestGeneration.current) return;
-        const ownership = open
+        const ownership: TerminalOwnership = open
           ? terminalOwnership.current
           : { pids: [], known: false };
         const next = await processMetricsSnapshot({
           terminalPids: ownership.pids,
           terminalRootsKnown: ownership.known,
+          processWorkspaces: ownership.workspaces ?? [],
           detail: true,
         });
         if (!canSample() || generation !== requestGeneration.current || !next)
@@ -860,6 +871,7 @@ export const ResourceMonitor = memo(function ResourceMonitor({
         const report = await processDiagnosticsReport({
           terminalPids: ownership.pids,
           terminalRootsKnown: ownership.known,
+          processWorkspaces: ownership.workspaces ?? [],
         });
         if (report?.text) {
           text = report.text;

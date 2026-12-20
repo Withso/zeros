@@ -60,28 +60,18 @@ import {
 } from "./metadata";
 import { MAX_DESIGN_TEXT_BYTES } from "./render-budget";
 import * as fs from "node:fs";
-import {
-  GitError,
-  assertGitCheckpointReady,
-  commit,
-  renameDesignDirectory,
-  getWorkspaceById,
-  listWorkspaces,
-  stagePaths,
-  unstagePaths,
-  type Workspace,
-} from "../git";
+import { GitError } from "../git/errors";
+import type { Workspace } from "../git";
+import { isKnownRepoRoot } from "./host/db-projects";
+import { assertGitCheckpointReady, commit, getWorkspaceById, listWorkspaces, renameDesignDirectory, stagePaths, unstagePaths } from "./host/git";
+import { opSettingsPreviewWrite, opSettingsResolveWithOverride } from "./host/settings-ops";
+import { personalRepoRoot } from "./host/settings-personal-repo";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import {
   designTransactionSchema,
   type DesignOperation,
   type DesignActor,
 } from "@zeros/design-core";
-import {
-  opSettingsPreviewWrite,
-  opSettingsResolveWithOverride,
-} from "../settings/ops";
-import { personalRepoRoot } from "../settings/personal-repo";
 import {
   designDocumentIdForFrame,
   forgetWorkspaceDesignApiFrames,
@@ -136,7 +126,6 @@ import { restoreDesignCatalogChange } from "./page-history";
 import { setDesignRuntimeAudit } from "./runtime-audits";
 import { normalizeDesignScreenshot, setDesignScreenshot } from "./screenshots";
 import { setDesignSelection } from "./selection";
-import { isKnownRepoRoot } from "../db/projects";
 
 import {
   reqStr,
@@ -145,7 +134,7 @@ import {
   optNum,
   optBool,
   type Params,
-} from "../workspace/params";
+} from "./host/workspace-params";
 import {
   designSelectionStrings,
   designSelectionRects,
@@ -1536,7 +1525,9 @@ export async function handleDesignWorkspaceRoute(
                 ...(params.textTypography === undefined ? {} : { typography: designMutationStyles(params.textTypography) }),
               },
             }
-          : {}),
+          : params.kind === "capture"
+            ? { seed: { kind: "capture" as const, html: reqStr(params, "html") } }
+            : {}),
       });
       host.recordDesignHistory(
         workspace.path,

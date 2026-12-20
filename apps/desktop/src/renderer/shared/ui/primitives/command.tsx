@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
-import { SearchIcon } from "lucide-react";
+import { SearchIcon, X } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
 import {
@@ -13,6 +13,7 @@ import {
   MENU_SURFACE_INSET,
   MENU_SURFACE_RADIUS,
 } from "@/renderer/shared/ui/menu-surface";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { KbdKeys } from "@/renderer/shared/ui/primitives/kbd";
 import {
   Dialog,
@@ -119,10 +120,13 @@ function CommandDialog({
 function CommandInput({
   className,
   showSearchIcon = true,
+  onClear,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input> & {
   /** Keep command-search spacing while allowing iconless embedded pickers. */
   showSearchIcon?: boolean;
+  /** Shows a clear-× at the field's end while it holds text. */
+  onClear?: () => void;
 }) {
   return (
     <div
@@ -140,6 +144,18 @@ function CommandInput({
         )}
         {...props}
       />
+      {onClear && typeof props.value === "string" && props.value !== "" && (
+        <IconButton
+          type="button"
+          label="Clear search"
+          data-slot="command-input-clear"
+          className="text-fg3 -mr-1 shrink-0"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onClear}
+        >
+          <X aria-hidden="true" />
+        </IconButton>
+      )}
     </div>
   );
 }

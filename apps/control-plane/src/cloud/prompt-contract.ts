@@ -10,6 +10,8 @@ export const CLOUD_V2_PROMPT_PUSH_POLL_MS = 60_000;
 export const CLOUD_PROMPT_ACTIVITY_FEATURE = "prompt-activity-v1";
 /** A begin also acknowledges its delivery (no separate ack), once a pull reply offers it with `beginAcks`. */
 export const CLOUD_PROMPT_BEGIN_ACK_FEATURE = "prompt-begin-ack-v1";
+/** Accepts `senderName` on a delivery and prefixes the agent-facing prompt with it. */
+export const CLOUD_PROMPT_SENDER_NAME_FEATURE = "prompt-sender-name-v1";
 export const CloudV2PromptIdSchema = z.string().min(1).max(256).regex(/^(?!cloud:)[^\u0000-\u001f]+$/);
 export const CloudV2SessionNameSchema = z.string().max(1024)
   .refine(value => { const trimmed = value.trim(); return trimmed.length >= 1 && trimmed.length <= 120 && !/\p{Cc}/u.test(value); });
@@ -59,9 +61,19 @@ export const CloudV2PromptStateSchema = z.enum(["queued", "inboxed", "dispatchin
 export type CloudV2PromptState = z.infer<typeof CloudV2PromptStateSchema>;
 /** X-Zeros-Client-Features opt-in for `startFailed`, so released strict decoders never receive it. */
 export const CLOUD_PROMPT_START_FAILED_FEATURE = "prompt-start-failed-v1";
-/** startFailed: cancelled because the workspace failed to start, not by a Stop. */
+/** X-Zeros-Client-Features opt-in for `cancelCause`. A reader decodes only these values, so a new cause needs a new feature. */
+export const CLOUD_PROMPT_CANCEL_CAUSE_FEATURE = "prompt-cancel-cause-v1";
+/** What asked to cancel a message: a person's Stop, or the control plane's stop of a silent worker or an idle workspace. */
+export const CloudV2PromptCancelCauseSchema = z.enum(["user", "worker_silent", "idle_stop"]);
+export type CloudV2PromptCancelCause = z.infer<typeof CloudV2PromptCancelCauseSchema>;
+/** X-Zeros-Client-Features opt-in for `begun`, so released strict decoders never receive it. */
+export const CLOUD_PROMPT_BEGUN_FEATURE = "prompt-begun-v1";
+/** startFailed: cancelled because the workspace failed to start, not by a Stop. cancelCause: a cancelled message's
+ * recorded cause; absent when none was recorded, which reads as a Stop. begun: a failed message whose turn began, so
+ * an agent ran it; absent for one refused before any agent ran (never delivered). */
 export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceiptSchema, state: CloudV2PromptStateSchema,
-  payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean(), startFailed: z.literal(true).optional() }).strict();
+  payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean(), startFailed: z.literal(true).optional(),
+  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
 
 /** Live prompt receipt status on the app bridge. The relay selects the subprotocol below, which keeps explicit-wake
@@ -89,7 +101,7 @@ export const CloudV2PromptStopSchema = z.object({ chatId: CloudV2PromptIdSchema,
 export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSchema, epoch: CloudV2PromptCounterSchema }).strict();
 export const CloudV2PromptPullSchema = z.object({ waitMs: z.number().int().min(0).max(CLOUD_V2_PROMPT_PUSH_POLL_MS),
   held: z.array(CloudV2PromptIdSchema).max(128).optional() }).strict();
-export const CloudV2PromptDeliverySchema = z.object({ senderUserId: z.uuid().optional(), receipt: CloudV2PromptReceiptSchema, payload: CloudV2PromptSchema,
+export const CloudV2PromptDeliverySchema = z.object({ senderUserId: z.uuid().optional(), senderName: z.string().min(1).max(200).optional(), receipt: CloudV2PromptReceiptSchema, payload: CloudV2PromptSchema,
   deliveryId: z.string().uuid(), sessionName: CloudV2SessionNameSchema.optional(), personActivity: z.literal(false).optional() }).strict();
 export type CloudV2PromptDelivery = z.infer<typeof CloudV2PromptDeliverySchema>;
 export const CloudV2ChatEditSchema = z.object({ chatId: z.string().min(1).max(256), version: CloudV2PromptCounterSchema,

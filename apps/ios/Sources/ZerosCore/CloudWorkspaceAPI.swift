@@ -10,8 +10,14 @@ public enum CloudWorkspaceAPI {
 
     static func setCapabilities(on request: inout URLRequest) {
         request.setValue("1", forHTTPHeaderField: "X-Zeros-Team-Sharing")
-        request.setValue("workspace-title-code-points", forHTTPHeaderField: "X-Zeros-Client-Features")
+        // Every request names this feature; one that names more (connecting to a workspace) keeps its own list.
+        var features = (request.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? "")
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !features.contains(titleFeature) { features.insert(titleFeature, at: 0) }
+        request.setValue(features.joined(separator: ", "), forHTTPHeaderField: "X-Zeros-Client-Features")
     }
+
+    static let titleFeature = "workspace-title-code-points"
 
     static func get(_ endpoint: URL, queryItems: [URLQueryItem]) throws -> URLRequest {
         guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: true) else { throw URLError(.badURL) }

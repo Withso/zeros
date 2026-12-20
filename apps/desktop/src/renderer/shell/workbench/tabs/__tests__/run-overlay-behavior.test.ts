@@ -26,6 +26,13 @@ vi.mock("../../../use-git-refresh-key", () => ({
 
 import { useRunStatuses } from "../../../terminal/use-run-status";
 import { RunActionOverlay } from "../terminal-tab";
+import {
+  clearRunPending,
+  getRunPending,
+  setRunPending,
+} from "../../../terminal/run-pending-store";
+import { runSessionId } from "../../../../platform/workspace-run-identity";
+import type { TerminalSession } from "../../../terminal/terminal-store";
 
 const action: RunAction = {
   id: "fixture-check",
@@ -468,5 +475,78 @@ describe("Run action status presentation", () => {
     } finally {
       await browser.close();
     }
+  });
+
+  it.each([
+    { label: "Local", folderKey: "/fixture/pending" },
+    {
+      label: "Cloud",
+      folderKey:
+        "cloud://11111111-1111-4111-8111-111111111111/44444444-4444-4444-8444-444444444444",
+    },
+  ])("shows Starting and a busy Rerun from the click until the engine answers ($label)", ({ folderKey }) => {
+    const id = runSessionId(folderKey, action.id);
+    const render = (session: TerminalSession | null) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(
+        h(RunActionOverlay, {
+          folderKey,
+          action,
+          session,
+          status: finished,
+          runStatusesReady: true,
+          runStatusesFailed: false,
+          visible: true,
+          onStart: () => {},
+        }),
+      );
+      return host;
+    };
+    const session = { id, folder: folderKey, title: action.name, createdAt: 0, alive: false } as TerminalSession;
+    expect(render(null).textContent).not.toContain("Starting");
+    expect(render(session).querySelector("button")?.disabled).toBe(false);
+    setRunPending(id, "starting");
+    try {
+      const tab = render(null);
+      expect(tab.textContent).toContain("Starting Fixture Check…");
+      expect(tab.querySelector("[data-run-action-control]")).toBeNull();
+      const rerun = render(session).querySelector("button");
+      expect(rerun?.textContent).toContain("Rerun");
+      expect(rerun?.disabled).toBe(true);
+      expect(rerun?.getAttribute("aria-busy")).toBe("true");
+    } finally {
+      clearRunPending(id);
+    }
+  });
+
+  it("ends a pending Stop only when a status read shows the run is no longer live", async () => {
+    const folderKey = "/fixture/stopping";
+    const id = runSessionId(folderKey, action.id);
+    const running: WorkspaceRunActionStatus = { state: "running", live: true, oneShot: true, startedAt: 0, endedAt: null };
+    readRunInfo
+      .mockResolvedValueOnce({ actions: { [action.id]: running } })
+      .mockResolvedValueOnce({ actions: { [action.id]: { ...running, state: "stopped", live: false, endedAt: 3 } } });
+    const workspace = { id: "ws-stopping", repoRoot: folderKey } as Workspace;
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    function Harness() {
+      useRunStatuses(workspace, folderKey, actions, true);
+      return null;
+    }
+    setRunPending(id, "stopping");
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(getRunPending(id)).toBe("stopping");
+    refreshGeneration.value = 1;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(readRunInfo).toHaveBeenCalledTimes(2);
+    expect(getRunPending(id)).toBeNull();
   });
 });

@@ -21,8 +21,9 @@ export type OpenedDeviceStream = { initial: Awaited<ReturnType<CloudLocalDevices
   /** `user`: the stream's person now, where the topic's socket was reauthenticated since the open. */
   close(streamId: string, user?: AuthedUser): Promise<void> };
 export type DeviceGateUse = { priority?: boolean; urgent?: (promote: () => void) => void; closing?: boolean };
-/** Why a device topic's socket stopped it: its token's end (4002, 4004), its session refused (4001), or a deploy's drain. */
-export type DeviceStreamStop = "token_end" | "revoked" | "deploy_drain";
+/** Why a device topic's socket stopped it: its token's end (4002, 4004), its session refused (4001), a deploy's drain,
+ * or no answer to its pings. */
+export type DeviceStreamStop = "token_end" | "revoked" | "deploy_drain" | "missed_pong";
 /** A process lease is configured but could not be written now: a failure that may pass, never a refusal. */
 export class DeviceLeaseUnavailable extends Error { constructor() { super("presence_lease_unavailable"); } }
 

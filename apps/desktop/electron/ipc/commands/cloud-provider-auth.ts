@@ -5,7 +5,9 @@ import path from "node:path";
 import {
   cloudProviderAuthActionSchema,
   cloudProviderCredentialMetadataSchema,
+  cloudProviderMacKeyImportSchema,
 } from "@zeros/protocol/provider-auth";
+import { getSecret } from "../../secret-store";
 import { CloudProviderAuthController } from "../../cloud-provider-auth-controller";
 import { createSubscriptionDriver } from "../../provider-subscription-drivers";
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
@@ -78,65 +80,79 @@ const controller = new CloudProviderAuthController({
   },
   async save(input, session, material, signal) {
     const native = "nativeCache" in material;
-    const body = {
-      organizationId: input.organizationId,
-      operationId: input.attemptId,
-      expectedRevision: 0,
-      displayName: input.displayName,
-      ...(native
-        ? { nativeCache: material.nativeCache }
-        : {
-            material: {
-              kind: "cursor-api-key",
-              apiKey: material.apiKey,
-              expiresAt: material.expiresAt,
-            },
-          }),
-    };
-    mainCloudRequestCensus.route("agent_credential");
-    const response = await controlPlaneFetch(
-      `${controlPlaneBaseUrl()}/v1/cloud-agent-credentials/${input.attemptId}${native ? "/native-codex" : ""}`,
+    return putCloudCredential(
+      `/v1/cloud-agent-credentials/${input.attemptId}${native ? "/native-codex" : ""}`,
+      input.attemptId,
+      session.accessToken,
       {
-        method: "PUT",
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-        headers: {
-          authorization: `Bearer ${session.accessToken}`,
-          "content-type": "application/json",
-          "Idempotency-Key": input.attemptId,
-        },
-        body: JSON.stringify(body),
+        organizationId: input.organizationId,
+        operationId: input.attemptId,
+        expectedRevision: 0,
+        displayName: input.displayName,
+        ...(native
+          ? { nativeCache: material.nativeCache }
+          : {
+              material: {
+                kind: "cursor-api-key",
+                apiKey: material.apiKey,
+                expiresAt: material.expiresAt,
+              },
+            }),
       },
+      signal,
     );
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error("Cloud account import failed");
-    }
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("Empty cloud response");
-    let text = "",
-      size = 0;
-    const decoder = new TextDecoder();
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        size += chunk.value.length;
-        if (size > 8192) {
-          await reader.cancel();
-          throw new Error("Invalid cloud response");
-        }
-        text += decoder.decode(chunk.value, { stream: true });
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const result = JSON.parse(text + decoder.decode()) as {
-      credential?: unknown;
-    };
-    return cloudProviderCredentialMetadataSchema.parse(result.credential);
   },
 });
+
+async function putCloudCredential(
+  route: string,
+  idempotencyKey: string,
+  accessToken: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
+  mainCloudRequestCensus.route("agent_credential");
+  const response = await controlPlaneFetch(`${controlPlaneBaseUrl()}${route}`, {
+    method: "PUT",
+    redirect: "error",
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+      : AbortSignal.timeout(20_000),
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      "content-type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("Cloud account import failed");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Empty cloud response");
+  let text = "",
+    size = 0;
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.length;
+      if (size > 8192) {
+        await reader.cancel();
+        throw new Error("Invalid cloud response");
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const result = JSON.parse(text + decoder.decode()) as {
+    credential?: unknown;
+  };
+  return cloudProviderCredentialMetadataSchema.parse(result.credential);
+}
 
 onMainAuthSessionChanged(() => controller.stop());
 const windows = new Set<number>();
@@ -157,3 +173,42 @@ export const cloudProviderAuth: CommandHandler = (args, event) => {
   return controller.request(request.data, id);
 };
 export const stopCloudProviderAuth = () => controller.stop();
+
+// Mirrors SECRET_ACCOUNTS in the renderer; these names are persisted.
+const MAC_API_KEY_ACCOUNTS = {
+  claude: "anthropic-api-key",
+  codex: "openai-api-key",
+  cursor: "cursor-api-key",
+} as const;
+
+/** Saves this Mac's stored API key as a cloud credential. The key goes from the
+ * secret store straight to the control plane and never reaches the renderer. */
+export const cloudProviderImportMacKey: CommandHandler = async (args) => {
+  if (!cloudWorkspaceChannelEnabled(channel()))
+    throw new Error("Cloud agent connections are not available in this release channel.");
+  const request = cloudProviderMacKeyImportSchema.safeParse(args);
+  if (!request.success)
+    throw new Error("Invalid cloud account connection request.");
+  const { organizationId, provider, credentialId, operationId, displayName } = request.data;
+  const session = await getValidSessionForMain();
+  if (!session) throw new Error("Sign in to connect a cloud agent account.");
+  const apiKey = getSecret(MAC_API_KEY_ACCOUNTS[provider]);
+  if (!apiKey) throw new Error("No API key is saved on this Mac.");
+  try {
+    return await putCloudCredential(
+      `/v1/cloud-agent-credentials/${credentialId}`,
+      operationId,
+      session.accessToken,
+      {
+        organizationId,
+        operationId,
+        expectedRevision: 0,
+        displayName,
+        material: { kind: `${provider}-api-key`, apiKey },
+      },
+    );
+  } catch {
+    // Never relay transport errors: they can echo request details.
+    throw new Error("Zeros could not save this cloud connection. Try again.");
+  }
+};

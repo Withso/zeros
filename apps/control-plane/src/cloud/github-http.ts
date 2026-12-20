@@ -40,6 +40,128 @@ const unavailable = () =>
     "GitHub could not be reached. Try again.",
   );
 
+/** GitHub cannot produce this diff (406): a permanent answer for the revision, not an outage. `reason` is `too_large`
+ * only when GitHub's error body says so (`errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }]`); its
+ * REST docs list the 406 without a body. At most 4 KB of that body is read, and none of it is kept. */
+export const GITHUB_DIFF_UNAVAILABLE = "github_diff_unavailable";
+export { GithubTemporaryError };
+async function githubDiffUnavailable(response: Response): Promise<HttpError> {
+  let text = "";
+  const reader = response.body?.getReader();
+  if (reader) {
+    const decoder = new TextDecoder();
+    try {
+      for (let bytes = 0; ;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > 4 * 1024) { text = ""; break; }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } catch { text = ""; }
+    finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+  }
+  let errors: unknown;
+  try { errors = (JSON.parse(text) as { errors?: unknown } | null)?.errors; } catch { /* not GitHub's error envelope */ }
+  const tooLarge = Array.isArray(errors) && errors.some(error => (error as { code?: unknown } | null)?.code === "too_large");
+  return new HttpError(422, GITHUB_DIFF_UNAVAILABLE, "GitHub cannot show this pull request's diff. Open it on GitHub.",
+    { reason: tooLarge ? "too_large" : "diff_unavailable" });
+}
+
+/** GitHub's refusal of a request as the error this courier reports; no upstream text is kept. */
+async function githubRefusal(response: Response): Promise<Error> {
+  const limited = await githubRateLimit(response);
+  void response.body?.cancel().catch(() => {});
+  if (limited) return limited;
+  if (response.status === 401)
+    return new HttpError(
+      409,
+      "github_authorization_expired",
+      "Reconnect your GitHub connection to continue.",
+    );
+  if (
+    response.status === 403 &&
+    response.headers.get("x-github-sso")?.includes("required")
+  )
+    return new HttpError(
+      403,
+      "github_sso_required",
+      "Authorize this connection for your organization in GitHub.",
+    );
+  if (response.status === 403)
+    return new HttpError(
+      403,
+      "github_cloud_access_denied",
+      "Your selected GitHub connection does not permit this action.",
+    );
+  if (response.status === 404)
+    return new HttpError(
+      404,
+      "github_repository_unavailable",
+      "This repository or pull request is unavailable to your selected GitHub connection.",
+    );
+  if (response.status === 405)
+    return new HttpError(
+      409,
+      "github_merge_blocked",
+      "GitHub requires checks, reviews, or branch protection conditions before merging.",
+    );
+  if (response.status === 409)
+    return new HttpError(
+      409,
+      "github_pr_changed",
+      "The pull request changed. Refresh before trying again.",
+    );
+  if (response.status === 422)
+    return new HttpError(
+      422,
+      "github_invalid_operation",
+      "GitHub could not apply this action. Refresh the pull request and check its current state.",
+    );
+  return new GithubTemporaryError("github_unavailable", githubRetryAfter(response));
+}
+
+/** How much of a job log's end one read keeps: the last few thousand lines. */
+const CHECK_LOG_TAIL_BYTES = 256 * 1024;
+/** A job log past this size is not downloaded to its end; it reads as too large. */
+const CHECK_LOG_MAX_BYTES = 64 * 1024 * 1024;
+
+/** A GitHub Actions job log's end as text: `log` null when the log is too large to read, `truncated` when earlier lines
+ * were dropped. The body is read once; only the last `CHECK_LOG_TAIL_BYTES` are held. */
+async function checkLogTail(
+  body: ReadableStream<Uint8Array> | null | undefined,
+): Promise<{ log: string | null; truncated: boolean }> {
+  const chunks: Uint8Array[] = [];
+  let held = 0, total = 0;
+  const reader = body?.getReader();
+  if (reader) {
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        total += chunk.value.byteLength;
+        if (total > CHECK_LOG_MAX_BYTES) {
+          await reader.cancel().catch(() => {});
+          return { log: null, truncated: true };
+        }
+        chunks.push(chunk.value);
+        held += chunk.value.byteLength;
+        while (chunks.length > 1 && held - chunks[0]!.byteLength >= CHECK_LOG_TAIL_BYTES) held -= chunks.shift()!.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const bytes = new Uint8Array(held);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const truncated = total > CHECK_LOG_TAIL_BYTES;
+  let start = truncated ? held - CHECK_LOG_TAIL_BYTES : 0;
+  // A cut lands mid-line, maybe mid-character: start after the next line break.
+  if (truncated) { const newline = bytes.indexOf(0x0a, start); start = newline < 0 ? start : newline + 1; }
+  return { log: new TextDecoder().decode(bytes.subarray(start)).replace(/^\uFEFF/, ""), truncated };
+}
+
 const readScope = new AsyncLocalStorage<Map<string, Promise<unknown>>>();
 /** Within `work` (one create, say), each GitHub read (a GET with one token and
  * URL) is made at most once: later identical reads share its answer, success or
@@ -174,57 +296,8 @@ export class CloudGithubHttp {
       rememberConditional(cacheKey, cached.etag, cached.text);
       return input.text ? cached.text : JSON.parse(cached.text) as unknown;
     }
-    if (!response.ok) {
-      const limited = await githubRateLimit(response);
-      void response.body?.cancel().catch(() => {});
-      if (limited) throw limited;
-      if (response.status === 401)
-        throw new HttpError(
-          409,
-          "github_authorization_expired",
-          "Reconnect your GitHub connection to continue.",
-        );
-      if (
-        response.status === 403 &&
-        response.headers.get("x-github-sso")?.includes("required")
-      )
-        throw new HttpError(
-          403,
-          "github_sso_required",
-          "Authorize this connection for your organization in GitHub.",
-        );
-      if (response.status === 403)
-        throw new HttpError(
-          403,
-          "github_cloud_access_denied",
-          "Your selected GitHub connection does not permit this action.",
-        );
-      if (response.status === 404)
-        throw new HttpError(
-          404,
-          "github_repository_unavailable",
-          "This repository or pull request is unavailable to your selected GitHub connection.",
-        );
-      if (response.status === 405)
-        throw new HttpError(
-          409,
-          "github_merge_blocked",
-          "GitHub requires checks, reviews, or branch protection conditions before merging.",
-        );
-      if (response.status === 409)
-        throw new HttpError(
-          409,
-          "github_pr_changed",
-          "The pull request changed. Refresh before trying again.",
-        );
-      if (response.status === 422)
-        throw new HttpError(
-          422,
-          "github_invalid_operation",
-          "GitHub could not apply this action. Refresh the pull request and check its current state.",
-        );
-      throw new GithubTemporaryError("github_unavailable", githubRetryAfter(response));
-    }
+    if (response.status === 406 && input.text) throw await githubDiffUnavailable(response);
+    if (!response.ok) throw await githubRefusal(response);
     if (response.status === 204) {
       if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
       return null;
@@ -235,6 +308,8 @@ export class CloudGithubHttp {
       if (mutation) return null;
       throw unavailable();
     }
+    // Recursive Git trees contain metadata for the entire checkout, including large monorepos.
+    const limit = /^\/repos\/[\w.-]+\/[\w.-]+\/git\/trees\/[a-f0-9]{40}\?recursive=1$/.test(path) ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
     let text = "",
       bytes = 0;
     const decoder = new TextDecoder();
@@ -243,7 +318,7 @@ export class CloudGithubHttp {
         const chunk = await reader.read();
         if (chunk.done) break;
         bytes += chunk.value.byteLength;
-        if (bytes > 2 * 1024 * 1024) {
+        if (bytes > limit) {
           await reader.cancel();
           throw new HttpError(
             413,
@@ -277,6 +352,61 @@ export class CloudGithubHttp {
     } catch {
       throw unavailable();
     }
+  }
+
+  /** A job log at a fixed repository path. GitHub answers with a redirect to the log's storage, which is read without
+   * this connection's token; only the log's end is kept. */
+  async log(path: string): Promise<{ log: string | null; truncated: boolean }> {
+    try { return await this.readLog(path); }
+    catch (error) { this.options.exchanged?.(); throw error; }
+  }
+
+  private async readLog(path: string): Promise<{ log: string | null; truncated: boolean }> {
+    if (!path.startsWith("/") || path.startsWith("//") || /[\0\r\n\\?#]/.test(path))
+      throw new HttpError(422, "invalid_input", "Invalid GitHub request.");
+    const send = this.options.fetch ?? fetch;
+    await this.options.assertCurrent();
+    this.options.exchanged?.();
+    let response: Response;
+    try {
+      response = await send(`${this.options.apiBaseUrl.replace(/\/$/, "")}${path}`, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          authorization: `Bearer ${this.options.token}`,
+          accept: "application/vnd.github+json",
+          "x-github-api-version": "2026-03-10",
+          "user-agent": "zeros-control-plane",
+        },
+      });
+    } catch {
+      throw unavailable();
+    } finally {
+      this.options.exchanged?.();
+    }
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      if (!response.ok) throw await githubRefusal(response);
+      void response.body?.cancel().catch(() => {});
+      throw unavailable();
+    }
+    void response.body?.cancel().catch(() => {});
+    let storage: URL;
+    try { storage = new URL(response.headers.get("location") ?? ""); } catch { throw unavailable(); }
+    if (storage.protocol !== "https:" || storage.username || storage.password) throw unavailable();
+    let result: { log: string | null; truncated: boolean };
+    try {
+      const stored = await send(storage.toString(), {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(30_000), headers: { "user-agent": "zeros-control-plane" },
+      });
+      if (!stored.ok) { void stored.body?.cancel().catch(() => {}); throw unavailable(); }
+      result = await checkLogTail(stored.body);
+    } catch {
+      throw unavailable();
+    }
+    this.options.exchanged?.();
+    await this.options.assertCurrent();
+    return result;
   }
 
   async json<T>(
@@ -338,6 +468,9 @@ export const githubRepositorySchema = z.object({
   allow_squash_merge: z.boolean().optional(),
   allow_merge_commit: z.boolean().optional(),
   allow_rebase_merge: z.boolean().optional(),
+  delete_branch_on_merge: z.boolean().optional(),
+  /** Orders repository pickers, most recently pushed first. */
+  pushed_at: z.string().max(64).nullable().optional(),
   permissions: z
     .object({
       pull: z.boolean().optional(),
@@ -353,6 +486,8 @@ export type CloudGithubRepositoryIdentity = {
   private: boolean;
   canPush: boolean;
   allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
+  /** GitHub deletes merged head branches itself; absent when GitHub did not report it. */
+  deleteBranchOnMerge?: boolean;
 };
 export type CloudGithubRepositoryTarget = {
   repositoryId?: string | null;
@@ -415,5 +550,6 @@ export async function resolveCloudGithubRepository(
     ...(allowedMergeMethods.length > 0 || Object.values(methods).every((allowed) => allowed === false)
       ? { allowedMergeMethods }
       : {}),
+    ...(row.delete_branch_on_merge === undefined ? {} : { deleteBranchOnMerge: row.delete_branch_on_merge }),
   };
 }

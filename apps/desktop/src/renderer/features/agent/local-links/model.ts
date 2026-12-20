@@ -1,11 +1,17 @@
 import {
   LOCAL_WORKSPACE_LINK_OWNER,
   formatWorkspaceAddress,
+  formatWorkspaceLink,
   isWorkspaceNumber,
   parseLocalLink,
   type LocalLink,
   type LocalLinkScheme,
 } from "@zeros/protocol/local-orchestration";
+import {
+  APP_BASE_URL,
+  numberedCloudWorkspacePagePrefix,
+  parseNumberedCloudWorkspacePageUrl,
+} from "../../team/organization-links";
 import type { LocalLinkSnapshot } from "../../../platform/local-link-snapshot";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { isPersonalLocalLinkWorkspace } from "../../../state/local-link-scope";
@@ -21,22 +27,61 @@ export interface LocalLinkSpan {
   link: LocalLink;
 }
 
+/** A chip's destination: a link of this channel, or a copied page of one of
+ * its cloud workspaces, read as the same numbered link. */
+export function chipLink(href: string, scheme: LocalLinkScheme): LocalLink | null {
+  const link = parseLocalLink(href);
+  if (link) return link.scheme === scheme ? link : null;
+  const page = parseNumberedCloudWorkspacePageUrl(APP_BASE_URL, href.trim());
+  if (!page) return null;
+  try {
+    return parseLocalLink(formatWorkspaceLink(scheme, page.address, page.session));
+  } catch {
+    return null;
+  }
+}
+
+/** An organization's workspace or a chat in it; navigation reads the control plane. */
+export function isCloudChipLink(link: LocalLink): boolean {
+  return link.address !== undefined && link.address.owner !== LOCAL_WORKSPACE_LINK_OWNER;
+}
+
+/** Which links a surface turns into chips: Local ones (`enabled`) and cloud ones. */
+export interface LocalLinkScope {
+  enabled: boolean;
+  cloud?: boolean;
+}
+
+export function chipLinkInScope(link: LocalLink, scope?: LocalLinkScope): boolean {
+  return !scope || (isCloudChipLink(link) ? scope.cloud === true : scope.enabled);
+}
+
+const SPAN_END = /[.,:;!?-]+$/;
+const CLOUD_PAGE_PREFIX = numberedCloudWorkspacePagePrefix(APP_BASE_URL);
+const CLOUD_PAGE = new RegExp(
+  `${CLOUD_PAGE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[A-Za-z0-9-]{1,100}/w/[^\\s<>"'\`()[\\]{}]+`,
+  "gi",
+);
+
 /** Unlike extractLocalLinks, presentation keeps every occurrence and its
  * offsets. Consume the complete URL first: a query/path must not become a
  * clickable, truncated chat identity. Sentence punctuation stays outside. */
 export function localLinkSpans(
   text: string,
   scheme: LocalLinkScheme,
+  scope?: LocalLinkScope,
 ): LocalLinkSpan[] {
   const spans: LocalLinkSpan[] = [];
   // `<owner>/w/<n>` before the legacy kinds, so `chat/w/3` is a numbered link.
   const pattern =
     /\bzeros(?:-alpha|-beta|-dev)?:\/\/(?:[A-Za-z0-9-]{1,100}\/w|chat|workspace)\/[^\s<>"'`()[\]{}]+/g;
-  for (const match of text.matchAll(pattern)) {
+  // Copied pages only where a surface turns cloud chips on.
+  const pages = scope?.cloud ? text.matchAll(CLOUD_PAGE) : [];
+  for (const match of [...text.matchAll(pattern), ...pages]) {
     if (match.index > 0 && /[\w/:.-]/.test(text[match.index - 1])) continue;
-    const href = match[0].replace(/[.,:;!?-]+$/, "");
-    const link = parseLocalLink(href);
-    if (link?.scheme === scheme)
+    const href = match[0].replace(SPAN_END, "");
+    const link = chipLink(href, scheme);
+    if (link && chipLinkInScope(link, scope))
       spans.push({
         start: match.index,
         end: match.index + href.length,
@@ -44,7 +89,15 @@ export function localLinkSpans(
         link,
       });
   }
-  return spans;
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+/** Cheap pre-check before parsing rendered HTML for chips. */
+export function mayContainChipLinks(text: string, scheme: LocalLinkScheme, scope: LocalLinkScope): boolean {
+  return (
+    ((scope.enabled || scope.cloud === true) && text.includes(`${scheme}://`)) ||
+    (scope.cloud === true && text.toLowerCase().includes(CLOUD_PAGE_PREFIX.toLowerCase()))
+  );
 }
 
 export interface LocalLinkLabel {

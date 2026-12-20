@@ -1,18 +1,19 @@
 import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
-import { BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
 import { macNotificationPermission } from "./mac-permission";
 import { agentNotificationsEnabled, onAgentNotificationsDisabled, setAgentNotificationsEnabled } from "./preference";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHOWN_LIMIT = 20;
 const SHOWN_TURNS_LIMIT = 256;
+const BADGE_LIMIT = 9_999;
 const agentMessages = {
   approval: "Needs your approval",
   answer: "Has a question",
@@ -30,6 +31,10 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     for (const notification of shown.values()) notification.close();
     shown.clear();
   };
+  // The renderer's count of workspaces that need you; the Dock shows it only
+  // while agent notifications are on.
+  let badgeCount = 0;
+  const applyBadge = () => { app.setBadgeCount(agentNotificationsEnabled() ? badgeCount : 0); };
   const stopNotificationWatch = onAgentNotificationsDisabled(closeShown);
   let pendingOpen: NotifyUserChat | null = null;
   const open = (target: NotifyUserChat) => {
@@ -86,6 +91,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     closeShown();
     shownTurns.clear();
     pendingOpen = null;
+    badgeCount = 0;
+    applyBadge();
   });
 
   const requireMainFrame = (event: IpcMainInvokeEvent) => {
@@ -97,12 +104,14 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (typeof value !== "string" || value.length > max || (!allowEmpty && !value.trim())) throw new Error("Invalid notification.");
     return value;
   };
+  // Untitled or absent: the body keeps its bare message.
+  const chatTitle = (value: unknown) => value === undefined ? undefined : text(value, 4096, true);
   const turnKey = (value: unknown) => value === undefined ? undefined
     : createHash("sha256").update(text(value, 256)).digest("base64url");
   setCommand("notify_user_enabled", (args, event) => {
     requireMainFrame(event);
     if (args.enabled !== undefined && typeof args.enabled !== "boolean") throw new Error("Invalid notification setting.");
-    if (args.enabled !== undefined) setAgentNotificationsEnabled(args.enabled);
+    if (args.enabled !== undefined) { setAgentNotificationsEnabled(args.enabled); applyBadge(); }
     return agentNotificationsEnabled();
   });
   setCommand("notify_user_permission", (_args, event) => {
@@ -125,7 +134,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    return show(target, text(args.workspaceName, 120, true), agentMessages[kind], turnKey(args.turnId));
+    return show(target, text(args.workspaceName, 120, true), notifyUserBody(agentMessages[kind], chatTitle(args.chatTitle)), turnKey(args.turnId));
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {
@@ -138,13 +147,20 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (args.kind !== "review" && args.kind !== "blocked") throw new Error("Invalid notification.");
     return center.receive("app", { notificationId: args.notificationId, workspaceId: args.workspaceId, chatId: text(args.chatId, 256),
       ...(organizationId ? { organizationId } : {}),
-      workspaceName: text(args.workspaceName, 120, true), kind: args.kind, turnKey: turnKey(args.turnId) });
+      workspaceName: text(args.workspaceName, 120, true), chatTitle: chatTitle(args.chatTitle), kind: args.kind, turnKey: turnKey(args.turnId) });
   });
   /** Worker chat keys on screen in the window; replaced whole on every change. */
   setCommand("notify_user_view", (args, event) => {
     requireMainFrame(event);
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
     center.setChatsInView(args.chats.map(chat => text(chat, 600)));
+    return true;
+  });
+  setCommand("notify_user_badge", (args, event) => {
+    requireMainFrame(event);
+    if (!Number.isSafeInteger(args.count) || (args.count as number) < 0) throw new Error("Invalid badge count.");
+    badgeCount = Math.min(args.count as number, BADGE_LIMIT);
+    applyBadge();
     return true;
   });
   /** A click while no window existed opens its chat once the window is back. */
@@ -159,8 +175,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       console.info(`[notify-user] received id=${event.notificationId.slice(0, 8)} workspace=${event.workspace.id.slice(0, 8)} kind=${event.kind}`);
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
-        workspaceName: cloudWorkspaceDocumentTitle(event.workspace), kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+        workspaceName: cloudWorkspaceDocumentTitle(event.workspace), chatTitle: event.chat.title, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
     },
-    dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); },
+    dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); badgeCount = 0; applyBadge(); },
   };
 }

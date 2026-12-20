@@ -404,10 +404,191 @@ export interface BrowserSessionState {
    * UI follows `actor` for the full provider-owned session instead of expiring
    * between individual actions. */
   agentActivityUntil?: number;
+  /** The person took the page over: the agent keeps its turn, but its next
+   * browser action waits until they press Resume. `actor` is `user` while
+   * paused. */
+  paused?: boolean;
+  /** The agent that last drove the page, named by trusted chrome. */
+  agent?: AgentControlFamily;
   /** Chromium's net error name for the last failed top-level load, such as
    * `ERR_NAME_NOT_RESOLVED`, until the next navigation starts. Electron paints
    * no error page, so trusted browser chrome reports it. */
   loadError?: string;
+  /** Why main closed the page without the user closing its tab. Present only
+   * on `closed`; absent for a close the user or Settings asked for. */
+  closeReason?: BrowserSessionCloseReason;
+}
+
+/** `idle`: hidden and unused for the idle window. `evicted`: another chat's
+ * browser needed its place. `crashed`: the page's renderer process ended.
+ * `chat-deleted`: its chat was deleted. */
+export type BrowserSessionCloseReason =
+  | "idle"
+  | "evicted"
+  | "crashed"
+  | "chat-deleted";
+
+export const BROWSER_SESSION_CLOSE_REASONS: readonly BrowserSessionCloseReason[] =
+  ["idle", "evicted", "crashed", "chat-deleted"];
+
+/** Something the agent's page did that its Browser tab tells the person
+ * about. Every string is host-normalized and bounded; page-supplied text is
+ * limited to a dialog's message and a download's file name. */
+export type BrowserSessionNotice =
+  | {
+      kind: "download";
+      /** Host-generated; the reveal command takes it, never a path. */
+      downloadId: string;
+      /** `cancelled`: Stop or a closed page ended it on purpose; its card
+       * goes without a word. */
+      state: "progress" | "done" | "failed" | "cancelled";
+      fileName: string;
+      receivedBytes: number;
+      /** 0 when the site didn't say. */
+      totalBytes: number;
+      failure?: "too-large" | "timed-out" | "interrupted" | "not-saved";
+    }
+  | { kind: "popup"; url: string }
+  | { kind: "dialog"; dialog: "alert" | "confirm" | "prompt"; message: string }
+  | { kind: "sign-in"; origin: string }
+  | { kind: "approval-timed-out"; confirmationId: string }
+  /** Main said no to an approval without asking, because too many were
+   * already waiting. The tab counts these on one card. */
+  | { kind: "approvals-denied" };
+
+export interface BrowserSessionNoticeEvent {
+  browserSessionId: string;
+  workspaceId: WorkspaceId;
+  conversationId: ConversationId;
+  notice: BrowserSessionNotice;
+}
+
+const NOTICE_TEXT_LIMIT = 300;
+const NOTICE_URL_LIMIT = 2_048;
+
+function boundedNoticeText(value: unknown, limit = NOTICE_TEXT_LIMIT): string | null {
+  return typeof value === "string" && value.length <= limit ? value : null;
+}
+
+function noticeHttpUrl(value: unknown): string | null {
+  const text = boundedNoticeText(value, NOTICE_URL_LIMIT);
+  if (!text) return null;
+  try {
+    const url = new URL(text);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username &&
+      !url.password
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function noticeOrigin(value: unknown): string | null {
+  const url = noticeHttpUrl(value);
+  return url && new URL(url).origin === value ? (value as string) : null;
+}
+
+function byteCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+    ? (value as number)
+    : null;
+}
+
+/** Validates a notice at the renderer's trust boundary; null drops it. */
+export function parseBrowserSessionNoticeEvent(
+  value: unknown,
+): BrowserSessionNoticeEvent | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const event = value as Record<string, unknown>;
+  if (
+    !isBrowserProductId(event.browserSessionId) ||
+    !isBrowserProductId(event.workspaceId) ||
+    !isBrowserProductId(event.conversationId)
+  ) {
+    return null;
+  }
+  const raw = event.notice;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const notice = raw as Record<string, unknown>;
+  let parsed: BrowserSessionNotice | null = null;
+  switch (notice.kind) {
+    case "download": {
+      const fileName = boundedNoticeText(notice.fileName, 255);
+      const receivedBytes = byteCount(notice.receivedBytes);
+      const totalBytes = byteCount(notice.totalBytes);
+      const failure = notice.failure;
+      if (
+        !isBrowserProductId(notice.downloadId) ||
+        (notice.state !== "progress" &&
+          notice.state !== "done" &&
+          notice.state !== "failed" &&
+          notice.state !== "cancelled") ||
+        !fileName ||
+        receivedBytes === null ||
+        totalBytes === null ||
+        (failure !== undefined &&
+          failure !== "too-large" &&
+          failure !== "timed-out" &&
+          failure !== "interrupted" &&
+          failure !== "not-saved")
+      ) {
+        return null;
+      }
+      parsed = {
+        kind: "download",
+        downloadId: notice.downloadId,
+        state: notice.state,
+        fileName,
+        receivedBytes,
+        totalBytes,
+        ...(failure ? { failure } : {}),
+      };
+      break;
+    }
+    case "popup": {
+      const url = noticeHttpUrl(notice.url);
+      if (url) parsed = { kind: "popup", url };
+      break;
+    }
+    case "dialog": {
+      const message = boundedNoticeText(notice.message);
+      if (
+        message !== null &&
+        (notice.dialog === "alert" ||
+          notice.dialog === "confirm" ||
+          notice.dialog === "prompt")
+      ) {
+        parsed = { kind: "dialog", dialog: notice.dialog, message };
+      }
+      break;
+    }
+    case "sign-in": {
+      const origin = noticeOrigin(notice.origin);
+      if (origin) parsed = { kind: "sign-in", origin };
+      break;
+    }
+    case "approval-timed-out":
+      if (isBrowserProductId(notice.confirmationId)) {
+        parsed = {
+          kind: "approval-timed-out",
+          confirmationId: notice.confirmationId,
+        };
+      }
+      break;
+    case "approvals-denied":
+      parsed = { kind: "approvals-denied" };
+      break;
+  }
+  return parsed
+    ? {
+        browserSessionId: event.browserSessionId,
+        workspaceId: event.workspaceId,
+        conversationId: event.conversationId,
+        notice: parsed,
+      }
+    : null;
 }
 
 /** Agents that drive Zeros-owned browser, computer, and simulator control. */
@@ -432,10 +613,44 @@ export function browserControlDetail(
   state: Pick<BrowserSessionState, "status" | "action">,
 ): string {
   if (state.status === "awaiting-confirmation") return "Waiting for approval";
-  if (state.status === "working" && state.action?.label) {
-    return state.action.label;
+  if (state.status === "working") {
+    return state.action?.label || "Using the browser";
   }
-  return "Using the browser";
+  // Between actions the agent is deciding what to do next.
+  return "Thinking…";
+}
+
+/** What the page's control bar says and offers. Taking over is offered
+ * while the agent drives; an approval is answered in the chat, so a waiting
+ * page offers only Stop; a taken-over page offers only Resume. */
+export function browserControlBarCopy(input: {
+  agentName: string;
+  state: Pick<BrowserSessionState, "status" | "action">;
+  paused: boolean;
+}): {
+  title: string;
+  detail: string;
+  mode: "agent" | "waiting" | "paused";
+  takeOver: boolean;
+  escapeHint: boolean;
+} {
+  if (input.paused) {
+    return {
+      title: "You’re in control",
+      detail: `${input.agentName} is paused`,
+      mode: "paused",
+      takeOver: false,
+      escapeHint: false,
+    };
+  }
+  const waiting = input.state.status === "awaiting-confirmation";
+  return {
+    title: input.agentName,
+    detail: browserControlDetail(input.state),
+    mode: waiting ? "waiting" : "agent",
+    takeOver: !waiting,
+    escapeHint: true,
+  };
 }
 
 /** A Browser tab's explicit page color scheme. Absent means System: the page

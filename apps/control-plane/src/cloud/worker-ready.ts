@@ -35,7 +35,8 @@ export class WorkerReadySignals {
     if (previous?.bootId && previous.bootId !== bootId) return;
     this.remember(id, { bootId, expectsApplied: true, ready: true, at: Date.now() });
   }
-  notification(payload: string): void {
+  /** Returns the workspace a valid hello (with or without boot timings) names. */
+  notification(payload: string): string | undefined {
     try {
       if (payload.length > 256) return;
       const value: unknown = JSON.parse(payload);
@@ -45,7 +46,9 @@ export class WorkerReadySignals {
       if (value.phase === "hello") this.hello(value.workspaceId, value.bootId, true);
       else if (value.phase === "legacy") this.hello(value.workspaceId, value.bootId, false);
       else if (value.phase === "applied") this.applied(value.workspaceId, value.bootId);
-    } catch { /* Notification loss affects latency only. */ }
+      else return;
+      return value.phase === "applied" ? undefined : value.workspaceId;
+    } catch { return; /* Notification loss affects latency only. */ }
   }
   wait(id: string, notBefore: number, starting: boolean, signal: AbortSignal, ms: number): Promise<void> {
     const ready = () => {

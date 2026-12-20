@@ -270,6 +270,19 @@ jobs:
           VITEST_PART: ${{ matrix.part }}
         run: bash scripts/ci/with-userns.sh pnpm test:git --shard="${VITEST_PART}/4"
 
+      - name: Verify Noise sources and independent peer
+        if: matrix.part == 1
+        run: |
+          if ! git diff --quiet origin/main HEAD -- packages/protocol/src/crypto packages/protocol/src/relay scripts/noise scripts/ci/relay-noise.sh pnpm-lock.yaml; then
+            bash scripts/ci/relay-noise.sh
+          fi
+
+      - name: Real OpenSSH loopback carrier (remote hosts)
+        # Provisions a disposable loopback sshd and runs the SSH carrier's real
+        # OpenSSH scenarios, failing (never skipping) when they can't run.
+        if: matrix.part == 1
+        run: bash scripts/ci/remote-ssh-loopback.sh
+
       - name: Code + Design authoring contracts
         # Keep transactional Design API, Local native authoring, lifecycle
         # and coding-agent capability contracts. Cloud API authoring is policy,
@@ -445,10 +458,25 @@ jobs:
         # coexist exactly as they do in the unified Pages deployment.
         run: npm --prefix apps/web run build:standalone
 
+      - name: Setup Node 24 (packaged internal host)
+        # Last in the job so the steps above keep Node 22. The host's build script
+        # refuses any other major; its native modules use Node-API, so the
+        # Node 22 install loads unchanged.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build and start the packaged internal host
+        run: |
+          set -euo pipefail
+          node scripts/build-internal-host.mjs "$RUNNER_TEMP/internal-host"
+          node scripts/check-internal-host.mjs "$RUNNER_TEMP/internal-host"
+
   source-sync-workload:
     name: source-sync workload (macOS)
     if: (github.event_name != 'pull_request' || !inputs.pr_selected_macos)
     runs-on: macos-latest
+    # Usually 7-10 minutes. Without a limit a hung install holds the required check for GitHub's 6-hour default.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -127,6 +127,24 @@ describe("PtyService", () => {
     expect(data).toContainEqual(["t1", "echo:ls\n"]);
   });
 
+  it("shows a creator's notice once, before the command's own output", () => {
+    const fake = makeFake();
+    const mirrored: string[] = [];
+    const svc = new PtyService(process.cwd(), () => fake.handle, () => ({
+      write: (d) => mirrored.push(d),
+      resize: () => {},
+      snapshot: async () => ({ data: "", truncated: false, bytes: 0 }),
+      dispose: () => {},
+    }));
+    const data: string[] = [];
+    svc.onData((_sid, d) => data.push(d));
+    svc.create({ sessionId: "run", command: "pnpm dev", notice: "direnv: .envrc is blocked" });
+    fake.emitData("ready\r\n");
+    svc.create({ sessionId: "run", command: "pnpm dev", notice: "direnv: .envrc is blocked" });
+    expect(data).toEqual(["direnv: .envrc is blocked\r\n", "ready\r\n"]);
+    expect(mirrored).toEqual(data);
+  });
+
   it("confines the cwd to the allowlist (outside paths fall back to root)", () => {
     const fake = makeFake();
     let spawnedCwd = "";
@@ -136,6 +154,18 @@ describe("PtyService", () => {
     });
     svc.create({ sessionId: "t2", cwd: "/etc" });
     expect(spawnedCwd).toBe(process.cwd());
+  });
+
+  it("tells the spawner which one-shots are repository scripts", () => {
+    const fake = makeFake();
+    const requests: PtySpawnRequest[] = [];
+    const svc = new PtyService(process.cwd(), (req: PtySpawnRequest) => {
+      requests.push(req);
+      return fake.handle;
+    });
+    svc.create({ sessionId: "script", command: "pnpm dev", repositoryScript: true });
+    svc.create({ sessionId: "login", command: "claude auth login" });
+    expect(requests.map((req) => req.repositoryScript)).toEqual([true, false]);
   });
 
   it("routes exit and drops the session", () => {

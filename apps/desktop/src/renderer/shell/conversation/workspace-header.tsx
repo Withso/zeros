@@ -65,7 +65,7 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
     ? <CloudHeader key={`${getOrganizationStoreGeneration()}:${cloudCatalogGeneration()}:${folder}`} {...props} folder={folder} owner={owner} />
     : <WorkspaceHeaderView {...props} sessionFolder={sessionFolder} identity={folder && sessionFolder
       ? <div className="flex min-w-0 items-center gap-1">
-          <LocalWorkspaceDetails key={managedLocalId ?? folder} folder={folder} name={props.name} title={props.title} branch={props.branch}
+          <LocalWorkspaceDetails key={managedLocalId ?? folder} folder={folder} name={props.name} title={props.title} branch={props.branch} owner={owner}
             workspaceId={managedLocalId} readOnly={props.readOnly}
             onRename={onHost && !props.readOnly && managedLocalId && owner ? async name => {
               commitWorkspaceTitle(managedLocalId, owner.repoSlug, await workspaceRename(managedLocalId, name));
@@ -96,7 +96,7 @@ function CloudHeader({ folder, owner, ...props }: Parameters<typeof WorkspaceHea
   const title = workspace ? cloudWorkspaceDocumentTitle(workspace) : props.title;
   return <WorkspaceHeaderView {...props} sessionFolder={folder} identity={
     <div className="flex min-w-0 items-center gap-1">
-      <CloudWorkspaceDetails folder={folder} name={number ?? workspace?.name ?? props.name} title={title} workspace={workspace}
+      <CloudWorkspaceDetails folder={folder} name={number ?? workspace?.name ?? props.name} title={title} workspace={workspace} owner={owner}
         checkout={checkout} readOnly={props.readOnly} />
       <SessionSwitcher folder={folder} placement="cloud" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />
     </div>

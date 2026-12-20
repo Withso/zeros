@@ -162,6 +162,22 @@
                     "githubPullRequests": {
                       "type": "number",
                       "const": 1
+                    },
+                    "githubDeleteBranch": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "githubAutoMerge": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "designPreview": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "syncRepositories": {
+                      "type": "number",
+                      "const": 1
                     }
                   },
                   "required": [
@@ -248,6 +264,12 @@
                         {
                           "type": "null"
                         }
+                      ]
+                    },
+                    "prTitle": {
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     }
                   },
@@ -378,6 +400,12 @@
                               {
                                 "type": "null"
                               }
+                            ]
+                          },
+                          "prTitle": {
+                            "type": [
+                              "string",
+                              "null"
                             ]
                           }
                         },
@@ -585,6 +613,22 @@
                   "githubPullRequests": {
                     "type": "number",
                     "const": 1
+                  },
+                  "githubDeleteBranch": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "githubAutoMerge": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "designPreview": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "syncRepositories": {
+                    "type": "number",
+                    "const": 1
                   }
                 },
                 "required": [
@@ -671,6 +715,12 @@
                       {
                         "type": "null"
                       }
+                    ]
+                  },
+                  "prTitle": {
+                    "type": [
+                      "string",
+                      "null"
                     ]
                   }
                 },
@@ -801,6 +851,12 @@
                             {
                               "type": "null"
                             }
+                          ]
+                        },
+                        "prTitle": {
+                          "type": [
+                            "string",
+                            "null"
                           ]
                         }
                       },
@@ -1540,6 +1596,18 @@
                   "type": "boolean"
                 },
                 "startFailed": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "cancelCause": {
+                  "type": "string",
+                  "enum": [
+                    "user",
+                    "worker_silent",
+                    "idle_stop"
+                  ]
+                },
+                "begun": {
                   "type": "boolean",
                   "const": true
                 }

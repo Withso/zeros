@@ -7,7 +7,7 @@ import {
   type CloudGithubPrAuthority,
   type CloudGithubPrRequest,
 } from "./github-pr-contract.js";
-import type { CloudGithubRepositoryIdentity } from "./github-http.js";
+import { GITHUB_DIFF_UNAVAILABLE, type CloudGithubRepositoryIdentity } from "./github-http.js";
 import type { Tx } from "../db.js";
 
 export interface CloudGithubPrContext {
@@ -221,6 +221,12 @@ export class CloudGithubPrService {
       case "gh.prChecks":
         result = await api.checks(canonical, request.params.prNumber);
         break;
+      case "gh.prCheckAnnotations":
+        result = await api.checkAnnotations(canonical, request.params.prNumber, request.params.checkRunId);
+        break;
+      case "gh.prCheckLog":
+        result = await api.checkLog(canonical, request.params.prNumber, request.params.checkRunId);
+        break;
       case "gh.prCommits":
         result = await api.commits(canonical, request.params.prNumber);
         break;
@@ -231,7 +237,11 @@ export class CloudGithubPrService {
         result = await review.get(canonical, request.params.prNumber);
         break;
       case "gh.prReviewDiff":
-        result = await api.diff(canonical, request.params.prNumber);
+        result = await api.diff(canonical, request.params.prNumber).catch(async (error: unknown) => {
+          // A permanent refusal names the PR's revision: it is answered only under authority that is still current.
+          if (error instanceof HttpError && error.code === GITHUB_DIFF_UNAVAILABLE) await assertCurrent();
+          throw error;
+        });
         break;
       case "gh.prCreate": {
         if (!context.headSha)
@@ -269,6 +279,9 @@ export class CloudGithubPrService {
           request.params.headSha,
         );
         break;
+      case "gh.prAutoMerge":
+        result = await api.autoMerge(canonical, request.params.prNumber, request.params);
+        break;
       case "gh.prMerge":
         result = await api.merge(
           canonical,
@@ -293,6 +306,8 @@ export class CloudGithubPrService {
           result = await review.reply(canonical, p.prNumber, p);
         else if (p.kind === "resolve")
           result = await review.resolve(canonical, p.prNumber, p);
+        else if (p.kind === "approve")
+          result = await api.approve(canonical, p.prNumber, p);
         else result = await api.comment(canonical, p.prNumber, p.body);
         break;
       }

@@ -4,6 +4,8 @@ import { Popover, PopoverContent } from "../../shared/ui/primitives/popover";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { WorkspaceIdentityTrigger, useWorkspaceDetailsOpen } from "./workspace-identity";
 import { WorkspaceTitle } from "./workspace-title";
+import { useWorkspaceLinkActions } from "./workspace-link-actions";
+import type { Workspace } from "../../platform/git";
 import { renameCheckedOutBranch, useCheckedOutBranch, WorkspaceBranchLabel } from "./workspace-branch-label";
 
 /** A home folder reads as `~`: `/Users/<name>` on macOS, `/home/<name>` on
@@ -39,14 +41,15 @@ function DetailRow({ Icon, label, value, tooltip, note }: {
 
 /** What a Local workspace is: its title (else its name), its branch when it
  * has one, and the folder it lives in on this computer. */
-export function LocalWorkspaceDetailsCard({ name, title, branch, checkedOutBranch, folder, onRename, onRenameBranch }: {
+export function LocalWorkspaceDetailsCard({ name, title, branch, checkedOutBranch, folder, onRename, onRenameBranch, onCopyLink }: {
   name: string; title?: string; branch?: string; checkedOutBranch?: string | null; folder: string;
   onRename?: (name: string) => Promise<void>;
   onRenameBranch?: (name: string) => Promise<void>;
+  onCopyLink?: () => void;
 }) {
   return (
     <>
-      <WorkspaceTitle title={title?.trim() || name} onRename={onRename} />
+      <WorkspaceTitle title={title?.trim() || name} onRename={onRename} onCopyLink={onCopyLink} />
       <dl className="space-y-2">
         {(branch || checkedOutBranch !== undefined) && (
           <div className="flex min-w-0 items-start gap-2">
@@ -68,18 +71,22 @@ export function LocalWorkspaceDetailsCard({ name, title, branch, checkedOutBranc
 
 /** The header's name and laptop, opening the Local details. Mount it keyed by
  * folder so a switch closes the popup. */
-export function LocalWorkspaceDetails({ folder, name, title, branch, workspaceId, readOnly, onRename }: {
+export function LocalWorkspaceDetails({ folder, name, title, branch, workspaceId, readOnly, onRename, owner = null }: {
   folder: string; name: string; title?: string; branch?: string; workspaceId?: string; readOnly?: boolean;
   onRename?: (name: string) => Promise<void>;
+  /** The workspace itself, for Copy link and Copy ID. */
+  owner?: Workspace | null;
 }) {
+  const linkActions = useWorkspaceLinkActions(owner);
   const [shown, setOpen] = useWorkspaceDetailsOpen(useWorkspaceStore(state => state.activePage === "workspace"));
   const checkout = useCheckedOutBranch(folder, workspaceId, shown && !!branch && !readOnly);
   const checkedOutBranch = checkout?.data;
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <WorkspaceIdentityTrigger name={name} title={title} placement="local" open={shown} />
+      <WorkspaceIdentityTrigger name={name} title={title} placement="local" open={shown} linkActions={linkActions} folder={folder} />
       <PopoverContent align="start" sideOffset={6} aria-label="Local workspace details">
         <LocalWorkspaceDetailsCard name={name} title={title} branch={branch} checkedOutBranch={checkedOutBranch} folder={folder} onRename={onRename}
+          onCopyLink={linkActions.copyLink}
           onRenameBranch={!readOnly && workspaceId && checkedOutBranch && !checkout.error
             ? name => renameCheckedOutBranch(folder, workspaceId, checkedOutBranch, name) : undefined} />
       </PopoverContent>

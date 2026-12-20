@@ -18,7 +18,8 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
 
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
-import { appDocumentPolicy } from "./app-document-security";
+import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
+import { onWindowClosed } from "./window-closed";
 import { rendererProcessOwners } from "./renderer-process-owners";
 import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
@@ -59,12 +60,16 @@ import {
 } from "@zeros/protocol/computer-use-tools";
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
+import { installQuitConfirm } from "./quit-confirm-runtime";
+import { holdQuitForConfirm, skipQuitConfirm } from "./quit-confirm";
 import { installLocalCommands } from "./local-commands/install";
 import { installDirectTerminals } from "./cloud-terminal/install";
 import { installDirectReads } from "./cloud-reads/install";
 import { installNotifyUser } from "./notify-user/install";
 import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
+import { attachIframePageAsks } from "./ipc/iframe-page-asks";
+import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
 import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
@@ -73,7 +78,7 @@ import { registerAllCommands } from "./ipc/commands";
 import { stopAntigravitySignIn } from "./ipc/commands/antigravity";
 import { stopProviderSubscriptions } from "./ipc/commands/provider-subscription";
 import { stopCloudProviderAuth } from "./ipc/commands/cloud-provider-auth";
-import { startProcessMetricsLogging } from "./ipc/commands/process-metrics";
+import { startMemorySeriesLogging, startProcessMetricsLogging } from "./ipc/commands/process-metrics";
 import {
   readPersistedAppearanceMode,
   readPersistedWindowBackground,
@@ -105,11 +110,16 @@ import {
   startEngineCodeWatcher,
   startWatchdog,
   pushGithubCredentialToEngine,
+  resolveClaudeCliPaths,
+  resolveCodexCliPaths,
+  resolveCursorSdkVersion,
 } from "./sidecar";
+import { agentRuntimeCredits } from "./agent-runtime-versions";
 import { seedCloudWorkspaceDesktopCapabilityEnvironment } from "../src/engine/cloud-workspace-capability";
 import { installAppMenu } from "./menu";
 import { appendLogRecord, flushLogStore, initLogStore } from "./log-store";
 import { setupContextMenu } from "./context-menu";
+import { installMediaSaveNotices } from "./media-saves";
 import { installDevToolsGuard } from "./devtools";
 import { installDevMainRestartCheck } from "./dev-main-restart";
 import { setupDeepLink } from "./deep-link";
@@ -141,8 +151,10 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
+import { readPersistedAppZoom } from "./app-zoom";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
@@ -165,6 +177,7 @@ import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
+import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
   registerDesignProtocolPrivileges,
@@ -188,6 +201,7 @@ import {
 } from "./agent-control/runtime";
 import {
   browserRendererEventIsCurrent,
+  normalizeBrowserAgentColors,
   normalizeBrowserViewBoundsForHost,
   parseBrowserRestoreRequest,
   shouldRevokeBrowserSurfaceForNavigation,
@@ -212,6 +226,12 @@ import {
   createSimulatorRuntime,
   type SimulatorRuntime,
 } from "./devices/simulator-runtime";
+import { takeDevSessionAssignmentPath } from "./dev-workos-desktop-session";
+import { importDevFixtureSession } from "./ipc/commands/workos-auth";
+
+// A Dev copy launched with `--fixture` names its private session assignment.
+// Take it before any child process starts, so none inherits the path.
+const devSessionAssignment = takeDevSessionAssignmentPath();
 
 let browserService: ZerosBrowserServiceHandle | null = null;
 let agentControlRuntime: AgentControlRuntime | null = null;
@@ -222,6 +242,7 @@ let designCaptureService: DesignCaptureService | null = null;
 // itself is installed after ready, before the first renderer window loads.
 registerDesignProtocolPrivileges();
 registerFileMediaProtocolPrivileges();
+registerArtifactProtocolPrivileges();
 registerDesignCaptureSheetPrivileges();
 
 // Release channel baked at electron:compile time by apps/desktop/electron/tsup.config.ts's
@@ -883,6 +904,8 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       // Sandbox ON — the preload uses only contextBridge/ipcRenderer (both
       // sandbox-safe), so a renderer XSS can't escalate to Node/RCE.
       sandbox: true,
+      // View › Zoom and Settings › Appearance › Zoom, as last left.
+      zoomFactor: readPersistedAppZoom(app.getPath("userData")) ?? 1,
       // Durable theme-mode handoff to the preload (see persistedMode above).
       additionalArguments: [
         "--zeros-async-canvas-wheel",
@@ -908,35 +931,22 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   else if (windowState?.maximized) win.maximize();
   attachWindowStatePersistence(win, app.getPath("userData"));
 
-  // Native ownership and frame identity are required even for an app URL.
-  const SAFE_PREVIEW_PERMISSIONS = new Set(["fullscreen", "pointerLock"]);
-  win.webContents.session.setPermissionRequestHandler(
-    (wc, permission, callback, details) => {
-      const owned = wc === win.webContents && !wc.isDestroyed();
-      callback(appDocument.request({ owned, currentUrl: owned ? wc.mainFrame.url : undefined,
-        requestingUrl: details?.requestingUrl, isMainFrame: details?.isMainFrame }) ||
-        (owned && SAFE_PREVIEW_PERMISSIONS.has(permission)));
-    },
-  );
-  win.webContents.session.setPermissionCheckHandler(
-    (wc, permission, requestingOrigin, details) => {
-      const owned = wc === win.webContents && !wc.isDestroyed();
-      return appDocument.request({ owned, currentUrl: owned ? wc.mainFrame.url : undefined,
-        requestingOrigin, requestingUrl: details?.requestingUrl,
-        isMainFrame: details?.isMainFrame, securityOrigin: details?.securityOrigin }) ||
-        (owned && SAFE_PREVIEW_PERMISSIONS.has(permission));
-    },
-  );
+  const frameAsks = attachIframeFrameAsks(win, isAppDocumentUrl);
+  installAppDocumentPermissions(win, appDocument, frameAsks);
 
   // Defense-in-depth: the renderer must never navigate away from the app or
-  // spawn new windows. A vetted external http(s) link opens in the real browser
-  // via shell.openExternal; everything else is denied. (Browser-tab content is
-  // <iframe>, not window.open, so this doesn't touch it.)
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    const externalUrl = normalizeExternalHttpUrl(url);
-    if (externalUrl) void shell.openExternal(externalUrl);
+  // spawn new windows. A vetted external http(s) link from the app's own UI
+  // opens in the real browser via shell.openExternal; a Browser preview page's
+  // popup becomes a card in its tab instead; everything else is denied.
+  // A preview page's popup can look exactly like an app link (no referrer,
+  // the app focused), so no window opens here and nothing reaches the
+  // person's browser: a page's popup becomes its tab's card, and the app's
+  // own links open from the renderer (renderer/platform/external-links.ts).
+  win.webContents.setWindowOpenHandler((details) => {
+    frameAsks.popup(details);
     return { action: "deny" };
   });
+  guardArtifactFrames(win.webContents);
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
@@ -957,7 +967,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://github-production-user-asset-6210df.s3.amazonaws.com",
       "connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*",
       "worker-src 'self' blob:",
-      "frame-src 'self' https: http: data: blob: about: zeros-design:",
+      "frame-src 'self' https: http: data: blob: about: zeros-design: zeros-artifact:",
       "child-src 'self' https: http: blob:",
       "object-src 'none'",
       "base-uri 'none'",
@@ -1103,10 +1113,10 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       });
   });
 
-  // Right-click → standard text edit actions only (no Inspect Element).
-  // DevTools stays on the View-menu accelerator (Cmd+Opt+I). Identical in
-  // dev and prod.
-  setupContextMenu(win);
+  // Right-click menu; links that resolve back into the app document get no
+  // link actions. Identical in dev and prod.
+  setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
+  installMediaSaveNotices(win);
 
   return win;
 }
@@ -1178,6 +1188,7 @@ function setupDockBrand(): void {
 
 app.whenReady().then(async () => {
   app.once("will-quit", startProcessMetricsLogging());
+  app.once("will-quit", startMemorySeriesLogging());
   if (IS_LOCAL_DEVELOPMENT && process.env.ZEROS_SHARED_SECRETS_DIR) {
     try {
       migrateLocalProviderSecrets(app.getPath("userData"));
@@ -1200,7 +1211,7 @@ app.whenReady().then(async () => {
   // setAboutPanelOptions overrides the bundle's NSHumanReadableCopyright, so an
   // empty string shows no copyright row at all. Name + version still render
   // (macOS fills them from the bundle).
-  app.setAboutPanelOptions({ copyright: "" });
+  app.setAboutPanelOptions({ copyright: "", ...aboutRuntimeCredits() });
 
   // IPC plumbing BEFORE the window loads so any command fired during
   // boot (ws-client's `get_engine_port` probe, store rehydrate, etc.)
@@ -1208,6 +1219,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   registerAllCommands();
   const keepAwake = installKeepAwake();
+  installQuitConfirm();
   const notifyUser = installNotifyUser();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
@@ -1219,6 +1231,7 @@ app.whenReady().then(async () => {
   app.once("will-quit", () => { notifyUser.dispose(); directTerminals.dispose(); directReads.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
   installDesignProtocol();
   installFileMediaProtocol();
+  installArtifactProtocol();
 
   const trustedBrowserWindow = (event: IpcMainInvokeEvent): BrowserWindow => {
     const current = getMainWindow();
@@ -1310,6 +1323,12 @@ app.whenReady().then(async () => {
     onStop: (browserSessionId) => {
       browserService?.stopFromControlBar(browserSessionId);
     },
+    onTakeOver: (browserSessionId) => {
+      browserService?.takeOver(browserSessionId);
+    },
+    onResume: (browserSessionId) => {
+      browserService?.resume(browserSessionId);
+    },
   });
   app.once("will-quit", () => agentControlBar.disposeAll());
   const browserReady = startZerosBrowserService({
@@ -1338,6 +1357,25 @@ app.whenReady().then(async () => {
           return;
         }
         emitEvent("browser-confirmation-request", request);
+      });
+    },
+    downloadsDir: () => app.getPath("downloads"),
+    onSessionNotice: (notice) => {
+      const noticeWindow = getMainWindow();
+      const noticeEpoch = browserRendererEpoch;
+      if (!noticeWindow) return;
+      void whenRendererReady().then(() => {
+        // A notice belongs to the renderer that hosts the tab; a sign-in or
+        // download card never moves into a replacement window.
+        if (
+          browserRendererEventIsCurrent({
+            capturedEpoch: noticeEpoch,
+            currentEpoch: browserRendererEpoch,
+            sameWindow: getMainWindow() === noticeWindow,
+          })
+        ) {
+          emitEvent("browser-session-notice", notice);
+        }
       });
     },
     onConfirmationSettled: (confirmationId) => {
@@ -1475,6 +1513,40 @@ app.whenReady().then(async () => {
     }
     return (await readyBrowserService()).close(browserSessionId);
   });
+  setCommand("browser_session_reveal_download", async (args, event) => {
+    trustedBrowserWindow(event);
+    const downloadId = args.downloadId;
+    if (!isBrowserProductId(downloadId)) {
+      throw new Error("Invalid browser download.");
+    }
+    return (await readyBrowserService()).revealDownload(downloadId);
+  });
+  setCommand("browser_session_sign_in", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId) || typeof args.origin !== "string") {
+      throw new Error("Invalid browser sign-in.");
+    }
+    // Credentials are handed to the page's next sign-in challenge and never
+    // logged or kept past it.
+    return (await readyBrowserService()).signIn(
+      browserSessionId,
+      args.origin,
+      args.username,
+      args.password,
+    );
+  });
+  setCommand("browser_session_continue_certificate", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId) || typeof args.url !== "string") {
+      throw new Error("Invalid browser certificate request.");
+    }
+    return (await readyBrowserService()).continueLocalCertificate(
+      browserSessionId,
+      args.url,
+    );
+  });
   setCommand("browser_session_states", async (_args, event) => {
     trustedBrowserWindow(event);
     return (await readyBrowserService()).sessionStates();
@@ -1529,6 +1601,22 @@ app.whenReady().then(async () => {
     }
     return (await readyBrowserService()).stopBrowserAction(browserSessionId);
   });
+  setCommand("browser_session_take_over", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId)) {
+      throw new Error("Invalid browser take over request.");
+    }
+    return (await readyBrowserService()).takeOver(browserSessionId);
+  });
+  setCommand("browser_session_resume", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId)) {
+      throw new Error("Invalid browser resume request.");
+    }
+    return (await readyBrowserService()).resume(browserSessionId);
+  });
   setCommand("browser_ui_preferences_update", async (args, event) => {
     trustedBrowserWindow(event);
     // An older renderer's codexNativeEnabled and navigationApproval are
@@ -1539,9 +1627,13 @@ app.whenReady().then(async () => {
     ) {
       throw new Error("Invalid browser UI preferences.");
     }
+    // Colours are optional: an older renderer sends none, and an invalid
+    // pair keeps the current colours.
+    const colors = normalizeBrowserAgentColors(args.colors);
     (await readyBrowserService()).setUiPreferences({
       browserEnabled: args.browserEnabled,
       showAgentCursor: args.showAgentCursor,
+      ...(colors ? { colors } : {}),
     });
     return true;
   });
@@ -1836,7 +1928,12 @@ app.whenReady().then(async () => {
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
-      emit: emitEvent,
+      emit: (name, payload) => {
+        // Remote workspaces read the account's entitlement again; nothing else about them goes through here.
+        if (remoteHostsAuthorizationSignal(name, payload))
+          void remoteHostsAuthorizationChanged().catch(() => console.warn("[remote-hosts] entitlement refresh failed"));
+        emitEvent(name, payload);
+      },
       accountStream: accountStreamOffer,
       securityTopic: handler => accountStreamTopic("security", handler),
     });
@@ -1872,6 +1969,8 @@ app.whenReady().then(async () => {
       void syncGithubAccountConnection();
     });
     startAuthSecurityMonitor = () => authSecurityMonitor.start();
+    // Dev channel and preview control plane only; inert without an assignment.
+    void importDevFixtureSession(devSessionAssignment);
     app.on("will-quit", () => {
       disposeGithubSessionSync();
       app.off("browser-window-focus", onAuthWindowFocus);
@@ -1901,7 +2000,10 @@ app.whenReady().then(async () => {
     enabled: isDev && !IS_PACKAGED,
     port: process,
     currentRoot,
-    quit: () => app.quit(),
+    quit: () => {
+      skipQuitConfirm();
+      app.quit();
+    },
   });
   app.on("will-quit", disposeDevMainRestart);
 
@@ -1918,7 +2020,7 @@ app.whenReady().then(async () => {
   browserRendererEpoch += 1;
   setMainWindow(win);
   startAuthSecurityMonitor();
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     browserRendererEpoch += 1;
     revokeConfirmationSurfaces();
   });
@@ -1971,6 +2073,7 @@ app.whenReady().then(async () => {
   // these cache/cookie commands. Conversation-owned agent Browser tabs use the
   // separate isolated WebContentsView service registered above.
   registerIframeSessionCommands({ mainWindow: win });
+  attachIframePageAsks(win, isAppDocumentUrl);
   registerBrowserPreviewWindowCommands({ mainWindow: win, isAppUrl: isAppDocumentUrl });
   registerBrowserFrameDevToolsCommand({ mainWindow: win });
   // Element picker — install/uninstall via
@@ -1987,7 +2090,7 @@ app.whenReady().then(async () => {
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
     setMainWindow(next);
-    next.on("closed", () => {
+    onWindowClosed(next, () => {
       browserRendererEpoch += 1;
       revokeConfirmationSurfaces();
     });
@@ -1998,6 +2101,7 @@ app.whenReady().then(async () => {
       }
     });
     registerIframeSessionCommands({ mainWindow: next });
+    attachIframePageAsks(next, isAppDocumentUrl);
     registerBrowserPreviewWindowCommands({ mainWindow: next, isAppUrl: isAppDocumentUrl });
     registerBrowserFrameDevToolsCommand({ mainWindow: next });
     registerIframePickerCommands({ mainWindow: next });
@@ -2025,6 +2129,7 @@ app.on("window-all-closed", () => {
 let subscriptionShutdown: Promise<void> | null = null;
 let subscriptionsStopped = false;
 app.on("before-quit", (event) => {
+  if (holdQuitForConfirm(event)) return;
   if (!subscriptionsStopped) {
     event.preventDefault();
     // Recordings are saved, then DeviceHub shuts down the simulators Zeros
@@ -2057,3 +2162,20 @@ app.on("before-quit", (event) => {
   // Flush after sidecar shutdown so the final coalesced count reaches the log.
   flushLogStore();
 });
+
+/** The bundled agent runtimes for About Zeros; omitted when none resolve. */
+function aboutRuntimeCredits(): { credits?: string } {
+  const read = (resolve: () => string | null) => {
+    try {
+      return resolve();
+    } catch {
+      return null;
+    }
+  };
+  const credits = agentRuntimeCredits({
+    claude: read(() => resolveClaudeCliPaths().version),
+    codex: read(() => resolveCodexCliPaths().version),
+    cursor: read(resolveCursorSdkVersion),
+  });
+  return credits ? { credits } : {};
+}

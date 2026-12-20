@@ -1,30 +1,101 @@
+import Foundation
 import Observation
 import ZerosCore
 
 @MainActor @Observable
 final class ChatStore {
-    struct ComposerSelection: Equatable {
-        var model: String?
-        var effort: String?
-    }
-
     let key: ChatCacheKey
     private var markdown = TranscriptMarkdownCache()
     private(set) var requestedOlder = false
+    /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
+    private(set) var readAt: Date?
+    /// Where you left the chat in this launch: the id at the top of the screen, or nil when you left it at its end.
+    /// Opening it again starts there.
+    var place: String? {
+        didSet { if place != oldValue { keepsPlace(place) } }
+    }
+    /// Keeps the place past this store, which the registry may let go after other chats are opened.
+    @ObservationIgnored var keepsPlace: @MainActor (String?) -> Void = { _ in }
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
-    var selection = ComposerSelection()
+    /// Your messages on their way to this chat.
+    let sender: ChatSender
+    /// The agent's live questions and approvals, while the chat on screen listens for them.
+    let asks: LiveAskConnection
+    /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
+    var picked: AgentChoice?
+    /// Text typed in this chat's composer and not sent yet.
+    var draft = ""
+    /// Photos and files in the composer. Kept only in memory, and dropped with the chat's access.
+    var attachments: [DraftAttachment] = []
+    /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
+    var isVisible = false
+    private var wantedRevision = 0
+    private var catchingUp = false
+    /// A message here was accepted, so the server has this session even before its summary is read.
+    private(set) var created = false
+    /// The summary lookup the last accepted message started.
+    @ObservationIgnored private(set) var summaryLookup: Task<Void, Never>?
     var metadata: CloudChatSummary? { lookup(key) }
-    private let cache: any ChatCache
+    private let cache: any AppCache
     private let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
+    private let findSummary: @MainActor (ChatCacheKey) async -> Void
+    private let now: () -> Date
 
-    init(key: ChatCacheKey, cache: any ChatCache, transport: any ShellTransport,
-         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?) {
+    /// `findSummary` rereads the workspace's sessions, for a session started here that the server has just created.
+    init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
+         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
+         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
+         now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
         self.cache = cache
         self.transport = transport
         lookup = metadata
+        self.findSummary = findSummary ?? { _ in }
+        self.now = now
+        sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
+        asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
+        sender.accepted = { [weak self] in
+            guard let self else { return }
+            summaryLookup = Task { await self.accepted() }
+        }
+    }
+
+    /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
+    /// workspace's sessions, then its history if it is on screen.
+    func accepted() async {
+        created = true
+        await lookUpSummary()
+    }
+
+    /// Reads the summary of a session made here, then its history if it is on screen.
+    func lookUpSummary() async {
+        guard metadata == nil else { return }
+        await findSummary(key)
+        if isVisible, metadata != nil, transcript.value == nil { await open() }
+    }
+
+    /// What this chat last ran with, from its summary.
+    var lastRun: AgentChoice? {
+        guard let agent = savedAgent else { return nil }
+        return AgentChoice(agent: agent, model: field("model") ?? "", effort: field("effort"),
+                           permissionMode: field("permissionMode") ?? "")
+    }
+
+    /// The agent the chat started with. The server refuses a message for another agent in the same chat.
+    var savedAgent: String? { field("agentId") }
+
+    private func field(_ key: String) -> String? {
+        guard case .string(let value) = metadata?.fields[key], !value.isEmpty else { return nil }
+        return value
+    }
+
+    /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
+    /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
+    func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
+        guard case .options(let options) = read else { return SendOptions(continuing: metadata) }
+        return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
     }
 
     func open(older: Bool = false) async {
@@ -37,9 +108,40 @@ final class ChatStore {
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
+            // Only this read reaching the newest messages brings the chat up to date: a read already on its way that
+            // this one joined says so itself, and an earlier page says nothing about what is new.
+            if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
             return await self.markdown.prepare(next)
+        }
+    }
+
+    /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
+    /// follow-up read instead of starting their own.
+    /// Back on screen: catch up only if a change was announced while hidden.
+    func shown() async {
+        isVisible = true
+        await noticed(revision: wantedRevision)
+    }
+
+    func noticed(revision: Int) async {
+        wantedRevision = max(wantedRevision, revision)
+        guard isVisible, !catchingUp else { return }
+        catchingUp = true
+        defer { catchingUp = false }
+        // Never read yet: a session started here, or one whose first read hasn't finished.
+        if transcript.value == nil, wantedRevision > 0 {
+            if metadata == nil {
+                await findSummary(key)
+                // Left while looking: the next time it is shown reads it.
+                guard isVisible else { return }
+            }
+            await open()
+        }
+        while let held = transcript.value?.read.snapshot?.revision, held < wantedRevision, !Task.isCancelled {
+            await open()
+            guard let reached = transcript.value?.read.snapshot?.revision, reached > held else { return }
         }
     }
 
@@ -62,8 +164,18 @@ final class ChatStore {
         transcript.invalidate()
         markdown = TranscriptMarkdownCache()
         queue.invalidate()
-        selection = ComposerSelection()
+        picked = nil
+        attachments = []
+        isVisible = false
+        wantedRevision = 0
+        sender.invalidate()
+        asks.invalidate()
     }
+}
+
+@MainActor @Observable
+private final class NetworkPathState {
+    var online = true
 }
 
 @MainActor
@@ -72,20 +184,38 @@ final class ChatRegistry {
         weak var store: ChatStore?
     }
 
-    private let cache: any ChatCache
+    private let cache: any AppCache
+    private let now: () -> Date
     private let capacity: Int
     private let owner: OrganizationKey
     private let transport: any ShellTransport
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
+    private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
+    private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
+    /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
+    /// starts where you left it.
+    private var places: [ChatCacheKey: String] = [:]
+    /// Whether the account stream proves a workspace's live states now; nothing without one.
+    var provesLive: @MainActor (String) -> Bool = { _ in false }
+    /// Whether the phone has a usable network path. Observed, so Home's offline notice and its spoken line follow the
+    /// path even while no chat is open.
+    var online: Bool { path.online }
+    private let path = NetworkPathState()
+    /// The offline toast was spoken since the path went down.
+    private var offlineSpoken = false
     private var valid = true
 
-    init(owner: OrganizationKey, cache: any ChatCache, transport: any ShellTransport,
-         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?, capacity: Int = 12) {
+    init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
+         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
+         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
+         capacity: Int = 12, now: @escaping () -> Date = Date.init) {
         self.owner = owner
+        self.now = now
         self.transport = transport
         self.metadata = metadata
+        self.findSummary = findSummary ?? { _ in }
         self.cache = cache
         self.capacity = max(1, capacity)
     }
@@ -94,7 +224,9 @@ final class ChatRegistry {
         guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
-        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata)
+        let store = entries[key]?.store ?? made(key)
+        if store.sender.live != live[key] { store.sender.live = live[key] }
+        if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
         if recent.count > capacity { recent.removeFirst() }
@@ -102,10 +234,94 @@ final class ChatRegistry {
         return store
     }
 
+    private func made(_ key: ChatCacheKey) -> ChatStore {
+        let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
+                              now: now)
+        store.place = places[key]
+        // A store whose access ended, or one this registry no longer holds, keeps nothing.
+        store.keepsPlace = { [weak self, weak store] place in
+            guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
+            self.places[key] = place
+        }
+        store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
+        return store
+    }
+
+    /// A store that is already open, for change notices. Never creates one.
+    func existing(_ key: ChatCacheKey) -> ChatStore? {
+        guard valid else { return nil }
+        return entries[key]?.store
+    }
+
+    /// The live turn state of every open chat, so a queue sends only when its chat is free.
+    func setLive(_ snapshot: [String: [String: AccountStreamLiveState]], workspaceID: (String) -> String?) {
+        guard valid else { return }
+        var states: [ChatCacheKey: AccountStreamLiveState] = [:]
+        for (workspace, chats) in snapshot {
+            guard let id = workspaceID(workspace) else { continue }
+            for (chat, state) in chats { states[ChatCacheKey(workspace: owner.workspace(id), chatID: chat)] = state }
+        }
+        live = states.filter { $0.value != .idle }
+        for (key, entry) in entries {
+            guard let sender = entry.store?.sender, sender.live != live[key] else { continue }
+            sender.live = live[key]
+        }
+    }
+
+    /// Chats with messages saved from an earlier launch keep going without being opened.
+    func resumeSaved() async {
+        guard valid, let keys = try? await cache.chatsWithSends(owner.account) else { return }
+        for key in keys where owner.workspace(key.workspace.workspaceID) == key.workspace {
+            guard let store = store(for: key) else { continue }
+            await store.sender.load()
+        }
+    }
+
+    /// Back in the foreground: try what waits once more.
+    func nudge() {
+        for entry in entries.values {
+            guard let sender = entry.store?.sender else { continue }
+            Task { await sender.connectivityReturned() }
+        }
+    }
+
+    func connectivity(online: Bool) {
+        if path.online != online { path.online = online }
+        if online { offlineSpoken = false }
+        for entry in entries.values {
+            guard let sender = entry.store?.sender else { continue }
+            sender.pathOnline = online
+            if online { Task { await sender.connectivityReturned() } }
+        }
+    }
+
+    /// Whether to speak the offline toast now: once each time the phone goes offline, not again on each list or on
+    /// Back.
+    func claimOfflineAnnouncement() -> Bool {
+        guard !online, !offlineSpoken else { return false }
+        offlineSpoken = true
+        return true
+    }
+
+    /// Ids match in any letter case: the account stream names workspaces in lowercase.
+    func invalidate(workspace: ChatCacheKey.Workspace) {
+        let id = workspace.workspaceID.lowercased()
+        func matches(_ key: ChatCacheKey) -> Bool {
+            key.workspace.account == workspace.account && key.workspace.workspaceID.lowercased() == id
+        }
+        for (key, entry) in entries where matches(key) { entry.store?.invalidate() }
+        entries = entries.filter { !matches($0.key) }
+        recent.removeAll { matches($0.key) }
+        live = live.filter { !matches($0.key) }
+        places = places.filter { !matches($0.key) }
+    }
+
     func invalidate() {
         valid = false
         for entry in entries.values { entry.store?.invalidate() }
         entries.removeAll()
         recent.removeAll()
+        live.removeAll()
+        places.removeAll()
     }
 }

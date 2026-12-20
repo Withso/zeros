@@ -38,6 +38,14 @@
     "worker.github-token(repeat)": 2,
     "worker.github-token(later)": 2
   },
+  "mcpAuthorization": {
+    "worker.mcp-authorization(turn)": 18,
+    "worker.mcp-authorization(creator)": 11
+  },
+  "creatorGithubTokenRenewal": {
+    "worker.github-token(due)": 15,
+    "worker.github-token(expired)": 14
+  },
   "idle": {
     "device.presence-minute(snapshot)": {
       "transactions": 1,
@@ -124,6 +132,16 @@
     "security.renewal": {
       "transactions": 0,
       "statements": 0
+    }
+  },
+  "history": {
+    "mac.history-since(current)": {
+      "transactions": 3,
+      "statements": 3
+    },
+    "mac.history-since(one new)": {
+      "transactions": 3,
+      "statements": 4
     }
   }
 }

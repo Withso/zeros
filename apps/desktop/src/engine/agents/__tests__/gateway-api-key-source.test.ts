@@ -9,7 +9,11 @@ import { cloudAgentManifest } from "../registry";
 import { resolveBundledClaudeCli } from "../adapters/claude-sdk/binary-resolver";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 import { applyUserProviderConfig } from "../../settings/provider-env";
+import { opSettingsWriteRaw } from "../../settings/ops";
 import { claudeSdkModel } from "@zeros/protocol/claude-bedrock";
+import { setupFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 const evaluateAuthProbe = probes.evaluateAuthProbe;
 const empty = {
@@ -63,10 +67,7 @@ afterEach(async () => {
 });
 
 function select(provider: string, auth: "api-key" | "subscription") {
-  writeFileSync(
-    path.join(directory, "settings.toml"),
-    `[providers.${provider}]\nauth = "${auth}"\n`,
-  );
+  opSettingsWriteRaw("user", `[providers.${provider}]\nauth = "${auth}"\n`);
 }
 
 async function agent(provider = "cursor") {

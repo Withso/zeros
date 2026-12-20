@@ -68,6 +68,19 @@ it("never shares an authorization lease between a name-only request and either r
   expect(github.check.mock.calls.map(([input]) => input.repositoryIds)).toEqual([undefined, ["99"], ["42"]]);
 });
 
+it("names a denied repository of a named check in its message and its details", async () => {
+  const github = { fingerprintFor: vi.fn(async () => "epoch"), check: vi.fn(async (input: { repositoryIds?: readonly string[] }) => {
+    if (input.repositoryIds?.[0] === "7") throw new HttpError(404, "github_repository_not_found", "Not found");
+    return "epoch";
+  }) };
+  const source = new CloudV2SourceAuthority({} as pg.Pool, github);
+  const targets = [{ repository: "acme/api", repositoryId: "6" }, { repository: "acme/web", repositoryId: "7" }];
+  await expect(source.targets("org", "user", targets, true, { nameDenied: true, parallel: true })).rejects.toMatchObject({
+    status: 404, code: "github_repository_not_found", message: expect.stringContaining("acme/web"), details: { repository: "acme/web" } });
+  // An unnamed check keeps GitHub's own error.
+  await expect(source.targets("org", "user", targets)).rejects.toMatchObject({ message: "Not found", details: undefined });
+});
+
 it.each(["", "0", "01", "9007199254740992", "-1", "1e2"])("rejects an invalid source ID %j before consulting authority", async repositoryId => {
   const github = { fingerprintFor: vi.fn(), check: vi.fn() };
   const source = new CloudV2SourceAuthority({} as pg.Pool, github);
@@ -83,7 +96,7 @@ it("forwards workspace ledger IDs without replacing the original source names", 
   const source = new CloudV2SourceAuthority(pool as unknown as pg.Pool, github, Date.now, resolver);
   const workspace = { id: "workspace", organizationId: "org", creatorUserId: "user", repository: "former/project" } as CloudV2Workspace;
   await source.workspace(workspace);
-  expect(resolver).toHaveBeenCalledWith(workspace, ["former/project", "other/private"]);
+  expect(resolver).toHaveBeenCalledWith(workspace, ["former/project", "other/private"], pool);
   expect(github.check).toHaveBeenCalledWith(expect.objectContaining({ owner: "former", repositories: ["project"], repositoryIds: ["42"] }));
   resolver.mockResolvedValueOnce([{ repository: "current/project", repositoryId: "42" }, targets[1]!]);
   await expect(source.workspace(workspace)).rejects.toMatchObject({ code: "cloud_source_review_required" });

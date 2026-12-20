@@ -13,6 +13,7 @@ export type {
   ProcessResourceKind,
   ProcessResourceMetric,
   ProcessResourceTotals,
+  ProcessWorkspaceLabel,
   SystemMemoryPressure,
   SystemResourceState,
 } from "./process-metrics-types";
@@ -24,6 +25,7 @@ export async function processMetricsSnapshot(
   return nativeInvoke<ProcessMetricsSnapshot>("process_metrics_snapshot", {
     terminalPids: [...request.terminalPids],
     terminalRootsKnown: request.terminalRootsKnown,
+    processWorkspaces: [...(request.processWorkspaces ?? [])],
     ...(request.detail ? { detail: true } : {}),
   });
 }
@@ -35,5 +37,6 @@ export async function processDiagnosticsReport(
   return nativeInvoke<ProcessDiagnosticsReport>("process_diagnostics_report", {
     terminalPids: [...request.terminalPids],
     terminalRootsKnown: request.terminalRootsKnown,
+    processWorkspaces: [...(request.processWorkspaces ?? [])],
   });
 }

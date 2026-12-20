@@ -4,6 +4,7 @@ import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery, useReadRecoveryRetry } from "./use-read-recovery";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
+import { forgetLastRunActions } from "../shell/terminal/last-run-action";
 // React bindings for the persisted projects registry and per-project workspace
 // lists. Projects use a small publish bus over localStorage, since they are
 // small and change rarely; workspace lists are one keyed renderer-wide cache, so
@@ -89,7 +90,8 @@ function sameProject(a: Project, b: Project): boolean {
     a.originUrl === b.originUrl &&
     a.originRevision === b.originRevision &&
     a.isGitRepository === b.isGitRepository &&
-    a.addedAt === b.addedAt
+    a.addedAt === b.addedAt &&
+    a.cloudProjectName === b.cloudProjectName
   );
 }
 
@@ -588,6 +590,7 @@ function patchArchivedCollections(
  * hide a local archive intent; only this result changes server-state membership. */
 export function commitWorkspaceArchived(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
+    forgetLastRunActions([workspace.id]);
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     // A mutation result is authoritative for this row, not for every sibling
     // in its repository. Never turn a cold key into a partial/empty exact-key
@@ -656,6 +659,7 @@ export function commitWorkspaceTitle(workspaceId: string, repoSlug: string, titl
 export function commitWorkspaceDeleted(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
     forgetViewedWorkspaces([workspace.id]);
+    forgetLastRunActions([workspace.id]);
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     if (prior !== undefined) {
       ingestWorkspaceRows(
@@ -1092,6 +1096,12 @@ export function peekLiveWorkspaceUnion(): Workspace[] {
     }
   }
   return union;
+}
+
+/** The archived rows the chat deck already reads, for a one-shot action
+ * outside React (a send failure's Unarchive). Reads never start a fetch. */
+export function peekArchivedWorkspaces(): Workspace[] {
+  return workspaceCollectionCache.peekSnapshot(archivedWorkspacesKey(undefined)).data?.workspaces ?? [];
 }
 
 /** Remove every renderer-side snapshot owned by a deleted repository. */

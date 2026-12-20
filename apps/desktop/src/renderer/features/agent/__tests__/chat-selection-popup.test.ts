@@ -19,6 +19,7 @@ declare global {
     deferSend?: boolean;
     addResult?: boolean;
     focusComposerOnActivate?: boolean;
+    settle(): Promise<void>;
   }
 }
 
@@ -41,6 +42,22 @@ beforeAll(async () => {
             return () => cancelAnimationFrame(frame);
           }, []);
           return <div className="selection-test-turn-content" style={{ height: settled ? 367 : 240 }}>Visible answer content</div>;
+        }
+        // Resolves after React commits a default-priority render. React renders
+        // every pending default-priority update together, so updates already
+        // queued (a Radix layer registering itself) have committed by then.
+        let settled: (() => void)[] = [];
+        function Settle() {
+          const [tick, setTick] = useState(0);
+          useEffect(() => {
+            window.settle = () => new Promise((resolve) => { settled.push(resolve); setTick((value) => value + 1); });
+          }, []);
+          useEffect(() => {
+            const waiting = settled;
+            settled = [];
+            for (const resolve of waiting) resolve();
+          }, [tick]);
+          return null;
         }
         window.calls = [];
         window.sendResult = true;
@@ -90,6 +107,7 @@ beforeAll(async () => {
               </Fragment>)}
             </div>
             <div id="composer" className="select-text" contentEditable suppressContentEditableWarning>composer draft</div>
+            <Settle />
             <ChatSelectionPopup root={root} active={active} ownsKeyboard={ownsKeyboard ?? active}
               onAddSelection={(text) => { window.calls.push(["add", text]); return window.addResult ?? true; }}
               onAddReply={(quote, reply) => { window.calls.push(["reply", quote, reply]); return true; }}
@@ -182,6 +200,10 @@ async function select(page: Page, from: string, to: string, options?: { endY?: n
  *  absent popup after this is a decision, not a race. */
 const frames = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
   requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
+/** A Radix layer ignores Escape until it has registered itself, which takes a
+ *  default-priority render after the content is already visible. */
+const settled = (page: Page) => page.evaluate(() => window.settle());
 
 const actions = (page: Page) => page.locator("[data-chat-selection-popup=actions]");
 const replyBox = (page: Page) => page.locator("[data-chat-selection-popup=reply]");
@@ -473,6 +495,7 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
     try {
       await select(page, "#p2", "#p2");
       await expect.poll(() => actions(page).isVisible()).toBe(true);
+      await settled(page);
       await page.keyboard.press("Escape");
       await expect.poll(() => actions(page).count()).toBe(0);
       await page.keyboard.press("ControlOrMeta+l");

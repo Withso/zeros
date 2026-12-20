@@ -12,7 +12,10 @@ const files = {
     name: "zeros-opencode-permission-defaults", version: "1.0.0", type: "module",
     exports: { "./server": "./index.mjs", ".": "./index.mjs" },
   }) + "\n",
-  "index.mjs": `export default {
+  "index.mjs": `const asked = ["shell", "edit", "webfetch", "websearch", "external_directory"];
+const ask = action => ({ action, resource: "*", effect: "ask" });
+
+export default {
   id: "zeros-opencode-permission-defaults",
   async setup(context) {
     await context.agent.transform(editor => {
@@ -20,11 +23,19 @@ const files = {
         editor.update(id, agent => {
           // OpenCode starts every agent with allow-all. Keep all subsequently
           // registered native, plugin and user rules at higher precedence.
+          // webfetch also covers Code Mode's fetch, and external_directory
+          // every tool's path outside the project.
           const [first] = agent.permissions;
           const base = first?.action === "*" && first.resource === "*" && first.effect === "allow";
-          agent.permissions.splice(base ? 1 : 0, 0,
-            { action: "shell", resource: "*", effect: "ask" },
-            { action: "edit", resource: "*", effect: "ask" });
+          agent.permissions.splice(base ? 1 : 0, 0, ...asked.map(ask));
+          // A native subagent such as explore allows shell and web access
+          // again after these, so a subagent asks last wherever it would
+          // otherwise allow, without loosening a deny.
+          if (agent.mode !== "subagent") return;
+          for (const action of asked) {
+            const last = agent.permissions.findLast(rule => rule.resource === "*" && (rule.action === action || rule.action === "*"));
+            if (last?.effect === "allow") agent.permissions.push(ask(action));
+          }
         });
       }
     });

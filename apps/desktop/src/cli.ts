@@ -163,6 +163,15 @@ function showHelp() {
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
     local         Coordinate agents in Zeros Local workspaces
+    host          Manage the foreground host (start, stop, status, grants)
+    login         Sign in to a Zeros Dev preview from a terminal
+    agents        List, inspect or sign in to a host provider CLI
+    whoami        Check the signed-in CLI account
+    logout        Revoke the current CLI session
+    connect       Pair this computer with a Cloud chat's zc- code, serve its commands, or mirror a Dev Cloud workspace with --cloud
+    machine       Show or forget this computer's pairing (status, forget)
+    devices       List controllers paired with a host profile
+    disconnect    Revoke a paired controller or stop a Dev Cloud mirror
     computer      Use Mac apps from an agent chat (open, shot, click, type)
     browser       Drive the chat's Zeros browser (open, read, click, type)
 
@@ -218,6 +227,34 @@ if (command === "serve") {
     runLocalCli(args.slice(1)),
   ).then((code) => { process.exitCode = code; }).catch(() => {
     console.error("Local CLI could not start. Reopen this chat in the current Zeros app.");
+    process.exitCode = 1;
+  });
+} else if (command === "agents" || (command === "host" && args[1] === "doctor")) {
+  void import("./engine/host/agent-cli").then(({ agentCli, hostDoctor }) =>
+    command === "agents" ? agentCli(args.slice(1)) : hostDoctor(args.slice(2)))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Host provider command unavailable."); process.exitCode = 1; });
+} else if (command === "login" || command === "whoami" || command === "logout") {
+  void import("./cli-account").then(({ runCliAccount }) => runCliAccount(args))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Account command failed."); process.exitCode = 1; });
+} else if (command === "machine" || (command === "connect" && (/^zc-/i.test(args[1] ?? "") || args[1] === "--preview"))) {
+  void import("./cli-device").then(({ runMachineCli }) => runMachineCli(args))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Machine command failed."); process.exitCode = 1; });
+} else if ((command === "connect" || command === "disconnect") && args[1] === "--cloud") {
+  void import("./cli-cloud").then(({ runCloudCli }) => runCloudCli(args))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Cloud connection unavailable."); process.exitCode = 1; });
+} else if (command === "connect" || command === "devices" || command === "disconnect") {
+  void import("./engine/host/cli").then(({ runDeviceCli }) => runDeviceCli(args))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Device command failed."); process.exitCode = 1; });
+} else if (command === "host") {
+  void import("./engine/host/cli").then(({ runHostCli }) =>
+    runHostCli(args.slice(1)),
+  ).then((code) => { process.exitCode = code; }).catch(() => {
+    console.error("zeros host could not start.");
     process.exitCode = 1;
   });
 } else if (command === "computer" || command === "browser") {

@@ -333,6 +333,56 @@ describe("durable per-chat sessions", () => {
     expect(reopened.window("chat").messages[0].msgId).toBe("user-uncertain");
   });
 
+  // R13-9: the turn's own record (and the prompt row's mirrored summary every device caches) ends with the turn, so no
+  // copy keeps saying running after a restart interrupted it.
+  it("ends a turn's record and mirrored summary when a worker restart interrupts it", async () => {
+    const { store, directory } = await setup();
+    await store.enqueue("chat", prompt("one"));
+    await store.claim("chat");
+    const running = await store.saveTurn(runningTurn());
+    await store.flush();
+    const reopened = await SessionStore.open(directory, workspace);
+    stores.push(reopened);
+    expect(reopened.snapshot("chat")).toMatchObject({ inbox: [{ state: "interrupted" }] });
+    const turn = reopened.turnRecord("chat", "user-one")!;
+    expect(turn).toMatchObject({ status: "failed", stopReason: null });
+    expect(turn.endedAt).toEqual(expect.any(Number));
+    expect(turn.endedAt!).toBeGreaterThanOrEqual(turn.startedAt);
+    const mirrored = JSON.parse(reopened.history("chat")[0].payload) as AgentTextMessage;
+    expect(mirrored.turnSummary).toMatchObject({ status: "failed", endedAt: turn.endedAt, stopReason: null });
+    expect(mirrored.updatedAt).toBeGreaterThan(running!.updatedAt!);
+    expect(reopened.snapshot("chat")!.messages[0]).toMatchObject({ turnSummary: { status: "failed", endedAt: turn.endedAt } });
+  });
+
+  // A silent or idle stop reopens the store at the next wake, maybe hours later: the turn ends at its last saved write.
+  it("ends an interrupted turn at its last saved write, not when the worker reopens", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000_000);
+      const { store, directory } = await setup();
+      await store.enqueue("chat", prompt("one"));
+      await store.claim("chat");
+      await store.saveTurn(runningTurn());
+      vi.setSystemTime(1_060_000);
+      await store.fold("chat", { sessionId: "exec", update: { sessionUpdate: "agent_message_chunk", messageId: "reply", content: { type: "text", text: "partial" } } });
+      await store.flush();
+      const lastWrite = Math.max(...store.snapshot("chat")!.messages.map(message =>
+        Math.max(message.createdAt, "updatedAt" in message && typeof message.updatedAt === "number" ? message.updatedAt : 0)));
+      vi.setSystemTime(1_060_000 + 9 * 60 * 60 * 1000);
+      const reopened = await SessionStore.open(directory, workspace);
+      stores.push(reopened);
+      const turn = reopened.turnRecord("chat", "user-one")!;
+      expect(turn.status).toBe("failed");
+      expect(turn.endedAt).toBe(lastWrite);
+      expect(turn.endedAt!).toBeGreaterThanOrEqual(1_060_000);
+      const mirrored = JSON.parse(reopened.history("chat")[0].payload) as AgentTextMessage;
+      expect(mirrored.turnSummary).toMatchObject({ endedAt: lastWrite });
+      expect(mirrored.updatedAt).toBe(Date.now());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("persists deletion tombstones and refuses stale upserts or late stream writes", async () => {
     const { store, directory } = await setup();
     await store.delete("chat");

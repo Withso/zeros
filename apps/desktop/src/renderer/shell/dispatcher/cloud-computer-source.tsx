@@ -22,8 +22,11 @@ import {
   GITHUB_READ_MAX_AGE_MS,
 } from "../../state/read-caches";
 import { useRecoveringRead } from "../../state/use-recovering-read";
-import { BaseList, ReadState, SourceIcon } from "./create-from-source";
+import { BaseList, ReadState, SourceIcon, UseDefaultBranch } from "./create-from-source";
+import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 import { searchBranches, searchPullRequests, type DispatcherBase } from "./dispatcher-source";
+import { CreateTargetPicker } from "./create-target-picker";
+import { isCloudV2BaseBranch } from "../../platform/cloud-v2";
 
 export function computerSourceReadKey(
   owner: string,
@@ -118,6 +121,8 @@ export function CloudComputerSourcePicker({
   onChange,
   active,
   disabled,
+  openRequestId = null,
+  onOpenRequestHandled,
 }: {
   readKey: string | null;
   repository: CloudComputerRepository | null;
@@ -126,9 +131,15 @@ export function CloudComputerSourcePicker({
   onChange: (base: DispatcherBase | null) => void;
   active: boolean;
   disabled: boolean;
+  /** One-shot request to open the picker ("Create from…" or ⇧⌘N). Each new
+   *  id opens it once; the caller clears it via onOpenRequestHandled. */
+  openRequestId?: number | null;
+  onOpenRequestHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState("branches");
+  // A chosen source opens its own tab; otherwise the tab used last.
+  const openTab = () => value ? (value.kind === "pr" ? "prs" : "branches") : rememberedCreateSourceTab("cloud") ?? "branches";
   const [query, setQuery] = useState("");
   const branches = useRecoveringRead(
     computerBranchesCache,
@@ -148,6 +159,18 @@ export function CloudComputerSourcePicker({
   const warm = () => {
     if (active && !disabled && readKey) warmComputerSources(readKey);
   };
+  // A requested open behaves like clicking the trigger. Keyed by request id
+  // only; the caller clears the id once handled so a remount never reopens it.
+  useEffect(() => {
+    if (openRequestId == null) return;
+    onOpenRequestHandled?.();
+    if (!active || disabled || !repository) return;
+    setQuery("");
+    setTab(openTab());
+    warm();
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequestId]);
   const q = query.trim().toLowerCase();
   const branchRows = searchBranches(computerBranchRows(
     branches.data ?? EMPTY_BRANCHES,
@@ -171,7 +194,7 @@ export function CloudComputerSourcePicker({
         setOpen(next);
         if (next) {
           setQuery("");
-          setTab(value?.kind === "pr" ? "prs" : "branches");
+          setTab(openTab());
         }
       }}
     >
@@ -207,6 +230,7 @@ export function CloudComputerSourcePicker({
           </Button>
         </PopoverTrigger>
       </Tooltip>
+      {value && repository && !disabled && <UseDefaultBranch onClick={() => onChange(null)} />}
       <PopoverContent
         align="start"
         sideOffset={6}
@@ -245,7 +269,10 @@ export function CloudComputerSourcePicker({
         </div>
         <Tabs
           value={tab}
-          onValueChange={setTab}
+          onValueChange={(next) => {
+            setTab(next);
+            if (next === "branches" || next === "prs") rememberCreateSourceTab("cloud", next);
+          }}
           className="flex min-h-0 flex-col"
         >
           <TabsList
@@ -335,5 +362,28 @@ export function CloudComputerSourcePicker({
         </Tabs>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Create's "Merge into" for a cloud repository: its GitHub branches. With no
+ * choice a fresh branch targets the branch it starts from; a continued branch
+ * targets GitHub's default, a pull request its base. */
+export function CloudCreateTarget({ readKey, defaultBranch, source, value, onChange, active, disabled }: {
+  readKey: string | null;
+  defaultBranch: string | null;
+  source: DispatcherBase | null;
+  value: string | null;
+  onChange(branch: string | null): void;
+  active: boolean;
+  disabled: boolean;
+}) {
+  const branches = useRecoveringRead(computerBranchesCache, readKey, readComputerBranches, { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS });
+  const rows = branches.data ?? EMPTY_BRANCHES;
+  const fallback = source?.targetBranch
+    ?? (source ? rows.find(row => row.isDefault)?.name ?? defaultBranch : defaultBranch);
+  return (
+    <CreateTargetPicker branches={rows.map(row => row.name).filter(isCloudV2BaseBranch)} fallback={fallback} value={value} onChange={onChange}
+      loading={branches.loading} active={active} disabled={disabled || !readKey}
+      onIntent={() => { if (active && !disabled && readKey) warmComputerSources(readKey); }} />
   );
 }

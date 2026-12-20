@@ -17,7 +17,6 @@ export type DesignStyleSectionId =
   | "blur"
   | "transform"
   | "transition"
-  | "motion"
   | "more-styles"
   | "export";
 
@@ -29,7 +28,6 @@ const TAIL: readonly DesignStyleSectionId[] = [
   "blur",
   "transform",
   "transition",
-  "motion",
   "more-styles",
   "export",
 ];

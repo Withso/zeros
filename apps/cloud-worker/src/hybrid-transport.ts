@@ -1,15 +1,16 @@
+import type { BotReply, BotSource } from "./bot-parent";
 import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import type { LocalCommandInput } from "@zeros/protocol/local-commands";
-import { requestLocalCommand } from "./local-commands/client";
+import type { LocalCommandInput, LocalCommandTarget } from "@zeros/protocol/local-commands";
+import { requestLocalCommand, requestLocalCommandTargets } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
-import { InboundBridge, type SyncContexts } from "./inbound-bridge";
+import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
 import type { PromptOperation, Transport, TransportHandlers } from "./transport";
 import type { McpAuthorization } from "./mcp/gateway";
@@ -140,7 +141,20 @@ export class HybridTransport implements Transport {
         url.username || url.password || url.search || url.hash) throw new Error("Invalid worker API URL");
     if (!/^[a-f0-9]{64}$/.test(options.runtimeSha256)) throw new Error("Invalid worker runtime pin");
     this.listener = new InboundBridge({ workspaceId: options.workspaceId, bootId: this.bootId,
-      // The worker's execution contexts, once it sets them (sync-context-v1); until then nothing is required or admitted.
+      design: async (frame, live, signal) => {
+        if (!this.design) throw new Error("Design unavailable.");
+        return this.design(frame, live, signal);
+      },
+      designEngine: {
+        handle: async (request, live, signal, connection) => {
+          if (!this.designEngine) throw new Error("Design unavailable.");
+          return this.designEngine.handle(request, live, signal, connection);
+        },
+        retire: connectionId => this.designEngine?.retire(connectionId),
+        organizationId: () => this.designEngine?.organizationId(),
+        capabilities: () => this.designEngine?.capabilities() ?? [],
+      },
+      // Until the worker sets its execution contexts nothing is required or admitted.
       syncContexts: {
         required: () => this.syncContexts?.required() ?? false,
         admit: (contextId, userId) => this.syncContexts ? this.syncContexts.admit(contextId, userId) : Promise.resolve(false),
@@ -148,6 +162,7 @@ export class HybridTransport implements Transport {
         release: contextId => { this.syncContexts?.release(contextId); },
         live: contextId => this.syncContexts?.live(contextId) ?? false,
       },
+      syncLayout: () => this.syncLayout,
       onRuntimeUpdate: () => this.handlers?.runtimeUpdate?.(),
       onPushChange: () => {
         for (const controller of this.promptPolls) controller.abort();
@@ -296,9 +311,21 @@ export class HybridTransport implements Transport {
         this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
     } finally { this.localCommandsInFlight--; }
   }
+  localCommandTargets(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]> {
+    return requestLocalCommandTargets((method, path, body, timeoutMs, callSignal) =>
+      this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
+  }
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
   }
+  botSource(body: BotSource, signal: AbortSignal): Promise<unknown> {
+    return this.request("bot-source", body, signal, 60_000);
+  }
+  async botReply(body: BotReply, signal: AbortSignal): Promise<void> {
+    const response = await this.request("bot-reply", body, signal);
+    if (response.ok !== true) throw new Error("Bot delivery not confirmed.");
+  }
+
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
     if (operation === "outcome" && this.eventsEnabled()) {
@@ -525,8 +552,14 @@ export class HybridTransport implements Transport {
     void this.request("timing", parsed.data, undefined, 2000).catch(() => {});
   }
   /** Team sharing 3A: the sync socket's handle goes through the worker's execution contexts. */
+  private design?: import("./design").DesignHandler;
+  setDesignHandler(handler: import("./design").DesignHandler): void { this.design = handler; }
+  private designEngine?: import("./inbound-bridge").DesignEngineHost;
+  setDesignEngine(engine: import("./inbound-bridge").DesignEngineHost): void { this.designEngine = engine; }
   setSyncContexts(contexts: SyncContexts): void { this.syncContexts = contexts; }
   private syncContexts?: SyncContexts;
+  setSyncLayout(layout: SyncLayout): void { this.syncLayout = layout; this.listener.syncLayoutChanged(); }
+  private syncLayout?: SyncLayout;
 
   async mcpAuthorization(id: string, force = false, signal?: AbortSignal, contextId?: string): Promise<McpAuthorization> {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error("Invalid MCP server identity.");
@@ -547,6 +580,17 @@ export class HybridTransport implements Transport {
       (reply.expiresAt !== undefined && (typeof reply.expiresAt !== "number" || !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= 0)))
       throw new Error("Invalid MCP authorization response.");
     return { headers: reply.headers as Record<string, string>, ...(reply.expiresAt === undefined ? {} : { expiresAt: reply.expiresAt as number }) };
+  }
+  /** Always allow (mcp-always-allow-v1): the control plane saves it as the turn's person, if they may still change the
+   * server's rules. Only success resolves; the reply carries nothing the worker keeps. */
+  async mcpAlwaysAllow(request: { contextId: string; serverId: string; tool: string; readOnly: boolean }, signal?: AbortSignal): Promise<void> {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(request.serverId)) throw new Error("Invalid MCP server identity.");
+    try { await this.request(`mcp/${request.serverId}/always-allow`, { contextId: request.contextId, tool: request.tool, readOnly: request.readOnly }, signal, 15_000); }
+    catch (error) {
+      // This 401 authenticates the worker, not the person.
+      if (error instanceof HttpFailure && error.status === 401) this.failed(error);
+      throw error;
+    }
   }
   private recover(): void {
     if (this.stopped) return;
@@ -813,7 +857,7 @@ export class HybridTransport implements Transport {
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
         ...(encoded === undefined ? {} : { body: encoded }), redirect: "error", signal: controller.signal,
       });
-      if (!response.ok) {
+      if (!response.ok || ((path === "bot-reply" || path === "bot-source") && response.status !== 200)) {
         let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
           loginRequiredFrom: "self" | "creator" | undefined;
         if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || decodesContext(path)) {

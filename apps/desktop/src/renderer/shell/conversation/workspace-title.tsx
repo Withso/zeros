@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Pencil } from "lucide-react";
+import { useRef, useState, type ComponentProps } from "react";
+import { Link, Pencil } from "lucide-react";
 import {
   hasUnsupportedWorkspaceNameCharacters,
   parseWorkspaceDisplayName,
@@ -9,32 +9,56 @@ import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { IconButton, Input, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 
-export function WorkspaceTitle({ title, onRename }: {
+export function WorkspaceTitle({ title, onRename, onCopyLink }: {
   title: string;
   onRename?: (name: string) => Promise<void>;
+  onCopyLink?: () => void;
 }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  if (onRename && editing) return (
+    <WorkspaceNameInput title={title} onRename={onRename} onDone={() => setEditing(false)} className="mb-3" />
+  );
+  if (!onRename && !onCopyLink) return <p className="text-fg1 mb-3 truncate text-xs leading-4.5 font-medium">{title}</p>;
+  return (
+    <div className="mb-3 flex min-h-5 min-w-0 items-center gap-1">
+      <p className="text-fg1 min-w-0 flex-1 truncate text-xs leading-4.5 font-medium">{title}</p>
+      {onRename && <Tooltip label="Rename workspace"><IconButton size="inline" label="Rename workspace" onClick={() => setEditing(true)}><Pencil /></IconButton></Tooltip>}
+      {onCopyLink && <Tooltip label="Copy link"><IconButton size="inline" label="Copy link" onClick={onCopyLink}><Link /></IconButton></Tooltip>}
+    </div>
+  );
+}
+
+/** The inline workspace name field the details card and the sidebar row share:
+ * one set of name checks and errors. Enter or blur commits, Escape cancels;
+ * `onDone` runs once editing ends either way. */
+export function WorkspaceNameInput({ title, onRename, onDone, className, ...props }: {
+  title: string;
+  onRename: (name: string) => Promise<void>;
+  onDone: () => void;
+  className?: string;
+} & Pick<ComponentProps<"input">, "onContextMenu" | "onFocus">) {
+  const [value, setValue] = useState(title);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const { shouldIgnoreKeyDown, isComposing, ...imeEvents } = useImeEnterGuard();
   const reject = (description: string) => toast.error("Couldn't rename workspace", { description });
 
   function commit(raw: string) {
-    if (!onRename || pending.current || isComposing()) return;
+    if (pending.current || isComposing()) return;
     const current = title.normalize("NFC");
     if (!raw || raw.normalize("NFC") === current) {
-      setEditing(null);
+      onDone();
       return;
     }
     const parsed = parseWorkspaceDisplayName(raw);
     if ("error" in parsed) {
       reject(parsed.error);
-      setEditing(null);
+      onDone();
       return;
     }
     const next = parsed.title;
     if (next === current) {
-      setEditing(null);
+      onDone();
       return;
     }
     pending.current = true;
@@ -44,14 +68,15 @@ export function WorkspaceTitle({ title, onRename }: {
     }).finally(() => {
       pending.current = false;
       setBusy(false);
-      setEditing(null);
+      onDone();
     });
   }
 
-  if (onRename && editing !== null) return (
-    <Input autoFocus appearance="inline" size="inline" className="mb-3" aria-label="Workspace name" value={editing} disabled={busy}
+  return (
+    <Input autoFocus appearance="inline" size="inline" className={className} aria-label="Workspace name" value={value} disabled={busy}
+      {...props}
       {...imeEvents}
-      onChange={event => setEditing(event.target.value)}
+      onChange={event => setValue(event.target.value)}
       onBlur={event => commit(event.currentTarget.value)}
       onPaste={event => {
         // A single-line input strips pasted CR and LF before input fires.
@@ -72,15 +97,8 @@ export function WorkspaceTitle({ title, onRename }: {
         } else if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          setEditing(null);
+          onDone();
         }
       }} />
-  );
-  if (!onRename) return <p className="text-fg1 mb-3 truncate text-xs leading-4.5 font-medium">{title}</p>;
-  return (
-    <div className="mb-3 flex min-h-5 min-w-0 items-center gap-1">
-      <p className="text-fg1 min-w-0 flex-1 truncate text-xs leading-4.5 font-medium">{title}</p>
-      <Tooltip label="Rename workspace"><IconButton size="inline" label="Rename workspace" onClick={() => setEditing(title)}><Pencil /></IconButton></Tooltip>
-    </div>
   );
 }

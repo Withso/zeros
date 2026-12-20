@@ -128,11 +128,12 @@ describe("persist-composer-drafts", () => {
     installStorage();
     const target = { ...owner, directoryId: "design", frame: "home.html", intent: "code" as const };
     const draft = { text: "", attachments: [], designFrame: shape === "legacy" ? target : [target, { ...target, frame: "pricing.html" }] };
-    const state = { ...stateWith("", ""), chatComposerDrafts: {}, pendingAutoSend: { "chat-1": Date.now() } };
+    const state = { ...stateWith("", ""), chatComposerDrafts: {}, pendingAutoSend: { "chat-1": Date.now() }, parkedTurns: { "chat-1": [{ id: "a", ...draft }] } };
     setLiveChatDraft("chat-1", draft);
     persistDraftsNow(state);
     const saved = loadPersistedDrafts();
     expect(saved.chats["chat-1"]).toEqual(draft);
+    expect(saved.parked["chat-1"]).toEqual([{ id: "a", ...draft }]);
     expect(recoverPendingAutoSend(saved, Date.now())).toEqual(state.pendingAutoSend);
   });
 
@@ -149,17 +150,18 @@ describe("persist-composer-drafts", () => {
   it("retains Design references and their send arm when attachment quota fallback removes editor attachments", () => {
     installStorage({ maxBytes: 1500 });
     const target = { workspaceId: "local", directoryId: "design", frame: "home.html", intent: "code" as const };
-    const state = { ...stateWith("", "x".repeat(4000)), pendingAutoSend: { "chat-1": Date.now() } };
-    state.chatComposerDrafts["chat-1"].designFrame = target;
+    const composer = stateWith("", "x".repeat(4000));
+    const state = { ...composer, chatComposerDrafts: {}, parkedTurns: { "chat-1": [{ id: "a", ...composer.chatComposerDrafts["chat-1"], designFrame: target }] },
+      pendingAutoSend: { "chat-1": Date.now() } };
     persistDraftsNow(state);
     const saved = loadPersistedDrafts();
-    expect(saved.chats["chat-1"].attachments).toEqual([]);
-    expect(saved.chats["chat-1"].designFrame).toEqual(target);
+    expect(saved.parked["chat-1"][0].attachments).toEqual([]);
+    expect(saved.parked["chat-1"][0].designFrame).toEqual(target);
     expect(recoverPendingAutoSend(saved, Date.now())).toEqual(state.pendingAutoSend);
   });
 
   it.each([{ designFrame: [] }, { designFrame: [{}] }, { designFrame: { frame: "home.html" } }])("does not recover an invalid empty reference $designFrame", ({ designFrame }) => {
-    expect(recoverPendingAutoSend({ chats: { chat: { text: "", attachments: [], designFrame: designFrame as never } }, edits: {}, autoSend: { chat: Date.now() } }, Date.now())).toEqual({});
+    expect(recoverPendingAutoSend({ chats: {}, parked: { chat: [{ id: "a", text: "", attachments: [], designFrame: designFrame as never }] }, edits: {}, autoSend: { chat: Date.now() } }, Date.now())).toEqual({});
   });
 
   it("flushes the newest mounted draft without a workspace store update", async () => {
@@ -414,6 +416,47 @@ describe("persist-composer-drafts", () => {
     expect(editSeedSource(loadPersistedDrafts().edits["chat-1:msg-1"])).toBe(
       "stash-json",
     );
+  });
+
+  it("never writes or restores a remote host's chat, edit or auto-send draft", () => {
+    const { store } = installStorage();
+    const scoped = "remote:host-1:ws-1:chat-9";
+    const parked = (text: string) => ({ id: "a", ...draft(text) });
+    const draft = (text: string) => ({ text, attachments: [] });
+    const edit = { text: "edit", newAttachments: [], keptOriginals: [] };
+    const state = {
+      chats: [
+        { id: "chat-1", folder: "/Users/me/app" },
+        { id: "chat-2", folder: "remote://host-1/ws-1" },
+        { id: scoped, folder: "remote://host-1/ws-1" },
+      ],
+      chatComposerDrafts: { "chat-1": draft("local"), "chat-2": draft("remote folder"), [scoped]: draft("remote id") },
+      editComposerDrafts: { "chat-1:m1": edit, "chat-2:m1": edit, [`${scoped}:m1`]: edit },
+      pendingAutoSend: { "chat-1": 1, "chat-2": 2, [scoped]: 3 },
+      parkedTurns: { "chat-1": [parked("parked")], "chat-2": [parked("remote parked")], [scoped]: [parked("remote id parked")] },
+    } as unknown as WorkspaceState;
+    expect(persistDraftsNow(state)).toBe(true);
+    const written = store.get(KEY) ?? "";
+    expect(written).not.toMatch(/remote|chat-2/);
+    expect(JSON.parse(written)).toEqual({
+      chats: { "chat-1": draft("local") },
+      edits: { "chat-1:m1": edit },
+      autoSend: { "chat-1": 1 },
+      parked: { "chat-1": [parked("parked")] },
+    });
+
+    store.set(KEY, JSON.stringify({
+      chats: { "chat-1": draft("local"), [scoped]: draft("remote id"), "remote:bad": draft("malformed") },
+      edits: { "chat-1:m1": edit, [`${scoped}:m1`]: edit },
+      autoSend: { "chat-1": 1, [scoped]: 3 },
+      parked: { "chat-1": [parked("parked")], [scoped]: [parked("remote id parked")] },
+    }));
+    expect(loadPersistedDrafts()).toEqual({
+      chats: { "chat-1": draft("local") },
+      edits: { "chat-1:m1": edit },
+      autoSend: { "chat-1": 1 },
+      parked: { "chat-1": [parked("parked")] },
+    });
   });
 
   it("falls to the original message only when there is nothing to restore", () => {

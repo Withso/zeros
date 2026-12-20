@@ -33,6 +33,7 @@ import {
   saveTurnFilterId,
   type TurnFilterId,
 } from "./changes-turn-filter";
+import { clearChangesCollapsedFolders } from "./changes-collapsed-folders";
 
 export interface ChangesFilter {
   scope: Scope;
@@ -105,7 +106,8 @@ export function setChangesTurnFilter(
   emit();
 }
 
-/** Drop live + persisted filter choices when their owner is removed. */
+/** Drop live + persisted filter choices and folded folders when their owner
+ *  is removed. */
 export function clearChangesFilters(targets: readonly string[]): void {
   let changed = false;
   const removed = [...new Set(targets.filter(Boolean))];
@@ -114,6 +116,7 @@ export function clearChangesFilters(targets: readonly string[]): void {
   }
   clearChangesScopes(removed);
   clearTurnFilterIds(removed);
+  clearChangesCollapsedFolders(removed);
   if (changed) emit();
 }
 

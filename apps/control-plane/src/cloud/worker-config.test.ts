@@ -1,4 +1,6 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { CloudV2ControlFrameSchema } from "./contract.js";
+import { CloudV2ControlFrameSchema as protocolConfig } from "../../../../packages/protocol/src/cloud-v2-relay.js";
 import { expect, it } from "vitest";
 import { loadConfig } from "../config.js";
 import { workosTestEnv } from "../test-workos-env.js";
@@ -53,6 +55,14 @@ it("keeps the silent worker stop off until a deployment opts in, and refuses amb
   expect(loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: " TRUE " }).cloudV2?.silentWorkerStop).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "false" }).cloudV2?.silentWorkerStop).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "1" })).toThrow("CLOUD_V2_SILENT_WORKER_STOP_ENABLED");
+});
+it("keeps the worker watchdog off until a deployment opts in, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.workerWatchdog).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_WORKER_WATCHDOG_ENABLED: " TRUE " }).cloudV2?.workerWatchdog).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_WORKER_WATCHDOG_ENABLED: "false" }).cloudV2?.workerWatchdog).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_WORKER_WATCHDOG_ENABLED: "1" })).toThrow("CLOUD_V2_WORKER_WATCHDOG_ENABLED");
 });
 it("keeps provider-stop recovery off until a deployment opts in, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
@@ -113,6 +123,23 @@ it("keeps the device token-end handoff off until a deployment enables it, and re
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: " On " }).cloudV2?.deviceTokenHandoff).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "off" }).cloudV2?.deviceTokenHandoff).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "1" })).toThrow("CLOUD_V2_DEVICE_TOKEN_HANDOFF");
+});
+it("keeps device pairing off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.devicePairing).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PAIRING: " On " }).cloudV2?.devicePairing).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_PAIRING: "yes" })).toThrow("CLOUD_V2_DEVICE_PAIRING must be off or on");
+  expect(loadConfig(base).cloudV2?.deviceCommands).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_COMMANDS: "on" }).cloudV2?.deviceCommands).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_COMMANDS: "true" })).toThrow("CLOUD_V2_DEVICE_COMMANDS must be off or on");
+});
+it("keeps file links off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.fileLinks).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_FILE_LINKS: " On " }).cloudV2?.fileLinks).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_FILE_LINKS: "yes" })).toThrow("CLOUD_V2_FILE_LINKS must be off or on");
 });
 it("keeps device sync hints off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
@@ -200,6 +227,9 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(loadConfig(base).cloudV2?.directGrantLife).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: " TRUE " }).cloudV2?.directGrantLife).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: "300" })).toThrow("CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED");
+  expect(loadConfig(base).cloudV2?.syncRepositories).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SYNC_REPOSITORIES_ENABLED: " TRUE " }).cloudV2?.syncRepositories).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_SYNC_REPOSITORIES_ENABLED: "yes" })).toThrow("CLOUD_V2_SYNC_REPOSITORIES_ENABLED");
   expect(loadConfig(base).cloudV2?.environmentReloadQuiet).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "true" }).cloudV2?.environmentReloadQuiet).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "on" })).toThrow("CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED");
@@ -281,6 +311,15 @@ it("uses only a dedicated public canary key on Alpha and never accepts the worke
   for (const channel of ["production"]) expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
   expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: "development", CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
 });
+it("requires Cloud projects for Bot identity outside hosted previews", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key, CLOUD_V2_READY_COPIES_ENABLED: "true" };
+  expect(loadConfig(base).cloudV2?.botsEnabled).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "true" }).cloudV2?.botsEnabled).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "true", CLOUD_V2_READY_COPIES_ENABLED: "false" }).cloudV2?.botsEnabled).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "maybe" })).toThrow("CLOUD_V2_BOTS_ENABLED");
+});
+
 it("reads the release's previous runtime pin only when it is a distinct published digest", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -311,6 +350,15 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
     CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab" };
   expect(loadConfig(preview).cloudV2).toMatchObject({ boat: { preview: { id: preview.ZEROS_PREVIEW_ID, proof: preview.ZEROS_PREVIEW_BOAT_PROOF } },
     readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig(preview).cloudV2).toMatchObject({ botsEnabled: false, promptOutbox: false });
+  const botsPreview = { ...preview, CLOUD_V2_BOTS_ENABLED: "true" };
+  expect(loadConfig(botsPreview).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: false, readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig({ ...botsPreview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: true });
+  expect(() => loadConfig({ ...botsPreview, CLOUD_V2_READY_COPIES_ENABLED: "true" })).toThrow("preview Boat");
+  expect(() => loadConfig({ ...botsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
+  expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2?.promptOutbox).toBe(true);
+  expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" }).cloudV2?.promptOutbox).toBe(false);
+  expect(() => loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "unexpected" })).toThrow("CLOUD_V2_PROMPT_OUTBOX_ENABLED");
   expect(loadConfig({ ...preview, CLOUD_V2_ENABLED: "false", ZEROS_PREVIEW_BOAT_PROOF: undefined }).cloudV2).toBeNull();
   for (const extra of [{ BOAT_API_KEY: "direct-provider-key" }, { BOAT_BILLING_ORG: "team_fixture" }, { ZEROS_PREVIEW_BOAT_PROOF: "" },
     { CLOUD_V2_READY_COPIES_ENABLED: "true" }, { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
@@ -393,4 +441,18 @@ it("keeps the one-read history tail off until a deployment enables it, and refus
   expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: " TRUE " }).cloudV2?.historyTailRange).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "false" }).cloudV2?.historyTailRange).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "1" })).toThrow("Invalid environment: CLOUD_V2_HISTORY_TAIL_RANGE");
+});
+
+it("only permits an empty repository list on an explicitly projectless Bot home", () => {
+  const parent = { chatId: randomUUID(), fast: true, projectless: true };
+  const workspace = { id: randomUUID(), organizationId: randomUUID(), checkoutPath: "/home/user/bot",
+    repository: "bot", branch: "bot", baseBranch: "bot", repositories: [] };
+  const frame = { t: "config", loginRevision: "0", agents: {}, workspace, botParent: parent };
+  for (const schema of [CloudV2ControlFrameSchema, protocolConfig]) {
+    expect(schema.safeParse(frame).success).toBe(true);
+    for (const change of [{ botParent: undefined }, { botParent: { chatId: parent.chatId, fast: true } },
+      { workspace: { ...workspace, repositories: undefined } }, { workspace: { ...workspace, repository: "org/repo" } },
+      { workspace: { ...workspace, setup: "echo setup" } }])
+      expect(schema.safeParse({ ...frame, ...change }).success).toBe(false);
+  }
 });

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 
 import { parseNativeErrorMessage } from "@zeros/protocol/native-error";
-import { RENDERER_NATIVE_MEMORY_FIELDS, type RendererNativeMemory } from "../../../shared/renderer-memory";
+import {
+  RENDERER_NATIVE_MEMORY_FIELDS, RENDERER_PROCESS_MEMORY_FIELDS, type RendererNativeMemory, type RendererProcessMemory,
+} from "../../../shared/renderer-memory";
 
 interface ZerosNativeBridge {
   readonly localDevelopment?: boolean;
@@ -9,7 +11,11 @@ interface ZerosNativeBridge {
   maintainAttachmentSources?(retainedIds: string[]): Promise<string[]>;
   beforeQuit?(prepare: () => Promise<void>): () => void;
   prepareAttachmentFile?(file: File, id: string): Promise<string | null>;
+  pathForFile?(file: File): string | null;
+  droppedFolderPath?(file: File): Promise<string | null>;
+  existingFolders?(paths: string[]): Promise<string[]>;
   memoryBreakdown?(): unknown;
+  processMemory?(): Promise<unknown>;
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   on<T = unknown>(eventName: string, handler: (payload: T) => void): () => void;
 }
@@ -27,15 +33,48 @@ export async function prepareNativeAttachmentFile(file: Blob, id: string): Promi
   return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.prepareAttachmentFile?.(file, id)) || null;
 }
 
+/** Where a dropped or pasted file or folder lives on this Mac, or null. */
+export function nativePathForFile(file: File): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const path = window.__ZEROS_NATIVE__?.pathForFile?.(file);
+    return typeof path === "string" && path.startsWith("/") ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The dropped item's path when it is a folder; null for a file or outside the Mac app. */
+export async function nativeDroppedFolderPath(file: File): Promise<string | null> {
+  return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.droppedFolderPath?.(file)) || null;
+}
+
+/** The paths that are still folders on this Mac; none outside the Mac app. */
+export async function nativeExistingFolders(paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.existingFolders?.(paths)) || [];
+}
+
+function wholeBytes<F extends string>(fields: readonly F[], read: unknown): Record<F, number> {
+  const record = read && typeof read === "object" ? read as Record<string, unknown> : {};
+  return Object.fromEntries(fields.map(field => {
+    const value = record[field];
+    return [field, typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.min(Math.round(value), Number.MAX_SAFE_INTEGER) : 0];
+  })) as Record<F, number>;
+}
+
 /** The preload's native memory read, as whole non-negative byte counts; zero outside the Mac app or when a read fails. */
 export function nativeMemoryBreakdown(): RendererNativeMemory {
   let read: unknown;
   try { read = typeof window !== "undefined" ? window.__ZEROS_NATIVE__?.memoryBreakdown?.() : undefined; } catch { read = undefined; }
-  const record = read && typeof read === "object" ? read as Record<string, unknown> : {};
-  return Object.fromEntries(RENDERER_NATIVE_MEMORY_FIELDS.map(field => {
-    const value = record[field];
-    return [field, typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.min(Math.round(value), Number.MAX_SAFE_INTEGER) : 0];
-  })) as RendererNativeMemory;
+  return wholeBytes(RENDERER_NATIVE_MEMORY_FIELDS, read);
+}
+
+/** The renderer's private/shared split from the preload, as whole non-negative byte counts; zero when unavailable. */
+export async function nativeProcessMemory(): Promise<RendererProcessMemory> {
+  let read: unknown;
+  try { read = typeof window !== "undefined" ? await window.__ZEROS_NATIVE__?.processMemory?.() : undefined; } catch { read = undefined; }
+  return wholeBytes(RENDERER_PROCESS_MEMORY_FIELDS, read);
 }
 
 declare global {

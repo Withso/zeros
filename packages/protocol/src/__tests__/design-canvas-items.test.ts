@@ -22,6 +22,17 @@ describe("canvas items as written in canvas.json", () => {
     expect(issues).toEqual([]);
   });
 
+  it("reads a live page on this computer and skips one anywhere else as unsafe", () => {
+    const live = { id: "p1", kind: "live", x: 0, y: 600, width: 1280, height: 800, url: "http://localhost:5173/" };
+    const { items, issues } = readDesignCanvasPageItems([live, { ...live, id: "p2", url: "https://example.com/" }], new Set());
+    expect(items).toEqual([live]);
+    expect(issues).toMatchObject([{ id: "p2", kind: "unsafe-link" }]);
+    expect(designCanvasItemBounds(live as never)).toEqual({ x: 0, y: 600, width: 1280, height: 800 });
+    expect(designCanvasItemTitle(live as never)).toBe("http://localhost:5173/");
+    expect(designCanvasItemInputProblem({ kind: "live", x: 0, y: 0, width: 400, height: 300, url: "http://127.0.0.1:3000", extra: 1 })).toMatch(/no "extra"/);
+    expect(isDesignCanvasItemSummary({ ...live, missing: true })).toBe(false);
+  });
+
   it("reads a page without items as none, and a non-list as a reported problem", () => {
     expect(readDesignCanvasPageItems(undefined, new Set())).toEqual({ items: [], issues: [] });
     const notList = readDesignCanvasPageItems({ s1: section }, new Set());

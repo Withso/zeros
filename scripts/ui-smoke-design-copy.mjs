@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 const workspaceId = "ws_design_harness";
 const displayed = '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]';
@@ -451,7 +451,7 @@ async function runDesignCopyChecks({ page, check }) {
   await page.keyboard.press("Control+d");
   await expect(page.locator("[data-design-frame-copy-preview]")).toBeVisible();
   await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.frame.duplicate"));
-  await expect(page.getByText("Couldn't duplicate the frame", { exact: true })).toBeVisible();
+  await expect(page.getByText("Couldn’t duplicate the frame", { exact: true })).toBeVisible();
   await expect(page.locator("[data-design-frame-copy-preview]")).toHaveCount(0);
   await expect(page.locator('[data-design-frame^="copy-"]')).toHaveCount(0);
   await page.evaluate(() => { window.__zerosHarnessRejectFrameDuplicate = false; });
@@ -485,6 +485,8 @@ async function runDesignCopyChecks({ page, check }) {
   // A layer moved into another frame stays the selection the panel shows:
   // its values carry over until the destination reads it back.
   frame = await load(page, "home-heading");
+  // The selection header and the Style panel live under Design, not Layers.
+  await showPropertiesTab(page);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 0.25, panX: 80, panY: 140 }));
   const layer = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-heading"]'));
   const into = await page.locator('[data-design-frame="pricing.html"]').boundingBox();
@@ -537,7 +539,7 @@ async function runDesignGroupClipboardChecks(page, check) {
   await copyAndPasteGroup(false);
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests.some(request =>
     request.op === "design.transaction.apply" && request.released === null));
-  await page.locator('[data-design-frame-row="home.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
   await release(page);
   await settled(page);
   await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(1);

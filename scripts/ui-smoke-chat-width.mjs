@@ -42,7 +42,9 @@ export async function runChatWidthSmoke({ page, check, harnessBase }) {
     const choice = page.getByRole("tablist", { name: "Chat width", exact: true }).getByRole("tab", { name: label, exact: true });
     await choice.click();
     await expect(choice).toHaveAttribute("aria-selected", "true");
-    await page.keyboard.press("Meta+Digit1");
+    // Settings opened in the workspace's tab; the rail's Workspaces brings
+    // the workspace back to it.
+    await page.locator("[data-rail-workspaces]").click();
     await expect(page.locator(".zeros-agent-messages").filter({ visible: true })).toHaveCount(1);
   };
 

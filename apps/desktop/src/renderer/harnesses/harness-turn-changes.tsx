@@ -124,7 +124,7 @@ function Fixture() {
       </div>
       <div className="flex min-h-0 min-w-0 flex-1">
         <div data-footer-fixture className="w-full max-w-[720px] min-w-0 shrink-0 self-start p-6">
-          {records.map((item, index) => <div key={item.turnId} data-fixture-turn={item.turnId} className="mb-5">
+          {records.map((item, index) => <div key={item.turnId} data-fixture-turn={item.turnId} className="group/turn mb-5">
             <p className="mb-4 text-sm">{item.files.length ? "The city notes are ready to review." : "No files changed in this turn."}</p>
             <TurnFooter chatId={displayedChat} turnId={item.turnId} folder={displayedRoot}
               recordedSummary={displayedTarget ? { ...item, files: foreign ? [{ path: "other.txt", status: "modified", additions: 3, deletions: 1 }] : item.files } : undefined}

@@ -1,7 +1,7 @@
 import { designCanvasPoint, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // Floating-chrome edge cases found in review: wheel ownership inside the
-// viewport, a short canvas with Motion open, live width sharing while a seam
+// viewport, live width sharing while a seam
 // is held, separators that report and step from the rendered size, repeated
 // frame-body reveals, and Layers keyboard focus that never outlives a newer
 // focus owner. Real pointer, wheel, and keyboard input throughout.
@@ -29,18 +29,11 @@ export async function runDesignFloatingChromeEdgesSmoke({
     page
       .locator("[data-design-canvas-world]")
       .evaluate((element) => getComputedStyle(element).transform);
-  const openMotion = async () => {
-    await page.getByRole("button", { name: "Toggle motion timeline" }).click();
-    await page.locator("[data-design-motion-timeline]").waitFor();
-    await page.waitForTimeout(200);
-  };
   try {
     await page.evaluate(() => {
       for (const key of [
-        "zeros.design.layers.height",
         "zeros.design.style.width",
         "zeros:design-workspace-ui-v1",
-        "zeros.design.motion-timeline-height",
       ]) {
         localStorage.removeItem(key);
       }
@@ -59,16 +52,6 @@ export async function runDesignFloatingChromeEdgesSmoke({
       "real wheel over the tool rail leaves the canvas camera alone",
       (await transform()) === camera,
     );
-    await openMotion();
-    const timeline = page.locator("[data-design-motion-timeline]");
-    const lane = await timeline.boundingBox();
-    await page.mouse.move(lane.x + lane.width / 2, lane.y + lane.height - 40);
-    await page.mouse.wheel(0, 240);
-    await page.waitForTimeout(200);
-    check(
-      "real wheel over the Motion timeline leaves the canvas camera alone",
-      (await transform()) === camera,
-    );
     const bare = await designCanvasPoint(page, { empty: true });
     await page.mouse.move(bare.x, bare.y);
     await page.mouse.wheel(0, 120);
@@ -81,101 +64,45 @@ export async function runDesignFloatingChromeEdgesSmoke({
     );
 
     // Neighbouring chrome follows a held width seam, not only its release.
-    const seam = page.getByRole("separator", { name: "Resize Style panel" });
+    const seam = page.getByRole("separator", { name: "Resize properties panel" });
     const seamBox = await seam.boundingBox();
     await page.mouse.move(seamBox.x + seamBox.width / 2, seamBox.y + 200);
     await page.mouse.down();
     await page.mouse.move(seamBox.x - 160, seamBox.y + 200, { steps: 6 });
-    const held = await page.evaluate(() => {
-      const rect = (selector) =>
-        document.querySelector(selector).getBoundingClientRect();
-      return {
-        panel: rect("[data-design-floating-panel]").left,
-        timeline: rect("[data-design-motion-timeline]").right,
-        toolbarWidth: rect("[data-design-directory-header]").width,
-        surfaceWidth: rect("[data-design-workspace-surface]").width,
-      };
-    });
+    const chrome = () =>
+      page.evaluate(() => {
+        const rect = (selector) =>
+          document.querySelector(selector).getBoundingClientRect();
+        const tools = rect('[role="toolbar"][aria-label="Canvas tools"]');
+        return {
+          canvas: rect("[data-design-canvas-viewport]").left,
+          panel: rect("[data-design-floating-panel]").left,
+          tools: tools.left + tools.width / 2,
+          toolbarWidth: rect("[data-design-directory-header]").width,
+          surfaceWidth: rect("[data-design-workspace-surface]").width,
+        };
+      });
+    const held = await chrome();
     check(
-      "while the width seam is held the timeline ends 8px beside the panel",
-      Math.abs(held.panel - held.timeline - 8) < 1 &&
+      "while the width seam is held the tools stay centred beside the panel",
+      Math.abs((held.canvas + held.panel) / 2 - held.tools) < 1 &&
         held.toolbarWidth === held.surfaceWidth,
       JSON.stringify(held),
     );
     await page.mouse.up();
-    const released = await page.evaluate(() => ({
-      panel: document
-        .querySelector("[data-design-floating-panel]")
-        .getBoundingClientRect().left,
-      timeline: document
-        .querySelector("[data-design-motion-timeline]")
-        .getBoundingClientRect().right,
-    }));
+    const released = await chrome();
     check(
-      "releasing the width seam keeps the timeline where the drag left it",
+      "releasing the width seam keeps the tools where the drag left them",
       Math.abs(released.panel - held.panel) < 1 &&
-        Math.abs(released.timeline - held.timeline) < 1,
+        Math.abs(released.tools - held.tools) < 1,
       JSON.stringify(released),
     );
     await seam.dblclick();
 
-    // A canvas too short for tools and Motion together keeps every tool usable.
-    await open(700, 480);
-    await openMotion();
-    const toggleBox = await page
-      .getByRole("button", { name: "Toggle motion timeline" })
-      .boundingBox();
-    check(
-      "a short canvas keeps the Motion toggle above an overlapping timeline",
-      (await page.evaluate(
-        ({ x, y }) =>
-          document
-            .elementFromPoint(x, y)
-            ?.closest("button")
-            ?.getAttribute("aria-label"),
-        {
-          x: toggleBox.x + toggleBox.width / 2,
-          y: toggleBox.y + toggleBox.height / 2,
-        },
-      )) === "Toggle motion timeline",
-    );
-    await page.getByRole("button", { name: "Toggle motion timeline" }).click();
-    check(
-      "the covered Motion toggle still closes its timeline",
-      await waitFor(
-        async () =>
-          (await page.locator("[data-design-motion-timeline]").count()) === 0,
-        "short canvas motion toggle",
-      ),
-    );
-
-    // Separators report and step from what CSS actually renders.
+    // The width seam reports and steps from what CSS actually renders.
     await open(400, 400);
-    const split = page.getByRole("separator", { name: "Resize Layers panel" });
-    const slot = page.locator("[data-design-layers-slot]");
-    await split.focus();
-    const rendered = Math.round((await slot.boundingBox()).height);
-    check(
-      "a CSS-capped Layers split reports its rendered height and reachable bounds",
-      rendered < 240 &&
-        Number(await split.getAttribute("aria-valuenow")) === rendered &&
-        Number(await split.getAttribute("aria-valuemax")) === rendered &&
-        Number(await split.getAttribute("aria-valuemin")) === 96,
-      JSON.stringify({
-        rendered,
-        now: await split.getAttribute("aria-valuenow"),
-        max: await split.getAttribute("aria-valuemax"),
-      }),
-    );
-    // The drawer's top edge: ArrowDown shrinks it.
-    await split.press("ArrowDown");
-    check(
-      "the first ArrowDown on a capped split moves it by one step",
-      Math.round((await slot.boundingBox()).height) === rendered - 8 &&
-        Number(await split.getAttribute("aria-valuenow")) === rendered - 8,
-    );
     const narrowSeam = page.getByRole("separator", {
-      name: "Resize Style panel",
+      name: "Resize properties panel",
     });
     await narrowSeam.focus();
     const panelWidth = Math.round(

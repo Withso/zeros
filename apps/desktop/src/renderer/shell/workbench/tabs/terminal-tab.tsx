@@ -21,6 +21,7 @@ import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import {
   PanelTop,
   ChevronDown,
+  MessageSquarePlus,
   ChevronUp,
   Play,
   Plus,
@@ -30,6 +31,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { type RunAction } from "@zeros/protocol/run-actions";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { RunActionDialog, useLocalCopyRoot } from "../../../features/repositories/run-action-dialog";
 import { getActiveBridge, onActiveBridgeConnected } from "../../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
 
@@ -41,8 +43,15 @@ import {
   openWorkbenchTerminal,
   closeWorkbenchTerminal,
 } from "../open-terminal";
+import {
+  clearFirstTerminalLanding,
+  hasFirstTerminalLanding,
+  resolveFirstTerminalLanding,
+} from "../first-panel";
 import { TerminalPanelResizer } from "../../terminal/terminal-panel-resizer";
 import { RetainedTerminalSurface } from "../../terminal/retained-terminal-surface";
+import { setTerminalRunCommands } from "../../terminal/terminal-chat-output";
+import { addTerminalOutputToChat } from "../../terminal/terminal-chat-attach";
 import { CloudTerminalIndicator } from "../../terminal/cloud-terminal-indicator";
 import {
   TerminalWorkbenchLayout,
@@ -91,12 +100,23 @@ import { useOpenBrowserInWorkbench } from "../use-open-browser";
 import { prefetchSettingsForRepo } from "../../../features/settings/use-settings";
 import { useRunControl } from "../../terminal/use-run-control";
 import { useRunStatuses } from "../../terminal/use-run-status";
+import { useRunPending } from "../../terminal/run-pending-store";
+import { runSessionId } from "../../../platform/workspace-run-identity";
+import { acknowledgeRunFailure } from "../../terminal/run-failure-store";
 import { publishRunActivity } from "../../terminal/run-activity-store";
 import { SETUP_SUBTAB } from "../../terminal/use-setup-control";
 import { useRetainedViewKeys } from "../../use-retained-view-keys";
 import { useInstantViewSwitch } from "../../../shared/ui/use-instant-view-switch";
 import { RUN_ADD_SUBTAB } from "../../terminal/terminal-tab-selection";
 import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
+import {
+  focusTerminalSurface,
+  resolveTerminalHotkey,
+  terminalPanelStripIds,
+  workbenchTerminalTarget,
+} from "../../terminal/terminal-hotkeys";
+import { requestWorkbenchReveal } from "../workbench-visibility-controller";
+import { focusLiveChatComposer } from "../../../features/agent/composer-file-attachment-delivery";
 import {
   publishTerminalTabIndicators,
   peekTerminalTabIndicators,
@@ -190,6 +210,9 @@ interface TerminalPanelProps {
   chatCwd: string | undefined;
   /** False while the persistent workspace route is hidden behind Home. */
   surfaceActive?: boolean;
+  /** The terminal keys stay live while only the Workbench column is collapsed;
+   *  they reveal it. Defaults to `surfaceActive`. */
+  hotkeysActive?: boolean;
 }
 
 /** Preserve the common workspace round-trip without attaching every terminal
@@ -204,6 +227,7 @@ export function TerminalPanel({
   folderKey,
   chatCwd,
   surfaceActive = true,
+  hotkeysActive = surfaceActive,
   workbenchHost,
   containerRef,
 }: TerminalPanelProps) {
@@ -366,6 +390,10 @@ export function TerminalPanel({
   const runControl = useRunControl(folderKey, chatCwd);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
+  // A Run tab's output goes to a chat after the command that produced it.
+  useEffect(() => {
+    setTerminalRunCommands(actions.map((action) => [runIdFor(action.id), action.command] as const));
+  }, [actions, runIdFor]);
   const {
     statuses: runStatuses,
     ready: runStatusesReady,
@@ -397,7 +425,7 @@ export function TerminalPanel({
     if (!actionsReady || !runStatusesReady) return;
     publishRunActivity(folderKey, anyRunActionRunning);
   }, [actionsReady, runStatusesReady, anyRunActionRunning, folderKey]);
-  // The Run sub-tab shows its "Add run script" state when the repo (verifiably)
+  // The Run sub-tab shows its "Add run action" state when the repo (verifiably)
   // defines no actions — the affordance must never fully disappear.
   const showRunAdd = actionsReady && actions.length === 0;
 
@@ -539,6 +567,100 @@ export function TerminalPanel({
       openWorkbenchTerminal(folderKey, { terminalId: id, title }, scope),
     [folderKey, scope],
   );
+  const mainBodyRef = useRef(mainBody);
+  mainBodyRef.current = mainBody;
+  const hotkeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  hotkeyRef.current = (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
+    const terminalId = workbenchTerminalTarget(target);
+    const hotkey = resolveTerminalHotkey(event, terminalId !== null);
+    if (!hotkey) return;
+    const placement =
+      terminalId === null
+        ? null
+        : mainTab?.terminalId === terminalId
+          ? "tab"
+          : dockedIds.has(terminalId)
+            ? "panel"
+            : null;
+    const stripIds = terminalPanelStripIds({
+      setupId: SETUP_SUBTAB,
+      runIds: actions.map((action) => runIdFor(action.id)),
+      runAddId: showRunAdd ? RUN_ADD_SUBTAB : null,
+      shellIds: plainTerminals.map((session) => session.id),
+      docked: dockedIds,
+    });
+    if (hotkey.kind === "toggle-panel" && !hasPanel) return;
+    if (hotkey.kind === "select" && !stripIds[hotkey.index]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const focusMain = () => focusTerminalSurface(() => mainBodyRef.current);
+    const focusPanel = () =>
+      focusTerminalSurface(
+        () => panelRef.current,
+        () => panelRef.current,
+      );
+    const focusComposer = () => {
+      const chatId = useWorkspaceStore.getState().activeChatId;
+      if (chatId) focusLiveChatComposer(chatId);
+    };
+    const openPanel = () => {
+      if (!surfaceActive) requestWorkbenchReveal();
+      setExpanded(true, scope);
+      focusPanel();
+    };
+    switch (hotkey.kind) {
+      case "focus": {
+        if (terminalId !== null) return focusComposer();
+        if (hasPanel) return openPanel();
+        if (!surfaceActive) requestWorkbenchReveal();
+        if (mainTab) return focusMain();
+        const tab = workbench.tabs.find((t) => t.type === "terminal" && t.terminalId);
+        if (tab?.terminalId) {
+          handleActivate(tab.terminalId);
+          focusMain();
+        }
+        return;
+      }
+      case "toggle-panel": {
+        if (!surfaceActive || !expanded) return openPanel();
+        const hadFocus = panelRef.current?.contains(document.activeElement) ?? false;
+        setExpanded(false, scope);
+        if (hadFocus) focusComposer();
+        return;
+      }
+      case "select":
+        handleActivate(stripIds[hotkey.index]!);
+        return openPanel();
+      case "close":
+        if (placement === "tab" && mainTab && terminalId)
+          return closeWorkbenchTerminal(folderKey, mainTab.id, terminalId, scope);
+        // The panel keeps its last shell, as its tab strip does.
+        if (
+          placement === "panel" &&
+          plainTerminals.length > 1 &&
+          plainTerminals.some((session) => session.id === terminalId)
+        ) {
+          handleClose(terminalId!);
+          focusPanel();
+        }
+        return;
+      case "new":
+        if (!placement) return;
+        addWorkbenchTerminal(folderKey, placement, scope);
+        return placement === "tab" ? focusMain() : focusPanel();
+    }
+  };
+  useEffect(() => {
+    if (!hotkeysActive) return;
+    const handler = (event: KeyboardEvent) => hotkeyRef.current(event);
+    // Capture, so the keys reach the panel before xterm turns them into input.
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [hotkeysActive]);
   useRunShortcut({
     control: runControl,
     runStatuses,
@@ -593,6 +715,30 @@ export function TerminalPanel({
     setupStatus,
     isVisible(folderKey, SETUP_SUBTAB),
   );
+  // A new workspace whose owner last chose a terminal lands on Setup; move it
+  // to the seeded plain shell unless setup is running or failed.
+  useEffect(() => {
+    if (!surfaceActive || !nativeReady || !engineSynced) return;
+    if (!hasFirstTerminalLanding(scope)) return;
+    const landing = resolveFirstTerminalLanding({
+      plainTerminal: plainTerminals[0],
+      activeTerminalId: mainTab?.terminalId,
+      setupStates: [activeWs?.setupState, setupStatus],
+    });
+    if (landing === "wait") return;
+    clearFirstTerminalLanding(scope);
+    if (landing !== "stay") openWorkbenchTerminal(folderKey, landing, scope);
+  }, [
+    surfaceActive,
+    nativeReady,
+    engineSynced,
+    scope,
+    folderKey,
+    plainTerminals,
+    mainTab?.terminalId,
+    activeWs?.setupState,
+    setupStatus,
+  ]);
   const setupRunDisabled =
     !activeWs ||
     setupStatus === "running" ||
@@ -788,6 +934,7 @@ export function TerminalPanel({
                 panelEntry.runActionId && (
                   <RunSessionButtons
                     folderKey={folderKey}
+                    runActionId={panelEntry.runActionId}
                     title={panelEntry.title}
                     previewUrl={panelEntry.previewUrl}
                     showLabels
@@ -797,6 +944,17 @@ export function TerminalPanel({
                     onStop={() => stopRun(panelEntry.runActionId!)}
                   />
                 )}
+              {surfaceActive && expanded && panelEntry?.kind === "run" && (
+                <Tooltip label="Attach output">
+                  <IconButton
+                    size="standard"
+                    label={`Attach ${panelEntry.title} output to chat`}
+                    onClick={() => addTerminalOutputToChat(panelEntry.id)}
+                  >
+                    <MessageSquarePlus className="text-fg2 size-3.5" />
+                  </IconButton>
+                </Tooltip>
+              )}
               <Tooltip label="Undock terminal">
                 <IconButton
                   size="standard"
@@ -951,7 +1109,7 @@ export function TerminalPanel({
           </RetainedTerminalSurface>
         );
       })}
-      {/* Run — the zero-actions "Add run script" state (the affordance
+      {/* Run — the zero-actions "Add run action" state (the affordance
             never fully disappears; also what a removed action falls back to —
             no stale badge/Rerun for a script that no longer exists). */}
       <RetainedTerminalSurface target={targetFor(folderKey, RUN_ADD_SUBTAB)}>
@@ -965,7 +1123,7 @@ export function TerminalPanel({
           )}
           aria-hidden={!isVisible(folderKey, RUN_ADD_SUBTAB)}
         >
-          <RunAddEmpty />
+          <RunAddEmpty settingsRoot={activeWs?.path || activeWs?.repoRoot || folderKey || undefined} />
         </div>
       </RetainedTerminalSurface>
       {/* Run — per-action empty states and completed outcome/Rerun overlays.
@@ -1212,8 +1370,9 @@ function useAutoDismissRunBadge(
  *   • no session + unknown     → skeleton while reading; Start if the read fails
  *   • no session + last result → Setup-style last-run layout (badge pinned
  *                                 bottom-right, "Run again")
- *   • no session + running     → "Starting …" beat (engine spawned it; the
- *                                 registry sync is about to attach the tab)
+ *   • no session + running     → "Starting …" beat (from the click until the
+ *     or starting                  engine answers, then until the registry
+ *                                 sync attaches the tab)
  *   • session + running        → output only; live controls stay in the header
  *   • session + outcome        → bottom-right badge (auto-dismiss 15s after
  *                                 viewed; "stopped" persists) + 24px "Rerun" */
@@ -1239,6 +1398,7 @@ export function RunActionOverlay({
   const state = status?.state ?? null;
   const running = state === "running";
   const outcome: RunOutcome | null = isRunOutcome(state) ? state : null;
+  const starting = useRunPending(runSessionId(folderKey, action.id)) === "starting";
 
   // A NEW run resets this action's badge dismissal — its outcome deserves its
   // own 15s.
@@ -1251,9 +1411,13 @@ export function RunActionOverlay({
       ? `${outcome}:${status?.endedAt ?? 0}`
       : null;
   const badgeVisible = useAutoDismissRunBadge(slot, dismissKey, visible);
+  // A failure on screen has been seen: the workspace row stops saying so.
+  useEffect(() => {
+    if (visible && outcome === "failed") acknowledgeRunFailure(folderKey, action.id);
+  }, [visible, outcome, folderKey, action.id, status?.endedAt]);
 
   if (!session) {
-    if (!runStatusesReady && !runStatusesFailed) {
+    if (!runStatusesReady && !runStatusesFailed && !starting) {
       return (
         <div className="pointer-events-auto absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
           <EmptyState
@@ -1278,7 +1442,7 @@ export function RunActionOverlay({
       // state. (The wrapper above is pointer-events-none, so each branch opts
       // itself back in — see the note there.)
       <div className="pointer-events-auto absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
-        {running ? (
+        {running || starting ? (
           <Stack
             gap={3}
             align="center"
@@ -1363,8 +1527,8 @@ export function RunActionOverlay({
       {outcome && (outcome === "stopped" || badgeVisible) && (
         <RunStatusBadge outcome={outcome} />
       )}
-      <Button variant="secondary" onClick={onStart}>
-        <RotateCw />
+      <Button variant="secondary" loading={starting} onClick={onStart}>
+        {!starting && <RotateCw />}
         Rerun
       </Button>
     </div>
@@ -1448,24 +1612,34 @@ function RunActionControlSkeleton({ action }: { action: RunAction }) {
 }
 
 /** The Run sub-tab's body when no run actions are configured: the
- *  affordance stays discoverable — illustration → "Add run script" (opens
- *  Settings → Run actions) → one-line description. Also the state a repo
- *  falls back to when its last action is REMOVED: no stale outcome badge or
- *  Rerun for a script that no longer exists. */
-function RunAddEmpty() {
+ *  affordance stays discoverable — illustration → "Add run action" → one-line
+ *  description. Local opens Settings → Run actions; a cloud workspace adds one
+ *  in a dialog, since its actions live in the VM. Also the state a repo falls
+ *  back to when its last action is REMOVED: no stale outcome badge or Rerun
+ *  for a script that no longer exists. */
+function RunAddEmpty({ settingsRoot }: { settingsRoot: string | undefined }) {
   const openRunActions = useOpenScriptsSettings("run-actions");
+  const cloudRoot = settingsRoot && isCloudWorkspace(settingsRoot) ? settingsRoot : undefined;
+  const { repository } = useActiveWorkspace();
+  const localRoot = useLocalCopyRoot(cloudRoot ? repository?.repository : undefined);
+  const [adding, setAdding] = useState(false);
   return (
-    <EmptyState
-      icon={Play}
-      title="Run"
-      action={
-        <Button variant="secondary" onClick={() => openRunActions()}>
-          Add run script
-        </Button>
-      }
-    >
-      Run a dev server or test command in this workspace.
-    </EmptyState>
+    <>
+      <EmptyState
+        icon={Play}
+        title="Run"
+        action={
+          <Button variant="secondary" onClick={() => (cloudRoot ? setAdding(true) : openRunActions())}>
+            Add run action
+          </Button>
+        }
+      >
+        Run a dev server or test command in this workspace.
+      </EmptyState>
+      {cloudRoot && (
+        <RunActionDialog open={adding} onOpenChange={setAdding} root={cloudRoot} localRoot={localRoot} />
+      )}
+    </>
   );
 }
 
@@ -1524,7 +1698,7 @@ function TerminalSubTabStrip({
    *  stopped); null while Setup is active or there's nothing to signal. */
   setupDot: "running" | SetupOutcome | null;
   actions: RunAction[];
-  /** Render the zero-actions "Run" tab (the "Add run script" state). */
+  /** Render the zero-actions "Run" tab (the "Add run action" state). */
   showRunAdd: boolean;
   runIdFor(actionId: string): string;
   runStatuses: Record<string, WorkspaceRunActionStatus>;
@@ -1569,6 +1743,7 @@ function TerminalSubTabStrip({
               {showSetup && (
                 <SubTab
                   folderKey={folderKey}
+                  terminalId={SETUP_SUBTAB}
                   label="Setup"
                   active={showSelection && setupActive}
                   dot={setupDot}
@@ -1581,6 +1756,7 @@ function TerminalSubTabStrip({
                 return (
                   <SubTab
                     folderKey={folderKey}
+                    terminalId={runIdFor(action.id)}
                     key={action.id}
                     label={action.name}
                     // Selected before its terminal exists too: the body is its
@@ -1600,6 +1776,7 @@ function TerminalSubTabStrip({
               {showRunAdd && (
                 <SubTab
                   folderKey={folderKey}
+                  terminalId={RUN_ADD_SUBTAB}
                   label="Run"
                   active={showSelection && activeSubTab === RUN_ADD_SUBTAB}
                   onActivate={onActivateRunAdd}
@@ -1611,6 +1788,7 @@ function TerminalSubTabStrip({
               {terminals.map((terminal) => (
                 <SubTab
                   folderKey={folderKey}
+                  terminalId={terminal.id}
                   key={terminal.id}
                   label={terminal.title}
                   active={showSelection && activeTerminalId === terminal.id}
@@ -1650,6 +1828,7 @@ function TerminalSubTabStrip({
  *  preserving terminal-only status, exited, and close behaviors. */
 function SubTab({
   folderKey,
+  terminalId,
   label,
   active,
   exited,
@@ -1660,6 +1839,7 @@ function SubTab({
   registerRef,
 }: {
   folderKey: string;
+  terminalId: string;
   label: string;
   active: boolean;
   exited?: boolean;
@@ -1685,6 +1865,7 @@ function SubTab({
       }}
       data-active={active}
       data-terminal-tab="true"
+      data-terminal-id={terminalId}
       className={cn(
         // The workbench pill: 8px sides and gap, the label capped at 180px.
         "group/subtab max-w-[180px] gap-2 px-2",

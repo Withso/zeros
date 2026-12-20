@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from "vitest";
 import {
+  buildAgentMentions,
   buildPathMentions,
   deriveWorkspaceEntries,
   detectMentionTrigger,
@@ -153,5 +154,23 @@ describe("detectMentionTrigger", () => {
   it("does not trigger mid-word (email-style @)", () => {
     const text = "ping me@example";
     expect(detectMentionTrigger(text, text.length)).toBeNull();
+  });
+});
+
+describe("buildAgentMentions", () => {
+  const agents = [
+    { name: "general-purpose", description: "Researches questions" },
+    { name: "reviewer", description: "Reviews a diff\nThoroughly." },
+    { name: "code-reviewer", description: "" },
+  ];
+  it("lists agents whose name holds the query, closest first", () => {
+    expect(buildAgentMentions(agents, "rev").map(item => item.label)).toEqual(["reviewer", "code-reviewer"]);
+    expect(buildAgentMentions(agents, "rev")[0]).toMatchObject({
+      kind: "agent", hint: "Reviews a diff", token: "use the reviewer agent",
+    });
+  });
+  it("stays out of a bare @ and an unmatched query", () => {
+    expect(buildAgentMentions(agents, "")).toEqual([]);
+    expect(buildAgentMentions(agents, "zzz")).toEqual([]);
   });
 });

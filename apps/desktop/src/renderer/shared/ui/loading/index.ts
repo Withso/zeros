@@ -22,3 +22,4 @@ export {
 } from "./live-duration";
 export { PuzzleSquare, type PuzzleSquareProps } from "./puzzle-square";
 export { RunStream, type RunStreamProps } from "./run-stream";
+export { RefreshBar, REFRESH_BAR_DELAY_MS } from "./refresh-bar";

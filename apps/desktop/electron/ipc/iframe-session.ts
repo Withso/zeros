@@ -14,14 +14,17 @@
 // ../browser/local-dev-servers.ts). Re-registering on window re-creation
 // replaces the handler; the lister itself is shared.
 
+import { onWindowClosed } from "../window-closed";
 import { type BrowserWindow } from "electron";
 import { setCommand } from "./router";
+import { attachIframeLoadFailureReporter } from "./iframe-load-failures";
 import {
   createLocalDevServerLister,
   defaultListDeps,
   resolveLocalDevServerScope,
   zerosListenerExclusions,
 } from "../browser/local-dev-servers";
+import { frameSitePermissions } from "../browser/frame-permissions";
 import { IS_DEV } from "../runtime-mode";
 import { currentPort, getEnginePid } from "../sidecar";
 import { engineBasePort } from "../../src/engine/runtime";
@@ -44,7 +47,9 @@ const listLocalDevServers = createLocalDevServerLister(
   ),
 );
 
+// Camera and microphone answers belong to the same sites the person clears.
 async function handleClearCache(): Promise<{ ok: true }> {
+  frameSitePermissions.clear();
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
     await mainWindowRef.webContents.session.clearCache();
   }
@@ -52,6 +57,7 @@ async function handleClearCache(): Promise<{ ok: true }> {
 }
 
 async function handleClearCookies(): Promise<{ ok: true }> {
+  frameSitePermissions.clear();
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
     await mainWindowRef.webContents.session.clearStorageData({
       storages: ["cookies"],
@@ -64,13 +70,16 @@ export function registerIframeSessionCommands(opts: {
   mainWindow: BrowserWindow;
 }): void {
   mainWindowRef = opts.mainWindow;
+  // main.ts registers these commands before the picker's, which keeps the
+  // failure report ahead of that navigation's terminal URL event.
+  attachIframeLoadFailureReporter(opts.mainWindow);
   setCommand("iframe:clear-cache", () => handleClearCache());
   setCommand("iframe:clear-cookies", () => handleClearCookies());
   setCommand("browser:list-local-servers", async (args) =>
     listLocalDevServers(await resolveLocalDevServerScope(args)),
   );
 
-  opts.mainWindow.on("closed", () => {
+  onWindowClosed(opts.mainWindow, () => {
     if (mainWindowRef === opts.mainWindow) mainWindowRef = null;
   });
 }

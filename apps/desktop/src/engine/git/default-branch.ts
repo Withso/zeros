@@ -159,6 +159,7 @@ export async function fetchRemote(
 export async function detectRemoteDefaultBranch(
   repoRoot: string,
   remote = "origin",
+  options: { offline?: boolean } = {},
 ): Promise<string | null> {
   assertSafeGitRef(remote, "remote"); // see repoHasRemote — flag-injection guard
   // 1. local origin/HEAD symref → "origin/main"
@@ -175,6 +176,7 @@ export async function detectRemoteDefaultBranch(
   } catch {
     /* origin/HEAD not set — fall through to ls-remote */
   }
+  if (options.offline) return null;
   // 2. ls-remote --symref → "ref: refs/heads/main\tHEAD". Network round-trip —
   // bounded (5s) so an unreachable remote can't hang the create reply path,
   // and memoized (10 min) so repos WITHOUT a local origin/HEAD symref don't

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { addDesignSection, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { addDesignSection, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignStyleTokensSmoke } from "./ui-smoke-design-style-tokens.mjs";
 import { runDesignStyleOriginsSmoke } from "./ui-smoke-design-style-origins.mjs";
 import { runDesignStyleStatesSmoke } from "./ui-smoke-design-style-states.mjs";
@@ -20,7 +20,7 @@ async function openStyleDesign(page) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await expect(
     page.getByRole("textbox", { name: "Size", exact: true }),
   ).toHaveValue("88");
@@ -144,7 +144,7 @@ export async function runDesignColorSamplingOwnerSmoke({ page, check }) {
     .getByRole("button", { name: "Pick fill from screen", exact: true })
     .click();
   const initialCopyColor = await runtimeStyle(page, "home-copy", "color");
-  await page.locator('[data-design-layer-id="home-copy"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-copy"]'));
   await expect(
     page.getByRole("textbox", { name: "Size", exact: true }),
   ).toHaveValue("24");
@@ -413,9 +413,19 @@ export async function runDesignInspectorPreviewOwnerSmoke({ page, check }) {
       .not.toBe(initialOld);
     // Keyboard/programmatic selection does not synthesize a pointer blur on
     // the inspector. Its outgoing keyed editor must restore its own preview.
-    await page
-      .locator('[data-design-layer-id="home-copy"]')
-      .evaluate((element) => element.click());
+    await page.evaluate(async () => {
+      const { selectDesignNode } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+      const { designWorkspaceSnapshotCache } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      const snapshot = designWorkspaceSnapshotCache.getSnapshot("ws_design_harness").data;
+      void selectDesignNode({
+        workspaceId: "ws_design_harness",
+        folder: snapshot.lint.workspacePath,
+        frame: snapshot.frames.find((frame) => frame.file === "home.html"),
+        nodeId: "home-copy",
+      });
+    });
     await expect(
       page.getByRole("textbox", { name: "Size", exact: true }),
     ).toHaveValue("24");

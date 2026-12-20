@@ -68,7 +68,8 @@ function stubBootStorage(): void {
   } satisfies Storage);
 }
 
-it.each(["personal", "organization-local"])("keeps %s's confirmed panel source until demanded frames are revalidated", async workspaceId => {
+// A cloud checkout's frames are prepared by its VM's own Design engine, as Local's are.
+it.each(["personal", "organization-local", "cloud://organization/workspace"])("keeps %s's confirmed panel source until demanded frames are revalidated", async workspaceId => {
   const before = confirmed(workspaceId);
   const next = { ...before, frames: before.frames.map(frame => ({ ...frame, sourceVersion: "c".repeat(24) })) };
   designWorkspaceSnapshotCache.setData(workspaceId, before);
@@ -99,8 +100,8 @@ it.each(["personal", "organization-local"])("keeps %s's confirmed panel source u
   } finally { held.resolve(reply(next)); await read; unsubscribe(); }
 });
 
-it("keeps first-open navigation lazy and never prepares an inactive or cloud destination", async () => {
-  for (const workspaceId of ["cold", "inactive", "cloud://organization/workspace"]) {
+it("keeps first-open navigation lazy and never prepares an inactive destination", async () => {
+  for (const workspaceId of ["cold", "inactive"]) {
     const before = confirmed(workspaceId);
     if (workspaceId !== "cold") designWorkspaceSnapshotCache.setData(workspaceId, before);
     if (workspaceId !== "inactive") designFramePreparation.setDemand(token, { workspaceId, files: [before.frames[0]!.file] });

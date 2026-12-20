@@ -944,7 +944,7 @@ async function assertAuthorizedGithubLogin(
     throw new HttpError(
       403,
       "github_account_mismatch",
-      `GitHub signed in as @${input.login}, but this Zeros account uses @${expectedLogin}. Sign in to GitHub as @${expectedLogin}, or disconnect the GitHub App in Personal → Integrations → GitHub first.`,
+      `GitHub signed in as @${input.login}, but this Zeros account uses @${expectedLogin}. Sign in to GitHub as @${expectedLogin}, or disconnect the GitHub App in Settings → Integrations → GitHub first.`,
     );
   }
   await tx.query(

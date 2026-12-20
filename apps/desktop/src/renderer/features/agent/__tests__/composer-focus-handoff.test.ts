@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../shared/ui/focus-navigation";
 import { requestNavigationFocus, settleNavigationFocus } from "../../../shared/ui/navigation-focus";
-import { scheduleComposerFocus } from "../composer-focus-handoff";
+import { listenForComposerFocusRequests, requestComposerFocus, scheduleComposerFocus } from "../composer-focus-handoff";
 
 let composer: HTMLElement, reviewTab: HTMLElement;
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -66,5 +66,24 @@ describe("the composer after a route is published", () => {
     schedule();
     await settle();
     expect(document.activeElement).toBe(composer);
+  });
+});
+
+describe("a requested composer handoff", () => {
+  it("stops when the composer unsubscribes before it runs", async () => {
+    const stop = listenForComposerFocusRequests(composer, () => true, () => composer.focus());
+    requestComposerFocus();
+    stop();
+    await settle();
+    expect(document.activeElement).not.toBe(composer);
+  });
+
+  it("still leaves the workbench alone when focus is live there", async () => {
+    const stop = listenForComposerFocusRequests(composer, () => true, () => composer.focus());
+    reviewTab.focus();
+    requestComposerFocus();
+    await settle();
+    stop();
+    expect(document.activeElement).toBe(reviewTab);
   });
 });

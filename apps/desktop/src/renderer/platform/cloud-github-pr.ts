@@ -11,6 +11,8 @@ import { sharingFor } from "./team-sharing-registry";
 import {
   cloudGithubPrCatalogContext,
   cloudGithubPrCatalogKeys,
+  cloudGithubPrAcceptsAutoMerge,
+  cloudGithubPrAcceptsDeleteBranch,
   hasCloudGithubPrCapability,
   onCloudGithubPrContextChange,
 } from "./cloud-github-pr-capability";
@@ -137,6 +139,17 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
       .then(results => results.find(result => result != null) ?? null);
   }
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
+}
+
+/** Whether Merge when ready can reach this workspace's PR: Local always (an older engine reports no auto-merge
+ * fields, so nothing offers it), cloud only where the control plane says it accepts gh.prAutoMerge. */
+export function githubAutoMergeReachable(workspaceId: string): boolean {
+  try {
+    const target = cloudTargetForValue(workspaceId);
+    return !target || cloudGithubPrAcceptsAutoMerge(target);
+  } catch {
+    return false;
+  }
 }
 
 const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
@@ -286,6 +299,9 @@ export function requestCloudGithubPr(
     delete params.repo;
     delete params.originUrl;
   }
+  // An older control plane refuses the whole merge for a field it does not know.
+  if (op === "gh.prMerge" && params.deleteBranch !== undefined && !cloudGithubPrAcceptsDeleteBranch(target))
+    delete params.deleteBranch;
   if (write) {
     // A write carrying the revision its view shows (every PR surface sends one; this Mac may have read it from GitHub
     // itself) applies to exactly that revision, after a fresh server read confirms it is still current. Neither
@@ -496,12 +512,14 @@ function prepareFromView(target: CloudWorkspaceTarget, op: string, input: Record
 }
 
 /** Treat an unknown catalog or result as needing revalidation. */
-function prSyncChangesDocument(github: { prNumber: number | null; prState: string | null; prUrl: string | null } | undefined, result: unknown): boolean {
+function prSyncChangesDocument(github: { prNumber: number | null; prState: string | null; prUrl: string | null; prTitle?: string | null } | undefined, result: unknown): boolean {
   if (!github) return true;
   if (result === null || result === undefined) return github.prNumber !== null;
   if (typeof result !== "object") return true;
-  const pr = result as { number?: unknown; url?: unknown; state?: unknown };
-  return pr.number !== github.prNumber || pr.url !== github.prUrl || pr.state !== github.prState;
+  const pr = result as { number?: unknown; url?: unknown; state?: unknown; title?: unknown };
+  // A control plane that records titles reports a rename too; an older one never names one.
+  return pr.number !== github.prNumber || pr.url !== github.prUrl || pr.state !== github.prState ||
+    (github.prTitle !== undefined && pr.title !== github.prTitle);
 }
 
 /** The pull request the document shows for this request's repository: its own entry for one of several. */

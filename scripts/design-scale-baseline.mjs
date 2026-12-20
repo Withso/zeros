@@ -426,7 +426,7 @@ try {
   await open(pageFixture);
   await runNativeRendererAction(page, async workspaceId => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { inspectorVisible: true, layersDrawerOpen: false });
+    useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true, layersDrawerOpen: false });
   }, pageFixture.workspace.workspaceId);
   const pageButton = title => page.locator(`button[aria-label="Page: ${title}"]:visible`).first();
   await pageButton("Page 1").waitFor({ state: "visible" });
@@ -443,7 +443,7 @@ try {
 
   await runNativeRendererAction(page, async workspaceId => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { inspectorVisible: false, layersDrawerOpen: false });
+    useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false, layersDrawerOpen: false });
   }, pageFixture.workspace.workspaceId);
 
   console.log("SCALE_STAGE workspace-switch");

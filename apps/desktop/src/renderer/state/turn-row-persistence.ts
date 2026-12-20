@@ -57,6 +57,8 @@ function persistable(key: string, value: unknown): value is TurnInfo {
   if (!value.files.every(file => isRecord(file) && text(file.path) && FILE_STATUSES.has(file.status as string) &&
     finite(file.additions) && finite(file.deletions) && (file.oldPath === undefined || text(file.oldPath)))) return false;
   if (value.commits !== undefined && !(Array.isArray(value.commits) && value.commits.every(text))) return false;
+  if (value.run != null && !(isRecord(value.run) && [value.run.model, value.run.effort].every(field => field === undefined || text(field)) &&
+    optionalFinite(value.run, ["apiDurationMs"]))) return false;
   return isUsage(value.usage);
 }
 

@@ -115,6 +115,27 @@ const PADDING_SIDES: readonly DesignPaddingProperty[] = [
   "padding-left",
 ];
 
+export function designSpacingStyles(
+  control: DesignLayoutSpacingControl,
+  value: number,
+  mirror: Mirror,
+): Record<string, string> {
+  const css = `${Math.max(0, Math.round(value * 100) / 100)}px`;
+  const next: Record<string, string> = { [control.property]: css };
+  if (control.kind === "padding") {
+    for (const side of mirroredSides(
+      control.property as DesignPaddingProperty,
+      control.opposite,
+      mirror,
+    )) {
+      next[side] = css;
+    }
+  } else if (control.automatic && control.reset) {
+    Object.assign(next, control.reset);
+  }
+  return next;
+}
+
 function mirroredSides(
   property: DesignPaddingProperty,
   opposite: DesignPaddingProperty | undefined,
@@ -499,27 +520,6 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       }),
   });
 
-  const stylesFor = (
-    control: DesignLayoutSpacingControl,
-    value: number,
-    mirror: Mirror,
-  ): Record<string, string> => {
-    const css = `${Math.max(0, Math.round(value * 100) / 100)}px`;
-    const next: Record<string, string> = { [control.property]: css };
-    if (control.kind === "padding") {
-      for (const side of mirroredSides(
-        control.property as DesignPaddingProperty,
-        control.opposite,
-        mirror,
-      )) {
-        next[side] = css;
-      }
-    } else if (control.automatic && control.reset) {
-      Object.assign(next, control.reset);
-    }
-    return next;
-  };
-
   const commitEntry = (control: DesignLayoutSpacingControl) => {
     if (!entry || entrySettledRef.current) return;
     const match = ENTRY_PATTERN.exec(entry.draft);
@@ -542,7 +542,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       !control.automatic;
     if (unchanged) return;
     void Promise.resolve(
-      onSpacingCommit?.(control, stylesFor(control, parsed, current.mirror)),
+      onSpacingCommit?.(control, designSpacingStyles(control, parsed, current.mirror)),
     ).catch(() => {});
   };
 
@@ -563,7 +563,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       const next = Math.max(0, control.value + delta);
       if (next === control.value && !control.automatic) return;
       void Promise.resolve(
-        onSpacingCommit?.(control, stylesFor(control, next, "none")),
+        onSpacingCommit?.(control, designSpacingStyles(control, next, "none")),
       ).catch(() => {});
       return;
     }

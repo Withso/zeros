@@ -68,10 +68,10 @@ const DIAGNOSE_SQL = `SELECT
   coalesce(public.organization_member_on_hold(w.org_id, $1, 10, 5) OR public.organization_member_on_hold(w.org_id, w.creator_user_id, 10, 5), false) AS hold,
   coalesce(w.private_owner_user_id IS NOT NULL AND w.private_owner_user_id<>$1, false) AS private_owner,
   coalesce(w.source_pending AND w.creator_user_id<>$1, false) AS source_pending
-  FROM (SELECT $6::uuid AS id) target LEFT JOIN cloud_v2_workspaces w ON w.id=target.id LEFT JOIN organizations o ON o.id=w.org_id`;
+  FROM (SELECT $6::uuid AS id) target LEFT JOIN cloud_v2_workspaces w ON w.id=target.id AND w.bot_parent IS NULL LEFT JOIN organizations o ON o.id=w.org_id`;
 
 /** The creator history route (store.ts `ownedRow`). */
-const CREATOR_HISTORY = `w.creator_user_id=$2 AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}`;
+const CREATOR_HISTORY = `w.bot_parent IS NULL AND w.creator_user_id=$2 AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}`;
 /** The prompt receipt route (prompt-outbox.ts `owned`); it stops at `deleting`. */
 const RECEIPTS = cloudV2PromptAccessSql("$2");
 

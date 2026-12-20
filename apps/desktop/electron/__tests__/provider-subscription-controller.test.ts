@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ProviderSubscriptionController,
+  SubscriptionError,
   type SubscriptionDriver,
 } from "../provider-subscription-controller";
 
@@ -146,6 +147,32 @@ describe("native provider subscription connection", () => {
     expect(JSON.stringify(publish.mock.calls)).not.toContain(
       "private-auth-response",
     );
+  });
+
+  it("publishes the provider's cleaned reason with its failure and clears it on the next read", async () => {
+    const { driver, controller, publish } = fixture();
+    vi.mocked(driver.login).mockRejectedValue(
+      new SubscriptionError("failed", {
+        reason: "Invalid code",
+        advice: "The sign-in code was wrong or had expired. Connect again and paste the newest code.",
+      }),
+    );
+    controller.connect();
+    await vi.waitFor(() =>
+      expect(publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          error: "The sign-in code was wrong or had expired. Connect again and paste the newest code.",
+          errorReason: "Invalid code",
+        }),
+      ),
+    );
+    vi.mocked(driver.read).mockRejectedValue(new Error("offline"));
+    await vi.waitFor(async () => {
+      const latest = await controller.status();
+      expect(latest.error).toBe("Could not check the subscription connection. Try refreshing.");
+      expect(latest.errorReason).toBeUndefined();
+    });
+    await controller.dispose();
   });
 
   it("accepts a manual Claude code only for the matching, ready login attempt", async () => {

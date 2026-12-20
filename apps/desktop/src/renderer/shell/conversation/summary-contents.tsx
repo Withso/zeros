@@ -16,6 +16,7 @@ import { DynamicIcon } from "../../shared/ui/icon-registry";
 import { RunStream } from "../../shared/ui/loading";
 import { cn } from "../../shared/ui/cn";
 import { useRunControl } from "../terminal/use-run-control";
+import { useRunMenuActions } from "../terminal/last-run-action";
 import { useRunStatuses } from "../terminal/use-run-status";
 import { useRunPreviewUrls } from "../terminal/use-run-preview-urls";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
@@ -68,6 +69,7 @@ export function SummaryContents({
   const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(project?.repoRoot, project?.originUrl ?? null, active);
   const { actions, actionsReady, actionsError, startRun, stopRun, runIdFor } =
     useRunControl(folder, folder);
+  const menuActions = useRunMenuActions(workspace?.id, actions);
   const { statuses } = useRunStatuses(workspace, folder, actions, active);
   const previewUrls = useRunPreviewUrls(
     workspace?.id ?? null,
@@ -131,7 +133,7 @@ export function SummaryContents({
       <section aria-label="Environment">
         <div className={SECTION_LABEL}>Environment</div>
         <div className="max-h-40 overflow-y-auto overscroll-contain">
-          {actions.map((action) => {
+          {menuActions.map((action) => {
             const running = statuses[action.id]?.state === "running";
             const previewUrl = previewUrls[action.id];
             return (

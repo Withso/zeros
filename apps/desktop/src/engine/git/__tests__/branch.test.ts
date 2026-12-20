@@ -570,10 +570,11 @@ describe("branch ops", () => {
     await execFileAsync("git", ["add", "README.md"], { cwd: before.path });
     await writeFile(path.join(before.path, "wip.txt"), "keep me\n");
 
-    const { branch } = await continueOnNewBranch({
+    const { branch, startCommit } = await continueOnNewBranch({
       workspaceId,
       mergedSha: mergedHead,
     });
+    expect(startCommit).toBe(mergedHead);
     expect(branch).toMatch(/^zeros\//);
     expect(branch).not.toBe(before.branch);
 

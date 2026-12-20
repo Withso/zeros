@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
 import {
   ghPrCreate,
   ghRepoAccess,
@@ -42,6 +43,7 @@ import { githubCompareUrl, isGithubDotComRemote, parseRemote } from "./github-ur
 import { useGitRemote } from "../../features/settings/use-git-remote";
 import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { useSendToActiveChat } from "./use-send-to-active-chat";
+import { useRepositoryPrompts, withRepositoryInstructions } from "./repository-prompts";
 import {
   AGENT_WORKING_REASON,
   useWorkspaceAgentWorking,
@@ -107,7 +109,11 @@ interface CreatePrButtonProps {
   size?: "default" | "compact";
   /** A retained Summary must close its portalled menu when hidden. */
   active?: boolean;
+  /** This button runs ⇧⌘P, once its enabled state is known. */
+  takesShortcut?: boolean;
 }
+
+const CREATE_PR_SHORTCUT: readonly SurfaceGitShortcut[] = ["create-pr"];
 
 export function CreatePrButton(props: CreatePrButtonProps) {
   const { remoteUrl } = useRepositoryRemote(props.workspace.repoRoot, props.originUrl, props.active);
@@ -124,6 +130,7 @@ function GithubCreatePrButton({
   appearance = "secondary",
   size = "default",
   active = true,
+  takesShortcut = false,
 }: CreatePrButtonProps) {
   const sendToChat = useSendToActiveChat(workspace.path, chatId);
   const claimed = useWorkspaceGitActionClaim(workspace.id);
@@ -134,6 +141,7 @@ function GithubCreatePrButton({
   // The repo's configured push/PR remote — the brief must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
+  const createPrInstructions = useRepositoryPrompts(workspace, active).create_pr;
   // Parked while the agent has a turn in flight: the prompt would queue
   // behind the very turn still reshaping the branch, and the PR brief's
   // uncommitted/upstream counts would describe a half-done tree.
@@ -281,7 +289,7 @@ function GithubCreatePrButton({
           showBlockToast(CLOUD_PR_REFRESH_MESSAGE);
           return;
         }
-        const text = buildPrInstructions({
+        const text = withRepositoryInstructions(buildPrInstructions({
           branch: workspace.branch,
           ...(pushBranch ? { pushBranch } : {}),
           baseBranch: workspace.baseBranch,
@@ -294,7 +302,7 @@ function GithubCreatePrButton({
           hasUpstream,
           draft,
           placement: isCloudWorkspace(workspace.id) ? "cloud" : "local",
-        });
+        }), createPrInstructions);
         // Auto-sent treatment (2026-07-19): a tidy "Create a PR" bubble with
         // the button's own icon on the blue "sent by Zeros" surface — no
         // attachment pill; the agent still receives the full brief.
@@ -326,6 +334,7 @@ function GithubCreatePrButton({
       workspace.branch,
       workspace.baseBranch,
       remote,
+      createPrInstructions,
       sendToChat,
     ],
   );
@@ -481,6 +490,22 @@ function GithubCreatePrButton({
     originUrl, workspace.id, workspace.repoRoot,
     workspace.baseBranch, workspace.branch, showBlockToast,
   ]);
+
+  // ⇧⌘P runs the main segment: the same agent brief and the same gates.
+  useGitShortcutRequests(CREATE_PR_SHORTCUT, takesShortcut && active, () => {
+    const reason = claimed
+      ? "Another Git action is running."
+      : agentWorking
+        ? AGENT_WORKING_REASON
+        : disabled
+          ? (disabledReason ?? null)
+          : null;
+    if (claimed || agentWorking || disabled) {
+      toast.error(`${GIT_SHORTCUTS["create-pr"].label} isn't available`, reason ? { description: reason } : undefined);
+      return;
+    }
+    void askAgentToCreate(false);
+  });
 
   return (
     <div className={classes.shell}>

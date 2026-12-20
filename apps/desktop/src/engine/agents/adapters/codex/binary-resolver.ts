@@ -56,7 +56,8 @@ function sandboxRuntimeRootForBinary(binaryPath: string): string | undefined {
   return path.resolve(binDirectory, "..");
 }
 
-function platformRuntimeTarget():
+/** The npm package and target triple of this platform's native Codex binary. */
+export function platformRuntimeTarget():
   | { packageName: string; triple: string }
   | undefined {
   const targets: Record<string, { packageName: string; triple: string }> = {
@@ -88,7 +89,8 @@ function platformRuntimeTarget():
   return targets[`${process.platform}:${process.arch}`];
 }
 
-async function resolveNpmSandboxRuntimeRoot(
+/** The native Codex runtime folder an npm `@openai/codex` wrapper would run, from its package.json. */
+export async function resolveNpmSandboxRuntimeRoot(
   wrapperPackagePath: string,
 ): Promise<string | undefined> {
   const target = platformRuntimeTarget();

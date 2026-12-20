@@ -36,6 +36,27 @@ export interface TurnUsageInfo {
   perModel?: TurnModelUsage[];
 }
 
+/** What ran a turn: the model the agent reported (else the chat's), the
+ * chat's effort, and the provider's own API time when it reports one. */
+export interface TurnRunInfo {
+  model?: string;
+  effort?: string;
+  apiDurationMs?: number;
+}
+
+/** Only well-formed, bounded fields survive a read or a write. */
+export function cleanTurnRun(value: unknown): TurnRunInfo | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const text = (field: unknown) => typeof field === "string" && field.trim() && field.length <= 200 ? field.trim() : undefined;
+  const model = text(record.model);
+  const effort = text(record.effort);
+  const apiDurationMs = typeof record.apiDurationMs === "number" && Number.isFinite(record.apiDurationMs) && record.apiDurationMs > 0
+    ? Math.round(record.apiDurationMs) : undefined;
+  const run: TurnRunInfo = { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(apiDurationMs ? { apiDurationMs } : {}) };
+  return Object.keys(run).length ? run : null;
+}
+
 /** One agent request→response cycle. `turnId` = the opening user message id. */
 export interface TurnInfo {
   chatId: string;
@@ -56,6 +77,8 @@ export interface TurnInfo {
   usage?: TurnUsageInfo | null;
   /** Full SHAs from this turn's own tools, resolved when it settled; legacy rows omit this field. */
   commits?: string[];
+  /** Recorded when the turn settles; older rows omit it. */
+  run?: TurnRunInfo | null;
 }
 
 export interface TurnCommitLink {

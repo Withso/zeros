@@ -15,8 +15,20 @@ describe('cloud v2 connection target', () => {
     expect(CloudRuntimeConnectionTargetSchema.safeParse({ ...target, url: 'ws://127.0.0.1:3000/v2/cloud/workspaces/' + uuid(2) + '/bridge' }).success).toBe(true);
   });
 
+  it('accepts a Zeros Dev preview relay URL under its router path', () => {
+    for (const slot of ['zd-f1tl45ui', 'zd-1', 'zd-12'])
+      expect(CloudRuntimeConnectionTargetSchema.safeParse({
+        ...target, url: `wss://dev-api.zeros.build/p/${slot}/8d1f98a36f53/v2/cloud/workspaces/${uuid(2)}/bridge`,
+      }).success).toBe(true);
+  });
+
   it.each([
     { url: `wss://api.zeros.build/v2/cloud/workspaces/${uuid(3)}/bridge` },
+    { url: `wss://dev-api.zeros.build/p/zd-f1tl45ui/8d1f98a36f53/v2/cloud/workspaces/${uuid(3)}/bridge` },
+    { url: `wss://dev-api.zeros.build/p/zd-f1tl45ui/8d1f98a36f5/v2/cloud/workspaces/${uuid(2)}/bridge` },
+    { url: `wss://dev-api.zeros.build/p/zd-0/8d1f98a36f53/v2/cloud/workspaces/${uuid(2)}/bridge` },
+    { url: `wss://dev-api.zeros.build/x/p/zd-f1tl45ui/8d1f98a36f53/v2/cloud/workspaces/${uuid(2)}/bridge` },
+    { url: `wss://dev-api.zeros.build/p/zd-f1tl45ui/8d1f98a36f53/extra/v2/cloud/workspaces/${uuid(2)}/bridge` },
     { url: `ws://api.zeros.build/v2/cloud/workspaces/${uuid(2)}/bridge` },
     { url: `wss://api.zeros.build/v2/cloud/workspaces/${uuid(2)}/bridge?ticket=x` },
     { protocols: ['zeros.cloud.v2', 'ticket.zw2w_nope'] },

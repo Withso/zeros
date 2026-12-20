@@ -15,6 +15,7 @@ import {
   type WorkspaceFileDiffQuery,
 } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
+import { isChangesImage, loadChangesImages, type ChangesImages } from "./changes-image-diff";
 import { hashString } from "./use-viewed-files";
 
 export interface ChangesDiffData {
@@ -30,6 +31,13 @@ export interface ChangesDiffData {
   conflictFile?: FileContents;
   /** People cannot write it here (a cloud Design path), so no accept rows. */
   conflictReadOnly?: boolean;
+  /** A changed image's pictures, shown instead of a diff. */
+  images?: ChangesImages;
+}
+
+/** An image card shows its pictures rather than "Binary file changed". */
+export function showsChangesImages(file: ChangedFile): boolean {
+  return isChangesImage(file.path) && file.status !== "conflicted" && (file.binary || !file.patch);
 }
 
 const MAX_PLACEHOLDER_FILES = 4096;
@@ -95,27 +103,24 @@ function outputLimitExplanation(error: unknown): string | null {
   return null;
 }
 
+const BINARY_PATCH = /(?:^|\n)(?:GIT binary patch|Binary files .+ differ)(?:\n|$)/;
+
 /** Only the explicitly complete Git response may be used to reconstruct file
  * contents. Ordinary -U3 patches are partial and cannot expand hidden context. */
 export function completeChangesDiff(
   patch: string,
   path: string,
-  renderDiff = false,
 ): ChangesDiffData {
   if (!patch) return { message: "No textual changes" };
   if (patch.length > MAX_COMPLETE_PATCH_CHARS) {
-    return {
-      notice: "Unchanged lines are unavailable for this large file.",
-      ...(renderDiff ? { message: "This file is too large to display." } : {}),
-    };
+    return { notice: "Unchanged lines are unavailable for this large file." };
   }
   const files = parsePatchFiles(patch, undefined, true).flatMap((p) => p.files);
   const parsed = files.find(
     (file) => file.name === path || file.prevName === path,
   );
   if (!parsed) return { message: "No textual diff available for this file" };
-  if (/(?:^|\n)(?:GIT binary patch|Binary files .+ differ)(?:\n|$)/.test(patch))
-    return { message: "Binary file changed" };
+  if (BINARY_PATCH.test(patch)) return { message: "Binary file changed" };
   if (!parsed.hunks.length) return { message: "File metadata changed" };
   const before = parsed.deletionLines.join("");
   const after = parsed.additionLines.join("");
@@ -139,23 +144,13 @@ export function completeChangesDiff(
       : undefined;
   return {
     patch,
-    // Summary/legacy turn rows have no partial diff to hydrate. Build their
-    // first render from the complete snapshots, with native collapsed context.
-    ...(renderDiff
-      ? {
-          fileDiff: parseDiffFromFile(
-            parsed.type === "new" ? null : oldFile,
-            parsed.type === "deleted" ? null : newFile,
-            { context: 3 },
-          ),
-        }
-      : {}),
     ...(loadedFiles ? { loadedFiles } : {}),
     copyText: parsed.type === "deleted" ? before : after,
   };
 }
 
 export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
+  if (showsChangesImages(file)) return { loading: true };
   if (file.binary) return { message: "Binary file changed" };
   if (!file.patch) return { loading: true };
   try {
@@ -175,6 +170,29 @@ export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
   } catch {
     return { message: "Unable to parse this diff" };
   }
+}
+
+/** With Hide whitespace on, each card reads its own whitespace-blind patch
+ * instead of drawing the list's. The hash stays the list patch's, so Viewed
+ * marks and retained cards still follow the file's real content. */
+export function withoutListPatches(files: readonly ChangedFile[]): ChangedFile[] {
+  return files.map((file) =>
+    file.patch && !file.binary && file.status !== "conflicted"
+      ? { ...file, hash: file.hash ?? hashString(file.patch), patch: "" }
+      : file,
+  );
+}
+
+/** A card that arrived without a list patch draws from its own -U3 patch, as
+ * the list would have; hidden lines expand later from the complete read. */
+export function partialChangesDiff(
+  patch: string,
+  file: ChangedFile,
+): ChangesDiffData {
+  if (patch.length > MAX_COMPLETE_PATCH_CHARS)
+    return { message: "This file is too large to display." };
+  if (BINARY_PATCH.test(patch)) return { message: "Binary file changed" };
+  return { patch, ...initialChangesDiff({ ...file, patch }) };
 }
 
 export function conflictViewportReservationLines(
@@ -273,16 +291,22 @@ async function bounded<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** `patch` is a card's first draw (three lines of context); `full` is the
+ * complete read behind hidden-line expansion and copy. */
+export type ChangesDiffDepth = "patch" | "full";
+
 export function changesDiffDataKey(
   query: WorkspaceFileDiffQuery,
   file: ChangedFile,
   refreshKey: number,
+  depth: ChangesDiffDepth = "full",
 ): string {
   return JSON.stringify([
     workspaceFileDiffKey(query),
     file.hash ?? hashString(file.patch),
     file.status,
     refreshKey,
+    ...(depth === "patch" ? ["patch"] : []),
   ]);
 }
 
@@ -295,11 +319,16 @@ export function loadChangesDiffData(
   query: WorkspaceFileDiffQuery,
   file: ChangedFile,
   cwd: string,
+  depth: ChangesDiffDepth = "full",
 ): Promise<ChangesDiffData> {
   return cache.load(
     key,
     () =>
       bounded(async () => {
+        if (showsChangesImages(file)) {
+          const patch = file.patch || (file.status === "untracked" ? "" : await loadWorkspaceFileDiff(query, { maxAgeMs: 15_000 }));
+          return { images: await loadChangesImages(cwd, file, query, patch) };
+        }
         if (file.binary) return { message: "Binary file changed" };
         if (file.status === "conflicted") {
           const result = await loadWorkspaceFileRead(
@@ -325,7 +354,7 @@ export function loadChangesDiffData(
         let patch: string | null;
         try {
           patch = await loadWorkspaceFileDiff(
-            { ...query, fullContext: true },
+            { ...query, fullContext: depth === "full" },
             { maxAgeMs: 15_000 },
           );
         } catch (error) {
@@ -334,7 +363,10 @@ export function loadChangesDiffData(
           throw error;
         }
         if (patch) {
-          const complete = completeChangesDiff(patch, file.path, !file.patch);
+          const complete =
+            depth === "full"
+              ? completeChangesDiff(patch, file.path)
+              : partialChangesDiff(patch, file);
           if (
             complete.message === "File metadata changed" &&
             file.status !== "deleted"
@@ -372,7 +404,7 @@ export function loadChangesDiffData(
             return { message: "This file is too large to display." };
           return { message: "Binary file changed" };
         }
-        return { message: "No textual changes" };
+        return { message: query.ignoreWhitespace ? "Only whitespace changed" : "No textual changes" };
       }),
     { maxAgeMs: 15_000 },
   );

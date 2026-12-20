@@ -2,8 +2,8 @@
 // unread, draft) for the View menu's filters, counts and Needs you on top.
 // Each store is selected as a single string, so the sidebar re-renders only
 // when some workspace's state actually flips.
-import { useMemo, useSyncExternalStore } from "react";
-import { combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { cloudSendInFlight, combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { awaitingKindOfSlot, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
@@ -11,6 +11,9 @@ import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
 import { NO_SIGNAL, type SidebarWorkspaceSignal } from "./sidebar-view-model";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
+import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
+import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
+import { useCloudLiveTurns } from "./sidebar-cloud-live";
 
 type ChatIds = ReadonlyMap<string, readonly string[]>;
 const EMPTY: readonly string[] = [];
@@ -25,8 +28,8 @@ export function useSidebarWorkspaceSignals(
     if (!enabled) return "";
     let out = "";
     for (const [id, chats] of activityIdsByWorkspace) {
-      const { awaiting, working } = agentSignalOfChats(chats, state);
-      if (awaiting || working) out += `${id}\u0000${awaiting ?? ""}\u0000${working ? 1 : 0}\u0001`;
+      const { awaiting, working, sending } = agentSignalOfChats(chats, state);
+      if (awaiting || working || sending) out += `${id}\u0000${awaiting ?? ""}\u0000${working ? 1 : 0}\u0000${sending ? 1 : 0}\u0001`;
     }
     return out;
   });
@@ -47,8 +50,9 @@ export function useSidebarWorkspaceSignals(
     const get = (id: string) => signals.get(id) ?? { ...NO_SIGNAL };
     for (const entry of agents.split("\u0001")) {
       if (!entry) continue;
-      const [id, awaiting, working] = entry.split("\u0000");
-      signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" || awaiting === "approval" ? awaiting : null, working: working === "1" });
+      const [id, awaiting, working, sending] = entry.split("\u0000");
+      signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" || awaiting === "approval" ? awaiting : null,
+        working: working === "1", ...(sending === "1" ? { sending: true } : {}) });
     }
     for (const id of unread.split("\u0001")) if (id) signals.set(id, { ...get(id), unread: true });
     for (const id of drafts.split("\u0001")) if (id) signals.set(id, { ...get(id), draft: true });
@@ -58,6 +62,30 @@ export function useSidebarWorkspaceSignals(
 
 export const NO_CHAT_IDS = EMPTY;
 
+/** A row's own status inputs: its chats' signals, another Mac's cloud turn, the machine's sleep and error, and an
+ *  unacknowledged setup failure. The sidebar and Home read the same, so Group, Filter › Status and both rows agree.
+ *  Cloud reads are passive catalog and account-stream reads; nothing attaches to or wakes a machine. */
+export function useWorkspaceStatusSignals(
+  workspaces: readonly Workspace[],
+  signalLookup: (workspaceId: string) => SidebarWorkspaceSignal,
+): (workspace: Workspace) => SidebarWorkspaceSignal {
+  const setupAcknowledgements = useSetupFailureAcknowledgements();
+  const cloudErrorIds = useCloudErrorWorkspaceIds(workspaces);
+  const cloudLiveTurns = useCloudLiveTurns(workspaces);
+  const cloudAsleepIds = useCloudAsleepWorkspaceIds(workspaces);
+  return useCallback((workspace: Workspace): SidebarWorkspaceSignal => {
+    const signal = signalLookup(workspace.id), liveTurn = cloudLiveTurns.get(workspace.id);
+    return {
+      ...signal,
+      awaiting: signal.awaiting ?? (liveTurn === "waiting" ? "input" : null),
+      // A stopping or stopped machine runs nothing unless this Mac is waking it or holds a send, as the row shows.
+      working: (signal.working || liveTurn === "working") && (!cloudAsleepIds.has(workspace.id) || !!signal.sending),
+      setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
+      cloudError: cloudErrorIds.has(workspace.id),
+    };
+  }, [cloudAsleepIds, cloudErrorIds, cloudLiveTurns, setupAcknowledgements, signalLookup]);
+}
+
 type SessionsState = ReturnType<typeof useSessionsStore.getState>;
 
 /** A workspace's agent state across its chats: a blocking question outranks a
@@ -65,7 +93,7 @@ type SessionsState = ReturnType<typeof useSessionsStore.getState>;
 export function agentSignalOfChats(
   chats: readonly string[],
   state: Pick<SessionsState, "sessions" | "pendingLocalTurns">,
-): { awaiting: ChatAwaitingKind; working: boolean } {
+): { awaiting: ChatAwaitingKind; working: boolean; sending: boolean } {
   let awaiting: ChatAwaitingKind = null;
   for (const chat of chats) {
     const slot = state.sessions[chat];
@@ -74,7 +102,8 @@ export function agentSignalOfChats(
     if (kind === "approval" || awaiting === null) awaiting = kind;
   }
   const working = combinedAgentActivity(chats.map((chat) => workingActivity(state.sessions[chat], state.pendingLocalTurns[chat]))) !== null;
-  return { awaiting, working };
+  const sending = chats.some((chat) => cloudSendInFlight(state.sessions[chat], state.pendingLocalTurns[chat]));
+  return { awaiting, working, sending };
 }
 
 /** The same signals as useSidebarWorkspaceSignals, read once from the stores,

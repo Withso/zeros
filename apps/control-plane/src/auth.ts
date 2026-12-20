@@ -8,14 +8,15 @@ import { devConnectionRuntime } from "./dev-connections/runtime.js";
 
 import { randomBytes } from "node:crypto";
 import {
-  createRemoteJWKSet,
   jwtVerify,
   type JWTPayload,
+  type JWTVerifyGetKey,
   type JWTVerifyOptions,
 } from "jose";
 import type { MiddlewareHandler } from "hono";
 import type pg from "pg";
 import type { Config } from "./config.js";
+import { createResilientJWKSet, KeySetUnavailable } from "./auth-key-set.js";
 import { withSystemTx, type Tx } from "./db.js";
 import { HttpError, type StaffRole } from "./authz.js";
 import {
@@ -105,7 +106,7 @@ declare module "hono" {
 
 export type RequestAuthentication =
   | { user: AuthedUser; token: string; providerSubject: string; tokenExpiresAt: number }
-  | { status: 401 | 403 | 503; body: { error: { code: string; message: string } } };
+  | { status: 401 | 403 | 503; body: { error: { code: string; message: string } }; retryAfterSeconds?: number };
 
 /** Bearer verification and principal/session resolution for one request: the
  * API middleware and the account stream's upgrade share it. Resolution errors
@@ -115,8 +116,8 @@ export function createRequestAuthenticator(
   pool: pg.Pool,
   verdicts?: SignInVerdicts,
   sessions?: SessionVerdicts,
+  jwks: JWTVerifyGetKey = createResilientJWKSet(new URL(config.auth.jwksUrl), { label: "auth" }),
 ): (request: { authorization: string | undefined; method: string; path: string }) => Promise<RequestAuthentication> {
-  const jwks = createRemoteJWKSet(new URL(config.auth.jwksUrl));
   const workosContract: AuthTokenContractConfig = { ...config.auth };
   const verifyOptions: JWTVerifyOptions = authTokenVerifyOptions(workosContract);
 
@@ -131,6 +132,14 @@ export function createRequestAuthenticator(
     try {
       ({ payload } = await jwtVerify(token, jwks, verifyOptions));
     } catch (err) {
+      // The key set logs its own outage once; a 401 here would end the desktop's session.
+      if (err instanceof KeySetUnavailable) {
+        return {
+          status: 503,
+          retryAfterSeconds: err.retryAfterSeconds,
+          body: { error: { code: "authentication_temporarily_unavailable", message: "Sign-in verification is temporarily unavailable" } },
+        };
+      }
       // Diagnose verification by code and claim name, never claim values or key material.
       const code =
         err && typeof err === "object" && "code" in err
@@ -253,7 +262,10 @@ export function createAuthMiddleware(
   const authenticate = createRequestAuthenticator(config, pool, verdicts, sessions);
   return async (c, next) => {
     const result = await authenticate({ authorization: c.req.header("authorization"), method: c.req.method, path: c.req.path });
-    if ("status" in result) return c.json(result.body, result.status);
+    if ("status" in result) {
+      if (result.retryAfterSeconds !== undefined) c.header("Retry-After", String(result.retryAfterSeconds));
+      return c.json(result.body, result.status);
+    }
     const { user, token } = result;
     c.set("user", user);
     const connections = devConnectionRuntime(pool);
@@ -1059,6 +1071,13 @@ async function ensureUserWithoutProviderLock(
   return result.user;
 }
 
+/** The rename route records every rename in the append-only audit log, so a
+ * name the owner chose, even "Personal", is told apart from the fallback. */
+const NEVER_RENAMED_SQL = `NOT EXISTS (
+  SELECT 1 FROM audit_log a
+  WHERE a.org_id = organizations.id AND a.action = 'organization.renamed'
+)`;
+
 /** Repair Personal membership and its default team during provisioning;
  * promote only the fallback label when the provider supplies a name. */
 export async function ensurePersonalOrganization(
@@ -1105,11 +1124,12 @@ export async function ensurePersonalOrganization(
   );
   if (current && invariantComplete) {
     // A provider name may arrive after the first token. Promote only the
-    // literal fallback so a future user-editable name is never overwritten.
+    // literal fallback so a name the owner chose is never overwritten.
     if (displayName !== "Personal" && current.name === "Personal") {
       await tx.query(
         `UPDATE organizations SET name = $2
-         WHERE id = $1 AND is_personal AND name = 'Personal'`,
+         WHERE id = $1 AND is_personal AND name = 'Personal'
+           AND ${NEVER_RENAMED_SQL}`,
         [current.id, displayName],
       );
     }
@@ -1150,11 +1170,12 @@ export async function ensurePersonalOrganization(
   if (!orgId) throw new Error("Couldn't provision Personal organization");
 
   // A provider name may arrive after the first token. Promote only the literal
-  // fallback so a future user-editable profile name is never overwritten.
+  // fallback so a name the owner chose is never overwritten.
   if (displayName !== "Personal") {
     await tx.query(
       `UPDATE organizations SET name = $2
-       WHERE id = $1 AND is_personal AND name = 'Personal'`,
+       WHERE id = $1 AND is_personal AND name = 'Personal'
+         AND ${NEVER_RENAMED_SQL}`,
       [orgId, displayName],
     );
   }

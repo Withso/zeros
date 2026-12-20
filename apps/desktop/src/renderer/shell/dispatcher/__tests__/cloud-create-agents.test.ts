@@ -18,12 +18,22 @@ vi.mock("../../../features/settings/cloud-provider-connection", async original =
 
 import { cloudOrganizationConnectionsCache } from "../../../features/settings/cloud-provider-connection";
 import { settingsOwnerKey } from "../../../features/settings/settings-scope";
-import { cloudCreateAgents, useCloudCreateAgents } from "../cloud-create-agents";
+import { cloudCreateAgents, missingCloudAgent, useCloudCreateAgents } from "../cloud-create-agents";
 
 const local = (id: string, authenticated: boolean): BridgeRegistryAgent =>
   ({ id, name: `${id} (this Mac)`, version: "1", description: "", authenticated }) as BridgeRegistryAgent;
 
 describe("the agents a cloud create offers", () => {
+  it("names the selected agent only once its cloud login is known to be missing", () => {
+    const agents = cloudCreateAgents(null, [{ provider: "claude", connected: false }, { provider: "codex", connected: true }]);
+    expect(missingCloudAgent(agents, "claude")?.id).toBe("claude");
+    expect(missingCloudAgent(agents, "codex")).toBeNull();
+    // Unknown logins, no selection yet, or a choice the cloud does not offer never block Create.
+    expect(missingCloudAgent(null, "claude")).toBeNull();
+    expect(missingCloudAgent(agents, undefined)).toBeNull();
+    expect(missingCloudAgent(agents, "opencode")).toBeNull();
+  });
+
   it("follows the organization's cloud logins, not this Mac's", () => {
     const agents = cloudCreateAgents(
       [local("claude", false), local("codex", true), local("antigravity", true), local("opencode", true), local("unknown-agent", true)],

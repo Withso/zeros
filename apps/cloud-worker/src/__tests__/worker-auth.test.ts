@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { expect, it } from "vitest";
 import { WorkerTokenVerifier } from "../worker-auth";
 
@@ -64,8 +64,9 @@ it("keeps sync, terminal and control grants to their own paths, in both directio
   expect(verify.acceptTerminal(token({ scope: "terminal", sub: person.sub }))).toBeNull();
 });
 
-it("direct-grant-life-v1: accepts a life of 60 to 300 s on a terminal or read grant only", () => {
+it("direct-grant-life-v1: accepts a life of 60 to 300 s on a terminal, read or Design grant only", () => {
   const verify = verifier(), person = { sub: "p1", dev: "22222222-2222-4222-8222-222222222222" };
+  expect(verify.acceptDesign(token({ scope: "design", ...person, life: 300 }))).toEqual({ sub: "p1", dev: person.dev, iat: now, life: 300 });
   expect(verify.acceptRead(token({ scope: "read", ...person, life: 300 }))).toEqual({ sub: "p1", dev: person.dev, iat: now, life: 300 });
   expect(verify.acceptTerminal(token({ scope: "terminal", ...person, life: 60 }))).toEqual({ sub: "p1", dev: person.dev, iat: now, life: 60 });
   expect(verify.acceptTerminal(token({ scope: "terminal", ...person, ctx: "66666666-6666-4666-8666-666666666666", life: 300 })))
@@ -77,4 +78,49 @@ it("direct-grant-life-v1: accepts a life of 60 to 300 s on a terminal or read gr
   expect(verify.accept(token({ life: 300 }))).toBe(false);
   // The acceptance window is unchanged: a life never lengthens exp.
   expect(verify.acceptRead(token({ scope: "read", ...person, life: 300, exp: now + 61 }))).toBeNull();
+});
+
+it("sync-repositories-v1: accepts one exact repo claim on a sync grant only", () => {
+  const verify = verifier(), person = { sub: "p1", dev: "22222222-2222-4222-8222-222222222222" }, repo = { pos: 1, id: "43", folder: "api" };
+  expect(verify.acceptSync(token({ scope: "sync", ...person, repo }))).toEqual({ sub: "p1", dev: person.dev, iat: now,
+    repository: { position: 1, repositoryId: "43", folder: "api" } });
+  expect(verify.acceptSync(token({ scope: "sync", ...person, ctx: "66666666-6666-4666-8666-666666666666", repo })))
+    .toMatchObject({ ctx: "66666666-6666-4666-8666-666666666666", repository: { position: 1 } });
+  // Without the claim, a grant is today's.
+  expect(verify.acceptSync(token({ scope: "sync", ...person }))).toEqual({ sub: "p1", dev: person.dev, iat: now });
+  for (const bad of [{ ...repo, pos: 10 }, { ...repo, pos: "1" }, { ...repo, id: "043" }, { ...repo, id: 43 }, { ...repo, folder: ".git" },
+    { ...repo, folder: "a/b" }, { ...repo, folder: ".." }, { pos: 1, id: "43" }, { ...repo, extra: true }, [1, "43", "api"], null, "api"])
+    expect(verify.acceptSync(token({ scope: "sync", ...person, repo: bad })), JSON.stringify(bad)).toBeNull();
+  expect(verify.acceptTerminal(token({ scope: "terminal", ...person, repo }))).toBeNull();
+  expect(verify.acceptRead(token({ scope: "read", ...person, repo }))).toBeNull();
+  expect(verify.acceptDesign(token({ scope: "design", ...person, repo }))).toBeNull();
+  expect(verify.accept(token({ repo }))).toBe(false);
+});
+
+it("accepts a file link grant only with exactly the paths its digest names, once, and refuses it on every other path", () => {
+  const paths = ["docs/b.md", "a.md"], digest = createHash("sha256").update(JSON.stringify(["a.md", "docs/b.md"])).digest("hex");
+  const userId = "44444444-4444-4444-8444-444444444444", link = "55555555-5555-4555-8555-555555555555";
+  const claims = { scope: "link", sub: userId, link, role: "destination", epoch: "7", paths: digest };
+  const verify = verifier(), grant = token(claims);
+  // In any order: the digest covers the paths sorted by their bytes.
+  expect(verify.acceptLink(grant, paths)).toEqual({ userId, linkId: link, role: "destination", epoch: 7n });
+  expect(verify.acceptLink(grant, paths)).toBeNull();
+  const repo = { pos: 1, id: "43", folder: "api" };
+  expect(verify.acceptLink(token({ ...claims, repo }), paths))
+    .toEqual({ userId, linkId: link, role: "destination", epoch: 7n, repository: { position: 1, repositoryId: "43", folder: "api" } });
+  // Another path list, or one path more or less, is not this grant's.
+  expect(verify.acceptLink(token(claims), ["a.md"])).toBeNull();
+  expect(verify.acceptLink(token(claims), [...paths, "c.md"])).toBeNull();
+  for (const patch of [{ role: "reader" }, { epoch: "07" }, { epoch: 7 }, { paths: digest.toUpperCase() }, { link: "not-a-uuid" }, { scope: "sync" },
+    { life: 120 }, { dev: "22222222-2222-4222-8222-222222222222" }, { repo: { pos: 1, id: "43" } }, { boot: randomUUID() }, { aud: randomUUID() }])
+    expect(verify.acceptLink(token({ ...claims, ...patch }), paths)).toBeNull();
+  const { sub: _sub, ...unnamed } = claims;
+  expect(verify.acceptLink(token(unnamed), paths)).toBeNull();
+  // A link grant opens nothing else, and no other grant opens a link client.
+  expect(verify.accept(token(claims))).toBe(false);
+  expect(verify.acceptSync(token(claims))).toBeNull();
+  expect(verify.acceptDesign(token(claims))).toBeNull();
+  expect(verify.acceptLink(token({ scope: "design", sub: userId, dev: "22222222-2222-4222-8222-222222222222" }), paths)).toBeNull();
+  expect(verify.acceptLink(token(), paths)).toBeNull();
+  expect(verify.acceptLink(token({ scope: "sync", sub: userId, dev: "22222222-2222-4222-8222-222222222222" }), paths)).toBeNull();
 });

@@ -31,7 +31,9 @@ import { formatElapsed, WorkingDuration } from "@/renderer/shared/ui/loading";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
 import { isInBetweenMessage } from "../turn-partition";
-import { useTurnDisclosure } from "../turn-disclosures";
+import { useTurnDisclosure, useTurnDisclosureStore } from "../turn-disclosures";
+import { useStepDisclosure } from "../step-disclosures";
+import { useShowAllSteps } from "../../settings/show-all-steps";
 import { gatedEventIds, isWorkingGroup, workingFeedEvents, workingGroupSpan } from "../working-group";
 import {
   countEventSummary,
@@ -50,6 +52,7 @@ import {
   resolveBrowserActivityPresentation,
 } from "../../browser/browser-tool-activity";
 import { BrowserActivityCard } from "./browser-activity-card";
+import { foldMcpServerCalls, McpServerCalls } from "./mcp-server-calls";
 import {
   cachedBrowserFavicon,
   useConversationBrowserActivity,
@@ -95,17 +98,25 @@ export const EventStripe = memo(function EventStripe({
 }: EventStripeProps) {
   const allEvents = workingFeedEvents(source);
   const group = !alwaysExpanded && isWorkingGroup(allEvents);
-  const [open, setOpen] = useTurnDisclosure<boolean>(groupKey ?? allEvents[0]?.id ?? "", "group", false);
+  const [open, setOpen] = useTurnDisclosure<boolean>(groupKey ?? allEvents[0]?.id ?? "", "group", useShowAllSteps());
   const events = group || !loaderEventId ? allEvents : allEvents.filter((event) => event.id !== loaderEventId);
+  const store = useTurnDisclosureStore();
+  const thoughts = store ? events.filter(isFoldableThought).map((event) => event.id) : [];
+  useStepDisclosure(group || thoughts.length > 0 ? {
+    open: () => (!group || open) && thoughts.every((id) => store?.get(id, "details") === true),
+    setOpen: (next) => {
+      if (group) setOpen(next);
+      for (const id of thoughts) store?.set(id, "details", next);
+    },
+  } : null);
   if (events.length === 0) return null;
 
-  const gated = group && !open
-    ? gatedEventIds(events, ctx.pendingPermission?.request.toolCall.toolCallId, ctx.pendingQuestionToolCallIds)
-    : null;
+  const awaiting = gatedEventIds(events, ctx.pendingPermission?.request.toolCall.toolCallId, ctx.pendingQuestionToolCallIds);
+  const gated = group && !open ? awaiting : null;
   const feedEvents = gated ? events.filter((event) => gated.has(event.id)) : events;
-  const displayEvents = groupBrowserToolActivity(feedEvents, {
+  const displayEvents = foldMcpServerCalls(groupBrowserToolActivity(feedEvents, {
     closeTail: browserActivityTailClosed(live, browserTailClosed),
-  });
+  }), awaiting);
 
   return (
     <div className="flex flex-col">
@@ -141,7 +152,9 @@ export const EventStripe = memo(function EventStripe({
         >
           {displayEvents.map((item) => {
             const content =
-              item.kind === "browser-activity" ? (
+              item.kind === "mcp-server" ? (
+                <McpServerCalls run={item} ctx={ctx} />
+              ) : item.kind === "browser-activity" ? (
                 <BrowserActivityCard
                   surface={item.surface}
                   events={item.events}
@@ -156,14 +169,14 @@ export const EventStripe = memo(function EventStripe({
               <div
                 key={item.id}
                 data-in-between={
-                  !alwaysExpanded && item.kind !== "browser-activity" && isInBetweenMessage(item.event)
+                  !alwaysExpanded && item.kind === "event" && isInBetweenMessage(item.event)
                     ? true
                     : undefined
                 }
                 data-live-narration={
                   live &&
                   !browserTailClosed &&
-                  item.kind !== "browser-activity" &&
+                  item.kind === "event" &&
                   item.event.kind === "text" &&
                   item.event.id === events.at(-1)?.id
                     ? true
@@ -182,6 +195,11 @@ export const EventStripe = memo(function EventStripe({
     </div>
   );
 });
+
+/** A Thinking row with text to open (its row's "details" disclosure). */
+function isFoldableThought(event: AgentMessage): boolean {
+  return event.kind === "text" && event.role === "thought" && event.text.trim() !== "";
+}
 
 function GroupHeader({ events, ctx, tail, browserClosed, open, onToggle }: {
   events: AgentMessage[];

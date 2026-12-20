@@ -10,6 +10,7 @@ import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 
 import { getSetting, setSetting } from "../platform/settings";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteChatRow } from "./remote-destination";
 import type { ChatEffort, ChatThread } from "./store";
 import { normalizeChatPermissionMode } from "./chat-permission";
 import {
@@ -142,11 +143,11 @@ export function sanitizeCachedChats(value: unknown): ChatThread[] {
 export function loadCachedChatsForBoot(): ChatThread[] {
   const primary = sanitizeCachedChats(
     getSetting<unknown>(CHATS_STORAGE_KEY, []),
-  ).filter(chat => !isCloudWorkspace(chat.folder));
+  ).filter(chat => !isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat));
   if (primary.length > 0) return primary;
   if (getSetting<boolean>(CHATS_TOMBSTONE_KEY, false)) return [];
 
-  const backup = sanitizeCachedChats(getSetting<unknown>(CHATS_BACKUP_KEY, [])).filter(chat => !isCloudWorkspace(chat.folder));
+  const backup = sanitizeCachedChats(getSetting<unknown>(CHATS_BACKUP_KEY, [])).filter(chat => !isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat));
   if (backup.length > 0) {
     console.warn(
       `[Zeros] primary chats empty — restored ${backup.length} from backup`,

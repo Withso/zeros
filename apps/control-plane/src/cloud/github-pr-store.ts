@@ -30,6 +30,7 @@ type Metadata = {
   pr_number: number | null;
   pr_state: "draft" | "ready" | "merged" | "closed" | null;
   pr_url: string | null;
+  pr_title?: string | null;
   pr_connection_generation: string | null;
   updated_at: Date;
 };
@@ -287,6 +288,7 @@ export class CloudGithubPrStore {
           pr_number=CASE WHEN $8 THEN cloud_v2_github_workspaces.pr_number END,
           pr_state=CASE WHEN $8 THEN cloud_v2_github_workspaces.pr_state END,
           pr_url=CASE WHEN $8 THEN cloud_v2_github_workspaces.pr_url END,
+          pr_title=CASE WHEN $8 THEN cloud_v2_github_workspaces.pr_title END,
           pr_connection_generation=CASE WHEN $8 THEN cloud_v2_github_workspaces.pr_connection_generation END,
           updated_at=CASE WHEN $7 THEN cloud_v2_github_workspaces.updated_at ELSE clock_timestamp() END`,
         [
@@ -334,6 +336,7 @@ export class CloudGithubPrStore {
         pr_number=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_number END,
         pr_state=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_state END,
         pr_url=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_url END,
+        pr_title=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_title END,
         pr_connection_generation=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_connection_generation END,
         updated_at=CASE WHEN $9 THEN cloud_v2_github_workspace_repositories.updated_at ELSE clock_timestamp() END`,
       [workspaceId, target.repository_id, previous?.canonical_repository ?? target.repository, bootId, input.sequence, input.branch, input.baseBranch,
@@ -349,24 +352,26 @@ export class CloudGithubPrStore {
     const write = async (tx: Tx) => {
       await this.assertContext(tx, context);
       if (context.other) {
-        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,pr_number,pr_state,pr_url,pr_connection_generation)
-          VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,repository_id) DO UPDATE SET pr_number=EXCLUDED.pr_number,pr_state=EXCLUDED.pr_state,
-            pr_url=EXCLUDED.pr_url,pr_connection_generation=EXCLUDED.pr_connection_generation,updated_at=clock_timestamp()
+        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,pr_number,pr_state,pr_url,pr_connection_generation,pr_title)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,repository_id) DO UPDATE SET pr_number=EXCLUDED.pr_number,pr_state=EXCLUDED.pr_state,
+            pr_url=EXCLUDED.pr_url,pr_title=EXCLUDED.pr_title,pr_connection_generation=EXCLUDED.pr_connection_generation,updated_at=clock_timestamp()
           WHERE (cloud_v2_github_workspace_repositories.pr_number,cloud_v2_github_workspace_repositories.pr_state,cloud_v2_github_workspace_repositories.pr_url,
-            cloud_v2_github_workspace_repositories.pr_connection_generation) IS DISTINCT FROM (EXCLUDED.pr_number,EXCLUDED.pr_state,EXCLUDED.pr_url,EXCLUDED.pr_connection_generation)`,
-          [context.workspaceId, context.other.repositoryId, context.repository, pr?.number ?? null, pr?.state ?? null, pr?.url ?? null, generation]);
+            cloud_v2_github_workspace_repositories.pr_title,cloud_v2_github_workspace_repositories.pr_connection_generation)
+            IS DISTINCT FROM (EXCLUDED.pr_number,EXCLUDED.pr_state,EXCLUDED.pr_url,EXCLUDED.pr_title,EXCLUDED.pr_connection_generation)`,
+          [context.workspaceId, context.other.repositoryId, context.repository, pr?.number ?? null, pr?.state ?? null, pr?.url ?? null, generation, pr?.title ?? null]);
         return;
       }
       await tx.query(
-        `UPDATE cloud_v2_github_workspaces SET pr_number=$2,pr_state=$3,pr_url=$4,pr_connection_generation=$5,
+        `UPDATE cloud_v2_github_workspaces SET pr_number=$2,pr_state=$3,pr_url=$4,pr_connection_generation=$5,pr_title=$6,
         updated_at=clock_timestamp() WHERE workspace_id=$1
-        AND (pr_number,pr_state,pr_url,pr_connection_generation) IS DISTINCT FROM ($2::integer,$3::text,$4::text,$5::text)`,
+        AND (pr_number,pr_state,pr_url,pr_connection_generation,pr_title) IS DISTINCT FROM ($2::integer,$3::text,$4::text,$5::text,$6::text)`,
         [
           context.workspaceId,
           pr?.number ?? null,
           pr?.state ?? null,
           pr?.url ?? null,
           generation,
+          pr?.title ?? null,
         ],
       );
     };
@@ -406,10 +411,10 @@ export class CloudGithubPrStore {
     // A project's current name, so a workspace is shown under its project after a rename (its folder keeps the old one).
     const projectIds = [...new Set(workspaces.flatMap(workspace => workspace.projectId ? [workspace.projectId] : []))];
     const readProjects = (tx: Tx) => tx.query<{ id: string; name: string }>("SELECT id, name FROM cloud_projects WHERE id=ANY($1::uuid[])", [projectIds]);
-    const [rows, others, projects] = await (transaction
-      ? Promise.all([read(transaction), several.length ? readOthers(transaction) : null, projectIds.length ? readProjects(transaction) : null])
-      : withSystemTx(this.pool, async tx => [await read(tx), several.length ? await readOthers(tx) : null,
-        projectIds.length ? await readProjects(tx) : null] as const));
+    // One statement at a time: a connection runs them in turn anyway, and pg deprecates queueing one behind another.
+    const readAll = async (tx: Tx) => [await read(tx), several.length ? await readOthers(tx) : null,
+      projectIds.length ? await readProjects(tx) : null] as const;
+    const [rows, others, projects] = await (transaction ? readAll(transaction) : withSystemTx(this.pool, readAll));
     const projectNames = new Map((projects?.rows ?? []).map(row => [row.id, row.name]));
     const metadata = new Map(rows.rows.map((row) => [row.workspace_id, row]));
     const repositoriesOf = new Map<string, Other[]>();
@@ -420,7 +425,8 @@ export class CloudGithubPrStore {
           generations === undefined || row?.pr_connection_generation === generations.get(workspace.id);
       const github = row?.effective_repository_id && row.checkout_boot_id ? {
         repositoryId: row.effective_repository_id, branch: row.branch, baseBranch: row.base_branch ?? workspace.baseBranch, headSha: row.head_sha,
-        prNumber: current ? row.pr_number : null, prState: current ? row.pr_state : null, prUrl: current ? row.pr_url : null } : undefined;
+        prNumber: current ? row.pr_number : null, prState: current ? row.pr_state : null, prUrl: current ? row.pr_url : null,
+        prTitle: current ? row.pr_title ?? null : null } : undefined;
       const { checkoutFolder: _checkoutFolder, folder: _folder, ...shown } = workspace;
       const repositories = workspace.folder ? (repositoriesOf.get(workspace.id) ?? []).map((other, index) => {
         if (index === 0) return { repository: row?.canonical_repository ?? workspace.repository, checkoutPath: workspaceCheckoutPath(workspace),
@@ -431,7 +437,7 @@ export class CloudGithubPrStore {
           ...(other.env_state ? { environment: { state: other.env_state, ...(other.env_error ? { errorCode: other.env_error } : {}) } } : {}),
           ...(other.id && other.checkout_boot_id ? { github: { repositoryId: other.id, branch: other.branch, baseBranch: other.base_branch ?? other.r_base_branch,
             headSha: other.head_sha, prNumber: otherCurrent ? other.pr_number : null, prState: otherCurrent ? other.pr_state : null,
-            prUrl: otherCurrent ? other.pr_url : null } } : {}) };
+            prUrl: otherCurrent ? other.pr_url : null, prTitle: otherCurrent ? other.pr_title ?? null : null } } : {}) };
       }) : undefined;
       return {
         ...shown,

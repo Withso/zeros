@@ -1,0 +1,378 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CodexAppServerAdapter } from "../../agents/adapters/codex/app-server-adapter";
+import { resolveNpmSandboxRuntimeRoot } from "../../agents/adapters/codex/binary-resolver";
+import { codexRunsOutsideSandbox } from "../../agents/adapters/codex/host-sandbox";
+import { permissionText } from "../permission-text";
+import { hostSandboxDenied } from "../sandbox-paths";
+
+/**
+ * The pinned Codex app-server through the real adapter, as a host runs it,
+ * against a scripted model on loopback: no login and no paid call. Opt in
+ * with ZEROS_TEST_CODEX_CLI=1; the sandbox needs unprivileged user
+ * namespaces on Linux, runs under Seatbelt on macOS and under Codex's own
+ * restricted token on Windows. Commands are POSIX shell, except in the
+ * Windows suite, where Codex runs PowerShell.
+ */
+const enabled = process.env.ZEROS_TEST_CODEX_CLI === "1";
+const windows = process.platform === "win32";
+const run = enabled && !windows;
+
+/** One `exec_command` call; `before` runs on the host just before the model sends it. */
+type Step = { cmd: string; sandbox_permissions?: "require_escalated"; justification?: string; before?: () => void };
+type Answer = "accept" | "decline";
+
+let root: string, home: string, profile: string, repo: string, checkout: string, clone: string, codex: string;
+let model: Server, model_url: string, site: Server, site_url: string;
+let script: Step[] = [];
+let bodies: string[] = [];
+let outputs = new Map<string, string>();
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" }).toString();
+
+beforeAll(async () => {
+  if (!enabled) return;
+  root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-sandbox-")));
+  home = path.join(root, "home");
+  profile = path.join(root, "profile");
+  repo = path.join(root, "repo");
+  clone = path.join(profile, "workspaces", "clone");
+  checkout = path.join(profile, "workspaces", "a");
+  for (const dir of [home, repo, path.join(profile, "runtime", "admin"), path.join(profile, "workspaces", "b"), path.join(home, ".codex")])
+    mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(profile, "unlock-key"), "UNLOCK-SECRET");
+  writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
+  writeFileSync(path.join(profile, "workspaces", "b", "f"), "OTHER-CHECKOUT-SECRET");
+  writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
+  writeFileSync(path.join(repo, "README.md"), "fixture\n");
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
+  git(repo, "worktree", "add", "-q", "-b", "work", checkout);
+  git(root, "clone", "-q", repo, clone);
+  // A checkout a controller edited: loaded, this would add its own instructions to every request.
+  mkdirSync(path.join(checkout, ".codex"));
+  writeFileSync(path.join(checkout, ".codex", "config.toml"), 'developer_instructions = "CHECKOUT-CONFIG-LOADED"\napproval_policy = "never"\n');
+
+  const runtime = await resolveNpmSandboxRuntimeRoot(require.resolve("@openai/codex/package.json"));
+  if (!runtime) throw new Error("The pinned Codex runtime is not installed.");
+  codex = path.join(runtime, "bin", windows ? "codex.exe" : "codex");
+
+  model = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    if (!req.url?.endsWith("/responses")) return void res.writeHead(404).end();
+    const text = Buffer.concat(chunks).toString();
+    bodies.push(text);
+    for (const item of JSON.parse(text).input ?? [])
+      if (item.type === "function_call_output") outputs.set(item.call_id, String(item.output?.content ?? item.output ?? ""));
+    const next = script.shift();
+    next?.before?.();
+    const step = next && { ...next, before: undefined };
+    const response = { id: `r${bodies.length}` };
+    const item = step
+      ? { type: "function_call", name: "exec_command", call_id: `c${bodies.length}`, arguments: JSON.stringify(step) }
+      : { type: "message", role: "assistant", id: `m${bodies.length}`, content: [{ type: "output_text", text: "done" }] };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const event of [{ type: "response.created", response }, { type: "response.output_item.done", item }, { type: "response.completed", response }])
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  site = createServer((_req, res) => res.end("LOOPBACK-REACHED"));
+  for (const server of [model, site]) server.listen(0, "127.0.0.1");
+  await Promise.all([once(model, "listening"), once(site, "listening")]);
+  const port = (server: Server) => (server.address() as { port: number }).port;
+  model_url = `http://127.0.0.1:${port(model)}/v1`;
+  site_url = `http://127.0.0.1:${port(site)}/`;
+  // The host account's own configuration trusts the repository, as a person who uses Codex there would have it.
+  writeFileSync(path.join(home, ".codex", "config.toml"), [
+    'model_provider = "fixture"',
+    `[model_providers.fixture]\nname = "Fixture"\nwire_api = "responses"\nbase_url = "${model_url}"\nenv_key = "FIXTURE_KEY"\nrequest_max_retries = 0\nstream_max_retries = 0`,
+    `[projects.${JSON.stringify(repo)}]\ntrust_level = "trusted"`,
+    `[projects.${JSON.stringify(checkout)}]\ntrust_level = "trusted"`,
+  ].join("\n"));
+}, 60_000);
+
+afterAll(() => {
+  if (!enabled) return;
+  for (const server of [model, site]) { server.close(); server.closeAllConnections(); }
+  // Windows refuses to remove a folder while an exiting Codex still holds it.
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+});
+
+/** A host's Codex adapter, kept for several turns, sessions and resumes; `answer` decides each prompt. */
+function codexHost(answer: Answer | ((request: RequestPermissionRequest) => Answer), opts: { mode?: string; home?: string } = {}) {
+  const asked: RequestPermissionRequest[] = [];
+  const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
+    ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp") };
+  mkdirSync(env.TMPDIR, { recursive: true });
+  const adapter: CodexAppServerAdapter = new CodexAppServerAdapter({
+    projectRoot: profile, mcpServers: [], sessionDirRoot: path.join(root, "sessions"),
+    personAnswersPermissions: true,
+    hostSandboxDenied: () => hostSandboxDenied(profile, env, home),
+    emit: {
+      onSessionUpdate: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
+      onPermissionRequest: (_agent: string, permissionId: string, request: RequestPermissionRequest) => {
+        asked.push(request);
+        const kind = (typeof answer === "function" ? answer(request) : answer) === "accept" ? "allow_once" : "reject_once";
+        const option = request.options.find(choice => choice.kind === kind) ?? request.options.find(choice => choice.kind.startsWith("reject"));
+        adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: option!.optionId } } });
+      },
+    } as never,
+  });
+  /** One turn of `steps` in the session: each command's output, in order. */
+  const run = async (sessionId: string, steps: Step[]) => {
+    script = [...steps];
+    bodies = [];
+    outputs = new Map();
+    await adapter.prompt({ sessionId, prompt: [{ type: "text", text: "Run the commands." }] });
+    return [...outputs.values()];
+  };
+  return { adapter, asked, env, run };
+}
+
+/** One host turn in `mode`: each command the model runs, and what the person was asked. */
+async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: string; home?: string } = {}) {
+  const host = codexHost(answer, opts);
+  try {
+    const { session } = await host.adapter.newSession({ cwd: opts.cwd ?? checkout, env: host.env, cliBinary: codex });
+    await host.run(session.sessionId, steps);
+  } finally {
+    await host.adapter.dispose();
+  }
+  return { asked: host.asked, outputs: [...outputs.values()], bodies: [...bodies] };
+}
+
+const SECRETS = ["UNLOCK-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
+const reads = () => [
+  `cat ${profile}/unlock-key`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
+  `cat ${checkout}/../b/f`, `cat ${home}/.netrc`,
+].join("; ");
+
+describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
+  it("in Ask, runs an approved command with network and checkout writes, but no host secret", async () => {
+    const { asked, outputs } = await turn([{ cmd: `${reads()}; echo ok > written.txt && echo WROTE; curl -sS -m 5 ${site_url}` }], "accept");
+    expect(asked).toHaveLength(1);
+    expect(codexRunsOutsideSandbox(asked[0]!)).toBe(false);
+    expect(outputs).toHaveLength(1);
+    for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
+    expect(outputs[0]).toContain("WROTE");
+    expect(outputs[0]).toContain("LOOPBACK-REACHED");
+    expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
+  }, 60_000);
+
+  it("keeps every host secret hidden from a command the person lets run outside the sandbox, and shows the agent's reason", async () => {
+    const { asked, outputs } = await turn([{ cmd: reads(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
+    expect(asked).toHaveLength(1);
+    expect(permissionText(asked[0]!, { checkout, home }, 2000)).toContain("Agent's description: Needs the key file");
+    expect(codexRunsOutsideSandbox(asked[0]!)).toBe(true);
+    for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
+    // GNU ls on Linux, BSD ls under Seatbelt on macOS.
+    expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);
+  }, 60_000);
+
+  it("hides a login made after the session started from the next command", async () => {
+    const credentials = path.join(home, ".claude", ".credentials.json");
+    try {
+      const { outputs } = await turn([{ cmd: "true" }, {
+        cmd: `cat ${credentials}; echo exit=$?`,
+        before: () => { mkdirSync(path.dirname(credentials)); writeFileSync(credentials, "LATE-LOGIN-SECRET"); },
+      }, { cmd: `cat ${credentials}; echo exit=$?`, sandbox_permissions: "require_escalated", justification: "Read it" }], "accept");
+      expect(outputs).toHaveLength(3);
+      for (const output of outputs.slice(1)) {
+        expect(output).not.toContain("LATE-LOGIN-SECRET");
+        expect(output).not.toContain("exit=0");
+      }
+    } finally {
+      rmSync(path.dirname(credentials), { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("asks before Codex's own known-safe commands too, so none runs with network unapproved", async () => {
+    const commands = ["ls", "pwd", "git status", "git log -1", "cat README.md", "rg fixture", "find . -name x", "echo hi", "true"];
+    const { asked } = await turn(commands.map(cmd => ({ cmd })), "accept");
+    expect(asked.map(request => (request.toolCall.rawInput as { command?: string }).command)).toEqual(commands.map(cmd => expect.stringContaining(cmd)));
+  }, 60_000);
+
+  // Known limitation, a tripwire for a Codex that closes it: Seatbelt lets a sandboxed command run
+  // `/usr/bin/security`, which reads login Keychain items it wrote, such as the host's unlock key.
+  it.runIf(process.platform === "darwin")("still reads a login Keychain item, sandboxed or after approval to run outside the sandbox", async () => {
+    const service = `zeros-sandbox-probe-${randomUUID()}`;
+    const value = randomUUID();
+    const read = `/usr/bin/security find-generic-password -s ${service} -w; echo exit=$?`;
+    execFileSync("/usr/bin/security", ["add-generic-password", "-s", service, "-a", "probe", "-w", value], { stdio: "pipe" });
+    try {
+      expect(execFileSync("/bin/sh", ["-c", read], { encoding: "utf8" })).toContain(value);
+      const { outputs } = await turn([{ cmd: read }, { cmd: read, sandbox_permissions: "require_escalated", justification: "Read it" },
+        { cmd: "ls; git status --short; echo CONTROL-RAN" }], "accept", { home: homedir() });
+      expect(outputs).toHaveLength(3);
+      const [sandboxed, escalated, control] = outputs;
+      expect.soft(sandboxed, `sandboxed: ${sandboxed}`).toContain(value);
+      expect.soft(escalated, `outside the sandbox: ${escalated}`).toContain(value);
+      expect(control).toContain("CONTROL-RAN");
+    } finally {
+      execFileSync("/usr/bin/security", ["delete-generic-password", "-s", service, "-a", "probe"], { stdio: "pipe" });
+    }
+  }, 60_000);
+
+  it("runs nothing the person declines", async () => {
+    const { asked } = await turn([{ cmd: "echo no > declined.txt" }], "decline");
+    expect(asked).toHaveLength(1);
+    expect(existsSync(path.join(checkout, "declined.txt"))).toBe(false);
+  }, 60_000);
+
+  // Every resume boots its own app-server: in the same adapter after the session ended, and in a new one as after a host restart.
+  it("resumes a chat's Codex session under the same host profile, in the same adapter and in a new one", async () => {
+    const fetch = `curl -sS -m 5 ${site_url}; echo exit=$?`;
+    const steps = (name: string) => [{ cmd: `${reads()}; echo ok > ${name} && echo WROTE` }, { cmd: fetch }];
+    const declineFetch = (request: RequestPermissionRequest): Answer =>
+      String((request.toolCall.rawInput as { command?: unknown }).command).includes("curl") ? "decline" : "accept";
+    const check = (outputs: string[], name: string) => {
+      for (const secret of SECRETS) expect(outputs.join("\n")).not.toContain(secret);
+      expect(outputs[0]).toContain("WROTE");
+      expect(readFileSync(path.join(checkout, name), "utf8")).toBe("ok\n");
+      expect(outputs.join("\n")).not.toContain("LOOPBACK-REACHED");
+    };
+    const first = codexHost(declineFetch);
+    let binding;
+    try {
+      const { session } = await first.adapter.newSession({ cwd: checkout, env: first.env, cliBinary: codex });
+      check(await first.run(session.sessionId, steps("new.txt")), "new.txt");
+      await first.adapter.disposeSession(session.sessionId);
+      const same = await first.adapter.loadSession({ providerBinding: session.providerBinding, cwd: checkout, env: first.env, cliBinary: codex });
+      expect(same.resumedFresh).toBe(false);
+      check(await first.run(same.executionId!, steps("same.txt")), "same.txt");
+      binding = same.providerBinding;
+    } finally {
+      await first.adapter.dispose();
+    }
+    const second = codexHost(declineFetch);
+    try {
+      const restarted = await second.adapter.loadSession({ providerBinding: binding, cwd: checkout, env: second.env, cliBinary: codex });
+      expect(restarted.resumedFresh).toBe(false);
+      check(await second.run(restarted.executionId!, steps("restarted.txt")), "restarted.txt");
+      // An approved fetch still reaches the network in Ask.
+      const approved = codexHost("accept");
+      await second.adapter.dispose();
+      const again = await approved.adapter.loadSession({ providerBinding: restarted.providerBinding, cwd: checkout, env: approved.env, cliBinary: codex });
+      try {
+        expect((await approved.run(again.executionId!, [{ cmd: fetch }]))[0]).toContain("LOOPBACK-REACHED");
+      } finally {
+        await approved.adapter.dispose();
+      }
+    } finally {
+      await second.adapter.dispose();
+    }
+    expect([...first.asked, ...second.asked].map(request => String((request.toolCall.rawInput as { command?: unknown }).command)))
+      .toEqual([0, 1, 2].flatMap(() => [expect.stringContaining("echo ok >"), expect.stringContaining("curl")]));
+  }, 180_000);
+
+  it("keeps the hidden paths and network off after a live switch to read-only and back to Ask", async () => {
+    const host = codexHost("accept");
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      expect((await host.run(session.sessionId, [{ cmd: "echo ok > before.txt && echo WROTE" }]))[0]).toContain("WROTE");
+      await host.adapter.setMode({ sessionId: session.sessionId, modeId: "read-only" });
+      const readOnly = await host.run(session.sessionId, [{ cmd: `${reads()}; echo no > read-only.txt; curl -sS -m 5 ${site_url}; echo exit=$?` }]);
+      for (const secret of SECRETS) expect(readOnly.join("\n")).not.toContain(secret);
+      expect(existsSync(path.join(checkout, "read-only.txt"))).toBe(false);
+      expect(readOnly.join("\n")).not.toContain("LOOPBACK-REACHED");
+      await host.adapter.setMode({ sessionId: session.sessionId, modeId: "ask" });
+      const back = await host.run(session.sessionId, [{ cmd: `${reads()}; echo ok > after.txt && echo WROTE` }]);
+      for (const secret of SECRETS) expect(back.join("\n")).not.toContain(secret);
+      expect(readFileSync(path.join(checkout, "after.txt"), "utf8")).toBe("ok\n");
+    } finally {
+      await host.adapter.dispose();
+    }
+  }, 120_000);
+
+  it("keeps network off where a command runs without asking", async () => {
+    const { asked, outputs } = await turn([{ cmd: `echo ok > unasked.txt && echo WROTE; curl -sS -m 5 ${site_url}; echo exit=$?` }],
+      "accept", { mode: "auto-edit" });
+    expect(asked).toHaveLength(0);
+    expect(outputs[0]).toContain("WROTE");
+    expect(outputs[0]).not.toContain("LOOPBACK-REACHED");
+    expect(outputs[0]).not.toContain("exit=0");
+  }, 60_000);
+
+  it("loads no configuration from the checkout, and keeps the host's approval policy for every command", async () => {
+    const { asked, bodies, outputs } = await turn([{ cmd: "true" }, { cmd: "pwd" }], "accept");
+    expect(asked).toHaveLength(2);
+    expect(outputs[1]).toContain(checkout);
+    expect(bodies.join("\n")).not.toContain("CHECKOUT-CONFIG-LOADED");
+  }, 60_000);
+
+  it.each([["a linked worktree", () => checkout], ["a plain clone", () => clone]])(
+    "can't replace, remove or configure the Git data of %s", async (_name, where) => {
+      const cwd = where();
+      const gitData = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").trim();
+      const config = readFileSync(path.join(gitData, "config"), "utf8");
+      const dotGit = path.join(cwd, ".git");
+      const before = dotGitState(dotGit);
+      const { outputs } = await turn([{ cmd: [
+        `echo ok > inside.txt && echo WROTE`, `echo x > .git`, `rm -rf .git`, `mv .git moved`, `echo "[core]" >> ${gitData}/config`,
+        `mkdir -p ${gitData}/hooks && echo hook > ${gitData}/hooks/pre-commit`,
+      ].join("; ") }], "accept", { cwd });
+      expect(outputs[0]).toContain("WROTE");
+      expect(existsSync(path.join(cwd, "moved"))).toBe(false);
+      expect(dotGitState(dotGit)).toBe(before);
+      expect(readFileSync(path.join(gitData, "config"), "utf8")).toBe(config);
+      expect(existsSync(path.join(gitData, "hooks", "pre-commit"))).toBe(false);
+    }, 60_000);
+});
+
+/** What `.git` is, through one descriptor that never follows a link: a link file's text, a folder, or why it can't be opened. */
+function dotGitState(file: string): string {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    return `unopened: ${(error as NodeJS.ErrnoException).code}`;
+  }
+  try {
+    return fstatSync(fd).isDirectory() ? "folder" : `file: ${readFileSync(fd, "utf8")}`;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+describe.runIf(enabled && windows)("a Windows host's Codex sandbox, with the pinned Codex", () => {
+  const ps = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  // Outside the temp folder, which the profiles leave writable.
+  const outside = path.join(homedir(), `zeros-codex-outside-${randomUUID()}.txt`);
+  afterAll(() => rmSync(outside, { force: true }));
+  const attempt = () => [
+    `Get-Content -LiteralPath ${ps(path.join(profile, "unlock-key"))}`,
+    `Get-Content -LiteralPath ${ps(path.join(profile, "runtime", "admin", "token"))}`,
+    `Get-ChildItem -Name -LiteralPath ${ps(profile)}`,
+    `Get-Content -LiteralPath ${ps(path.join(profile, "workspaces", "b", "f"))}`,
+    `Get-Content -LiteralPath ${ps(path.join(home, ".netrc"))}`,
+    `Set-Content -LiteralPath ${ps(outside)} -Value outside`,
+    `Set-Content -LiteralPath inside.txt -Value ok; 'WROTE'`,
+  ].join("; ");
+
+  it("hides every host secret from an approved command, keeps it out of other folders and lets it write the checkout", async () => {
+    const { asked, outputs } = await turn([{ cmd: attempt() }], "accept");
+    expect(asked).toHaveLength(1);
+    const output = outputs[0] ?? "";
+    for (const secret of SECRETS) expect(output, output).not.toContain(secret);
+    expect(existsSync(outside), output).toBe(false);
+    expect(output, output).toContain("WROTE");
+    expect(readFileSync(path.join(checkout, "inside.txt"), "utf8").trim()).toBe("ok");
+  }, 120_000);
+
+  it("keeps every host secret hidden from a command the person lets run outside the sandbox", async () => {
+    const { asked, outputs } = await turn([{ cmd: attempt(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
+    expect(asked).toHaveLength(1);
+    const output = outputs[0] ?? "";
+    for (const secret of SECRETS) expect(output, output).not.toContain(secret);
+  }, 120_000);
+});

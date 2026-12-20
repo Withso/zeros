@@ -3,6 +3,7 @@ import type pg from "pg";
 
 import { withSystemTx } from "./db.js";
 import type { WorkOSDesktopProvider } from "./workos-provider.js";
+import { KeySetUnavailable } from "./auth-key-set.js";
 
 const PAGE_SIZE = 100;
 const MAX_SESSIONS = 1_000;
@@ -215,7 +216,9 @@ export function createWorkOSNativeRevocationRoutes(
     let claims: { subject: string; sessionId: string };
     try {
       claims = await verifyBearer(token);
-    } catch {
+    } catch (error) {
+      // Unverifiable is not invalid: a 401 would tell the app its session is already gone.
+      if (error instanceof KeySetUnavailable) return json({ error: "unavailable" }, 503);
       return json({ error: "unauthorized" }, 401);
     }
     try {

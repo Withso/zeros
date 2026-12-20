@@ -70,6 +70,8 @@ const RATE_CODES = codes([
   "rate_limit",
   "rate_limit_error",
   "rate_limit_exceeded",
+  // Cursor run errors
+  "rate_limited",
   "resource_exhausted",
   "usage_limit_exceeded",
   "too_many_requests",

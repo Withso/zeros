@@ -320,6 +320,27 @@ describe("codex permission settlement receipts", () => {
     });
   });
 
+  it("resumes a thread under the mode its load names, not the one it was created under", async () => {
+    // A remote host resumes a chat's thread after a restart under Ask, whatever posture the thread ran in before.
+    const before = makeAdapter();
+    const { session } = await before.adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "full-access" } });
+    expect(session.modes?.currentModeId).toBe("full-access");
+    expect(rt.startThreadCalls[0]).toMatchObject({ approvalPolicy: "never" });
+    await before.adapter.dispose();
+
+    const { adapter, emit } = makeAdapter();
+    const loaded = await adapter.loadSession({
+      cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "ask" },
+      providerBinding: { version: 1, providerId: "codex", kind: "native", resumeId: "thread-1" },
+    });
+    expect(loaded.modes?.currentModeId).toBe("ask");
+    raiseApproval("permission-resumed");
+    expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1);
+    expect(emit.onPermissionRequest.mock.calls[0]?.[2]).not.toHaveProperty("autoResolution");
+    expect(rt.respondCalls).toEqual([]);
+    await adapter.dispose();
+  });
+
   it("Approve for me resolves approvals and emits a settled telemetry marker", async () => {
     const { adapter, emit } = makeAdapter();
     await adapter.newSession({

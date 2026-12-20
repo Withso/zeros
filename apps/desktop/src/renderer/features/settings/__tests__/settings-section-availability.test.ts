@@ -126,12 +126,23 @@ describe("settings sections with unified-workspaces", () => {
     expect(isSettingsSectionAvailable("cloud-computer", { ...organization, cloudEnabled: false })).toBe(false);
   });
 
-  it("shows the Cloud Computer under Personal only for its own cloud with Pro, and never the organization pages", () => {
-    expect(isSettingsSectionAvailable("cloud-computer", { ...unified, personalCloud: true })).toBe(true);
-    expect(isSettingsSectionAvailable("cloud-computer", { ...unified, personalCloud: false })).toBe(false);
-    expect(isSettingsSectionAvailable("cloud-computer", { ...unified, personalCloud: true, cloudEnabled: false })).toBe(false);
-    expect(isSettingsSectionAvailable("org-general", { ...unified, personalCloud: true, organizationGeneral: true })).toBe(false);
-    expect(isSettingsSectionAvailable("org-github", { ...unified, personalCloud: true, organizationGithub: true })).toBe(false);
+  it("decides a default organization's pages by its data, as any organization's (one rail)", () => {
+    const organization = { ...unified, local: false };
+    // Cloud Computer only where the organization may hold cloud work here.
+    expect(isSettingsSectionAvailable("cloud-computer", { ...organization, organizationCloud: true })).toBe(true);
+    expect(isSettingsSectionAvailable("cloud-computer", { ...organization, organizationCloud: false })).toBe(false);
+    expect(isSettingsSectionAvailable("cloud-computer", { ...organization, organizationCloud: true, cloudEnabled: false })).toBe(false);
+    // Members in the app only while the organization takes no invitations (D58).
+    expect(isSettingsSectionAvailable("org-members", { ...organization, organizationMembers: true })).toBe(true);
+    expect(isSettingsSectionAvailable("org-members", organization)).toBe(false);
+    // The device entry (signed out, no control plane) has none of them.
+    expect(isSettingsSectionAvailable("cloud-computer", { ...unified, organizationCloud: true })).toBe(false);
+    expect(isSettingsSectionAvailable("org-members", { ...unified, organizationMembers: true })).toBe(false);
+    expect(isSettingsSectionAvailable("org-general", { ...unified, organizationGeneral: true })).toBe(false);
+    expect(isSettingsSectionAvailable("org-github", { ...unified, organizationGithub: true })).toBe(false);
+    // Stable never shows the in-app Members page.
+    expect(isSettingsSectionAvailable("org-members", { ...organization, unified: false, organizationMembers: true })).toBe(false);
+    expect(settingsSectionForRail("org-members", false)).toBe("general");
   });
 
   it("folds Terminal Agents into Agents and keeps the other gates", () => {

@@ -189,4 +189,27 @@ describe("native project recovery after an empty renderer cache", () => {
     expect(await pending).toBe(false);
     expect(loadProjects()).toEqual(current);
   });
+  it("never restores, saves or pushes a remote host's repository as a Local project", async () => {
+    const remote = { ...local, id: "remote-repo", repoRoot: "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002", repoSlug: "web" };
+    const malformed = { ...local, id: "remote:bad", repoRoot: "/repo/other", repoSlug: "other" };
+    localStorage.setItem("zeros-projects-v1", JSON.stringify([local, remote, malformed]));
+    localStorage.setItem("zeros-projects-v1-backup", JSON.stringify([local, remote]));
+    expect(loadProjects()).toEqual([local]);
+    expect(localStorage.getItem("zeros-projects-v1")).not.toContain("remote");
+    expect(localStorage.getItem("zeros-projects-v1-backup")).not.toContain("remote");
+    mocks.read.mockResolvedValue([local, remote]);
+    mocks.push.mockClear();
+    await syncProjectsToEngine();
+    expect(JSON.stringify(mocks.push.mock.calls)).not.toContain("remote");
+    expect(() => upsertProject({ repoRoot: remote.repoRoot })).toThrow();
+    expect(loadProjects()).toEqual([local]);
+
+    localStorage.setItem("zeros-projects-v1", "[]");
+    localStorage.setItem("zeros-projects-v1-backup", JSON.stringify([remote]));
+    expect(loadProjects()).toEqual([]);
+    localStorage.setItem("zeros-projects-v1-backup", "null");
+    mocks.read.mockResolvedValue([remote]);
+    expect(await syncProjectsToEngine()).toBe(false);
+    expect(loadProjects()).toEqual([]);
+  });
 });

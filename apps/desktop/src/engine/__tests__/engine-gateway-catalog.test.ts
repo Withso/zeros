@@ -6,12 +6,12 @@ import * as registry from "../agents/mcp-registry";
 
 describe("engine MCP catalog lifetime", () => {
   it("keeps existing gateway clients connected when the last backend is removed, then reuses that endpoint", async () => {
-    const resolve = vi.spyOn(registry, "resolveMcpServers").mockReturnValue({ servers: [], sources: [], gatewayBackends: [], unavailable: [], warnings: [] });
+    const resolve = vi.spyOn(registry, "resolveMcpServers").mockReturnValue({ servers: [], sources: [], gatewayBackends: [], unavailable: [], disabled: [], warnings: [] });
     const gateway = { url: "http://127.0.0.1:9000/mcp", authorization: `Bearer ${"a".repeat(43)}`, catalogRevision: "fixture:1", reload: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
     const engine = Object.assign(Object.create(ZerosEngine.prototype), {
       mcpGateway: gateway, gatewayError: null, gatewayReloadChain: Promise.resolve(),
-      scopedMcpGateways: { roots: () => [] },
-      agents: { setGatewayServer: vi.fn() }, startGateway: vi.fn(),
+      scopedMcpGateways: { roots: () => [] }, organizationMcp: { refreshLocal: vi.fn() },
+      agents: { setGatewayServer: vi.fn(), refreshLocalMcpRoutes: vi.fn().mockResolvedValue(undefined) }, startGateway: vi.fn(),
     });
     try {
       engine.reloadGateway();
@@ -21,7 +21,7 @@ describe("engine MCP catalog lifetime", () => {
       expect(engine.mcpGateway).toBe(gateway);
       expect(engine.agents.setGatewayServer).toHaveBeenLastCalledWith(null);
       const backend = { name: "restored", url: "https://mcp.example.test", auth: "oauth" as const, source: "user" as const };
-      resolve.mockReturnValue({ servers: [], sources: [], gatewayBackends: [backend], unavailable: [], warnings: [] });
+      resolve.mockReturnValue({ servers: [], sources: [], gatewayBackends: [backend], unavailable: [], disabled: [], warnings: [] });
       engine.reloadGateway();
       await engine.gatewayReloadChain;
       expect(gateway.reload).toHaveBeenLastCalledWith([backend]);
@@ -36,12 +36,13 @@ describe("engine MCP catalog lifetime", () => {
   it("keeps unchanged backends and a pending sign-in when a settings write leaves MCP unchanged", async () => {
     const backend = { name: "remote", url: "https://mcp.example.test", auth: "oauth" as const, source: "user" as const };
     let resolved = [{ ...backend }];
-    const resolve = vi.spyOn(registry, "resolveMcpServers").mockImplementation(() => ({ servers: [], sources: [], gatewayBackends: resolved.map(row => ({ ...row })), unavailable: [], warnings: [] }));
+    const resolve = vi.spyOn(registry, "resolveMcpServers").mockImplementation(() => ({ servers: [], sources: [], gatewayBackends: resolved.map(row => ({ ...row })), unavailable: [], disabled: [], warnings: [] }));
     const gateway = { url: "http://127.0.0.1:9000/mcp", authorization: `Bearer ${"a".repeat(43)}`, catalogRevision: "fixture:1",
       backends: [{ ...backend }] as unknown[], reload: vi.fn(async (next: unknown[]) => { gateway.backends = next; }), stop: vi.fn() };
     const engine = Object.assign(Object.create(ZerosEngine.prototype), {
       mcpGateway: gateway, gatewayError: null as string | null, gatewayReloadChain: Promise.resolve(),
-      scopedMcpGateways: { roots: () => [] }, agents: { setGatewayServer: vi.fn() }, startGateway: vi.fn(),
+      scopedMcpGateways: { roots: () => [] }, organizationMcp: { refreshLocal: vi.fn() },
+      agents: { setGatewayServer: vi.fn(), refreshLocalMcpRoutes: vi.fn().mockResolvedValue(undefined) }, startGateway: vi.fn(),
     });
     const reload = async (force?: boolean) => { engine.reloadGateway(force); await engine.gatewayReloadChain; };
     try {
@@ -58,5 +59,33 @@ describe("engine MCP catalog lifetime", () => {
       await reload(false);
       expect(gateway.reload).toHaveBeenCalledTimes(3);
     } finally { resolve.mockRestore(); }
+  });
+  it("refreshes project gateways and organization-owned Local gateways from This computer's servers, forcing as the save does (D91)", async () => {
+    const own = { name: "linear", url: "https://linear.example.test/mcp", auth: "oauth" as const, source: "user" as const };
+    const resolveGlobal = vi.spyOn(registry, "resolveMcpServers").mockReturnValue({ servers: [], sources: [], gatewayBackends: [], unavailable: [], disabled: [], warnings: [] });
+    const resolveRepo = vi.spyOn(registry, "resolveMcpServersForRepo").mockResolvedValue({ servers: [], sources: [], gatewayBackends: [own], unavailable: [], disabled: ["docs"], warnings: [] });
+    const get = vi.fn().mockResolvedValue({});
+    const refreshLocal = vi.fn(async (local: (root: string) => Promise<{ backends: readonly unknown[]; names: ReadonlySet<string> }>) => {
+      const servers = await local("/repo");
+      expect(servers.backends).toEqual([own]);
+      expect([...servers.names].sort()).toEqual(["docs", "linear"]);
+    });
+    const engine = Object.assign(Object.create(ZerosEngine.prototype), {
+      mcpGateway: null, gatewayError: null, gatewayReloadChain: Promise.resolve(),
+      scopedMcpGateways: { roots: () => ["/repo", "organization:ws_owned"], get }, organizationMcp: { refreshLocal },
+      agents: { setGatewayServer: vi.fn(), refreshLocalMcpRoutes: vi.fn().mockResolvedValue(undefined) }, startGateway: vi.fn(),
+    });
+    try {
+      engine.reloadGateway();
+      await engine.gatewayReloadChain;
+      // The project gateway refreshes by root; the organization's is refreshed by its runtime, never as a repository root.
+      expect(get.mock.calls).toEqual([["/repo", [own], true]]);
+      expect(refreshLocal).toHaveBeenCalledWith(expect.any(Function), true);
+      engine.reloadGateway(false);
+      await engine.gatewayReloadChain;
+      expect(refreshLocal).toHaveBeenLastCalledWith(expect.any(Function), false);
+      // Running chats' routes follow each reload too (D39).
+      expect(engine.agents.refreshLocalMcpRoutes).toHaveBeenCalledTimes(2);
+    } finally { resolveGlobal.mockRestore(); resolveRepo.mockRestore(); }
   });
 });

@@ -160,6 +160,23 @@ export function GithubConnectionGroups({ userId, organizationId, organizationNam
   </>;
 }
 
+/** The same Add connection sheet, opened from a repository picker outside Settings › Connections. */
+export function AddGithubConnectionSheet({ userId, organizationId, organizationName, canManage, level, active, onClose, onConfigureIdentity }: {
+  userId: string; organizationId: string; organizationName: string; canManage: boolean; level: Level; active: boolean;
+  onClose(): void; onConfigureIdentity(): void;
+}) {
+  const levels = useGithubLevels(userId, organizationId, active);
+  const identity = useSharedGithub({ userId, organizationId, name: organizationName }, active);
+  const status = identity.read.data;
+  const app = status?.selectedMethod === "github-app" && status.methods["github-app"].configured && !identity.read.readError;
+  const visible = useVisibleInstallations(userId, organizationId, app ? status.generation : undefined, active);
+  if (!active || !levels.connections) return null;
+  return <AddConnection userId={userId} organizationId={organizationId} organizationName={organizationName} canManage={canManage}
+    connections={levels.connections} initialLevel={level} reinstalling={false} handoffError={null} visible={visible} status={status}
+    app={app} readError={identity.read.readError} onRefreshConnections={levels.refresh} onRefreshIdentity={identity.read.refresh}
+    onConfigureIdentity={() => { onClose(); onConfigureIdentity(); }} onClose={onClose} onConnected={() => { levels.refresh(); onClose(); }} />;
+}
+
 function AddConnection({ userId, organizationId, organizationName, canManage, connections, target, initialLevel, status, app, visible, readError, reinstalling, handoffError, onRefreshConnections, onRefreshIdentity,
   onConfigureIdentity, onClose, onConnected }: {
   userId: string; organizationId: string; organizationName: string; canManage: boolean; connections: CloudGithubLevelConnections;

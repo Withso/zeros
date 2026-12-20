@@ -29,9 +29,25 @@ function fixture(review: boolean) {
 const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0].text;
 
 describe("zeros_workspace agent tools", () => {
+  it("keeps compiled revisions within this workspace execution", async () => {
+    const f = fixture(false);
+    const client = await connect(await f.mcp.admit(randomUUID(), f.tools));
+    const fast = await client.callTool({ name: "visualize_present", arguments: {
+      title: "Runs", chart: "line", columns: ["Day", "Count"], rows: [["Tue", 12], ["Wed", 14]],
+    } });
+    expect(text(fast)).toContain("zeros-visualization-v1");
+    const { document } = JSON.parse(text(await client.callTool({ name: "visualize_create", arguments: { template: "chart" } })));
+    const { revision } = JSON.parse(text(await client.callTool({ name: "visualize_compile", arguments: { document } })));
+    const show = { name: "visualize_present", arguments: { revision } };
+    expect(text(await client.callTool(show))).toContain(document.title);
+    const other = fixture(false);
+    const second = await connect(await other.mcp.admit(randomUUID(), other.tools));
+    expect((await second.callTool(show)).isError).toBe(true);
+  });
+
   it("offers terminal output and the workspace diff without code review, and neither lists nor runs review tools", async () => {
     const f = fixture(false), client = await connect(await f.mcp.admit(randomUUID(), f.tools));
-    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(["GetTerminalOutput", "GetWorkspaceDiff"]);
+    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "artifact_present", "visualize_compile", "visualize_create", "visualize_present"]);
     expect(client.getInstructions()).toBe(WORKSPACE_TOOL_INSTRUCTIONS);
     expect(WORKSPACE_TOOL_INSTRUCTIONS).toContain("zeros cloud");
     const review = await client.callTool({ name: "code_review_list", arguments: {} });
@@ -78,7 +94,7 @@ describe("zeros_workspace agent tools", () => {
     const client = await connect(reviewing);
     expect((await client.listTools()).tools.length).toBeGreaterThan(2);
     mcp.revokeReview();
-    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(["GetTerminalOutput", "GetWorkspaceDiff"]);
+    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "artifact_present", "visualize_compile", "visualize_create", "visualize_present"]);
     expect((await client.callTool({ name: "code_review_list", arguments: {} })).isError).toBe(true);
     expect(text(await client.callTool({ name: "GetWorkspaceDiff", arguments: {} }))).toBe("+changed\n");
     const retired = await fetch(reviewOnly.servers.zeros_workspace.url, { method: "POST", headers: { ...reviewOnly.servers.zeros_workspace.headers, "Content-Type": "application/json" }, body: "{}" });
@@ -95,7 +111,7 @@ describe("zeros_workspace agent tools", () => {
     expect(() => tools.listTools()).toThrow();
     await expect(tools.callTool("GetTerminalOutput", {}, new AbortController().signal)).rejects.toThrow();
     tools.withdrawReview();
-    expect(tools.listTools().map(tool => tool.name)).toEqual(["GetTerminalOutput", "GetWorkspaceDiff"]);
+    expect(tools.listTools().map(tool => tool.name)).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "visualize_create", "visualize_compile", "visualize_present", "artifact_present"]);
     expect(text(await tools.callTool("GetTerminalOutput", {}, new AbortController().signal))).toBe("ok");
     await expect(tools.callTool("code_review_list", {}, new AbortController().signal)).rejects.toThrow();
   });

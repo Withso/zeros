@@ -46,6 +46,7 @@ describe("organization cloud pause", () => {
     const { paused, markup } = read();
     expect(paused).toBe(true);
     expect(markup).toContain("You&#x27;re on Hold in this organization.");
+    expect(markup).toContain("Upgrade to Pro");
   });
 
   it("keeps cloud available on a Pro or free seat, and before the seat is known", () => {

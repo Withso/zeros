@@ -26,6 +26,7 @@ import {
   openLocalLink,
   resolveLocalLinkScheme,
 } from "../../../platform/local-links";
+import { isFeatureEnabled } from "../../../config/release-channel";
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../../state/use-cached-read";
 import { useWorkspaceStore } from "../../../state/store";
@@ -111,8 +112,11 @@ export function LocalLinksProvider({
     },
     { enabled: active && status === "connected", maxAgeMs: 30_000 },
   );
+  // Cloud links open from the control plane as the signed-in account, so any
+  // chat (Local, organization or cloud) may show them.
+  const cloud = isFeatureEnabled("cloud-workspaces");
   useEffect(() => {
-    if (!local || !active) return;
+    if (!(local || cloud) || !active) return;
     let current = true;
     void resolveLocalLinkScheme().then((value) => {
       if (current) setScheme(value);
@@ -120,7 +124,7 @@ export function LocalLinksProvider({
     return () => {
       current = false;
     };
-  }, [local, active]);
+  }, [local, cloud, active]);
   useEffect(() => {
     if (!key || !active || !bridge) return;
     const off = bridge.on("DB_CHANGED", (message) => {
@@ -158,20 +162,22 @@ export function LocalLinksProvider({
       cwd,
       index,
     });
+  const cloudEnabled = !!scheme && cloud;
   const navigate = useCallback(
     (href: string) => {
-      if (active && enabled) openLocalLink(href);
+      if (active && (enabled || cloudEnabled)) openLocalLink(href);
     },
-    [active, enabled],
+    [active, enabled, cloudEnabled],
   );
   const value = useMemo(
     () => ({
       enabled,
+      cloud: cloudEnabled,
       scheme: scheme ?? ("zeros" as const),
       index: enabled ? index : null,
       navigate,
     }),
-    [enabled, scheme, index, navigate],
+    [enabled, cloudEnabled, scheme, index, navigate],
   );
   return (
     <LocalLinksContext.Provider value={value}>

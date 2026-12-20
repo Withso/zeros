@@ -16,7 +16,48 @@ import {
   SubscriptionError,
   type SubscriptionAccount,
   type SubscriptionDriver,
+  type SubscriptionFailure,
 } from "./provider-subscription-controller";
+
+const FAILURE_LINE =
+  /\b(?:error|fail(?:ed|ure)?|invalid|expired|denied|unauthori[sz]ed|forbidden|not (?:allowed|enabled|available|found|permitted)|unable|could ?n[o']t|cannot|can't|disabled|turned off|no (?:active )?(?:subscription|plan)|rate.?limit(?:ed)?|timed? ?out)\b/i;
+
+/** The last short failure line the Claude CLI printed, without links or
+ * token-like runs, plus plain advice for the common causes. The raw output
+ * never leaves Electron main. */
+export function claudeSignInFailure(
+  output: string,
+): SubscriptionFailure | undefined {
+  const lines = stripVTControlCharacters(output).split(/\r\n|\r|\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (!FAILURE_LINE.test(lines[index])) continue;
+    const reason = lines[index]
+      .replace(/[a-z][a-z0-9+.-]*:\/\/\S*/gi, " ")
+      .replace(/\b(?:sk-ant-|sk-|ghp_|gho_|ghs_)\S*/gi, " ")
+      .replace(/[A-Za-z0-9_\-+/=#.~%]{24,}/g, " ")
+      .replace(/^[\s>*•✗✘×!-]*(?:error\s*:\s*)?/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if ((reason.match(/[a-z]/gi)?.length ?? 0) < 4) continue;
+    const short = reason.length > 150 ? `${reason.slice(0, 149).trimEnd()}…` : reason;
+    return { reason: short, advice: claudeSignInAdvice(short) };
+  }
+  return undefined;
+}
+
+function claudeSignInAdvice(reason: string): string | undefined {
+  if (
+    /\b(?:invalid|expired|wrong|incorrect|bad)\b/i.test(reason) &&
+    /\b(?:code|grant|state|authori[sz]ation)\b/i.test(reason)
+  )
+    return "The sign-in code was wrong or had expired. Connect again and paste the newest code.";
+  if (
+    /\b(?:subscription|plan)\b/i.test(reason) &&
+    /\b(?:no|not|without|requires?|missing|inactive)\b/i.test(reason)
+  )
+    return "This account has no Claude plan. Use an API key instead.";
+  return undefined;
+}
 
 export interface SubscriptionRuntime {
   command: string;
@@ -310,7 +351,13 @@ export function createSubscriptionDriver(
                   result.error ||
                   result.signal
                 )
-                  throw new SubscriptionError("failed");
+                  throw new SubscriptionError(
+                    "failed",
+                    signal.aborted
+                      ? undefined
+                      : (claudeSignInFailure(tails.stderr) ??
+                          claudeSignInFailure(tails.stdout)),
+                  );
                 await opened;
               } finally {
                 proc.child.stdout?.off("data", onStdout);

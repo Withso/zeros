@@ -15,6 +15,7 @@ import type { DiscoveredMcpServerWire, DiscoveredMcpSourceWire } from "../../../
 import { looksSecretEnvName, setMcpSecret } from "../../agent/mcp-secrets";
 import { mcpDraftError, secretChangesFromDraft, type McpSecretChanges } from "../mcp-form-save";
 import { MCP_SECRET_SENTINEL, readRawServers, secureDraftFromServer, serverFromDraft, type RawServer } from "../mcp-server-model";
+import { foundToolName } from "../customize/mcp-drawer-model";
 
 const storage = vi.hoisted(() => ({ legacy: new Map<string, string>(), directory: "" }));
 vi.mock("../../../platform/secrets", () => ({
@@ -30,7 +31,7 @@ vi.mock("../../../../engine/settings/files", async importOriginal => ({
 const source = readFileSync(new URL("../mcp-import-dialog.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile("mcp-import-dialog.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const declarations = ast.statements.filter(node => ts.isFunctionDeclaration(node) &&
-  ["looksSecretHeaderValue", "isSecretHeader", "importToSettings", "importNameErrors", "selectedImports", "sameImportEntry"].includes(node.name?.text ?? ""))
+  ["looksSecretHeaderValue", "isSecretHeader", "importToSettings", "importNameErrors", "selectedImports", "sameImportEntry", "savedServersUnreadable"].includes(node.name?.text ?? ""))
   .map(node => node.getText(ast).replace(/^export /, "")).join("\n");
 let handler = "";
 (function visit(node: ts.Node) {
@@ -104,7 +105,7 @@ function harness(servers: DiscoveredMcpServerWire[], extraSources: DiscoveredMcp
     selected: new Set(sources.flatMap(src => src.servers.map(srv => `${src.source}::${srv.name}`))),
     names: {} as Record<string, string>, imported: new Set<string>(), credentialIds: { current: new Map<string, string>() },
     importGeneration: { current: 0 }, importPending: { current: false },
-    keyOf: (a: string, b: string) => `${a}::${b}`, importToSettings: importer,
+    keyOf: (a: string, b: string) => `${a}::${b}`, importToSettings: importer, foundToolName,
     runtimeExecutionKey: () => "local-generation", bridge: { executionIdentity: {}, status: "connected" },
     write: vi.fn(async (patch: Record<string, unknown>) => { opSettingsWrite("user", patch); }),
     bridgeSettingsRead: vi.fn(async () => opSettingsRead("user")),

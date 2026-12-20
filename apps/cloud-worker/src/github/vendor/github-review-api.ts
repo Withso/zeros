@@ -25,6 +25,7 @@ const commentSchema = z.object({
     .nullable(),
   createdAt: githubDate,
   updatedAt: githubDate,
+  lastEditedAt: githubDate.nullable().optional(),
   originalCommit: z.object({ oid: githubSha }).nullable(),
   diffHunk: z.string().max(100_000).optional(),
 });
@@ -67,7 +68,7 @@ const threadsQuery = `query($id:ID!,$after:String) {
   node(id:$id) { ... on PullRequest { id headRefOid baseRefOid
     reviewThreads(first:50,after:$after) { pageInfo { hasNextPage endCursor } nodes {
       id path diffSide startLine line originalStartLine originalLine isResolved isOutdated viewerCanResolve viewerCanUnresolve
-      comments(first:50) { pageInfo { hasNextPage endCursor } nodes { id databaseId body url createdAt updatedAt diffHunk
+      comments(first:50) { pageInfo { hasNextPage endCursor } nodes { id databaseId body url createdAt updatedAt lastEditedAt diffHunk
         author { login avatarUrl __typename } originalCommit { oid } } }
     } }
   } }
@@ -147,6 +148,7 @@ function projectThread(thread: Thread) {
       url: safeUrl(row.url),
       createdAt: Date.parse(row.createdAt),
       updatedAt: Date.parse(row.updatedAt),
+      editedAt: row.lastEditedAt ? Date.parse(row.lastEditedAt) : null,
       commitSha: row.originalCommit?.oid ?? null,
     }))
     .filter((row) => {

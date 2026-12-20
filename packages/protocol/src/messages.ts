@@ -526,6 +526,27 @@ export interface AgentStopBackgroundTaskMessage extends BaseMessage {
   taskId: string;
 }
 
+/** Read the end of one background shell task's output (read-only, no turn).
+ * Answered by WORKSPACE_RESPONSE with a BackgroundTaskOutput result. */
+export interface AgentBackgroundTaskOutputMessage extends BaseMessage {
+  type: "AGENT_BACKGROUND_TASK_OUTPUT";
+  agentId: string;
+  sessionId: string;
+  executionId?: ExecutionId;
+  taskId: string;
+}
+
+/** The newest part of a background task's output, as plain text. */
+export interface BackgroundTaskOutput {
+  taskId: string;
+  /** The end of the output (the provider keeps the last few KiB); escape sequences included. */
+  output: string;
+  /** Bytes the whole output holds. */
+  totalBytes: number;
+  /** True when `output` is only the end of a longer output. */
+  truncated: boolean;
+}
+
 /** Inject a user message into the RUNNING turn (mid-turn "steering") without
  *  cancelling it. Only valid while an AGENT_PROMPT for the same session is
  *  still in flight, and only for adapters that advertise
@@ -1126,6 +1147,7 @@ export interface BridgeAgentFailure {
     | "prompt"
     | "cancel"
     | "stopBackgroundTask"
+    | "readBackgroundTaskOutput"
     | "setMode";
   agentId?: string;
   /** A user-actionable next step written for the end user. Toasts suppress
@@ -1178,7 +1200,10 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   message: string;
   remediation?: string;
   /** Local archive feedback. Older engines omit this. */
-  context?: { archiveInUse: true } | { unpushedHead: string };
+  context?: { archiveInUse: true } | { unpushedHead: string } | {
+    /** Local only: GitHub over SSH was blocked and HTTPS can be offered. Answer with `git.githubHttps`. */
+    githubHttpsOffer: string;
+  };
   /** Cloud worker, activated workspace only: which step of a person's operation refused (closed, diagnostic). */
   failure?: ClientOperationFailure;
   /** Cloud worker: why a Git command failed (closed: credential_missing, auth_rejected, permission_denied, repository_not_found,
@@ -1230,6 +1255,10 @@ export interface PtyCreateMessage extends BaseMessage {
    *  `resumed` with only that output; otherwise it answers with the usual snapshot. Older workers ignore both. */
   outputStream?: string;
   outputOffset?: number;
+  /** The client's scrollback size per terminal (see terminal-scrollback). The
+   *  mirror keeps that much history and sizes its reattach replay from it; the
+   *  latest create for an id sets it. Absent or unknown values use the default. */
+  scrollbackBytes?: number;
 }
 export interface PtyCreatedMessage extends BaseMessage {
   type: "PTY_CREATED";
@@ -1333,6 +1362,14 @@ export interface PtyListResultMessage extends BaseMessage {
    * deliberately does NOT bump PROTOCOL_VERSION, which would strand an updated
    * remote peer against a desktop engine that has not shipped yet. */
   processPids?: number[];
+  /** Local-only, additive like processPids: the numbered workspace that owns
+   *  each terminal or agent process-group root, as `w-310 · zeros`. Never a
+   *  title, path or session ID; roots outside a numbered workspace are absent. */
+  processWorkspaces?: PtyProcessWorkspace[];
+}
+export interface PtyProcessWorkspace {
+  pid: number;
+  workspace: string;
 }
 /** Engine → all clients: the shared terminal set changed (one was created or
  *  exited). Clients re-fetch PTY_LIST so every device's tab strip stays in
@@ -1386,6 +1423,7 @@ export type BridgeMessage =
   | AgentPromptMessage
   | AgentCancelMessage
   | AgentStopBackgroundTaskMessage
+  | AgentBackgroundTaskOutputMessage
   | AgentSteerMessage
   | AgentCloseSessionMessage
   | AgentPermissionResponseMessage

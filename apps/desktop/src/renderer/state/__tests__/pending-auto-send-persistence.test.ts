@@ -58,6 +58,10 @@ function draft(text: string) {
   return { text, attachments: [], json: null };
 }
 
+function row(id: string, text: string) {
+  return { id, ...draft(text) };
+}
+
 function stateWith(
   chats: Record<string, ReturnType<typeof draft>>,
   pendingAutoSend: Record<string, number>,
@@ -146,6 +150,52 @@ describe("pending auto-send persistence", () => {
     expect(loaded.autoSend).toEqual({});
   });
 
+  it("writes the parked rows in order with their arm, not as the composer draft", () => {
+    const { store } = installStorage();
+    persistDraftsNow({
+      chatComposerDrafts: { "chat-1": draft("the next message") },
+      editComposerDrafts: {},
+      pendingAutoSend: { "chat-1": 500 },
+      parkedTurns: { "chat-1": [row("a", "the message I queued"), row("b", "and the one after it")] },
+    } as unknown as WorkspaceState);
+    const written = JSON.parse(store.get(KEY)!);
+    expect(written.parked["chat-1"]).toEqual([row("a", "the message I queued"), row("b", "and the one after it")]);
+    expect(loadPersistedDrafts().parked["chat-1"]).toEqual([row("a", "the message I queued"), row("b", "and the one after it")]);
+    expect(written.chats["chat-1"].text).toBe("the next message");
+    expect(written.autoSend).toEqual({ "chat-1": 500 });
+  });
+
+  it("moves a parked turn out of the composer draft in a document written before parked turns left it", () => {
+    // An upgrade inside the setup window must still send the turn, from its
+    // queue row, and leave the composer free.
+    const { store } = installStorage();
+    vi.setSystemTime(10_000_000);
+    store.set(KEY, JSON.stringify({
+      chats: { fresh: draft("send me when ready"), stale: draft("yesterday's idea"), typed: draft("just typing") },
+      edits: {},
+      autoSend: { fresh: 10_000_000 - 2_000, stale: 10_000_000 - PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS - 1 },
+    }));
+    const loaded = loadPersistedDrafts();
+    expect(loaded.parked).toEqual({ fresh: [row("restored-0", "send me when ready")] });
+    expect(Object.keys(loaded.chats).sort()).toEqual(["stale", "typed"]);
+    expect(recoverPendingAutoSend(loaded, 10_000_000)).toEqual({ fresh: 10_000_000 - 2_000 });
+  });
+
+  it("reads the single parked turn an earlier build wrote as one row, and keeps the composer draft", () => {
+    const { store } = installStorage();
+    vi.setSystemTime(10_000_000);
+    store.set(KEY, JSON.stringify({
+      chats: { "chat-1": draft("the next message") },
+      edits: {},
+      autoSend: { "chat-1": 10_000_000 - 2_000 },
+      parked: { "chat-1": draft("the message I queued"), empty: [], broken: { text: 3 } },
+    }));
+    const loaded = loadPersistedDrafts();
+    expect(loaded.parked).toEqual({ "chat-1": [row("restored-0", "the message I queued")] });
+    expect(loaded.chats["chat-1"].text).toBe("the next message");
+    expect(recoverPendingAutoSend(loaded, 10_000_000)).toEqual({ "chat-1": 10_000_000 - 2_000 });
+  });
+
   it("ignores malformed intent entries instead of failing the boot read", () => {
     const { store } = installStorage();
     store.set(
@@ -169,7 +219,8 @@ describe("recoverPendingAutoSend", () => {
     expect(
       recoverPendingAutoSend(
         {
-          chats: { "chat-1": draft("send me when ready") },
+          chats: {},
+          parked: { "chat-1": [row("a", "send me when ready")] },
           edits: {},
           autoSend: { "chat-1": now - 2_000 },
         },
@@ -178,20 +229,21 @@ describe("recoverPendingAutoSend", () => {
     ).toEqual({ "chat-1": now - 2_000 });
   });
 
-  it("drops an intent whose draft no longer holds anything to send", () => {
-    // The draft IS the payload. Without it the park would arm a send with an
-    // empty composer, which the drain refuses anyway — so it would sit armed
+  it("drops an intent whose parked turn no longer holds anything to send", () => {
+    // The parked turn IS the payload. Without it the park would arm a send with
+    // nothing in it, which the drain refuses anyway — so it would sit armed
     // forever, exactly the state this whole fix exists to remove.
     expect(
       recoverPendingAutoSend(
-        { chats: {}, edits: {}, autoSend: { "chat-1": now - 2_000 } },
+        { chats: {}, parked: {}, edits: {}, autoSend: { "chat-1": now - 2_000 } },
         now,
       ),
     ).toEqual({});
     expect(
       recoverPendingAutoSend(
         {
-          chats: { "chat-1": draft("   ") },
+          chats: {},
+          parked: { "chat-1": [row("a", "   ")] },
           edits: {},
           autoSend: { "chat-1": now - 2_000 },
         },
@@ -210,7 +262,8 @@ describe("recoverPendingAutoSend", () => {
     expect(
       recoverPendingAutoSend(
         {
-          chats: { "chat-1": attachmentOnly },
+          chats: {},
+          parked: { "chat-1": [{ id: "a", ...attachmentOnly }] },
           edits: {},
           autoSend: { "chat-1": now - 2_000 },
         },
@@ -221,12 +274,13 @@ describe("recoverPendingAutoSend", () => {
 
   it("does not fire a stale intent on a much later launch", () => {
     // Reopening the app tomorrow must not silently dispatch yesterday's
-    // half-thought prompt to an agent. The draft is still in the composer, in
-    // view, where the user can send it deliberately.
+    // half-thought prompt to an agent. The turn keeps its queue row, in view,
+    // where the user can send it deliberately.
     expect(
       recoverPendingAutoSend(
         {
-          chats: { "chat-1": draft("yesterday's idea") },
+          chats: {},
+          parked: { "chat-1": [row("a", "yesterday's idea")] },
           edits: {},
           autoSend: {
             "chat-1": now - PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS - 1,
@@ -243,7 +297,8 @@ describe("recoverPendingAutoSend", () => {
     expect(
       recoverPendingAutoSend(
         {
-          chats: { "chat-1": draft("hello") },
+          chats: {},
+          parked: { "chat-1": [row("a", "hello")] },
           edits: {},
           autoSend: {
             "chat-1": now + PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS + 1,
@@ -260,10 +315,11 @@ describe("recoverPendingAutoSend", () => {
     expect(
       recoverPendingAutoSend(
         {
-          chats: {
-            fresh: draft("keep me"),
-            stale: draft("too old"),
-            gone: draft(""),
+          chats: {},
+          parked: {
+            fresh: [row("a", "keep me")],
+            stale: [row("a", "too old")],
+            gone: [row("a", "")],
           },
           edits: {},
           autoSend: {

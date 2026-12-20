@@ -51,6 +51,91 @@ describe("session tools authority", () => {
     } finally { await f.gateway.dispose(); }
   });
 
+  it("labels the chat's servers that run under a generated name (D21, D49)", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "a", name: "Linear-acme", status: "connected" },
+        { id: "b", name: "linear_this_computer", status: "connected" },
+        { id: "c", name: "GitHub", status: "connected" },
+      ] }] });
+    (f.gateway as unknown as { executionMcpLabels: Map<string, ReadonlyMap<string, string>> }).executionMcpLabels
+      .set("session-a", new Map([["Linear-acme", "Linear · Acme"], ["linear-this-computer", "linear · This computer"]]));
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.label])).toEqual([
+        ["Linear-acme", "Linear · Acme"], ["linear_this_computer", "linear · This computer"], ["GitHub", undefined]]);
+    } finally { await f.gateway.dispose(); }
+  });
+
+  it("names a chat's servers for its notices as its Tools list does (B9)", async () => {
+    const f = fixture();
+    const internal = f.gateway as unknown as {
+      executionMcpLabels: Map<string, ReadonlyMap<string, string>>;
+      executionMcpNoticeNames: Map<string, { renamed?: ReadonlyMap<string, string>; ids?: ReadonlyMap<string, string> }>;
+    };
+    try {
+      expect(f.gateway.mcpNoticeNames("session-a")).toBeUndefined();
+      internal.executionMcpLabels.set("session-a", new Map([["Linear-acme", "Linear · Acme"], ["Linear-this-computer", "Linear · This computer"]]));
+      internal.executionMcpNoticeNames.set("session-a", { renamed: new Map([["Linear", "Linear-this-computer"]]), ids: new Map([["Linear-acme", "srv_linear"], ["Acme Wiki", "srv_wiki"]]) });
+      const names = f.gateway.mcpNoticeNames("session-a")!;
+      expect(names("Linear-acme")).toEqual({ label: "Linear · Acme", serverId: "srv_linear" });
+      expect(names("Linear-this-computer")).toEqual({ label: "Linear · This computer", localName: "Linear" });
+      // By the gateway's key for the name the server runs under.
+      expect(names("Acme_Wiki")).toEqual({ serverId: "srv_wiki" });
+      expect(names("Figma")).toBeUndefined();
+    } finally { await f.gateway.dispose(); }
+  });
+
+  it("labels only the server it names when another server's name differs by punctuation", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "a", name: "Linear-acme", status: "connected" },
+        { id: "b", name: "Linear_acme", status: "connected" },
+        { id: "c", name: "linear-this-computer", status: "connected" },
+        { id: "d", name: "linear_this_computer", status: "connected" },
+      ] }] });
+    (f.gateway as unknown as { executionMcpLabels: Map<string, ReadonlyMap<string, string>> }).executionMcpLabels
+      .set("session-a", new Map([["Linear-acme", "Linear · Acme"], ["linear-this-computer", "linear · This computer"]]));
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.label])).toEqual([
+        ["Linear-acme", "Linear · Acme"], ["Linear_acme", undefined],
+        ["linear-this-computer", "linear · This computer"], ["linear_this_computer", undefined]]);
+    } finally { await f.gateway.dispose(); }
+  });
+
+  it("keeps a labeled server that could not start from lending its label to another server", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [{ id: "d", name: "linear_this_computer", status: "connected" }] }] });
+    const internal = f.gateway as unknown as {
+      executionMcpLabels: Map<string, ReadonlyMap<string, string>>;
+      executionUnavailableMcp: Map<string, { name: string; detail: string }[]>;
+    };
+    internal.executionMcpLabels.set("session-a", new Map([["linear-this-computer", "linear · This computer"]]));
+    internal.executionUnavailableMcp.set("session-a", [{ name: "linear-this-computer", detail: "Its working directory is missing." }]);
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.status, entry.label])).toEqual([
+        ["linear_this_computer", "connected", undefined], ["linear-this-computer", "error", "linear · This computer"]]);
+    } finally { await f.gateway.dispose(); }
+  });
+
+  it("lists the servers Used in leaves out of the repository after those that run, once each (U6)", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [{ id: "a", name: "Linear", status: "connected" }] }] });
+    const internal = f.gateway as unknown as { executionMcpOffHere: Map<string, readonly string[]> };
+    internal.executionMcpOffHere.set("session-a", ["Notion", "linear", "notion"]);
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.status])).toEqual([["Linear", "connected"], ["Notion", "excluded"]]);
+      expect(result.groups![0]!.entries[1]!.id).toMatch(/^excluded:[0-9a-f]{64}$/);
+    } finally { await f.gateway.dispose(); }
+  });
+
   it("rejects a grouped snapshot arriving after the session ends", async () => {
     const f = fixture();
     let finish!: (value: SessionToolsInventorySnapshot) => void;

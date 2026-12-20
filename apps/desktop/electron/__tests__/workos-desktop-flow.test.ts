@@ -454,11 +454,79 @@ describe("WorkOS desktop hosted authorization", () => {
 
       expect(onError).toHaveBeenCalledOnce();
       expect(onError).toHaveBeenCalledWith("expired");
-      expect(harness.flow.acceptCallback({ state, code: "late-code" })).toBe(
-        false,
-      );
+      // The late code is never exchanged; the browser gets a fresh request instead (below).
+      harness.flow.acceptCallback({ state, code: "late-code" });
       expect(harness.exchangeCode).not.toHaveBeenCalled();
       expect(harness.persistSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Run 13: AuthKit's Resend on a page left open past the expiry finished the old request, and Zeros only logged it.
+  it.each([false, true])("opens a fresh request when the browser finishes an expired one (adding an account: %s)", async (addAccount) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    try {
+      const onError = vi.fn();
+      const opened: string[] = [];
+      const harness = setup({ onError, timeoutMs: 10 * 60_000, openExternal: async (url) => { opened.push(url); } });
+      await harness.flow.start({ fresh: addAccount });
+      const expiredState = callbackState(opened[0]!);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(onError).toHaveBeenCalledWith("expired");
+
+      // 75 minutes later the stale page completes.
+      await vi.advanceTimersByTimeAsync(65 * 60_000);
+      expect(harness.flow.acceptCallback({ state: expiredState, code: "stale-code" })).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(opened).toHaveLength(2);
+      const freshState = callbackState(opened[1]!);
+      expect(freshState).not.toBe(expiredState);
+      expect(new URL(opened[1]!).searchParams.get("fresh")).toBe(addAccount ? "1" : null);
+      // Only once: the same stale page cannot open another.
+      expect(harness.flow.acceptCallback({ state: expiredState, code: "stale-code" })).toBe(false);
+
+      vi.useRealTimers();
+      expect(harness.flow.acceptCallback({ state: freshState, code: "fresh-code" })).toBe(true);
+      await harness.completed.promise;
+      expect(harness.exchangeCode).toHaveBeenCalledOnce();
+      expect(harness.exchangeCode).toHaveBeenCalledWith({ code: "fresh-code", codeVerifier: expect.any(String) });
+      expect(opened).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens nothing for an expired request the person already replaced, a provider error, or a day-old page", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    try {
+      const opened: string[] = [];
+      const harness = setup({ onError: vi.fn(), timeoutMs: 10 * 60_000, openExternal: async (url) => { opened.push(url); } });
+      const expire = async () => {
+        await harness.flow.start();
+        const state = callbackState(opened.at(-1)!);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        return state;
+      };
+
+      const replaced = await expire();
+      await harness.flow.start();
+      expect(harness.flow.acceptCallback({ state: replaced, code: "stale-code" })).toBe(false);
+      harness.flow.cancel();
+
+      const failed = await expire();
+      expect(harness.flow.acceptCallback({ state: failed, error: "provider_error" })).toBe(false);
+
+      const old = await expire();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 + 60_000);
+      expect(harness.flow.acceptCallback({ state: old, code: "stale-code" })).toBe(false);
+      expect(harness.flow.acceptCallback({ state: "zeros-alpha.unknown", code: "stale-code" })).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(opened).toHaveLength(4);
+      expect(harness.exchangeCode).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

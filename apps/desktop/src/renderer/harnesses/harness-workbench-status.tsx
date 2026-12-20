@@ -34,7 +34,7 @@ import {
   type WorkbenchTab,
   type WorkbenchTabType,
 } from "../shell/workbench/tab-model";
-import type { PrCommitSummary } from "../platform/git";
+import type { PrCommitSummary, Workspace } from "../platform/git";
 import { invalidateWorkspacePrRefs } from "../shell/pr/pr-ref-version";
 import { workbenchStatusKey } from "../shell/workbench/tab-status-model";
 import { FileViewer } from "../shell/workbench/tabs/file-viewer";
@@ -55,6 +55,10 @@ import {
 } from "../state/read-caches";
 import { designDirectoryTargetKeyForWorkspace } from "../state/design-directory-target";
 import { prefetchReviewLiveData } from "../shell/workbench/tabs/review-data";
+import { resetSavedReviewSnapshotsForTesting } from "../shell/workbench/tabs/review-saved-snapshot";
+
+// Each scenario opens a cold Review; a copy saved by an earlier scenario would warm it.
+resetSavedReviewSnapshotsForTesting();
 
 const targets = {
   a: {
@@ -273,6 +277,24 @@ const provider: ReviewProvider = {
     throw new Error("No fixture writes");
   },
 };
+/** A cloud PR's published diff GitHub could not produce (406), and the Review diffs the person retried. */
+let diffUnavailable: "too_large" | "diff_unavailable" | null = null;
+const retriedDiffs: string[] = [];
+const publishedDiffProvider: ReviewProvider = {
+  ...provider,
+  cacheKey: "github:status-fixture-published-diff",
+  getDiff: async () => {
+    if (diffUnavailable)
+      throw Object.assign(new Error(diffUnavailable === "too_large"
+        ? "GitHub reports this pull request's diff is too large."
+        : "GitHub can't produce this pull request's diff."), {
+        code: "GITHUB_DIFF_UNAVAILABLE",
+        category: diffUnavailable,
+      });
+    return { patch: "", headSha: "a".repeat(40), baseSha: "b".repeat(40) };
+  },
+  retryDiff: (target) => { retriedDiffs.push(target.reviewRef); },
+};
 let config: {
   type: WorkbenchTabType;
   folder: string;
@@ -281,6 +303,7 @@ let config: {
   copies: number;
   surface: "contract" | "feature";
   sub?: ReviewSubtab;
+  publishedDiff?: boolean;
 } = {
   type: "files",
   folder: cloudWorkspaceKey(targets.a),
@@ -388,9 +411,18 @@ function ContractBody({
     </>
   );
 }
+/** A Local worktree row for the Local placements; its ID is its folder, as the cloud rows' are. */
+function localFeatureWorkspace(folder: string): Workspace {
+  return {
+    id: folder, placement: "local", organizationId: folder === "/local/organization" ? targets.a.organizationId : null,
+    repoSlug: "fixture", repoRoot: folder, branch: "feature", baseBranch: "main", path: folder, status: "in-progress",
+    createdAt: 1, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null,
+    lastActiveAt: null,
+  };
+}
 function FeatureBody({ folder, tab }: { folder: string; tab: WorkbenchTab }) {
   const id = folder;
-  const workspace = getCloudWorkspaceRows().find((row) => row.path === folder)!;
+  const workspace = getCloudWorkspaceRows().find((row) => row.path === folder) ?? localFeatureWorkspace(folder);
   if (tab.type === "browser")
     return (
       <ActionsCtx.Provider
@@ -417,7 +449,7 @@ function FeatureBody({ folder, tab }: { folder: string; tab: WorkbenchTab }) {
   if (tab.type === "review")
     return (
       <ReviewView
-        provider={provider}
+        provider={config.publishedDiff ? publishedDiffProvider : provider}
         workspaceId={id}
         cwd={folder}
         baseBranch="main"
@@ -570,6 +602,11 @@ const fixture = {
       },
     });
   },
+  diffUnavailable(category: typeof diffUnavailable) {
+    diffUnavailable = category;
+    publish();
+  },
+  retriedDiffs,
   failNextReads(count: number) {
     nextReadFailures.set(config.folder, count);
   },

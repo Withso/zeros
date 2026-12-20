@@ -65,6 +65,27 @@ export function defaultDispatcherBase(
   return fallback ? branchBase(fallback.name) : null;
 }
 
+/** A branch a Create link names, as the source picker would pick it: a
+ * listed remote branch first, then a local one. "wait" until the fetched
+ * remote list and local branches have answered; null when neither has it. */
+export function linkedBranchBase(
+  name: string,
+  sources: {
+    catalogs: readonly (RepoBranchCatalog | undefined)[];
+    fetched: boolean;
+    localBranches: readonly Branch[] | undefined;
+    localKnown: boolean;
+  },
+): DispatcherBase | null | "wait" {
+  for (const catalog of sources.catalogs) {
+    if (catalog?.branchSource !== "remote" || !catalog.branches.some((b) => b.name === name)) continue;
+    const remote = catalog.remotes.find((r) => r.name === catalog.listedRemote);
+    if (remote) return branchBase(name, remote);
+  }
+  if (!sources.fetched || !sources.localKnown) return "wait";
+  return sources.localBranches?.some((b) => b.name === name) ? branchBase(name) : null;
+}
+
 /** A Local pick a switch to Cloud should keep visible. A local-only branch is
  * kept so Cloud says why it can't be used (cloudSourceBaseBranch's reason)
  * instead of silently falling back to the default; anything else has a Cloud

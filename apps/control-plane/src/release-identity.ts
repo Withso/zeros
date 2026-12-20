@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import type pg from "pg";
 import type { Config } from "./config.js";
 import { withSystemTx } from "./db.js";
-import type { MigrationStatus } from "./migrate.js";
+import { renamedMigrationAliasesFor, type MigrationStatus } from "./migrate.js";
 import { isNewerExpandMigration } from "./migration-phase.js";
 import { runtimeReleaseIdentity } from "./cloud/runtime-release.js";
 import { runtimeBuildDrainVersion } from "./cloud/runtime-build-drain.js";
@@ -47,6 +47,11 @@ export function createReleaseIdentityRoutes(config: Config, pool: pg.Pool, deps:
       const expectedSequence = Number(expectedHead?.slice(0, 4) ?? 0);
       const known = new Map(expected.map(row => [row.name, row.checksum]));
       const applied = new Map(rows.map(row => [row.name, row.checksum]));
+      // A renumbered migration keeps its original ledger row alongside the verified canonical row.
+      for (const { name, checksum } of expected) {
+        if (!checksum || applied.get(name) !== checksum) continue;
+        for (const alias of renamedMigrationAliasesFor(name)) known.set(alias, checksum);
+      }
       const invalid = expected.length === 0 || applied.size !== rows.length || rows.some(row =>
         known.has(row.name) ? known.get(row.name) !== row.checksum : !isNewerExpandMigration(row, expectedSequence));
       migrations = {

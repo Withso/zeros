@@ -35,6 +35,8 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { useTerminalStore } from "./terminal-store";
 import { openWorkbenchTerminal } from "../workbench/open-terminal";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
+import { recordLastRunAction } from "./last-run-action";
+import { clearRunPending, setRunPending } from "./run-pending-store";
 
 /** This renderer's platform in the run-actions vocabulary (mac/linux/win),
  *  or null when undetectable (then no action is filtered out). */
@@ -56,7 +58,7 @@ export function readRunActions(
 export interface RunControl {
   /** Platform-eligible actions, normalized (exactly one isDefault). Empty =
    *  the repo defines no run actions → the Run sub-tab shows its "Add run
-   *  script" state. */
+   *  action" state. */
   actions: RunAction[];
   /** True once `actions` reflects RESOLVED settings on a runnable surface —
    *  false while settings are still loading (or there's no chat/workspace),
@@ -132,6 +134,7 @@ export function useRunControl(
       });
       recordWorkspaceActivity(folderKey);
       const start = async (confirmation?: string) => {
+        setRunPending(sessionId, "starting");
         try {
           const res = await workspaceStartRun({
             workspaceId,
@@ -157,6 +160,7 @@ export function useRunControl(
           // replay, and render an instantly-"(exited)" blank pane — immediately
           // after the user pressed Stop.
           if (res.cancelled) return;
+          recordLastRunAction(workspaceId, action.id);
           // An EXITED session is force-dropped first so the recreate re-mounts
           // and reattaches to the fresh engine PTY (closeSession would refuse
           // to drop a folder's last tab); an ALIVE one is reused (focused); a
@@ -178,6 +182,8 @@ export function useRunControl(
           toast.error(
             `Couldn't start ${action.name}: ${err instanceof Error ? err.message : String(err)}`,
           );
+        } finally {
+          clearRunPending(sessionId, "starting");
         }
       };
       void start();
@@ -197,7 +203,11 @@ export function useRunControl(
     (actionId: string) => {
       if (!folderKey) return;
       const sessionId = runSessionId(folderKey, actionId);
+      // Cleared by the next status read that no longer shows the run live
+      // (useRunStatuses): a cloud kill answers before the VM reports the exit.
+      setRunPending(sessionId, "stopping");
       void (isCloudWorkspace(folderKey) ? ptyKill({ sessionId }) : workspaceStopRun({ workspaceId, sessionId })).catch((err) => {
+        clearRunPending(sessionId, "stopping");
         toast.error(
           `Couldn't stop the run: ${err instanceof Error ? err.message : String(err)}`,
         );

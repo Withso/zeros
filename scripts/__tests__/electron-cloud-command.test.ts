@@ -47,6 +47,8 @@ describe("pnpm electron:cloud", () => {
       .toEqual({ action: "preview", args: ["zd-ab12cd34/ffffffffffff", "--instances", "4"], runtime: undefined });
     expect(electronCloudCommand(["--instances", "2", "--env", "zd-2/0123456789ab"], {}))
       .toEqual({ ...preview, args: ["zd-2/0123456789ab", "--instances", "2"] });
+    expect(electronCloudCommand(["--env", "zd-ab12cd34/0123456789ab", "--fixture", "b,a", "--instances", "2"], {}))
+      .toEqual({ action: "preview", args: ["zd-ab12cd34/0123456789ab", "--instances", "2", "--fixture", "b,a"], runtime: undefined });
   });
 
   it.each([
@@ -63,6 +65,12 @@ describe("pnpm electron:cloud", () => {
     [["--env", "zd-2/0123456789ab", "--stop"], /--stop/],
     [["--env", "zd-2/0123456789ab", "--runtime", SHA], /--runtime/],
     [["--instances", "2"], /needs --env/],
+    [["--env", "zd-ab12cd34/0123456789ab", "--fixture", "a,b"], /one fixture from a to f per copy/],
+    [["--env", "zd-ab12cd34/0123456789ab", "--instances", "2", "--fixture", "a"], /one fixture from a to f per copy/],
+    [["--env", "zd-ab12cd34/0123456789ab", "--fixture", "g"], /one fixture from a to f per copy/],
+    [["--env", "zd-ab12cd34/0123456789ab", "--fixture"], /one fixture from a to f per copy/],
+    [["--env", "zd-ab12cd34/0123456789ab", "--fixture", "a", "--fixture", "a"], /--fixture/],
+    [["--env", "zd-2/0123456789ab", "--fixture", "a"], /on-demand preview/],
     [["--run-only", "--instances", "2"], /needs --env/],
   ])("refuses %j", (argv, message) => {
     expect(() => electronCloudCommand(argv, {})).toThrow(message);

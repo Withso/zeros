@@ -5,6 +5,7 @@ import { LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, Loca
 import { LOCAL_COMMAND_APPROVALS_EVENT, LOCAL_COMMAND_OPEN_EVENT, type LocalCommandApprovalView, type LocalCommandDecision } from "../../../shared/local-commands";
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
+import { refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 
 export type { LocalCommandApprovalView, LocalCommandDecision };
 
@@ -49,6 +50,7 @@ export function isDecidingLocalCommand(requestId: string): boolean { return deci
 
 // Main can accept a decision only for a pending request it owns.
 export async function decideLocalCommand(requestId: string, decision: LocalCommandDecision): Promise<void> {
+  refuseRemoteValues(requestId);
   if (deciding.has(requestId)) return;
   deciding.add(requestId); changed();
   try { await nativeInvoke("local_commands_decide", { requestId, decision }); }
@@ -63,13 +65,16 @@ export const setAlwaysAllowLocalCommands = (enabled: boolean) => nativeInvoke<bo
 
 // List connected Macs without waking the workspace.
 export async function listWorkspaceMacs(workspaceId: string): Promise<readonly LocalCommandMac[]> {
+  refuseRemoteValues(workspaceId);
   const { macs } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${z.string().uuid().parse(workspaceId)}/macs`, LocalCommandMacsReplySchema, undefined,
     { syncField: true, clientFeatures: [MAC_MACHINES_FEATURE] });
   return macs;
 }
-// Connect only this Mac; main supplies its registered credentials.
-export async function connectThisMac(workspaceId: string) { return LocalCommandConnectReplySchema.parse(await nativeInvoke("local_commands_connect", { workspaceId })); }
+// Connect only this Mac; main supplies its registered credentials. A remote
+// value is never a Cloud workspace, so it grants no Connect authority.
+export async function connectThisMac(workspaceId: string) { refuseRemoteValues(workspaceId); return LocalCommandConnectReplySchema.parse(await nativeInvoke("local_commands_connect", { workspaceId })); }
 export async function disconnectMac(workspaceId: string, deviceId: string) {
+  refuseRemoteValues(workspaceId, deviceId);
   return LocalCommandDisconnectReplySchema.parse(await nativeInvoke("local_commands_disconnect", { workspaceId, deviceId }));
 }
 

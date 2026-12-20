@@ -2,12 +2,14 @@
 // useNewTabHotkeys — Conversation pane tab creation shortcuts
 // ──────────────────────────────────────────────────────────
 //
-//   ⌘T   → new chat with the configured default model
+//   ⌘T   → new chat with the configured default model (in a workbench
+//          terminal, the terminal panel opens a terminal instead)
 //   ⌘⇧T  → new default terminal-agent tab (feature enabled only)
 
 import { useEffect } from "react";
 import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 import { requestNavigationFocus } from "../shared/ui/navigation-focus";
+import { workbenchTerminalTarget } from "./terminal/terminal-hotkeys";
 
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { useExperimentalFeature } from "../features/settings/experimental-features";
@@ -50,6 +52,7 @@ export function useNewTabHotkeys(agentTabsEnabled = true): void {
         agentTabsEnabled,
       );
       if (!shortcut) return;
+      if (shortcut === "chat" && workbenchTerminalTarget(event.target)) return;
       const folder = selectActiveFolder(useWorkspaceStore.getState());
       if (!folder) return;
 

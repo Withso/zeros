@@ -338,10 +338,10 @@ export async function runModelMenuSmoke({
     })
     .catch(() => null);
   check(
-    "composer renders effort/Fast as 80%-opacity fg2 metadata",
+    "composer renders effort/Fast as plain fg2 metadata",
     pillMetadataPresentation?.text === "Medium" &&
       pillMetadataPresentation.color === pillMetadataPresentation.fg2 &&
-      pillMetadataPresentation.opacity === "0.8",
+      pillMetadataPresentation.opacity === "1",
     JSON.stringify(pillMetadataPresentation),
   );
   check(
@@ -393,6 +393,12 @@ export async function runModelMenuSmoke({
     (await footer.getByRole("button", { name: "Edit", exact: true }).count()) === 1 &&
       ((await footer.textContent()) ?? "").replace(/\s+/g, "").startsWith("Edit"),
   );
+  check(
+    "models sit in an inner card; Edit stays outside it",
+    (await page.locator("[data-model-picker-panel] [cmdk-input]").count()) === 1 &&
+      (await page.locator("[data-model-picker-panel] [data-model-picker-footer]").count()) === 0 &&
+      (await page.locator("[data-model-picker-panel]").evaluate((el) => getComputedStyle(el).borderTopWidth)) === "1px",
+  );
   const effortTrigger = page.locator("[data-model-effort-trigger]");
   const searchBox = await searchInput.boundingBox();
   const effortBox = await effortTrigger.boundingBox();
@@ -409,6 +415,10 @@ export async function runModelMenuSmoke({
     "an agent page has no title",
     (await page.locator("[data-model-section-heading]").count()) === 0 &&
       (await page.locator("[cmdk-item]").count()) > 1,
+  );
+  check(
+    "agent page rows carry no logo (Chat-Pick-05)",
+    (await page.locator("[cmdk-item] svg:not([aria-label=\"Selected model\"])").count()) === 0,
   );
   await page.keyboard.press("ArrowLeft");
   check("← returns to Favorites", (await modelPage()) === "favorites");
@@ -448,6 +458,19 @@ export async function runModelMenuSmoke({
     "search rows have no Edit, Dock or other row-end action",
     (await page.locator("[cmdk-item] button").count()) === 0,
   );
+  check(
+    "search rows carry no logo and no check (Chat-Pick-11)",
+    (await page.locator("[cmdk-item] svg:not([aria-label=\"Selected model\"])").count()) === 0 &&
+      (await page.locator('[cmdk-item] [aria-label="Selected model"]').count()) === 0,
+  );
+  const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
+  await clearSearch.click();
+  check(
+    "the clear-× empties search and returns to Favorites",
+    (await searchInput.inputValue()) === "" && (await modelPage()) === "favorites" &&
+      (await clearSearch.count()) === 0,
+  );
+  await searchInput.fill("GPT-6");
   await searchInput.fill("Fable");
   const expectedFableResults = ["Fable 5", "Fable 5.1", "Fable 5.2"];
   const fableSearchResults = await filteredModelNames();
@@ -477,6 +500,11 @@ export async function runModelMenuSmoke({
   await effortTrigger.click();
   const maxEffort = page.getByRole("menuitemradio", { name: "Max", exact: true });
   check("Effort opens a submenu", await waitFor(() => maxEffort.isVisible(), "effort-submenu"));
+  // Radix arms a menu's outside-pointer listener in a setTimeout(0) after it
+  // mounts, so the opening click cannot dismiss it. Chromium may run the next
+  // input before that timer, and the outside click is then ignored. Equal-delay
+  // timers run in order, so one page timer turn proves the listener is armed.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
   await page.mouse.click(5, 5);
   check(
     "a click outside closes only the submenu",

@@ -25,10 +25,6 @@
       "apps/desktop/src/renderer/features/agent/question-card.tsx": {
         "rounded-[3px]": 1
       },
-      "apps/desktop/src/renderer/features/browser/browser-agent-picture-in-picture.tsx": {
-        "rounded-[2px]": 1,
-        "shadow-[0_14px_42px_rgba(0,0,0,.38)]": 1
-      },
       "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx": {
         "z-[100000]": 2,
         "z-[100001]": 1,
@@ -49,7 +45,6 @@
         "pl-[clamp(1.5rem,5vw,6.25rem)]": 1
       },
       "apps/desktop/src/renderer/features/repositories/repositories-panel.tsx": {
-        "leading-[1.6]": 3,
         "tracking-[0.25em]": 1
       },
       "apps/desktop/src/renderer/features/settings/code-theme-preview.tsx": {
@@ -133,17 +128,14 @@
         "z-50": 1
       },
       "apps/desktop/src/renderer/features/design-workspace/design-workspace-overlays.tsx": {
-        "z-20": 1,
-        "z-30": 5,
+        "z-30": 3,
         "z-40": 2
       },
       "apps/desktop/src/renderer/shared/ui/primitives/elements/conversation.tsx": {
         "z-10": 1
       },
       "apps/desktop/src/renderer/shell/conversation/chat-tabs.tsx": {
-        "z-10": 4,
-        "z-20": 1,
-        "z-30": 2
+        "z-20": 1
       },
       "apps/desktop/src/renderer/shell/conversation/conversation-pane.tsx": {
         "z-10": 1
@@ -162,7 +154,7 @@
       },
       "apps/desktop/src/renderer/shell/use-sticky-tab-strip.tsx": {
         "z-10": 4,
-        "z-30": 2
+        "z-30": 1
       },
       "apps/desktop/src/renderer/shell/workbench/tab-chrome.ts": {
         "z-20": 1
@@ -271,7 +263,7 @@
         "button": 3
       },
       "apps/desktop/src/renderer/features/design-workspace/design-inspector.tsx": {
-        "button": 2
+        "button": 1
       },
       "apps/desktop/src/renderer/features/design-workspace/design-layout-controls.tsx": {
         "button": 2
@@ -279,12 +271,6 @@
       "apps/desktop/src/renderer/features/design-workspace/design-layout-tools-overlay.tsx": {
         "button": 2,
         "input": 1
-      },
-      "apps/desktop/src/renderer/features/design-workspace/design-motion-timeline.tsx": {
-        "button": 1
-      },
-      "apps/desktop/src/renderer/features/design-workspace/design-style-editor.tsx": {
-        "button": 1
       },
       "apps/desktop/src/renderer/features/design-workspace/design-theme-editor.tsx": {
         "button": 3
@@ -294,17 +280,13 @@
         "input": 1
       },
       "apps/desktop/src/renderer/features/design-workspace/design-workspace-overlays.tsx": {
-        "button": 5
-      },
-      "apps/desktop/src/renderer/features/design-workspace/design-workspace-sidebar-panels.tsx": {
-        "button": 1
+        "button": 4
       },
       "apps/desktop/src/renderer/features/repositories/files-to-copy-section.tsx": {
         "button": 2
       },
       "apps/desktop/src/renderer/features/repositories/repositories-panel.tsx": {
-        "button": 3,
-        "textarea": 1
+        "button": 3
       },
       "apps/desktop/src/renderer/features/settings/github-section.tsx": {
         "button": 2,

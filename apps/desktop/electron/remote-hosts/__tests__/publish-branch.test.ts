@@ -1,0 +1,61 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { exchangeBranch, publishBinding } from "../../../src/engine/host/publish-branch";
+import { startGitFixture } from "./git-http-fixture";
+
+async function fixture() {
+  const parent = mkdtempSync(join(realpathSync(tmpdir()), "publish-"));
+  const { port, calls, bare, git, close } = await startGitFixture(parent);
+  onTestFinished(async () => { await close(); rmSync(parent, { recursive: true, force: true }); });
+  const root = join(parent, "work");
+  mkdirSync(root);
+  git("init", "-b", "main", root);
+  const commit = () => {
+    writeFileSync(join(root, "sample.txt"), randomUUID());
+    git("-C", root, "add", "sample.txt");
+    git("-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "edit");
+    return git("-C", root, "rev-parse", "HEAD");
+  };
+  const scope = { repositoryId: "app", controllerId: randomUUID(), hostId: randomUUID(), profileId: randomUUID(),
+    workspaceId: randomUUID(), bindingGeneration: 1, grantEpoch: 1 };
+  const binding = publishBinding.parse({ scope, target: { kind: "loopback", port } });
+  const ref = "refs/heads/zeros/" + scope.workspaceId;
+  const tip = () => git("--git-dir", bare, "rev-parse", ref);
+  const push = (expectedHead: string, expectedRemote: string | null) => exchangeBranch(binding, scope, root, root, {
+    operation: "git.push", params: { project: "test/published", expectedHead, expectedRemote },
+  }, () => true, () => {});
+  return { ref, bare, git, root, scope, binding, calls, commit, tip, push };
+}
+
+it.skipIf(process.platform !== "linux")("accepts fast forwards, reports a protected branch and never runs checkout hooks or URL rewrites", async () => {
+  const { bare, git, root, commit, tip, push } = await fixture();
+  const first = commit();
+  git("-C", root, "config", "url.https://invalid.invalid/.insteadOf", "http://127.0.0.1:");
+  writeFileSync(join(root, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  expect(await push(first, null)).toMatchObject({ state: "published" });
+  const next = commit();
+  expect(await push(next, first)).toMatchObject({ state: "published" });
+  expect(tip()).toBe(next);
+  const blocked = commit();
+  writeFileSync(join(bare, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  expect(await push(blocked, next)).toEqual({ state: "rejected", branch: expect.stringMatching(/^zeros\//), project: "test/published" });
+  expect(tip()).toBe(next);
+});
+
+it.skipIf(process.platform !== "linux")("requires the exact owner scope and live authority through dispatch", async () => {
+  const { calls, scope, binding, root, commit } = await fixture();
+  const expectedHead = commit();
+  const fetch = { operation: "git.fetch", params: {} } as const;
+  for (const field of Object.keys(scope)) {
+    expect(await exchangeBranch(binding, { ...scope, [field]: randomUUID() }, root, root, fetch, () => true, () => {})).toBeNull();
+  }
+  const push = { operation: "git.push", params: { expectedHead, expectedRemote: null, project: "test/published" } } as const;
+  expect(await exchangeBranch(binding, scope, root, root, { ...push,
+    params: { ...push.params, project: "different/project" } }, () => true, () => {})).toBeNull();
+  expect(calls).toHaveLength(0);
+  await expect(exchangeBranch(binding, scope, root, root, push, () => calls.length === 0, () => {})).rejects.toThrow();
+  expect(calls).toEqual(["/published.git/info/refs"]);
+});

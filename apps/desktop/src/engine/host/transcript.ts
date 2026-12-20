@@ -1,0 +1,206 @@
+import type Database from "better-sqlite3";
+import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
+import { withImmediate } from "./host-db";
+import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
+import { RemoteAgentUpdateSchema, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
+
+/**
+ * The host-owned transcript (host.db schema 6; refusals from schema 8; provider session updates from schema 15). Each chat's entries are kept
+ * under the remote workspace id and the binding generation the turn ran
+ * under, appended in one immediate transaction, so a restart reloads them
+ * from the host and a remapped workspace never shows an older mapping's
+ * entries. Nothing here names a native id or a host path.
+ */
+
+export type HostTranscriptEntry =
+  | { seq: number; turnId: string; kind: "user"; text: string; recordedAt: number }
+  | { seq: number; turnId: string; kind: "text"; text: string; recordedAt: number }
+  | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number }
+  /** The agent asked for a capability its turn's owner isn't granted, so the host never offered it (schema 8). */
+  | { seq: number; turnId: string; kind: "refused"; capability: "edit"; reason: "capability-not-granted"; recordedAt: number }
+  /** A provider session's activity in full (schema 15); sessions that don't speak agent sessions see its text or nothing. */
+  | { seq: number; turnId: string; kind: "update"; update: RemoteAgentUpdate; recordedAt: number }
+  /** Entries that were reported live but could not be recorded before this point. */
+  | { seq: number; turnId: string; kind: "gap"; missing: number; recordedAt: number };
+
+/** One entry's content, as the adapter hands it over. */
+export type HostTranscriptEntryInput =
+  | { kind: "user" | "text"; text: string }
+  | { kind: "done"; stopReason: string }
+  | { kind: "update"; update: RemoteAgentUpdate }
+  | { kind: "refused"; capability: "edit"; reason: "capability-not-granted" };
+
+export type HostTranscriptAppend = {
+  workspaceId: string; bindingGeneration: number; chatId: string; turnId: string;
+} & HostTranscriptEntryInput;
+
+export interface HostTranscriptWindow {
+  entries: HostTranscriptEntry[];
+  /** Entries older than the first one returned remain. */
+  hasOlder: boolean;
+}
+
+export { TRANSCRIPT_ENTRY_MAX_BYTES };
+
+/** The most entries one read returns, and the most text it carries. */
+export const TRANSCRIPT_WINDOW_LIMIT = 200;
+export const TRANSCRIPT_WINDOW_MAX_BYTES = 256 * 1024;
+
+type Row = { seq: number; turn_id: string; kind: HostTranscriptEntry["kind"]; body: string; recorded_at: number };
+
+/**
+ * What one row costs against the window's byte cap. A version 2 session is
+ * sent the fixed fallback text in a refusal's place, so a refusal costs the
+ * larger of its stored body and that text: one window fits every recipient.
+ */
+const REFUSAL_FALLBACK_BYTES = Buffer.byteLength(REMOTE_REFUSAL_FALLBACK_TEXT, "utf8");
+const windowBytes = (row: Row) => {
+  const stored = Buffer.byteLength(row.body, "utf8");
+  return row.kind === "refused" ? Math.max(stored, REFUSAL_FALLBACK_BYTES) : stored;
+};
+
+export type HostTranscriptTurn = { workspaceId: string; bindingGeneration: number; chatId: string; turnId: string };
+
+export class HostTranscript {
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
+
+  /**
+   * Durable evidence that a turn's transcript is not yet whole, written before
+   * the provider starts. It stays until the turn's `done` entry is recorded;
+   * a host that starts and finds it writes a gap (see host-db's recovery).
+   */
+  openTurn(turn: HostTranscriptTurn): void {
+    withImmediate(this.db, () => {
+      this.db.prepare(`INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at)
+        VALUES (?, ?, ?, ?, 0, ?)`).run(turn.turnId, turn.workspaceId, turn.bindingGeneration, turn.chatId, this.now());
+    });
+  }
+
+  /** A turn that never started reported nothing, so its transcript is whole. */
+  closeTurn(turnId: string): void {
+    withImmediate(this.db, () => {
+      this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(turnId);
+    });
+  }
+
+  /** Counts one entry the turn reported and could not record, where host.db still takes a write. */
+  noteUnrecorded(turnId: string): void {
+    withImmediate(this.db, () => {
+      this.db.prepare("UPDATE host_transcript_turns SET unrecorded = unrecorded + 1 WHERE turn_id = ?").run(turnId);
+    });
+  }
+
+  /**
+   * Appends one entry. `missingBefore` entries that could not be recorded
+   * earlier are written first, in the same transaction, as one gap; that gap
+   * accounts for the open turns' counts in this chat, and closes the ended
+   * turns in `closeTurns` whose only loss it records. A `done` entry closes its turn.
+   */
+  append(input: HostTranscriptAppend, options: { missingBefore?: number; closeTurns?: readonly string[] } = {}): number {
+    // A refusal's reason is fixed: only the capability is stored.
+    const body = input.kind === "done" ? input.stopReason : input.kind === "refused" ? input.capability
+      : input.kind === "update" ? JSON.stringify(input.update) : input.text;
+    return withImmediate(this.db, () => {
+      const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?")
+        .get(input.workspaceId, input.chatId) as { seq: number };
+      let seq = last.seq + 1;
+      const insert = this.db.prepare(`INSERT INTO host_transcript
+        (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      const now = this.now();
+      if (options.missingBefore && options.missingBefore > 0) {
+        insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, "gap", String(options.missingBefore), now);
+        seq += 1;
+      }
+      insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, input.kind, body, now);
+      if (options.missingBefore && options.missingBefore > 0) {
+        this.db.prepare("UPDATE host_transcript_turns SET unrecorded = 0 WHERE workspace_id = ? AND binding_generation = ? AND chat_id = ?")
+          .run(input.workspaceId, input.bindingGeneration, input.chatId);
+        const close = this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ? AND workspace_id = ? AND chat_id = ?");
+        for (const turnId of options.closeTurns ?? []) close.run(turnId, input.workspaceId, input.chatId);
+      }
+      if (input.kind === "done") this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(input.turnId);
+      return seq;
+    });
+  }
+
+  /**
+   * The newest entries before `before` (all when absent), oldest first,
+   * bounded by count and by bytes. Only the binding generation given counts.
+   */
+  window(input: { workspaceId: string; bindingGeneration: number; chatId: string; before?: number; limit?: number }): HostTranscriptWindow {
+    const limit = Math.min(Math.max(1, input.limit ?? TRANSCRIPT_WINDOW_LIMIT), TRANSCRIPT_WINDOW_LIMIT);
+    const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
+      WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND seq < ?
+      ORDER BY seq DESC LIMIT ?`)
+      .all(input.workspaceId, input.chatId, input.bindingGeneration, input.before ?? Number.MAX_SAFE_INTEGER, limit + 1) as Row[];
+    const picked: Row[] = [];
+    let bytes = 0;
+    for (const row of rows.slice(0, limit)) {
+      bytes += windowBytes(row);
+      // The newest entry is always returned; older ones stop at the byte cap.
+      if (picked.length && bytes > TRANSCRIPT_WINDOW_MAX_BYTES) break;
+      picked.push(row);
+    }
+    const hasOlder = rows.length > picked.length;
+    return {
+      entries: picked.reverse().map(entryOf),
+      hasOlder,
+    };
+  }
+}
+
+function entryOf(row: Row): HostTranscriptEntry {
+  const base = { seq: row.seq, turnId: row.turn_id, recordedAt: row.recorded_at };
+  switch (row.kind) {
+    case "user":
+    case "text":
+      return { ...base, kind: row.kind, text: row.body };
+    case "done":
+      return { ...base, kind: "done", stopReason: row.body };
+    case "refused":
+      return { ...base, kind: "refused", capability: "edit", reason: "capability-not-granted" };
+    case "update": {
+      // Stored only after it was validated; one that no longer parses reads as a lost entry, never as text.
+      let parsed: ReturnType<typeof RemoteAgentUpdateSchema.safeParse> | undefined;
+      try {
+        parsed = RemoteAgentUpdateSchema.safeParse(JSON.parse(row.body));
+      } catch {
+        parsed = undefined;
+      }
+      return parsed?.success ? { ...base, kind: "update", update: parsed.data } : { ...base, kind: "gap", missing: 1 };
+    }
+    default:
+      return { ...base, kind: "gap", missing: Number(row.body) || 1 };
+  }
+}
+
+/** Receipt-backed records of the one controlled edit a fixture turn may make. */
+export class HostFixtureEdits {
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
+
+  /** Claims the edit for the operation that started the turn; false when that operation already claimed one. */
+  claim(input: { operationId: string; turnId: string; workspaceId: string; path: string }): boolean {
+    return withImmediate(this.db, () => {
+      if (this.db.prepare("SELECT 1 FROM host_fixture_edits WHERE operation_id = ?").get(input.operationId)) return false;
+      this.db.prepare(`INSERT INTO host_fixture_edits (operation_id, turn_id, workspace_id, path, state, claimed_at, settled_at)
+        VALUES (?, ?, ?, ?, 'claimed', ?, NULL)`).run(input.operationId, input.turnId, input.workspaceId, input.path, this.now());
+      return true;
+    });
+  }
+
+  /** `uncertain`: the write started and failed, so the file may have changed; it is never retried. */
+  settle(operationId: string, state: "written" | "refused" | "uncertain"): void {
+    withImmediate(this.db, () => {
+      this.db.prepare("UPDATE host_fixture_edits SET state = ?, settled_at = ? WHERE operation_id = ? AND state = 'claimed'")
+        .run(state, this.now(), operationId);
+    });
+  }
+
+  get(operationId: string): { turnId: string; workspaceId: string; path: string; state: HostFixtureEditState } | undefined {
+    const row = this.db.prepare("SELECT turn_id, workspace_id, path, state FROM host_fixture_edits WHERE operation_id = ?")
+      .get(operationId) as { turn_id: string; workspace_id: string; path: string; state: HostFixtureEditState } | undefined;
+    return row ? { turnId: row.turn_id, workspaceId: row.workspace_id, path: row.path, state: row.state } : undefined;
+  }
+}
+
+export type HostFixtureEditState = "claimed" | "written" | "refused" | "uncertain";

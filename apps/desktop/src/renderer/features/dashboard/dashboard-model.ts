@@ -5,6 +5,7 @@ import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import type { ChatThread } from "../../state/store";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { branchDisplayName } from "../../shared/lib/branch-name";
+import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import type { DashboardArchive, DashboardSort } from "./preferences";
 import { NO_CREATOR } from "../../state/no-creator";
 
@@ -134,6 +135,7 @@ export function filterDashboardRows(
           row.repoName,
           row.workspace.repoSlug,
           row.workspace.prNumber == null ? null : `#${row.workspace.prNumber}`,
+          workspaceNumberName(row.workspace),
         ]),
     )
     .sort((a, b) => {

@@ -31,7 +31,8 @@ if (legacyFilter) {
   localStorage.setItem(
     "zeros:ui-state:v1",
     JSON.stringify({
-      activePage: "dashboard",
+      // Create shows the sidebar; Home has none since the icon rail.
+      activePage: "create",
       workspaceListFilter: legacyFilter,
     }),
   );
@@ -136,6 +137,13 @@ if (params.has("dashboard")) {
   if (params.has("large-dashboard")) rows.push(...Array.from({ length: 250 }, (_, index) => ({ ...rows[0],
     id: `ws-bulk-${index}`, branch: `zeros/task-${String(index).padStart(3, "0")}`, path: `/fixture-workspaces/zeros/bulk-${index}` })));
 }
+// ?many-archived: more archives than the sidebar's Archived section first shows.
+if (params.has("many-archived")) {
+  const now = Date.now();
+  rows.push(...Array.from({ length: 25 }, (_, index) => ({ ...rows[0], id: `ws-old-${index}`,
+    branch: `zeros/old-task-${String(index + 1).padStart(2, "0")}`, path: `/fixture-workspaces/zeros/old-${index}`,
+    status: "done" as const, archivedAt: now - (index + 1) * 86400000, present: false })));
+}
 if (hoverCards) {
   const now = Date.now();
   for (const row of rows) {
@@ -143,10 +151,10 @@ if (hoverCards) {
     row.lastActiveAt = now - 29 * 60_000;
   }
   Object.assign(rows.find(row => row.id === "ws-boston")!, {
-    prNumber: 42, prState: "ready", prUrl: "https://github.com/example/zeros/pull/42",
+    prNumber: 42, prState: "ready", prUrl: "https://github.com/example/zeros/pull/42", prTitle: "Fix login redirect loop",
   });
   Object.assign(rows.find(row => row.id === "ws-seville")!, {
-    prNumber: 43, prState: "merged", prUrl: "https://github.com/example/ocolors/pull/43",
+    prNumber: 43, prState: "merged", prUrl: "https://github.com/example/ocolors/pull/43", prTitle: "Add palette contrast checks",
   });
   changeLines["ws-atlanta"] = { additions: 2318, deletions: 388 };
   changeLines["ws-boston"] = { additions: 3506, deletions: 839 };
@@ -257,7 +265,7 @@ Object.assign(window, {
       role: "owner" as const, defaultTeamId: id, workspaceCapabilities: { local: true, cloud: true },
       teamCapabilities: { multiple: false as const, canCreate: false as const },
     }));
-    const membership = { user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test", displayName: "Fixture", staffRole: null }, organizations, teams: organizations };
+    const membership = { user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test", displayName: "Fixture", staffRole: params.get("bots") === "engineer" ? "developer" as const : null }, organizations, teams: organizations };
     controlPlane.me = async () => membership;
     acceptOrganizationSnapshot(membership);
     const fixtures = [
@@ -318,11 +326,20 @@ Object.assign(window, {
       setWorkspaceRowsForTesting(project.repoSlug, getCloudWorkspaceRows().filter(row => row.repoSlug === project.repoSlug));
     }
     notifyProjectsChanged();
+    // Home and Customize stay; any other page lands on Create, which shows
+    // the new owner's sidebar (Home has none since the icon rail).
+    const landOwnerPage = () => {
+      const current = useWorkspaceStore.getState().activePage;
+      useWorkspaceStore.getState().dispatch({
+        type: "SET_ACTIVE_PAGE",
+        page: current === "dashboard" || current === "customize" ? current : "create",
+      });
+    };
     setActiveOrganizationSelection(organizationId, false);
-    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    landOwnerPage();
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
-      useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+      landOwnerPage();
     }, appSidebarSetCloudStatus: (key: string, status: string) => {
       const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
       acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
@@ -343,6 +360,13 @@ Object.assign(window, {
     on: () => () => {},
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
       requests.push({ op, params: invokeParams });
+      if (params.has("bots")) {
+        if (op === "auth_get_access_token") return { access_token: "synthetic-bots-session" };
+        if (op === "auth_get_session_user") {
+          const userId = "55555555-5555-4555-8555-555555555555";
+          return { sub: userId, accountId: userId, email: "fixture@example.test", name: "Fixture", provider: "workos" };
+        }
+      }
       if (op === "process_metrics_snapshot") return structuredClone(resourceSnapshot);
       if (op === "process_diagnostics_report")
         return {
@@ -495,6 +519,7 @@ const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
 const { ShellFrame } = await import("../shell/shell-frame");
+const { sidebarPeekShown, useSidebarPeekPhase } = await import("../shell/sidebar-peek");
 const { ShellTabStrip } = await import("../shell/shell-tab-strip");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { useSessionsStore, BLANK } =
@@ -516,6 +541,7 @@ const SettingsPage = params.has("settings")
   : null;
 const { RepoPage } = await import("../features/repositories/repo-page");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
+const { BotsPage, BotsSidebarSlot } = await import("../features/bots/bots-page");
 const { CustomizePage } = await import("../features/agent-extensions/customize-page");
 const { useProjects, notifyWorkspacesChanged } = await import("../state/use-projects");
 const { AddProjectProvider, useAddProject } =
@@ -657,21 +683,21 @@ if (params.has("organizations")) {
   Object.assign(auth, { status: "authenticated", storedUser: user, userId: user.sub, email: user.email });
 }
 
-// ?personalCloud=pro|free: an account whose control plane offers its Personal
-// organization's cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED), with or without Pro.
+// ?personalCloud=pro|free: an account whose default organization's row offers
+// cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED), with or without Pro.
 if (params.has("personalCloud")) {
   const { accountPresentationOwner, bindAccountPresentationOwner } = await import("../platform/account-presentation-cache");
   const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
   const { setActiveOrganizationSelection } = await import("../features/team/active-team");
   const { controlPlane } = await import("../features/team/control-plane");
-  const { normalizeOrganizationSummary, personalCloudOffer } = await import("../features/team/organization-summary");
+  const { normalizeOrganizationSummary } = await import("../features/team/organization-summary");
   const seat = params.get("personalCloud") === "free" ? "free" as const : "pro" as const;
-  const accountRows = [{ id: "99999999-9999-4999-8999-999999999999", slug: "ada", name: "Ada", logo: null, role: "owner" as const, isPersonal: true,
+  const accountRows = [{ id: "99999999-9999-4999-8999-999999999999", slug: "ada", name: "Ada", logo: null, role: "owner" as const, isPersonal: true, isDefault: true,
     defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false }, seat }];
-  const organizations = accountRows.map(normalizeOrganizationSummary), personalCloud = personalCloudOffer(accountRows)!;
+  const organizations = accountRows.map(normalizeOrganizationSummary);
   const user = { sub: "personal-cloud-account", email: "ada@example.test", name: "Ada", provider: "workos" as const };
   const me = { user: { id: user.sub, email: user.email, displayName: "Ada", staffRole: null }, capabilities: { createOrganization: seat === "pro", pro: seat === "pro" },
-    organizations, teams: organizations, personalCloud };
+    organizations, teams: organizations };
   const owner = accountPresentationOwner("https://api.example.test/v1", user.sub);
   bindAccountPresentationOwner(owner);
   if (params.has("cached-internal-eligibility")) {
@@ -869,20 +895,29 @@ function Harness() {
   const { workspace: activeWorkspace } = useActiveWorkspace();
   // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
+  // Home and Customize have no sidebar, as in MainShellBody.
+  const sidebarAvailable = page !== "customize" && page !== "dashboard" && !(page === "repo" && !repoProject);
+  const peeking = sidebarPeekShown(useSidebarPeekPhase());
   return (
     <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
       <ShellFrame
-        sidebar={<AppSidebar hidden={page === "settings" || collapsed} />}
+        sidebar={<>
+          <AppSidebar hidden={page === "settings" || page === "bots" || ((collapsed || !sidebarAvailable) && !peeking)} />
+          <BotsSidebarSlot active={page === "bots"} />
+        </>}
         sidebarNavActive={page === "settings"}
+        sidebarAvailable={sidebarAvailable}
         tabStrip={<ShellTabStrip />}
       >
       <main
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-harness-page={page}
       >
-        {page === "customize" ? (
+        {page === "bots" ? (
+          <BotsPage active />
+        ) : page === "customize" ? (
           <div className="absolute inset-0 flex min-h-0 min-w-0">
             <CustomizePage surfaceActive />
           </div>

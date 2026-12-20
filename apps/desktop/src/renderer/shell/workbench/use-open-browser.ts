@@ -7,7 +7,10 @@ import {
   useWorkspaceStore,
 } from "@/renderer/state/store";
 import type { Action } from "@/renderer/state/workspace-store";
-import { workbenchScopeForFolder } from "@/renderer/state/workspace-store";
+import {
+  workbenchScopeForFolder,
+  workbenchScopeKey,
+} from "@/renderer/state/workspace-store";
 import { isLoopbackUrl } from "./tabs/localhost-url";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
@@ -30,12 +33,15 @@ export interface BrowserOpenOptions {
 
 /** Resolve a browser-open intent without I/O. Exact URLs reuse their mounted
  * page; a shortcut with no URL reveals the active or most-recent Browser,
- * allocating a blank tab only when the workspace has none. */
+ * allocating a blank tab only when the workspace has none. A cloud workspace
+ * `scope` has no Browser: nothing opens or comes forward there. */
 export function planBrowserOpen(
   tabs: WorkbenchTab[],
   activeId: string | null,
   options?: BrowserOpenOptions,
+  scope?: string,
 ): Extract<Action, { type: "ADD_WORKBENCH_TAB" | "ACTIVATE_WORKBENCH_TAB" }> | null {
+  if (scope !== undefined && !workspacePreviewAvailable(scope)) return null;
   if (options?.url !== undefined) {
     const url = canonicalBrowsableHttpUrl(options.url);
     if (!url) return null;
@@ -67,16 +73,17 @@ export function useOpenBrowserInWorkbench(
 ): (options?: BrowserOpenOptions) => boolean {
   const tabs = useWorkbenchTabs();
   const activeId = useActiveWorkbenchTabId();
+  const scope = useWorkspaceStore(workbenchScopeKey);
   const dispatch = useWorkspaceDispatch();
   return useCallback(
     (options?: BrowserOpenOptions) => {
-      const action = planBrowserOpen(tabs, activeId, options);
+      const action = planBrowserOpen(tabs, activeId, options, scope);
       if (!action) return false;
       dispatch(action);
       onReveal?.();
       return true;
     },
-    [activeId, dispatch, onReveal, tabs],
+    [activeId, dispatch, onReveal, scope, tabs],
   );
 }
 

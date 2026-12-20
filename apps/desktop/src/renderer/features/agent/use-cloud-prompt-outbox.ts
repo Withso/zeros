@@ -84,7 +84,9 @@ export class CloudPromptRuntime {
     return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner),
       owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }),
       owner => chatReceiptsPushed(owner), undefined,
-      owner => receiptStream(owner));
+      owner => receiptStream(owner),
+      // Open: its session is kept (closing the conversation detaches it).
+      owner => useSessionsStore.getState().sessions[cloudScopedId(owner, owner.chatId)] !== undefined);
   }
   private readyWorkspaces = new Set<string>();
   /** On a catalog change, any workspace that became ready releases its parked status reads (one read each). */
@@ -387,7 +389,8 @@ export class CloudPromptRuntime {
         // worker's exact chat+message identity authorizes this route handoff;
         // a late terminal event for another message cannot replace it.
         const executionId = raw.executionId ?? raw.notification.executionId ?? raw.notification.sessionId;
-        if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId });
+        if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId,
+          ...(update.state === "running" ? { cloudBegunTurnId: update.turnId } : {}) });
       }
       // Pushed receipts carry the status; worker events still drive presentation.
       if (!chatReceiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");

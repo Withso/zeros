@@ -37,8 +37,9 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
     const box = await page
       .getByRole("button", { name, exact: true })
       .boundingBox();
-    expect(box.height).toBe(name === "App resources" ? 24 : 28);
-    if (name !== "App resources") expect(box.width).toBe(28);
+    // Title bar controls are the Shell frame's 24px (.sh-ib).
+    expect(box.height).toBe(24);
+    if (name !== "App resources") expect(box.width).toBe(24);
     expect(box.x).toBeGreaterThanOrEqual(previousEnd);
     previousEnd = box.x + box.width;
   }
@@ -53,7 +54,8 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     const organization = await page.getByRole("button", { name: "Switch organization", exact: true }).boundingBox();
     const home = await page.getByRole("button", { name: "Home", exact: true }).boundingBox();
-    expect(home.y - (organization.y + organization.height)).toBe(4);
+    // Shell-Icon-Rail: 12px between the organization tile and Home.
+    expect(home.y - (organization.y + organization.height)).toBe(12);
   }
   await page.evaluate(() => window.appSidebarSetMemory(3 * 1024 ** 3));
   await expect(resources).toHaveText("3.00 GB", { timeout: 7_000 });
@@ -80,11 +82,12 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
 
 export async function checkSidebarDelayedInternalEligibility({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase, "?delayed-internal-eligibility");
-  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  // Create shows the sidebar; Home and Customize have none (Shell-Icon-Rail).
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const sidebar = page.locator("[data-app-sidebar]");
   const resources = page.getByRole("button", { name: "App resources", exact: true });
-  const search = page.getByRole("searchbox", { name: "Search workspaces", exact: true });
-  await expect(search).toBeVisible();
+  await expect(page.locator('main[data-harness-page="create"]')).toBeVisible();
+  await expect(sidebar).toBeVisible();
   await expect(resources).toHaveCount(0);
   await expect.poll(() =>
     page.evaluate(() => window.appSidebarInternalEligibilityPending()),
@@ -99,8 +102,7 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
     };
     return {
       sidebar: rect("[data-app-sidebar]"),
-      body: rect('main[data-harness-page="dashboard"]'),
-      search: rect('input[aria-label="Search workspaces"]'),
+      body: rect('main[data-harness-page="create"]'),
       savedWidth: localStorage.getItem("zeros:home-sidebar-width:v1"),
     };
   });
@@ -112,11 +114,10 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
   await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(280);
   await expect(resources).toBeVisible();
   const after = await measure();
-  const points = ({ sidebar: rail, body, search: input }) => ({
-    sidebarX: rail.x,
-    sidebarWidth: rail.width,
+  const points = ({ sidebar: column, body }) => ({
+    sidebarX: column.x,
+    sidebarWidth: column.width,
     bodyX: body.x,
-    searchX: input.x,
   });
   const beforePoints = points(before);
   const afterPoints = points(after);
@@ -185,7 +186,8 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
       await expect(
         surfaceHeading(page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]'), surface),
       ).toBeVisible();
-      await expect.poll(async () => (await page.locator("[data-app-sidebar]").boundingBox())?.width).toBe(280);
+      // Home and Customize hide the sidebar, so read its column's box directly.
+      await expect.poll(() => page.evaluate(() => document.querySelector("[data-app-sidebar]").getBoundingClientRect().width)).toBe(280);
       const after = await page.evaluate(() => {
         const sidebar = document.querySelector("[data-app-sidebar]");
         const main = document.querySelector("main[data-harness-page]");
@@ -222,7 +224,7 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
 }
 
 export async function checkSidebarHistory({ page, check, harnessBase }) {
-  await resetHarness(page, harnessBase);
+  await resetHarness(page, harnessBase, "?settings");
   const back = page.getByRole("button", { name: "Go back", exact: true });
   const forward = page.getByRole("button", { name: "Go forward", exact: true });
   const shown = async () => {
@@ -249,6 +251,8 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
   await page.getByRole("button", { name: "Customize", exact: true }).click();
   await expectAvailable(back, true);
   await expectAvailable(forward, false);
+  // Customize has no sidebar: the list peeks out of the rail's Workspaces.
+  await page.locator("[data-app-rail]").getByRole("button", { name: "Workspaces", exact: true }).hover();
   await page
     .locator('[data-workspace-id="ws-atlanta"]')
     .getByRole("button", { name: /^Open workspace atlanta/ })
@@ -259,13 +263,34 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     .getByRole("button", { name: "Zeros settings", exact: true })
     .click();
   await page
-    .locator("[data-app-sidebar]")
+    .locator("[data-app-rail]")
     .getByRole("button", { name: "Create workspace", exact: true })
     .click();
   await expect.poll(shown).toBe("create:project-zeros");
-  // Settings replaces the sidebar and is never an entry; its Back opens Home.
+  // Settings is never a sidebar entry. Its own Back and Forward step through
+  // the Settings pages opened this visit (Shell decision 8); Back on the first
+  // page leaves Settings for the page it came from.
   await page.evaluate(() => window.appSidebarNavigate("settings"));
-  await expect(back).toHaveCount(0);
+  const sections = page.getByRole("tablist", { name: "Settings sections" });
+  const selectedSection = () =>
+    sections.locator('[role="tab"][aria-selected="true"]').innerText();
+  await expect(sections).toBeVisible();
+  await expectAvailable(back, true);
+  await expectAvailable(forward, false);
+  const firstSection = (await selectedSection()).trim();
+  const otherSection = firstSection === "Appearance" ? "General" : "Appearance";
+  await sections.getByRole("tab", { name: otherSection, exact: true }).click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await back.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(firstSection);
+  await expectAvailable(forward, true);
+  await forward.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await expectAvailable(forward, false);
+  await back.click();
+  await back.click();
+  await expect.poll(shown).toBe("create:project-zeros");
+  await expect(sections).toHaveCount(0);
   await page.evaluate(() => window.appSidebarNavigate("dashboard"));
 
   for (const destination of [
@@ -305,7 +330,7 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     ),
   ).toEqual([]);
   check(
-    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create, never Settings",
+    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create; on Settings they step through its pages",
     true,
   );
 }
@@ -339,7 +364,8 @@ export async function checkSidebarUnopenedFolder({ page, check, harnessBase }) {
     await expect(removal).toBeVisible();
     await removal.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("tab", { name: "Environment", exact: true }).click();
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    // Leave for a page with the sidebar (Home has none).
+    await page.evaluate(() => window.appSidebarNavigate("create"));
     await page.reload({ waitUntil: "networkidle" });
     await expect(folder).toBeVisible();
   }
@@ -451,7 +477,8 @@ export async function checkSidebarRetiredLocalMain({
 
 export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
+  // Create shows the sidebar; Home and Customize have none.
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const sidebar = page.locator("[data-app-sidebar]");
   // Step 2 moved the ± counts off the row (the hover card shows them); the
   // row's open button still names them, so its label carries the retained
@@ -497,7 +524,7 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
     await page.waitForTimeout(150);
     expect(await requestCount("ws-atlanta")).toBe(before);
     if (mode === "collapsed") await show();
-    else await page.evaluate(() => window.appSidebarNavigate("customize"));
+    else await page.evaluate(() => window.appSidebarNavigate("create"));
     await countsShow(value);
   }
 
@@ -736,6 +763,8 @@ export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
   const cloud = await page.evaluate(() => window.appSidebarSeedCloud());
   await page.evaluate((id) => window.appSidebarSelectOwner(id), cloud.organizationId);
+  // Switching owner lands on Home, which has no sidebar; Create shows it.
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const items = async (id) => {
     await page.locator(`[data-workspace-id="${id}"]`).click({ button: "right" });
     await expect(page.getByRole("menuitem").first()).toBeVisible();
@@ -746,20 +775,216 @@ export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
     await expect(page.getByRole("menu", { includeHidden: true })).toHaveCount(0);
   };
   for (const id of [cloud.keys[0], "ws-atlanta"]) {
-    expect(await items(id)).not.toContain("Stop workspace");
+    const listed = await items(id);
+    expect(listed).not.toContain("Stop workspace");
+    expect(listed).not.toContain("Restart workspace");
     await close();
   }
   await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "ready"), cloud.keys[0]);
-  expect((await items(cloud.keys[0])).slice(-2)).toEqual(["Stop workspace", "Archive"]);
+  // Restart sits directly above Stop, for the workspace's own Creator (the details card's rule).
+  expect((await items(cloud.keys[0])).slice(-3)).toEqual(["Restart workspace", "Stop workspace", "Archive"]);
   await page.getByRole("menuitem", { name: "Stop workspace", exact: true }).click();
   // The fixture is signed out: the real stop fails before the network, with the header's toast.
   await expect(page.getByText("Couldn't stop cloud workspace", { exact: true })).toBeVisible();
   await expect(page.getByText("Sign in to use cloud workspaces", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.appSidebarRequests.some(({ op }) => op === "workspace.archive"))).toBe(false);
-  check("A running cloud row's menu stops it as the header does; stopped and Local rows offer no Stop", true);
+  check("A running cloud row's menu restarts and stops it as the header does; stopped and Local rows offer neither", true);
+}
+
+/** Shell-States #9: at the smallest window (840×700) the sidebar sits at its
+ *  220 floor and the island keeps the chat's 360 plus the side column. */
+export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 840, height: 700 });
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  await expect.poll(async () => Math.round((await page.locator("[data-sidebar-column]").boundingBox()).width)).toBe(220);
+  // Nothing hides by itself: with the side column shown, it keeps its 200
+  // floor beside the chat's 360.
+  const showPanel = page.getByRole("button", { name: "Show design panel", exact: true });
+  if (await showPanel.isVisible()) await showPanel.click();
+  const side = page.locator("[data-workbench-body]").filter({ visible: true }).first();
+  await expect(side).toBeVisible();
+  const island = await page.locator("[data-island-panel]").boundingBox();
+  const sideBox = await side.boundingBox();
+  expect(sideBox.width).toBeGreaterThanOrEqual(200);
+  expect(sideBox.x - island.x).toBeGreaterThanOrEqual(360);
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/smallest-840.png` });
+  // A wider window gives the sidebar back its saved width.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect.poll(async () => Math.round((await page.locator("[data-sidebar-column]").boundingBox()).width)).toBe(256);
+  if (viewport) await page.setViewportSize(viewport);
+  check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
+}
+
+export async function checkCommandBWhileTyping({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const sidebar = page.locator("[data-app-sidebar]");
+  const composer = page.locator('[data-pane-focused="true"] .composer-pm:visible');
+  await composer.click();
+  await page.keyboard.type("Rename the helper");
+  // Shell decision 7 (Arun, 16 Dec): ⌘B toggles the sidebar from a text
+  // field too, and the field keeps its focus and text.
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeHidden();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Rename the helper");
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeVisible();
+  await expect(composer).toBeFocused();
+  check("⌘B toggles the sidebar while typing in the composer, keeping its focus and draft", true);
+}
+
+export async function checkSeamLineFade({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const seam = page.getByRole("separator", { name: "Resize sidebar", exact: true });
+  const line = seam.locator("[data-seam-line]");
+  const look = () => line.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border4)";
+    document.body.append(probe);
+    const border4 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { opacity: style.opacity, mask: style.maskImage || style.webkitMaskImage, fill: style.backgroundColor, border4 };
+  });
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  const box = await seam.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(async () => (await look()).opacity).toBe("1");
+  const hovered = await look();
+  // Shell-Seam-Fade (Arun, 16 Dec): --border4, fading over a quarter of the seam at each end.
+  expect(hovered.fill).toBe(hovered.border4);
+  expect(hovered.mask).toContain("linear-gradient");
+  expect(hovered.mask).toContain("25%");
+  expect(hovered.mask).toContain("75%");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-hover.png` });
+  // Dragging keeps the same line after the pointer leaves the 7px strip.
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 4 });
+  expect((await look()).opacity).toBe("1");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-drag.png` });
+  await page.mouse.up();
+  await page.mouse.move(box.x + 400, box.y + 200);
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  check("Seam lines show --border4 on hover and drag and fade out over a quarter of the seam at each end", true);
+}
+
+/** 17 Dec (Arun): the seam drag stays inside the column's real limits, the
+ *  rail keeps a faded line beside the docked column, and a peek leaves the
+ *  title bar and the island where they were, also as it slides away. */
+export async function checkShellEdges({ page, check, harnessBase }) {
+  // The resource summary raises the column's floor to 280.
+  await resetHarness(page, harnessBase, "?cached-internal-eligibility&shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const column = page.locator("[data-sidebar-column]");
+  const segment = page.locator("[data-window-controls]");
+  const width = async (locator) => Math.round((await locator.boundingBox()).width);
+  await expect.poll(() => width(column)).toBe(280);
+  const seam = page.getByRole("separator", { name: "Resize sidebar", exact: true });
+  let box = await seam.boundingBox();
+  const y = box.y + box.height / 2;
+  // Below the floor: the column holds at 280 during the drag and after it.
+  await page.mouse.move(box.x + 3, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 3 - 60, y, { steps: 6 });
+  expect(await width(column)).toBe(280);
+  await page.mouse.up();
+  expect(await width(column)).toBe(280);
+  // Wider: the title bar segment over the rail and column follows the drag,
+  // and the column stays where it was dropped.
+  box = await seam.boundingBox();
+  await page.mouse.move(box.x + 3, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 3 + 50, y, { steps: 6 });
+  await expect.poll(() => width(column)).toBe(330);
+  expect(await width(segment)).toBe(48 + 330);
+  await page.mouse.up();
+  // Once the segment's easing is back and nothing runs on it, both rest
+  // where the drag left them.
+  await page.waitForFunction(() => {
+    const node = document.querySelector("[data-window-controls]");
+    return node && !node.style.transition && node.getAnimations().length === 0;
+  });
+  expect(await width(column)).toBe(330);
+  expect(await width(segment)).toBe(48 + 330);
+  check("The sidebar drag stays within the column's floor and the window cap, so it never snaps back, and the title bar follows it", true);
+
+  // The rail's edge keeps the seam's faded line while the column is docked.
+  const railLine = page.locator('[data-seam-line="resting"]');
+  const lineOpacity = () => railLine.evaluate((node) => getComputedStyle(node).opacity);
+  await expect.poll(lineOpacity).toBe("1");
+  expect(await railLine.evaluate((node) => getComputedStyle(node).maskImage)).toContain("25%");
+  // At rest the line is no brighter than --border1 (Arun, 18 Dec).
+  expect(await railLine.evaluate((node) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border1)";
+    node.parentElement.append(probe);
+    const border1 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return getComputedStyle(node).backgroundColor === border1;
+  })).toBe(true);
+  await page.keyboard.press("Meta+b");
+  await expect.poll(lineOpacity).toBe("0");
+  await page.keyboard.press("Meta+b");
+  await expect.poll(lineOpacity).toBe("1");
+  check("The icon rail keeps a faded line beside the docked sidebar, and drops it with the sidebar", true);
+
+  // A peek over Customize: nothing in the title bar moves or appears, and the
+  // island does not slide in again as the peek leaves.
+  await page.evaluate(() => window.appSidebarNavigate("customize"));
+  const island = page.locator("[data-island-panel]");
+  await expect.poll(async () => Math.round((await island.boundingBox()).x)).toBe(48);
+  const titleBar = () => page.locator("[data-title-bar]").evaluate((bar) =>
+    [...bar.querySelectorAll("button")].filter((node) => node.getBoundingClientRect().width > 0)
+      .map((node) => `${node.getAttribute("aria-label") ?? node.textContent}@${Math.round(node.getBoundingClientRect().x)}`).join(" "));
+  // Changing page swaps the title bar at once, like the island: nothing in
+  // it is easing, so it is already where it rests.
+  const before = await titleBar();
+  expect(await page.locator("[data-window-controls]").evaluate((node) => node.getAnimations().length)).toBe(0);
+  await page.locator("[data-rail-workspaces]").hover();
+  await expect(page.locator('[data-sidebar-peek="open"]')).toBeVisible();
+  expect(await titleBar()).toBe(before);
+  // Sample the island every frame from the moment the pointer leaves until
+  // the peek is gone, and require frames from its closing slide.
+  const sampling = page.evaluate(() => new Promise((resolve) => {
+    const samples = [];
+    const island = document.querySelector("[data-island-panel]");
+    const frame = () => {
+      const phase = document.querySelector("[data-sidebar-peek]")?.getAttribute("data-sidebar-peek") ?? "closed";
+      samples.push({ phase, x: Math.round(island.getBoundingClientRect().x) });
+      if (phase === "closed" && samples.some((sample) => sample.phase === "closing")) {
+        // A few frames past the close, where the old slide played.
+        let more = 12;
+        const after = () => {
+          samples.push({ phase: "closed", x: Math.round(island.getBoundingClientRect().x) });
+          if ((more -= 1) > 0) requestAnimationFrame(after);
+          else resolve(samples);
+        };
+        requestAnimationFrame(after);
+        return;
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }));
+  await page.mouse.move(900, 500);
+  const samples = await sampling;
+  expect(samples.some((sample) => sample.phase === "closing")).toBe(true);
+  const xs = samples.map((sample) => sample.x);
+  await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
+  expect(new Set(xs)).toEqual(new Set([48]));
+  expect(await titleBar()).toBe(before);
+  check("Changing page and peeking leave the title bar as it was, and the page does not slide again as the peek leaves", true);
 }
 
 export const appSidebarRegressionChecks = [
+  checkShellEdges,
+  checkSidebarSmallestWindow,
+  checkCommandBWhileTyping,
+  checkSeamLineFade,
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
   checkSidebarCachedInternalEligibility,

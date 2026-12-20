@@ -198,15 +198,44 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await expect(
     shortcuts.getByText("Open command palette", { exact: true }),
   ).toBeVisible();
+  // A chord pressed in the shortcuts search box is recorded, not run.
   await page.keyboard.press("Meta+k");
+  await expect(shortcuts.getByRole("combobox")).toHaveValue("⌘K");
+  await expect(shortcuts.locator('[data-slot="command-item"]')).toHaveText([
+    /Open command palette/,
+  ]);
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(shortcuts).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
   await expect(input).toBeFocused();
   await page.keyboard.press("Meta+k");
   await expect(dialog).toHaveCount(0);
   check(
-    "no-match Enter is inert; shortcut and command palettes are mutually exclusive and toggle from search",
+    "no-match Enter is inert; ⌘K in shortcuts search filters to it; the command palette toggles from search",
     true,
   );
+
+  const filesTab = dialog.getByRole("button", { name: "Files", exact: true });
+  const allTab = dialog.getByRole("button", { name: "All", exact: true });
+  await page.getByRole("textbox", { name: "Composer" }).focus();
+  await page.keyboard.press("Meta+p");
+  await expect(input).toBeFocused();
+  await expect(filesTab).toHaveAttribute("aria-pressed", "true");
+  await input.fill("app");
+  await expect(dialog.getByText("app.tsx", { exact: true })).toBeVisible();
+  await expect(row("action:new-chat")).toHaveCount(0);
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+p");
+  await expect(filesTab).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+k");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
+  await expect(allTab).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  check("Cmd+P opens file search, and Cmd+P or Cmd+K closes either palette", true);
 
   await open();
   await category("Settings");
@@ -222,6 +251,14 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await input.fill("appearance");
   await row("settings:appearance").click();
   await expect.poll(async () => (await state()).page).toBe("settings");
+  await page.keyboard.press("Meta+p");
+  await expect(input).toBeFocused();
+  await expect(
+    dialog.getByRole("button", { name: "All", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  check("Cmd+P without an open workspace opens on All", true);
   expect(await page.evaluate(() => window.paletteSettingsTarget)).toBe(
     "appearance",
   );
@@ -357,4 +394,41 @@ export async function runCommandPaletteSmoke({ page, check }) {
     "narrow palette wraps categories, keeps search visible and restores focus on click-away",
     true,
   );
+
+  await navigate("alpha");
+  await open();
+  await input.fill("empty project");
+  await expect(row("project:empty")).toBeVisible();
+  await expect(row("project-settings:empty")).toBeVisible();
+  await row("project:empty").click();
+  await expect.poll(async () => (await state()).page).toBe("create");
+  expect((await state()).createProjectId).toBe("empty");
+  await navigate("alpha");
+  await open();
+  await category("Settings");
+  await input.fill("empty project");
+  await row("project-settings:empty").click();
+  await expect.poll(async () => (await state()).page).toBe("repo");
+  expect((await state()).repoId).toBe("empty");
+  check("a project with no workspace opens Create on it, and its settings page", true);
+
+  await navigate("alpha");
+  await open();
+  await category("Chats");
+  await input.fill("deploy notes");
+  await expect(dialog.getByText("Closed chats", { exact: true })).toBeVisible();
+  await row("chat:chat-closed").click();
+  await expect.poll(async () => (await state()).chatId).toBe("chat-closed");
+  expect((await state()).closedChats).not.toContain("chat-closed");
+  check("a closed chat is found by title and Enter reopens it", true);
+
+  await open();
+  await input.fill("flaky");
+  const message = row("message:chat-bravo:m1");
+  await expect(message).toContainText("We saw the flaky test again");
+  await expect(dialog.getByText("Messages", { exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(async () => (await state()).chatId).toBe("chat-bravo");
+  check("message text search lists the chat and its matching line, and opens it", true);
 }

@@ -13,8 +13,7 @@ const DRAG_THRESHOLD_PX = 3;
 const KEYBOARD_STEP_PX = 8;
 
 /** The panel edge that moves. `left`/`right` resize width; `top`/`bottom`
- * resize height (the Layers drawer at the foot of the floating Design panel
- * moves its top edge). */
+ * resize height. */
 export type DesignPanelResizeEdge = "left" | "right" | "top" | "bottom";
 
 interface DesignPanelResizeHandleProps {

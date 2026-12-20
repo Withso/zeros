@@ -7,7 +7,6 @@ import {
   dockBrowserTab,
   floatBrowserTab,
   isBrowserTabFloating,
-  MAX_BROWSER_FLOATS_PER_SCOPE,
   moveNodePreservingState,
   normalizeBrowserFloatViewport,
   onBrowserFloatSlotRemoved,
@@ -19,7 +18,6 @@ import {
   browserFloatMaxSize,
   browserFloatResize,
   browserFloatSize,
-  browserFloatStackBottom,
   browserFloatTitle,
   type BrowserFloatResizeHandle,
 } from "../browser-float-stack";
@@ -50,17 +48,17 @@ describe("float registry", () => {
     ]);
   });
 
-  it("docks the oldest float of the same scope only when the scope is full", () => {
+  it("keeps every float: the deck stacks them instead of docking the oldest", () => {
     floatBrowserTab({ scope: cloudScope, tabId: "cloud" });
-    for (let index = 0; index <= MAX_BROWSER_FLOATS_PER_SCOPE; index += 1) {
+    for (let index = 0; index < 5; index += 1) {
       floatBrowserTab({ scope: localScope, tabId: `local-${index}` });
     }
     const keys = browserFloatEntries().map((entry) => entry.key);
     expect(keys).toContain(browserFloatKey(cloudScope, "cloud"));
-    expect(keys).not.toContain(browserFloatKey(localScope, "local-0"));
+    expect(keys).toContain(browserFloatKey(localScope, "local-0"));
     expect(
       browserFloatEntries().filter((entry) => entry.scope === localScope),
-    ).toHaveLength(MAX_BROWSER_FLOATS_PER_SCOPE);
+    ).toHaveLength(5);
 
     dockBrowserTab(browserFloatKey(localScope, "local-1"));
     expect(isBrowserTabFloating(browserFloatKey(localScope, "local-1"))).toBe(false);
@@ -204,11 +202,6 @@ describe("float stack geometry", () => {
     expect(phone.width).toBeLessThanOrEqual(900);
     expect(phone.height).toBeLessThanOrEqual(700);
     expect(phone.scale).toBeCloseTo(phone.width / 375, 2);
-  });
-
-  it("stacks above the agent picture in picture only while it is shown", () => {
-    expect(browserFloatStackBottom(0)).toBe(16);
-    expect(browserFloatStackBottom(200)).toBe(16 + 200 + 8);
   });
 
   it("names the float by its site, keeping the port of a local dev server", () => {

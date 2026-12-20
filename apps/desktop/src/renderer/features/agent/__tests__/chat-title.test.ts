@@ -45,6 +45,14 @@ describe("settledFirstPromptForTitle", () => {
     ).toEqual({ messageId: "first-user-message", prompt: "hi" });
   });
 
+  it("takes an accepted cloud prompt as proof even while it shows queued, but only the first one", () => {
+    const accepted = (id: string) => id === "first-user-message";
+    expect(settledFirstPromptForTitle({ status: "warming", messages: [userMessage(true)], accepted }))
+      .toEqual({ messageId: "first-user-message", prompt: "hi" });
+    expect(settledFirstPromptForTitle({ status: "warming", messages: [userMessage(true)], accepted: () => false })).toBeNull();
+    expect(settledFirstPromptForTitle({ status: "warming", messages: [userMessage(true, "  ")], accepted })).toBeNull();
+  });
+
   it("never titles a later prompt when the first user message is still queued or blank", () => {
     const later = { ...userMessage(), id: "later", text: "later prompt" };
     expect(

@@ -16,9 +16,7 @@ describe("inactive retained Changes surface", () => {
 
     expect(surface).toContain('viewerMode="diff"');
     expect(surface).toContain("showModeToggle={false}");
-    expect(viewer).toContain(
-      "showModeToggle && isText && modeOptions.length > 1",
-    );
+    expect(viewer).toMatch(/const showToggle =\s*showModeToggle &&/);
   });
 
   it("gates its Git subscription and background model work on active", () => {

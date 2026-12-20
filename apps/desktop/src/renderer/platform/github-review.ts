@@ -58,3 +58,13 @@ export function setPrReviewThreadResolved(
 ): Promise<void> {
   return request("gh.prComment", { ...input, kind: "resolve" });
 }
+
+/** An approving review of the shown revision; GitHub (Local) or the control plane (cloud) refuses a moved head. */
+export function approvePr(
+  input: PrReviewTarget & { revision: { headSha: string; baseSha: string } },
+): Promise<PrCommentResult> {
+  const { revision, ...target } = input;
+  const cloud = requestCloudGithubPrFor(input.workspaceId, "gh.prComment", { ...input, kind: "approve" });
+  if (cloud) return cloud as Promise<PrCommentResult>;
+  return request("gh.prComment", { ...target, ...revision, kind: "approve" });
+}

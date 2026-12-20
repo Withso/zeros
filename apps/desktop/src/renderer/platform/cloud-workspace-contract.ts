@@ -33,6 +33,8 @@ const GithubStateSchema = z.object({
   prNumber: z.number().int().positive().nullable(),
   prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(),
   prUrl: z.string().url().nullable(),
+  /** The PR's title; absent from control planes before it was recorded. */
+  prTitle: z.string().nullable().optional().catch(undefined),
 });
 const safeSegments = (value: string) => value.split("/").every(part => part !== "." && part !== "..");
 /** A checkout, two segments under the home folder (released desktops read the first's). */
@@ -72,6 +74,13 @@ export const CloudWorkspaceDocumentSchema = z.object({
   capabilities: z.object({
     promptOutbox: z.literal(1).optional(),
     githubPullRequests: z.literal(1).optional(),
+    /** gh.prMerge accepts `deleteBranch`. */
+    githubDeleteBranch: z.literal(1).optional(),
+    /** gh.prAutoMerge is available. */
+    githubAutoMerge: z.literal(1).optional(),
+    designPreview: z.literal(1).optional(),
+    /** sync-repositories-v1: this Mac may sync each repository of a workspace of several into its own subfolder. */
+    syncRepositories: z.literal(1).optional(),
     /** Chat rename and archive go to the control plane route. */
     chatEdits: z.literal(1).optional(),
     canWrite: z.boolean(),

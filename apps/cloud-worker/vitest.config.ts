@@ -1,7 +1,9 @@
 import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
+import { designEngineVitePlugin } from "./scripts/design-engine.mjs";
 
 export default defineConfig({
+  plugins: [designEngineVitePlugin()],
   resolve: {
     alias: {
       "@zeros/protocol": fileURLToPath(new URL("../../packages/protocol/src", import.meta.url)),

@@ -124,7 +124,7 @@ export function reconcileTerminalTabs(
     ),
   };
   // Removing a selected run action keeps the user in the Run workflow, just
-  // as the former panel did: another action, Add run script, or Setup.
+  // as the former panel did: another action, Add run action, or Setup.
   for (const selectedId of [cur.activeId, cur.activeTerminalPanelId]) {
     const removed = cur.tabs.find(
       (tab) =>

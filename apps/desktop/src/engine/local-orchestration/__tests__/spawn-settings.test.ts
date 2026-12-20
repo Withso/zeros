@@ -159,13 +159,25 @@ describe("new chat settings", () => {
   });
 
   it("uses the renderer's Claude lifetime defaults", () => {
-    expect(claudeSettings({})).toEqual({ idleTimeoutMinutes: 30, autoMemory: true, idleCompaction: false, outputStyle: "Default" });
+    expect(claudeSettings({})).toEqual({ idleTimeoutMinutes: 30, autoMemory: true, idleCompaction: false, outputStyle: "Default", autoCompactWindow: null });
     expect(claudeSettings({ models: { claude_code: { idle_timeout_minutes: 7, auto_memory_enabled: false, output_style: "pirate" } } })).toEqual({
       idleTimeoutMinutes: 30,
       autoMemory: false,
       idleCompaction: false,
       outputStyle: "Default",
+      autoCompactWindow: null,
     });
     expect(claudeSettings({ models: { claude_code: { output_style: "Explanatory" } } }).outputStyle).toBe("Explanatory");
+  });
+
+  it("carries the Claude auto-compact window only when one of the offered sizes is set", () => {
+    expect(claudeSettings({ models: { claude_code: { auto_compact_window: 50_000 } } }).autoCompactWindow).toBeNull();
+    expect(claudeSettings({ models: { claude_code: { auto_compact_window: 150_000 } } }).autoCompactWindow).toBe(150_000);
+    const claude = (auto_compact_window?: number) => resolveChildSettings({
+      parent: parent(), parentLiveModeId: null, requested: {}, sameFolder: true, initialize: () => null, isKnownAgent: known,
+      userSettings: { models: { claude_code: { auto_compact_window } } },
+    });
+    expect(claude().env).not.toHaveProperty("ZEROS_CLAUDE_AUTO_COMPACT_WINDOW");
+    expect(claude(200_000).env).toMatchObject({ ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "200000" });
   });
 });

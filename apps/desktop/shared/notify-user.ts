@@ -14,3 +14,18 @@ export type MacNotificationPermission = "not-determined" | "denied" | "authorize
 export function notifyUserViewKey({ workspaceId, chatId }: NotifyUserChat): string {
   return workspaceId ? `${workspaceId}/${chatId}` : `local:${chatId}`;
 }
+
+/** Titles a chat carries before it is named, as the renderer's isNamedChatTitle reads them. */
+const UNNAMED_CHAT_TITLES: ReadonlySet<string> = new Set(["", "Untitled", "New chat"]);
+
+/** The longest chat title a notification body carries before an ellipsis. */
+export const NOTIFY_USER_CHAT_TITLE_CHARS = 80;
+
+/** `<chat title> · Agent finished`, so a workspace with several chats says
+ * which one; an untitled chat keeps the bare message. */
+export function notifyUserBody(message: string, chatTitle?: string | null): string {
+  const title = (chatTitle ?? "").replace(/\s+/g, " ").trim();
+  if (UNNAMED_CHAT_TITLES.has(title)) return message;
+  const shown = title.length > NOTIFY_USER_CHAT_TITLE_CHARS ? `${title.slice(0, NOTIFY_USER_CHAT_TITLE_CHARS - 1).trimEnd()}…` : title;
+  return `${shown} · ${message}`;
+}

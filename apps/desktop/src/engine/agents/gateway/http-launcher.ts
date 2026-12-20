@@ -5,6 +5,7 @@ import { validateMcpWorkingDirectory } from "../mcp-working-directory";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 export interface McpHttpLaunchOptions {
@@ -18,6 +19,9 @@ export interface McpHttpLaunchOptions {
   startupTimeoutMs?: number;
   repoRoot?: string;
   boundaryFactory: RepoTaskBoundaryFactory;
+  /** Takes the process's output streams (McpServerLogs). Without it the
+   * output is drained and dropped. */
+  output?: (streams: readonly (Readable | null)[]) => void;
 }
 
 export function resolveMcpCwd(cwd: string | undefined, workspaceRoot: string, homeDirectory = homedir()): string {
@@ -114,15 +118,20 @@ export class McpHttpLauncher {
       const child = await boundary.spawn({ command: this.options.command, args: this.options.args ?? [], cwd, env,
         stdio: "pipe", cpuPriority: "below-normal" });
       this.child = child;
-      // A server may log credentials. Drain bounded OS pipes without retaining
-      // or forwarding process output into application logs or the renderer.
-      child.stdout?.resume(); child.stderr?.resume(); child.stdin?.end();
-      let exited = false;
-      void child.wait().then(() => { exited = true; if (this.child === child) this.ready = false; }, () => { exited = true; });
+      // A server may log credentials. Its output goes only to its own masked,
+      // bounded log on this Mac (`output`), never into application logs;
+      // without one the OS pipes are drained and nothing is kept.
+      if (this.options.output) this.options.output([child.stdout, child.stderr]);
+      else { child.stdout?.resume(); child.stderr?.resume(); }
+      child.stdin?.end();
+      let exited: { code: number | null } | null = null;
+      void child.wait().then((exit) => { exited = exit; if (this.child === child) this.ready = false; }, () => { exited = { code: null }; });
+      const exitError = (exit: { code: number | null }) => new McpServerStartError(exit.code === null
+        ? "The server exited before it started listening." : `The command exited with code ${exit.code}.`);
       while (!signal.aborted) {
-        if (exited) throw new McpServerStartError("The server exited before it started listening.");
+        if (exited) throw exitError(exited);
         if (await listening(this.url, signal)) {
-          if (exited || this.closed) throw new McpServerStartError("The server exited before it started listening.");
+          if (exited || this.closed) throw exitError(exited ?? { code: null });
           this.ready = true;
           return;
         }

@@ -13,6 +13,7 @@ import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
 import { localFollowersOf, localRootOf } from "../../db/local-orchestration";
+import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { LocalOrchestrationService } from "../service";
 import type {
@@ -147,7 +148,7 @@ class FakePorts implements LocalOrchestrationPorts {
     this.started.push(input);
     return this.startOutcome(input);
   };
-  steer = async (input: { chatId: string; text: string; presentation?: LocalMessagePresentation }) => {
+  steer = async (input: { chatId: string; text: string; presentation?: LocalMessagePresentation }): Promise<LocalSteerOutcome> => {
     this.steered.push({ chatId: input.chatId, text: input.text, ...(input.presentation ? { presentation: input.presentation } : {}) });
     return { kind: "delivered" as const };
   };
@@ -190,6 +191,24 @@ class FakePorts implements LocalOrchestrationPorts {
   removeChat = async (chatId: string) => {
     this.removed.push(chatId);
     this.chats.delete(chatId);
+  };
+  workspaceOps: Array<[string, string, string?]> = [];
+  private patchWorkspace(id: string, patch: Partial<Workspace>) {
+    this.managed = this.managed.map((w) => (w.id === id ? { ...w, ...patch } : w));
+  }
+  renameWorkspace = async (id: string, title: string) => {
+    this.workspaceOps.push(["rename", id, title]);
+    this.patchWorkspace(id, { title });
+    return { title };
+  };
+  setWorkspaceStatus = async (id: string, status: string) => {
+    this.workspaceOps.push(["status", id, status]);
+    this.patchWorkspace(id, { status: status as Workspace["status"] });
+  };
+  archiveWorkspace = async (id: string) => {
+    this.workspaceOps.push(["archive", id]);
+    this.patchWorkspace(id, { archivedAt: 5 });
+    return { archivedAt: 5 };
   };
 }
 
@@ -291,6 +310,17 @@ describe("Local CLI visibility", () => {
     expect(result.link).toBe("zeros-dev://chat/s");
     const ws = ok<{ link: string }>(await call(parent, "link", { target: "current" }));
     expect(ws.link).toBe("zeros-dev://workspace/ws_a");
+  });
+
+  it("gives a terminal folder the link `link current` returns there", async () => {
+    const current = ok<{ link: string }>(await call(parent, "link", { target: "current" }));
+    expect(service.workspaceLinkForFolder(path.join(WS_A, "src"))).toBe(current.link);
+    ports.managed = ports.managed.map((w) => (w.id === "ws_a" ? { ...w, number: 12 } : w));
+    await Promise.resolve();
+    expect(service.workspaceLinkForFolder(WS_A)).toBe("zeros-dev://local/w/12");
+    expect(service.workspaceLinkForFolder(OTHER_REPO)).toBe("zeros-dev://workspace/folder%3Aproj_other");
+    expect(service.workspaceLinkForFolder(WS_ORG)).toBeNull();
+    expect(service.workspaceLinkForFolder("/tmp/zeros-local-svc-unregistered")).toBeNull();
   });
 
   it("links a numbered workspace as local/w/<n> and its chats by session", async () => {
@@ -931,6 +961,112 @@ describe("Local CLI workspaces", () => {
   });
 });
 
+describe("Local CLI chat search", () => {
+  let at = 1;
+  const say = (chatId: string, role: "user" | "agent", text: string) => {
+    const msgId = `${chatId}-m${at}`;
+    upsertChatMessagesBulk(chatId, [{ msgId, kind: "text", payload: JSON.stringify({ id: msgId, kind: "text", role, text, createdAt: at }), createdAt: at++ }]);
+    return msgId;
+  };
+  type Results = { results: Array<{ chatId: string; link: string; messageId: string; role: string; snippet: string; untrusted: boolean; visibleAs: string; workspaceId: string | null }> };
+
+  it("finds only chats the caller can see, one row per chat with a snippet", async () => {
+    say("p", "user", "Raise the retry limit to five");
+    const sibling = say("s", "agent", "I set the retry limit in config/retry.ts and added a test.");
+    say("s", "user", "Thanks, the retry limit looks right");
+    say("x", "agent", "Retry limit lives in another workspace");
+    say("o", "agent", "Organization retry limit");
+    say("r", "agent", "Main checkout retry limit");
+    const { results } = ok<Results>(await call(parent, "chat.search", { query: "retry limit" }));
+    expect(results.map((r) => r.chatId).sort()).toEqual(["p", "s"]);
+    const hit = results.find((r) => r.chatId === "s")!;
+    expect(hit).toMatchObject({ link: "zeros-dev://chat/s", untrusted: true, visibleAs: "workspace", workspaceId: "ws_a" });
+    expect([sibling, `s-m${at - 4}`]).toContain(hit.messageId);
+    expect(hit.snippet).toMatch(/retry limit/i);
+    expect(results.find((r) => r.chatId === "p")).toMatchObject({ untrusted: false, role: "user" });
+
+    // A pasted link shares that chat, and only then does it appear.
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-share", text: "See zeros-dev://chat/x", human: true });
+    const shared = ok<Results>(await call(parent, "chat.search", { query: "retry limit" }));
+    expect(shared.results.map((r) => r.chatId).sort()).toEqual(["p", "s", "x"]);
+  });
+
+  it("filters by workspace, bounds the result count and skips terminals and others' closed tabs", async () => {
+    say("p", "user", "parser bug");
+    say("s", "agent", "parser bug fixed");
+    ports.upsertChat(chat("term", WS_A, { kind: "terminal" }));
+    say("term", "agent", "parser bug in the terminal");
+    ports.upsertChat(chat("closed", WS_A, { archived: true }));
+    say("closed", "agent", "parser bug from a closed tab");
+    const all = ok<Results>(await call(parent, "chat.search", { query: "parser", workspace: "current" }));
+    expect(all.results.map((r) => r.chatId).sort()).toEqual(["p", "s"]);
+    expect(ok<Results>(await call(parent, "chat.search", { query: "parser", limit: 1 })).results).toHaveLength(1);
+    expect(code(await call(parent, "chat.search", { query: "parser", workspace: "ws_b" }))).toBe("NOT_FOUND");
+    expect(ok<Results>(await call(parent, "chat.search", { query: "nothing-matches-this" })).results).toEqual([]);
+    expect(code(await call(parent, "chat.search", { query: "   " }))).toBe("USAGE");
+  });
+
+  it("is a read: Plan callers and finished turns may search", async () => {
+    say("s", "agent", "plan notes");
+    ports.setLive("p", null);
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "plan", permissionMode: "plan" });
+    expect(ok<Results>(await call(parent, "chat.search", { query: "plan" })).results.map((r) => r.chatId)).toEqual(["s"]);
+  });
+});
+
+describe("Local CLI workspace rename, status and archive", () => {
+  type Summary = { workspace: { workspaceId: string; name: string; branch: string; status: string | null; state: string } };
+
+  it("renames a visible workspace and keeps its branch", async () => {
+    const result = ok<Summary>(await call(parent, "workspace.rename", { workspace: "current", name: "  parser-fix " }));
+    expect(result.workspace).toMatchObject({ workspaceId: "ws_a", name: "parser-fix", branch: "zeros/ws_a" });
+    expect(ports.workspaceOps).toEqual([["rename", "ws_a", "parser-fix"]]);
+    expect(code(await call(parent, "workspace.rename", { workspace: "current", name: "bad\u0007name" }))).toBe("USAGE");
+  });
+
+  it("sets the sidebar status of a visible workspace", async () => {
+    expect(ok<Summary>(await call(parent, "workspace.status", { workspace: "current" })).workspace.status).toBe("in-progress");
+    const result = ok<Summary>(await call(parent, "workspace.set-status", { workspace: "current", status: "in-review" }));
+    expect(result.workspace.status).toBe("in-review");
+    expect(ports.workspaceOps).toEqual([["status", "ws_a", "in-review"]]);
+    expect(code(await call(parent, "workspace.set-status", { workspace: "current", status: "merged" }))).toBe("USAGE");
+  });
+
+  it("refuses workspaces the caller cannot see and repository folders", async () => {
+    expect(code(await call(parent, "workspace.rename", { workspace: "ws_b", name: "x" }))).toBe("NOT_FOUND");
+    expect(code(await call(parent, "workspace.set-status", { workspace: "ws_org", status: "done" }))).toBe("NOT_FOUND");
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_b" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-folder", text: "zeros-dev://workspace/folder:proj_app", human: true });
+    expect(code(await call(parent, "workspace.rename", { workspace: "folder:proj_app", name: "x" }))).toBe("USAGE");
+    expect(ports.workspaceOps).toEqual([]);
+  });
+
+  it("changes workspaces only from a running turn outside Plan", async () => {
+    ports.setLive("p", null);
+    expect(code(await call(parent, "workspace.rename", { workspace: "current", name: "x" }))).toBe("NO_CAPABILITY");
+    ports.setLive("p", "turn-p");
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "plan", permissionMode: "plan" });
+    expect(code(await call(parent, "workspace.set-status", { workspace: "current", status: "done" }))).toBe("MODE_FORBIDS");
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_b" }))).toBe("MODE_FORBIDS");
+    expect(ports.workspaceOps).toEqual([]);
+  });
+
+  it("archives another idle workspace, never the caller's own or one still working", async () => {
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-ws", text: "zeros-dev://workspace/ws_b", human: true });
+    expect(code(await call(parent, "workspace.archive", { workspace: "current" }))).toBe("USAGE");
+    ports.setLive("x", "turn-x");
+    const busy = await call(parent, "workspace.archive", { workspace: "ws_b" });
+    expect(code(busy)).toBe("BUSY");
+    expect(busy.ok ? null : busy.error.details).toEqual({ chats: ["zeros-dev://chat/x"] });
+    ports.setLive("x", null);
+    const result = ok<Summary>(await call(parent, "workspace.archive", { workspace: "ws_b" }));
+    expect(result.workspace).toMatchObject({ workspaceId: "ws_b", state: "archived" });
+    expect(ports.workspaceOps).toEqual([["archive", "ws_b"]]);
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_b" }))).toBe("STALE");
+    expect(code(await call(parent, "workspace.set-status", { workspace: "ws_b", status: "done" }))).toBe("STALE");
+  });
+});
+
 function permissionRequest(sessionId: string): RequestPermissionRequest {
   return {
     sessionId,
@@ -952,3 +1088,212 @@ function planRequest(sessionId: string): RequestPermissionRequest {
     ],
   } as unknown as RequestPermissionRequest;
 }
+
+describe("shared workspace operations", () => {
+  const run = (operation: string, input: Record<string, unknown> = {}, requestId?: string) =>
+    call(parent, "tools", { operation, input }, requestId);
+
+  it("waits for the current session even after the caller's own turn finished", async () => {
+    ok(await run("message.send", { sessionId: "s", text: "first" }, "first"));
+    const firstTurn = ports.started[0]!.turnId;
+    ports.setLive("s", "later");
+    const legacy = await call(parent, "chat.wait", { targets: [{ chat: "s" }], timeoutMs: 0 });
+    expect(ok(legacy)).toMatchObject({ timedOut: false, results: [{ turnId: firstTurn, met: true }] });
+    expect(ok(await run("session.wait", { sessionId: "s", timeoutMs: 0 }))).toMatchObject({
+      data: { state: "working", timedOut: true },
+    });
+    const waiting = run("session.wait", { sessionId: "s", timeoutMs: 5_000 });
+    ports.setLive("s", null);
+    service.onChatChanged("s");
+    expect(ok(await waiting)).toMatchObject({ data: { state: "idle", timedOut: false } });
+  });
+
+  it("rechecks the caller's Local ownership while waiting on a session", async () => {
+    ports.setLive("s", "active");
+    const waiting = run("session.wait", { sessionId: "s", timeoutMs: 5_000 });
+    ports.upsertChat(chat("p", WS_ORG));
+    service.onChatChanged("s");
+    expect(code(await waiting)).toBe("NOT_LOCAL");
+  });
+
+  it("keeps waiting through optional input until the session needs an answer", async () => {
+    ports.setLive("s", "active");
+    const waiting = run("session.wait", { sessionId: "s", timeoutMs: 5_000 });
+    const card: LocalPendingCardRecord = {
+      id: "q", type: "question", chatId: "s", executionId: "exec-s", agentId: "codex",
+      question: {
+        sessionId: "exec-s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking: false,
+        questions: [{ id: "input", prompt: "Any details?", options: [], allowOther: true }],
+      },
+    };
+    ports.cards.push(card);
+    service.onCardOpened(card);
+    const approval: LocalPendingCardRecord = {
+      id: "permission", type: "permission", chatId: "s", executionId: "exec-s", agentId: "claude", permission: permissionRequest("exec-s"),
+    };
+    ports.cards.push(approval);
+    service.onCardOpened(approval);
+    expect(ok(await waiting)).toMatchObject({ data: { state: "needs_answer", timedOut: false } });
+  });
+
+  describe("reply visibility between unrelated workspaces", () => {
+    const other = { ...parent, chatId: "x", executionId: "exec-x" };
+    const readSender = () => call(other, "tools", { operation: "message.list", input: { sessionId: "p" } });
+
+    beforeEach(() => {
+      service.onUserMessagePersisted({ chatId: "p", messageId: "grant", text: "zeros-dev://chat/x", human: true });
+      upsertChatMessagesBulk("p", [{ msgId: "source", kind: "text", payload: JSON.stringify({ role: "user", text: "Review" }), createdAt: 1 }]);
+    });
+
+    it("keeps a failed CLI send from sharing either the sender or linked chats", async () => {
+      ports.startOutcome = () => ({ kind: "failed", code: "UNAVAILABLE", message: "Cannot start" });
+      expect(code(await call(parent, "message.send", { chat: "x", message: "See zeros-dev://chat/s" }))).toBe("UNAVAILABLE");
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      expect(code(await call(other, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
+    });
+
+    it("does not install a late reply grant after the recipient changes owner", async () => {
+      ports.setLive("x", "active");
+      ports.steer = async () => {
+        ports.upsertChat(chat("x", WS_ORG));
+        return { kind: "delivered" };
+      };
+      ok(await run("message.send", { sessionId: "x", text: "Review" }, "moved"));
+      ports.upsertChat(chat("x", WS_B));
+      expect(code(await readSender())).toBe("NOT_FOUND");
+    });
+
+    it.each(["message.send", "message.forward"])("does not grant access after a refused %s or its replay", async operation => {
+      const input = operation === "message.send" ? { sessionId: "x", text: "Review" }
+        : { sessionId: "x", sourceSessionId: "p", messageId: "source" };
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      ports.startOutcome = () => ({ kind: "busy", executionId: "exec-x", activeTurnId: "raced" });
+      expect(code(await run(operation, input, "busy"))).toBe("BUSY");
+      expect(code(await run(operation, input, "busy"))).toBe("BUSY");
+      expect(ports.started).toHaveLength(1);
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      ports.setLive("x", "raced");
+      ports.steer = async () => ({ kind: "not_delivered", reason: "turn changed" });
+      expect(code(await run(operation, input, "refused"))).toBe("BUSY");
+      expect(code(await readSender())).toBe("NOT_FOUND");
+    });
+
+    it("does not grant reply access for an unconfirmed steer", async () => {
+      ports.setLive("x", "active");
+      ports.steer = async () => ({ kind: "unknown", reason: "no confirmation" });
+      expect(ok(await run("message.send", { sessionId: "x", text: "Review" }, "unknown"))).toMatchObject({
+        data: { delivery: "unknown" },
+      });
+      expect(code(await readSender())).toBe("NOT_FOUND");
+    });
+
+    it.each(["human", "delivered"])("keeps an independent %s grant when a concurrent steer fails", async grant => {
+      ports.setLive("x", "active");
+      let finish!: (value: LocalSteerOutcome) => void;
+      const held = new Promise<LocalSteerOutcome>(resolve => { finish = resolve; });
+      ports.steer = async () => held;
+      const pending = run("message.send", { sessionId: "x", text: "Review" }, "held");
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      if (grant === "human") {
+        service.onUserMessagePersisted({ chatId: "x", messageId: "reply", text: "zeros-dev://chat/p", human: true });
+      } else {
+        ports.steer = async () => ({ kind: "delivered" });
+        ok(await run("message.send", { sessionId: "x", text: "Another" }, "delivered"));
+      }
+      finish({ kind: "not_delivered", reason: "refused" });
+      expect(code(await pending)).toBe("BUSY");
+      expect(ok(await readSender())).toMatchObject({ data: { items: [{ messageId: "source" }] } });
+    });
+  });
+
+  it("discovers visible targets and replays creation across the CLI and agent surfaces", async () => {
+    expect(ok(await run("workspace.list"))).toMatchObject({ placement: "local", data: { items: [expect.objectContaining({ workspaceId: "ws_a" })] } });
+    expect(code(await run("session.status", { sessionId: "x" }))).toBe("NOT_FOUND");
+    expect(code(await run("session.status", { sessionId: "o" }))).toBe("NOT_FOUND");
+    const args = { operation: "session.create", input: { workspaceId: "ws_a", text: "Run tests", agent: "claude" } };
+    const created = ok(await call(parent, "tools", args, "attempt1"));
+    expect(created).toMatchObject({ operation: "session.create", data: { sessionId: expect.any(String) } });
+    expect(ok(await service.call({ ...parent, surface: "tool" }, { command: "tools", args, requestId: "attempt1" }))).toMatchObject(created);
+    expect(ports.started).toHaveLength(1);
+    expect(code(await run("session.create", { ...args.input, text: "something else" }, "attempt1"))).toBe("REQUEST_CONFLICT");
+    expect(code(await run("session.cancel", { sessionId: "p" }))).toBe("USAGE");
+  });
+
+  it("lists visible sessions without interpreting another provider's mode as a creation policy", async () => {
+    ports.upsertChat(chat("s", WS_A, { agentId: "cursor", lastModeId: "unrecognized-mode" }));
+    expect(ok(await run("session.list", { workspaceId: "ws_a" }))).toMatchObject({
+      data: { items: [{ sessionId: "p" }, { sessionId: "s", agent: "cursor", workspaceId: "ws_a" }] },
+    });
+    expect(code(await run("session.list", { workspaceId: "ws_b" }))).toBe("NOT_FOUND");
+    ports.setLive("p", "turn-p", "unrecognized-mode");
+    expect(code(await run("session.create", { workspaceId: "ws_a", agent: "cursor", text: "Test" }, "request"))).toBe("MODE_FORBIDS");
+    expect(ports.started).toEqual([]);
+  });
+
+  it("does not bypass the active execution or owner when changing placement or mode", async () => {
+    const args = { operation: "message.send", input: { sessionId: "s", text: "hello" } };
+    expect(code(await call({ ...parent, chatId: "o" }, "tools", args, "x"))).toBe("NOT_LOCAL");
+    ports.setLive("p", "turn", "plan");
+    expect(code(await call(parent, "tools", args, "x"))).toBe("MODE_FORBIDS");
+    ports.setLive("p", null);
+    expect(code(await call(parent, "tools", args, "x"))).toBe("NO_CAPABILITY");
+    expect(ok(await run("catalog", { name: "message.send" }))).toMatchObject({ data: { operations: [{ available: false }] } });
+    expect(ok(await run("permission.check", { sessionId: "s" }))).toMatchObject({ data: { readable: true, writable: false } });
+    expect(ports.started).toHaveLength(0);
+  });
+});
+
+it("replays a session subscription and records one agent answer without granting permissions", async () => {
+  const { upsertChat } = await import("../../db/chats");
+  upsertChat(ports.getChat("s")!);
+  const run = (operation: string, input: Record<string, unknown>, requestId?: string) =>
+    call(parent, "tools", { operation, input }, requestId);
+  const sessionId = "s";
+  const { data: { cursor } } = ok<{ data: { cursor: unknown } }>(await run("events.subscribe", { sessionId }));
+  const ask = { sessionId, question: "Which suite?", options: [{ id: "a", label: "Unit" }, { id: "b", label: "Integration" }] };
+  const made = ok<{ data: { id: string } }>(await run("decision.create", ask, "ask1"));
+  expect(ok(await run("decision.create", ask, "ask1"))).toEqual(made);
+  expect(code(await run("decision.create", { ...ask, question: "Other" }, "ask1"))).toBe("REQUEST_CONFLICT");
+  const answer = { sessionId, id: made.data.id, revision: 1, optionId: "a" };
+  expect(code(await run("decision.resolve", { ...answer, optionId: "missing" }, "missing"))).toBe("USAGE");
+  expect(ok(await run("decision.resolve", answer, "answer1"))).toMatchObject({ data: { revision: 2, answer: "a", answeredBy: "agent" } });
+  expect(code(await run("decision.resolve", { ...answer, optionId: "b" }, "answer2"))).toBe("ALREADY_SETTLED");
+  expect(ports.answers).toEqual([]);
+  const report = { sessionId, name: "tests.txt", content: "12 passed", mimeType: "text/plain" };
+  const saved = ok<{ data: { id: string } }>(await run("artifact.share", report, "share1"));
+  expect(ok(await run("artifact.get", { sessionId, id: saved.data.id }))).toMatchObject({ data: { content: report.content } });
+  expect(code(await run("artifact.get", { sessionId: "x", id: saved.data.id }))).toBe("NOT_FOUND");
+  const { data } = ok<{ data: { changes: Array<{ kind: string }>; cursor: unknown } }>(await run("events.next", { cursor }));
+  expect(data.changes.map(c => c.kind)).toEqual(["decision.created", "decision.resolved", "artifact.shared"]);
+  expect(ok(await run("events.next", { cursor: data.cursor }))).toMatchObject({ data: { changes: [] } });
+  expect(code(await run("decision.list", { sessionId: "o" }))).toBe("NOT_FOUND");
+});
+
+it("waits for a record without missing the first change or exposing a hidden chat", async () => {
+  const { upsertChat } = await import("../../db/chats");
+  upsertChat(ports.getChat("s")!);
+  const sessionId = "s";
+  const { data: { cursor } } = ok<{ data: { cursor: unknown } }>(await call(parent, "tools", { operation: "events.subscribe", input: { sessionId } }));
+  const wait = call(parent, "tools", { operation: "events.next", input: { cursor, timeoutMs: 20000 } });
+  const input = { sessionId, name: "status.txt", mimeType: "text/plain", content: "done" };
+  ok(await call(parent, "tools", { operation: "artifact.share", input }, "update"));
+  expect(ok(await wait)).toMatchObject({ data: { changes: [{ kind: "artifact.shared" }] } });
+  const controller = new AbortController();
+  const pending = service.call(parent, { command: "tools", args: { operation: "events.next", input: {
+    cursor: (ok(await wait) as { data: { cursor: unknown } }).data.cursor, timeoutMs: 20000,
+  } } }, controller.signal);
+  controller.abort();
+  expect((await pending).ok).toBe(false);
+});
+
+it("forwards only selected text without granting access to incidental links", async () => {
+  service.onUserMessagePersisted({ chatId: "p", messageId: "grant", text: "Talk to zeros-dev://chat/x", human: true });
+  upsertChatMessagesBulk("p", [{ msgId: "abc", kind: "text", payload: JSON.stringify({ role: "user", text: "Read zeros-dev://chat/s" }), createdAt: 123 }]);
+  const args = { operation: "message.forward", input: { sessionId: "x", sourceSessionId: "p", messageId: "abc" } };
+  const first = ok(await call(parent, "tools", args, "send1"));
+  expect(ok(await call(parent, "tools", args, "send1"))).toEqual(first);
+  expect(ports.started.at(-1)!.text).toContain("Forwarded context");
+  expect(ports.started.at(-1)!.text).toContain("Read zeros-dev://chat/s");
+  expect(ok(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "p" }))).toBeTruthy();
+  expect(code(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
+});

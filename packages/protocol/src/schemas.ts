@@ -23,6 +23,7 @@ export const KNOWN_MESSAGE_TYPES = [
   "AGENT_PROMPT",
   "AGENT_CANCEL",
   "AGENT_STOP_BACKGROUND_TASK",
+  "AGENT_BACKGROUND_TASK_OUTPUT",
   "AGENT_STEER",
   "AGENT_STEERED",
   "AGENT_CLOSE_SESSION",
@@ -163,6 +164,7 @@ const AGENT_ID_REQUIRED_CLIENT_TYPES = new Set([
   "AGENT_PROMPT",
   "AGENT_CANCEL",
   "AGENT_STOP_BACKGROUND_TASK",
+  "AGENT_BACKGROUND_TASK_OUTPUT",
   "AGENT_STEER",
   "AGENT_CLOSE_SESSION",
   "AGENT_SET_MODE",
@@ -485,6 +487,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (!isOptionalAgentEnv(env.env)) bad("env");
       break;
     case "AGENT_STOP_BACKGROUND_TASK":
+    case "AGENT_BACKGROUND_TASK_OUTPUT":
       if (!isNonEmptyStr(executionRoute(env))) bad("executionId");
       if (!isNonEmptyStr(env.taskId)) bad("taskId");
       break;
@@ -564,6 +567,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (env.outputStream !== undefined && (!isNonEmptyStr(env.outputStream) || env.outputStream.length > 64)) bad("outputStream");
       if (env.outputOffset !== undefined && (!isUint(env.outputOffset) || !Number.isSafeInteger(env.outputOffset))) bad("outputOffset");
       if ((env.outputStream === undefined) !== (env.outputOffset === undefined)) bad("outputOffset");
+      if (env.scrollbackBytes !== undefined && (!isUint(env.scrollbackBytes) || !Number.isSafeInteger(env.scrollbackBytes))) bad("scrollbackBytes");
       break;
     case "PTY_WRITE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");

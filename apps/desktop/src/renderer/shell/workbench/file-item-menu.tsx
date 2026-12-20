@@ -7,8 +7,8 @@ import {
   FINDER_APP_ID,
   TERMINAL_APP_ID,
   detectedIdeApps,
+  ensureDetectedOpenApps,
   findOpenApp,
-  getDetectedOpenApps,
   openItemWithApp,
   refreshDetectedOpenApps,
   useDetectedOpenApps,
@@ -54,7 +54,7 @@ function cloudFolder(cwd?: string) {
 function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
   const detected = useDetectedOpenApps();
   useEffect(() => {
-    if (!getDetectedOpenApps()) void refreshDetectedOpenApps();
+    void ensureDetectedOpenApps();
   }, []);
   const apps = [
     findOpenApp(detected, FINDER_APP_ID)!,

@@ -4,6 +4,7 @@ import { WorkspaceRuntimeClient } from "./bridge/workspace-runtime-client";
 import { runtimeExecutionKey } from "./bridge/ws-client";
 import { getActiveBridge } from "./bridge/active-bridge";
 import {
+  bridgeFileBlobRead,
   bridgeFileRead,
   bridgeFileWrite,
   workspaceOp,
@@ -11,6 +12,7 @@ import {
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
 import { isKnownProjectRoot } from "../state/projects-store";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
+import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 
 export type ReadFileKind = "text" | "image" | "video" | "binary" | "too-large" | "error";
 
@@ -27,6 +29,8 @@ export interface ReadFileResult {
   media?: FileMediaDescriptor;
   error?: string;
   code?: "WORKSPACE_ROOT_UNAVAILABLE";
+  /** The blob a read by blob id returned; an older runtime ignores the id and omits it. */
+  blobId?: string;
   /** Prefer a read-only view for tagged Design files; older transports may omit the tag, but the backend still refuses the save. */
   designPath?: boolean;
 }
@@ -88,6 +92,8 @@ export async function readWorkspaceFile(
   options?: { includeVideo?: boolean; streamMedia?: boolean },
 ): Promise<ReadFileResult | null> {
   if (!cwd || !relPath) return null;
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   const readOverBridge = (bridge: ReturnType<typeof requireBridge>, workspaceId: string) =>
     options?.streamMedia
       ? bridgeFileRead(bridge, workspaceId, relPath, options.includeVideo, true)
@@ -125,8 +131,17 @@ export async function readWorkspaceFile(
   return workspaceId && getActiveBridge() === bridge ? readOverBridge(bridge, workspaceId) : native;
 }
 
+/** An image as Git stored it, by blob id. Always the workspace runtime (Local
+ * engine or cloud worker): only it can read the repository's objects. */
+export async function readWorkspaceBlobImage(cwd: string, relPath: string, blob: string): Promise<ReadFileResult> {
+  refuseRemoteFile(cwd, relPath);
+  const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, "read an image from Git");
+  return bridgeFileBlobRead(bridge, workspaceId, relPath, blob);
+}
+
 /** Fence a media stream by its captured owner and runtime through every range read. */
 export function createWorkspaceMediaReader(cwd: string): (input: FileMediaRange) => Promise<FileMediaRangeResult> {
+  refuseRemoteValues(cwd);
   const bridge = getActiveBridge();
   const executionKey = () => bridge instanceof WorkspaceRuntimeClient
     ? bridge.workspaceExecutionKey(cwd) : bridge ? runtimeExecutionKey(bridge.executionIdentity) : "native";
@@ -137,6 +152,7 @@ export function createWorkspaceMediaReader(cwd: string): (input: FileMediaRange)
   let workspace: Promise<string> | undefined;
   return async input => {
     const range = fileMediaRangeSchema.parse(input);
+    refuseRemoteFile(cwd, range.path);
     assertCurrent();
     let result: FileMediaRangeResult;
     if (isNativeRuntime() && !isCloudWorkspace(cwd) && !isKnownProjectRoot(cwd)) {
@@ -189,6 +205,8 @@ export async function readWorkspaceImageThumbnail(
   maxDimension: 64 | 128 | 256 | 512 | 1024 | 1536 = 256,
 ): Promise<ReadImageThumbnailResult | null> {
   if (!cwd || !relPath) return null;
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     return fileReadAsThumbnail(await readWorkspaceFile(cwd, relPath));
   }
@@ -241,6 +259,8 @@ export async function writeWorkspaceFile(
   },
 ): Promise<WriteFileResult | null> {
   if (!cwd || !relPath) return null;
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   const expectedContent = options?.expectedContent;
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(

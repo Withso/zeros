@@ -1,4 +1,4 @@
-// Settings TOML ops over the workspace service — layering, remote clamps,
+// Settings ops over the workspace service — layering, remote clamps,
 // secret masking, gitignore hygiene, and the one-time legacy migration.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
@@ -90,10 +90,9 @@ describe("WorkspaceService settings ops", () => {
       repoRoot: dir,
       patch: { scripts: { setup: "echo repo", run: "echo repo run" } },
     });
-    const main = fs.readFileSync(
-      path.join(dir, ".zeros/settings.local.toml"),
-      "utf8",
-    );
+    const readRepo = async () =>
+      ((await svc.handle("settings.read", { layer: "repo-local", repoRoot: dir })) as { doc: unknown }).doc;
+    const main = await readRepo();
     await svc.handle("settings.write", {
       layer: "workspace-local",
       repoRoot: checkout,
@@ -120,9 +119,8 @@ describe("WorkspaceService settings ops", () => {
     expect(run).toHaveBeenCalledWith(
       expect.objectContaining({ command: "echo workspace run", cwd: checkout }),
     );
-    expect(
-      fs.readFileSync(path.join(dir, ".zeros/settings.local.toml"), "utf8"),
-    ).toBe(main);
+    expect(await readRepo()).toEqual(main);
+    expect(fs.existsSync(path.join(dir, ".zeros/settings.local.toml"))).toBe(false);
   });
 
   it("resolves built-in defaults when no files exist", async () => {
@@ -134,7 +132,7 @@ describe("WorkspaceService settings ops", () => {
     expect(r.sources["git.remote"]).toBe("default");
   });
 
-  it("lets the raw settings editor repair a malformed personal repository file", async () => {
+  it("replaces a repository layer from TOML text while a malformed personal file stays as it is", async () => {
     const file = path.join(dir, ".zeros/settings.local.toml");
     fs.mkdirSync(path.dirname(file));
     fs.writeFileSync(file, 'settings_version = 2\n[git\nremote = "origin"\n');
@@ -146,30 +144,27 @@ describe("WorkspaceService settings ops", () => {
         repoRoot: dir,
         text,
       }),
-    ).resolves.toMatchObject({ path: file });
+    ).resolves.toMatchObject({ path: expect.stringMatching(/zeros\.db#repo-local:/) });
 
-    expect(fs.readFileSync(file, "utf8")).toBe(text);
+    expect(fs.readFileSync(file, "utf8")).toBe('settings_version = 2\n[git\nremote = "origin"\n');
     await expect(
       svc.handle("settings.resolve", { repoRoot: dir }),
     ).resolves.toMatchObject({ effective: { git: { remote: "upstream" } } });
   });
 
-  it("writes the user layer ($schema injected) and resolve shows user provenance", async () => {
+  it("writes the user layer to the database and resolve shows user provenance", async () => {
     await svc.handle("settings.write", {
       layer: "user",
-      patch: { git: { remote: "upstream" } },
+      patch: { git: { branch_prefix: "upstream" } },
     });
-    const file = fs.readFileSync(path.join(userDir, "settings.toml"), "utf8");
-    expect(file).toContain(
-      '"$schema" = "https://zeros.build/schemas/settings.schema.json"',
-    );
+    expect(fs.existsSync(path.join(userDir, "settings.toml"))).toBe(false);
 
     const r = (await svc.handle("settings.resolve")) as {
       effective: { git: Record<string, unknown> };
       sources: Record<string, string>;
     };
-    expect(r.effective.git.remote).toBe("upstream");
-    expect(r.sources["git.remote"]).toBe("user");
+    expect(r.effective.git.branch_prefix).toBe("upstream");
+    expect(r.sources["git.branch_prefix"]).toBe("user");
     expect(r.sources["git.base_branch"]).toBe("default");
   });
 
@@ -285,6 +280,26 @@ describe("WorkspaceService settings ops", () => {
     }
   });
 
+  it("orders personal preference answers so a window can drop one older than another window applied", async () => {
+    type Revision = { boot: string; seq: number };
+    const before = (await svc.handle("settings.read", { layer: "user" })) as { revision: Revision };
+    const written = (await svc.handle("settings.syncPreferences", {
+      legacy: {},
+      changes: { follow_up_behavior: "steer" },
+    })) as { preferences: Record<string, unknown>; revision: Revision };
+    expect(written.preferences.follow_up_behavior).toBe("steer");
+    expect(written.revision.boot).toBe(before.revision.boot);
+    expect(written.revision.seq).toBeGreaterThan(before.revision.seq);
+    const after = (await svc.handle("settings.read", { layer: "user" })) as {
+      doc: { preferences?: Record<string, unknown> };
+      revision: Revision;
+    };
+    expect(after.doc.preferences?.follow_up_behavior).toBe("steer");
+    expect(after.revision).toEqual(written.revision);
+    const remote = (await svc.handle("settings.read", { layer: "user" }, { remote: true })) as { revision?: Revision };
+    expect(remote.revision).toBeUndefined();
+  });
+
   it("masks secret-shaped env values for remote reads only; write of the mask is refused", async () => {
     await svc.handle("settings.write", {
       layer: "user",
@@ -357,7 +372,7 @@ describe("WorkspaceService settings ops", () => {
     expect(hits).toHaveLength(1);
   });
 
-  it("keeps the personal path and its comment in an existing TOML file", async () => {
+  it("keeps the personal path from replaced TOML text through later edits", async () => {
     const folder = fs.realpathSync(os.tmpdir());
     const raw = `settings_version = 2\n\n[workspaces]\n# Prior workspace folder\npath = "${folder}"\n`;
     const { path: settingsPath } = (await svc.handle("settings.writeRaw", {
@@ -367,16 +382,16 @@ describe("WorkspaceService settings ops", () => {
     })) as { path: string };
     const resolved = await svc.handle("settings.resolve", { repoRoot: dir });
     expect(resolved).toHaveProperty("effective.workspaces.path", folder);
-    expect(fs.readFileSync(settingsPath, "utf8")).toBe(raw);
+    expect(settingsPath).toMatch(/zeros\.db#repo-local:/);
 
     await svc.handle("settings.write", {
       layer: "repo-local",
       repoRoot: dir,
       patch: { scripts: { setup: "pnpm install" } },
     });
-    const updated = fs.readFileSync(settingsPath, "utf8");
-    expect(updated).toContain(`# Prior workspace folder\npath = "${folder}"`);
-    expect(updated).toContain('setup = "pnpm install"');
+    await expect(
+      svc.handle("settings.read", { layer: "repo-local", repoRoot: dir }),
+    ).resolves.toMatchObject({ doc: { workspaces: { path: folder }, scripts: { setup: "pnpm install" } } });
   });
 
   it("migrateLegacy maps the localStorage blobs per D7 and never clobbers existing keys", async () => {
@@ -478,6 +493,19 @@ describe("WorkspaceService settings ops", () => {
     expect(svc.isRemoteAllowed("settings.read")).toBe(true);
     expect(svc.isRemoteAllowed("settings.write")).toBe(true);
     expect(svc.isRemoteAllowed("settings.migrateLegacy")).toBe(false);
+  });
+
+  it("keeps this Mac's settings notices Local-only, and lists, marks and refuses them through the service", async () => {
+    for (const op of ["settings.notices.list", "settings.notices.shown", "settings.notices.apply"])
+      expect(svc.isRemoteAllowed(op)).toBe(false);
+    const { recordMcpKeysMoved } = await import("../../settings/notices");
+    recordMcpKeysMoved(path.join(userDir, "settings.toml"));
+    const listed = (await svc.handle("settings.notices.list")) as { notices: Array<{ id: string; kind: string }> };
+    expect(listed.notices).toEqual([expect.objectContaining({ kind: "mcp-keys-moved" })]);
+    const id = listed.notices[0]!.id;
+    await expect(svc.handle("settings.notices.apply", { id })).rejects.toThrow(/no longer available/);
+    await svc.handle("settings.notices.shown", { id });
+    expect(((await svc.handle("settings.notices.list")) as { notices: unknown[] }).notices).toEqual([]);
   });
 
   it("keeps this Mac's Cursor credit Local-only and validates the write", async () => {
@@ -620,6 +648,42 @@ describe("WorkspaceService settings ops", () => {
     ).toBe(true);
   });
 
+  it("turns a Zeros skill off and on; the Skills list shows it off and agents stop receiving it", async () => {
+    await svc.handle("skills.saveZeros", { name: "notes", description: "Take notes", body: "Write them down.", expectedRevision: null });
+    await svc.handle("skills.setZerosEnabled", { name: "notes", enabled: false });
+    const listed = (await svc.handle("extensions.list", { category: "skills", provider: "zeros" })) as { entries: { id: string; status: string }[] };
+    expect(listed.entries.find((entry) => entry.id === "notes")?.status).toBe("disabled");
+    expect(await svc.handle("skills.listZeros", {})).toEqual([]);
+    await svc.handle("skills.setZerosEnabled", { name: "notes", enabled: true });
+    expect((await svc.handle("skills.listZeros", {}) as { id: string }[]).map((skill) => skill.id)).toEqual(["notes"]);
+    await expect(svc.handle("skills.setZerosEnabled", { name: "notes", enabled: "no" })).rejects.toThrow();
+  });
+
+  it("renames a Zeros skill and refuses a name that's taken", async () => {
+    const notes = (await svc.handle("skills.saveZeros", { name: "notes", description: "Take notes", body: "Write them down.", expectedRevision: null })) as { revision: string };
+    await svc.handle("skills.saveZeros", { name: "todo", description: "Todo", body: "List.", expectedRevision: null });
+    await expect(svc.handle("skills.renameZeros", { name: "notes", newName: "todo", expectedRevision: notes.revision })).rejects.toThrow("A skill named todo already exists.");
+    const renamed = (await svc.handle("skills.renameZeros", { name: "notes", newName: "meeting-notes", expectedRevision: notes.revision })) as { id: string };
+    expect(renamed.id).toBe("meeting-notes");
+    expect((await svc.handle("skills.listZeros", {}) as { id: string }[]).map((skill) => skill.id)).toEqual(["meeting-notes", "todo"]);
+    await expect(svc.handle("skills.renameZeros", { name: "todo", newName: "Bad Name", expectedRevision: "r" })).rejects.toThrow();
+  });
+
+  it("keeps a skill to the repositories it's used in, and switches a built-in skill for this computer", async () => {
+    await svc.handle("skills.saveZeros", { name: "notes", description: "Take notes", body: "Write them down.", expectedRevision: null });
+    await svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: [dir] });
+    const listed = (await svc.handle("extensions.list", { category: "skills", provider: "zeros" })) as { entries: { id: string; usedIn?: string[] }[] };
+    expect(listed.entries.find((entry) => entry.id === "notes")?.usedIn).toHaveLength(1);
+    await expect(svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: ["relative"] })).rejects.toThrow("on this computer");
+    await expect(svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: [] })).rejects.toThrow();
+    await expect(svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: null, repoRoot: dir })).rejects.toThrow("your own skills");
+    await svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: null });
+    const again = (await svc.handle("extensions.list", { category: "skills", provider: "zeros" })) as { entries: { id: string; usedIn?: string[] }[] };
+    expect(again.entries.find((entry) => entry.id === "notes")?.usedIn).toBeUndefined();
+    await expect(svc.handle("skills.setZerosEnabled", { name: "no-such-builtin", enabled: false, builtin: true })).rejects.toThrow("built into Zeros");
+    await expect(svc.handle("skills.setZerosEnabled", { name: "zeros-design", enabled: false, builtin: true, repoRoot: dir })).rejects.toThrow("for this computer");
+  });
+
   it("refuses every skill and local-only extension read from a paired device, and a local-only read starts no provider", async () => {
     let providerReads = 0;
     svc.setNativeExtensionReader(async () => {
@@ -632,6 +696,9 @@ describe("WorkspaceService settings ops", () => {
       ["skills.listZeros", {}],
       ["skills.saveZeros", { name: "x", description: "x", body: "x", expectedRevision: null }],
       ["skills.removeZeros", { name: "x", expectedRevision: "r" }],
+      ["skills.setZerosEnabled", { name: "x", enabled: false }],
+      ["skills.renameZeros", { name: "x", newName: "y", expectedRevision: "r" }],
+      ["skills.setZerosUsedIn", { name: "x", repoRoots: null }],
     ] as const)
       await expect(svc.handle(op, params, { remote: true })).rejects.toThrow("only on this device");
     const home = process.env.HOME;

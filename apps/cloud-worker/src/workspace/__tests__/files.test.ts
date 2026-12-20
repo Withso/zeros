@@ -69,6 +69,21 @@ it("bounds text, image and binary reads and oversized writes", async () => {
   expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("initial\n");
 });
 
+it("streams any file without a preview for download, bounded", async () => {
+  const { scope, root } = await repositoryFixture(); const files = new FileService(scope);
+  const bytes = Buffer.from([80, 75, 3, 4, 0, 0, 1, 2]);
+  await writeFile(join(root, "build.zip"), bytes);
+  await writeFile(join(root, "server.log"), "x".repeat(2_000_001));
+  const result = await files.handle("file.read", { path: "build.zip", streamMedia: true }) as { media: { version: string } };
+  expect(result).toMatchObject({ kind: "binary", bytes: bytes.length,
+    media: { mimeType: "application/octet-stream", version: expect.any(String) } });
+  expect(await files.handle("file.readRange", { path: "build.zip", version: result.media.version, offset: 0, length: bytes.length }))
+    .toEqual({ base64: bytes.toString("base64"), bytes: bytes.length });
+  expect(await files.handle("file.read", { path: "server.log", streamMedia: true }))
+    .toMatchObject({ kind: "too-large", media: { mimeType: "application/octet-stream" } });
+  expect(await files.handle("file.read", { path: "build.zip" })).toEqual({ kind: "binary", path: "build.zip", bytes: bytes.length });
+});
+
 it("streams PDF documents without decoding their contents as source text", async () => {
   const { scope, root } = await repositoryFixture(); const files = new FileService(scope);
   const bytes = Buffer.from("%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF");
@@ -138,4 +153,20 @@ it("returns metadata for 200 MB media and reads only the requested revision's ra
   await truncate(join(root, "large.mp4"), 200_000_001);
   await expect(files.handle("file.readRange", { path: "large.mp4", version: result.media.version, offset: 0, length: 4 })).rejects.toThrow();
   expect(await files.handle("file.read", { path: "large.mp4", includeVideo: true, streamMedia: true })).toMatchObject({ kind: "too-large" });
+});
+
+it("reads an image as Git stored it, byte for byte, by its blob id", async () => {
+  const { scope, root, git } = await repositoryFixture();
+  const files = new FileService(scope);
+  const old = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xc3]);
+  await writeFile(join(root, "logo.png"), old);
+  await git("add", "logo.png"); await git("commit", "-m", "logo");
+  const blob = (await git("rev-parse", "HEAD:logo.png")).trim();
+  await writeFile(join(root, "logo.png"), Buffer.from([1, 2, 3]));
+  expect(await files.handle("file.read", { path: "logo.png", blob: blob.slice(0, 9) }))
+    .toEqual({ kind: "image", path: "logo.png", bytes: old.length, dataUrl: `data:image/png;base64,${old.toString("base64")}`, blobId: blob });
+  expect(await files.handle("file.read", { path: "logo.png", blob: "0123456789abcdef" }))
+    .toEqual({ kind: "error", path: "logo.png", bytes: 0, error: "This version isn't stored in Git." });
+  await expect(files.handle("file.read", { path: "readme.txt", blob })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await expect(files.handle("file.read", { path: "logo.png", blob: "--output=x" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
 });

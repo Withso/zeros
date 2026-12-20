@@ -1,10 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { jwtVerify, type JWTVerifyGetKey } from "jose";
 import { WorkOS } from "@workos-inc/node";
 import {
   authTokenVerifyOptions,
   validateAuthTokenClaims,
 } from "../auth-token-contract.js";
+import { createResilientJWKSet, KeySetUnavailable } from "../auth-key-set.js";
+import { HttpError } from "../authz.js";
 import type { DevConnectionsConfig } from "./config.js";
 import { DevConnectionStore } from "./store.js";
 import {
@@ -21,7 +23,7 @@ export type MemberVerifier = (
 ) => Promise<Member>;
 export function workosMemberVerifier(
   config: DevConnectionsConfig["auth"],
-  getKey: JWTVerifyGetKey = createRemoteJWKSet(new URL(config.jwksUrl)),
+  getKey: JWTVerifyGetKey = createResilientJWKSet(new URL(config.jwksUrl), { label: "dev connections" }),
   client = new WorkOS(config.apiKey, { clientId: config.webClientId }),
 ): MemberVerifier {
   return async (token, organization) => {
@@ -66,7 +68,9 @@ export function workosMemberVerifier(
         sessionId: claims.sessionId,
         expiresAt: claims.expiresAt * 1000,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof KeySetUnavailable)
+        throw new HttpError(503, "authentication_temporarily_unavailable", "Sign-in verification is temporarily unavailable");
       denied();
     }
   };

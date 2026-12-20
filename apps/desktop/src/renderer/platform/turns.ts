@@ -12,7 +12,7 @@ import {
 
 import type { TurnCommitLink, TurnInfo } from "@zeros/protocol/turns";
 export type {
-  TurnFileStatus, TurnFile, TurnStatus, TurnModelUsage, TurnUsageInfo, TurnInfo, TurnCommitLink,
+  TurnFileStatus, TurnFile, TurnStatus, TurnModelUsage, TurnUsageInfo, TurnInfo, TurnCommitLink, TurnRunInfo,
 } from "@zeros/protocol/turns";
 
 export interface ResetFileOutcome {

@@ -16,10 +16,11 @@ import {
 import type { DesignMcpToolHandler } from "./design-agent-mcp";
 import type { ConversationModePort } from "./conversation-mode";
 import { readDirectoryDesignManifest } from "./metadata";
-import { designSkillFile } from "./design-skill";
+import { deliveredDesignSkillFile } from "../agents/zeros-skills";
 import { openDesignVerification } from "./verification-service";
 import { readDesignPageContext } from "./page-selection";
 import { DesignTargetError } from "./target-error";
+import { VisualizationTools, visualizeDefinitions } from "@zeros/protocol/visualize-tools";
 import type { AgentWorkspaceTools } from "../agents/session-tools";
 
 /** Registration migration is an explicit Design authoring action. Merely
@@ -65,7 +66,7 @@ export async function designPromptContext(
   let target: DesignCodeToolTarget | null = null;
   try {
     target = await resolveTarget();
-    const skill = target ? designSkillFile() : null;
+    const skill = target ? deliveredDesignSkillFile() : null;
     const context = `${await nativeDesignContext(target, assertCurrent)}${skill
       ? `\nRead the Zeros Design skill before Design work: '${skill}'. Its table names the page under reference/ beside it to read first for each task: format, styling, editor, states, craft, verify and implement.`
       : ""}`;
@@ -111,7 +112,7 @@ export async function localDesignContext(
     const page = context.pages.find((candidate) => candidate.id === context.activePageId)!;
     const location = page.folder ? `${page.folder}/` : "the Design root";
     const open = context.hinted || context.pages.length === 1 ? "" : " (no page is open in the Design tab)";
-    const skill = designSkillFile();
+    const skill = deliveredDesignSkillFile();
     const lines = [
       `${folder}, page ${JSON.stringify(page.title)} in ${location}${open}.`,
       `Use the zeros-design skill${skill ? ` (${skill})` : ""} for how the Design tab works; this repository's own rules, skills and design system come first.`,
@@ -151,6 +152,7 @@ function resumeWaiter(): { promise: Promise<void>; resolve: () => void } {
 }
 
 export class ConversationDesignTools implements DesignMcpToolHandler {
+  private readonly visualizations = new VisualizationTools();
   readonly token = randomBytes(32).toString("hex");
   private readonly abort = new AbortController();
   private turn = new AbortController();
@@ -289,6 +291,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   listTools(): Tool[] {
     return [
       ...(this.options.workspaceTools?.listTools() ?? []),
+      ...visualizeDefinitions,
       ...designCodeToolDefinitions(!!this.options.renderer).filter(
         (tool) => !deferred.has(tool.name),
       ),
@@ -336,6 +339,8 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       this.document.signal,
     ]);
     joined.throwIfAborted();
+    const visualization = this.visualizations.call(name, raw);
+    if (visualization) return visualization;
     if (!this.listTools().some((tool) => tool.name === name))
       throw new Error("This Design tool is unavailable.");
     if (this.options.workspaceTools?.listTools().some((tool) => tool.name === name))

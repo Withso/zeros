@@ -7,7 +7,8 @@ import { SYNC_LIMITS, SYNC_PASSIVE_OPS, isSafeRemoteUrl, SyncBootstrapRequestSch
 import { CheckedFiles } from "./checked-files";
 import type { CommandRunner } from "./commands";
 import { WorkspaceError, type WorkspaceScope } from "./scope";
-import { SyncTracker } from "./sync-tracker";
+import type { SyncBudget } from "./sync-budget";
+import { SyncTracker, type SyncUsage } from "./sync-tracker";
 import { listContextFiles, type ContextLimits } from "./sync-context";
 
 /** Order 3's worker half: `sync.snapshot` and `sync.read` for a Mac mirroring
@@ -21,8 +22,11 @@ export class SyncService {
   constructor(private readonly scope: WorkspaceScope, private readonly run: CommandRunner, private readonly hint: () => void,
     private readonly options: { bundleDirectory: string; baseBranch?: string; now?(): number; contextLimits?: Partial<ContextLimits>; onActive?(): void;
       /** Worker journal lines: sizes, counts and durations only. */
-      log?(line: string): void }) {
+      log?(line: string): void;
+      /** sync-repositories-v1: this repository's place in its workspace's shared totals. */
+      budget?: { budget: SyncBudget; position: number } }) {
     this.checked = new CheckedFiles(scope);
+    options.budget?.budget.add(options.budget.position, this);
   }
 
   static readonly ops: ReadonlySet<string> = new Set(SYNC_PASSIVE_OPS);
@@ -49,8 +53,12 @@ export class SyncService {
   }
   /** A Mac syncs (the tracker exists): the watcher then covers `.context` too. */
   get active(): boolean { return !!this.tracker && !this.disposed; }
+  /** Its share of the whole mirror's totals (SyncBudget). */
+  usage(): SyncUsage { return this.disposed || !this.tracker ? { files: 0, bytes: 0 } : this.tracker.usage(); }
+  stoppedAllowance(): SyncUsage | undefined { return this.disposed ? undefined : this.tracker?.stoppedAllowance(); }
   dispose(): void {
     this.disposed = true;
+    this.options.budget?.budget.remove(this.options.budget.position, this);
     for (const bundle of this.bundles.values()) void rm(bundle.path, { force: true });
     this.bundles.clear();
   }
@@ -58,7 +66,10 @@ export class SyncService {
 
   private trackerFor(): SyncTracker {
     if (!this.tracker) queueMicrotask(() => this.options.onActive?.());
-    return this.tracker ??= new SyncTracker({ root: this.scope.root, list: async () => {
+    const shared = this.options.budget;
+    return this.tracker ??= new SyncTracker({ root: this.scope.root,
+      ...(shared ? { allowance: () => shared.budget.allowance(shared.position), onMeasured: () => shared.budget.measured(shared.position) } : {}),
+      list: async () => {
       const { stdout } = await this.run("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { readOnly: true });
       return stdout.split("\0").filter(Boolean);
     }, listContext: () => listContextFiles(this.scope.root, this.run, this.options.contextLimits) });
@@ -111,8 +122,9 @@ export class SyncService {
     try { await this.run("git", ["bundle", "create", "--quiet", path, ...refs, ...covered.map(commit => `^${commit}`)], { readOnly: true }); }
     catch { await rm(path, { force: true }); throw new WorkspaceError("SYNC_BUNDLE_FAILED", "The repository history could not be bundled."); }
     const size = (await stat(path)).size;
-    // The bundle counts toward the 5 GB cap with the files.
-    if (size + this.trackerFor().totalBytes() > SYNC_LIMITS.totalBytes) { await rm(path, { force: true }); return { ...base, stopped: "too_many_bytes" }; }
+    // The bundle counts toward the 5 GB cap with the files (with several repositories, what the earlier ones leave).
+    const allowed = this.options.budget ? this.options.budget.budget.allowance(this.options.budget.position).bytes : SYNC_LIMITS.totalBytes;
+    if (size + this.trackerFor().totalBytes() > allowed) { await rm(path, { force: true }); return { ...base, stopped: "too_many_bytes" }; }
     const sha256 = await hashFile(path);
     while (this.bundles.size >= 2) { const [oldest, entry] = this.bundles.entries().next().value!; this.bundles.delete(oldest); await rm(entry.path, { force: true }); }
     this.bundles.set(id, { path, size, expires: this.now() + SYNC_LIMITS.bundleLifetimeMs, key: reuseKey, sha256, full: !incremental });

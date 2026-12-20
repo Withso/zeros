@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 
@@ -69,9 +70,13 @@ export const ComposerAttachmentMenu = memo(function ComposerAttachmentMenu({
         align="start"
         side="top"
       >
-        <DropdownMenuItem onSelect={() => window.setTimeout(onAttachFiles, 0)}>
-          <Paperclip size={14} />
-          Add attachment
+        {/* The menu opens upward: the usual action sits next to the button
+            and starts highlighted. */}
+        <DropdownMenuItem
+          onSelect={() => window.setTimeout(onLinkWorkspace, 0)}
+        >
+          <FolderInput size={14} />
+          Link workspaces
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => window.setTimeout(onAttachTranscript, 0)}
@@ -80,10 +85,13 @@ export const ComposerAttachmentMenu = memo(function ComposerAttachmentMenu({
           Attach chat transcript
         </DropdownMenuItem>
         <DropdownMenuItem
-          onSelect={() => window.setTimeout(onLinkWorkspace, 0)}
+          data-initial-focus=""
+          aria-keyshortcuts="Meta+U"
+          onSelect={() => window.setTimeout(onAttachFiles, 0)}
         >
-          <FolderInput size={14} />
-          Link workspaces
+          <Paperclip size={14} />
+          Add attachment
+          <DropdownMenuShortcut aria-hidden="true">⌘U</DropdownMenuShortcut>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

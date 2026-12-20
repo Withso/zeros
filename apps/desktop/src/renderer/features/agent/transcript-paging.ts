@@ -53,6 +53,42 @@ export function prependHistoryPage(
   return fresh.length > 0 ? [...fresh, ...current] : current;
 }
 
+export interface HistoryThroughRead<P> {
+  /** Every row read, oldest-first, ready for prependHistoryPage. */
+  older: AgentMessage[];
+  found: boolean;
+  /** A short page reached the start of history. */
+  exhausted: boolean;
+  /** The last page's provenance, for a provisional cloud copy. */
+  cachedPage: P | null;
+}
+
+/** Reads older pages from `cursor` until one holds `targetId`, history ends or
+ *  `maxPages` were read. Null once `isCurrent` fails, so a retired surface
+ *  publishes nothing. */
+export async function readHistoryThrough<P>(
+  readPage: (cursor: string) => Promise<{ older: AgentMessage[]; cachedPage: P | null }>,
+  options: { cursor: string; targetId: string; pageSize: number; maxPages: number; isCurrent(): boolean },
+): Promise<HistoryThroughRead<P> | null> {
+  const pages: AgentMessage[][] = [];
+  let cursor = options.cursor;
+  let cachedPage: P | null = null;
+  let found = false;
+  let exhausted = false;
+  for (let page = 0; page < options.maxPages && !found && !exhausted; page++) {
+    const read = await readPage(cursor);
+    if (!options.isCurrent()) return null;
+    cachedPage = read.cachedPage ?? cachedPage;
+    if (read.older.length > 0) {
+      pages.unshift(read.older);
+      cursor = read.older[0].id;
+      found = read.older.some((message) => message.id === options.targetId);
+    }
+    exhausted = read.older.length < options.pageSize;
+  }
+  return { older: pages.flat(), found, exhausted, cachedPage };
+}
+
 interface HistoryPageScrollElement extends AnchorScrollElement {
   scrollHeight: number;
   isConnected: boolean;

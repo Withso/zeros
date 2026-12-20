@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { runDesignCanvasCursorSmoke } from "./ui-smoke-design-canvas-cursors.mjs";
-import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignDoubleClickSelectionSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -27,6 +27,7 @@ export async function runDesignDoubleClickSelectionSmoke({ page, check }) {
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]',
   );
   const heading = runtime.locator('[data-oid="home-heading"]');
+  await openLayersDrawer(page);
   await page.locator('[data-design-frame-row="home.html"]').click();
   // A layer whose details were never read selects at once and the inspector
   // names that exact layer at once; it never reads "Nothing selected" or
@@ -70,6 +71,7 @@ export async function runDesignDoubleClickSelectionSmoke({ page, check }) {
     !cold.includes("Nothing selected") && new Set(afterClick).size <= 1,
     JSON.stringify(cold),
   );
+  await openLayersDrawer(page);
   await page.locator('[data-design-frame-row="home.html"]').click();
   const box = await designFrameElementBox(runtime.owner(), heading);
   const doubleClick = () =>
@@ -364,13 +366,17 @@ export async function runDesignSelectionSmoke({ page, waitFor, check }) {
     const point = await center();
     await page.mouse.click(point.x, point.y, options);
   };
-  const frameSelected = () =>
-    frameRow.getAttribute("aria-selected").then((value) => value === "true");
+  // Layers marks the selection while its tab is shown; Design names it.
+  const frameSelected = async () =>
+    (await frameRow.count())
+      ? (await frameRow.getAttribute("aria-selected")) === "true"
+      : (await page.locator("[data-design-inspector-header]").getAttribute("data-design-selection-type")) === "Frame";
   await clickBody();
+  const bodySelected = await waitFor(frameSelected, "empty-frame-body-selection");
+  await showPropertiesTab(page);
   check(
     "clicking an empty frame body selects the frame and opens Layout",
-    (await waitFor(frameSelected, "empty-frame-body-selection")) &&
-      (await page.locator("[data-design-layout-section]").isVisible()),
+    bodySelected && (await page.locator("[data-design-layout-section]").isVisible()),
   );
   await page
     .locator("[data-design-layout-section]")
@@ -382,6 +388,7 @@ export async function runDesignSelectionSmoke({ page, waitFor, check }) {
     await canvas.evaluate((el) => el.contains(document.activeElement)),
   );
   await page.keyboard.press("Escape");
+  await openLayersDrawer(page);
   check(
     "Escape after a frame click clears selection without manually focusing the canvas",
     !(await frameSelected()),

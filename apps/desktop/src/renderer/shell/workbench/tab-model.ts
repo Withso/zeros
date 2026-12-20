@@ -5,6 +5,7 @@ import {
 
 import type { BrowserTabVariant } from "../../features/browser/variant-types";
 import { validSkillSource, type SkillSource } from "../../platform/skill-source";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import {
   isBrowserProductId,
   normalizeBrowserAppearance,
@@ -51,6 +52,14 @@ export type ReviewSubtab =
   | "changes";
 export type ChangesViewMode = "flat" | "tree";
 export type ViewerMode = "diff" | "preview" | "edit";
+
+/** A 1-based line (and optional column) a File tab scrolls to once. */
+export interface FileReveal {
+  path: string;
+  line: number;
+  column?: number;
+  nonce: number;
+}
 
 /** Persistable, non-authority identity used to re-admit a live preview.
  * The current opaque port id and provider URL stay volatile. */
@@ -140,8 +149,15 @@ export interface WorkbenchTab {
   /** Ephemeral: bumped by each external open, so reopening the same file
    *  scrolls back to it. Not restored by normalization. */
   changesRequestNonce?: number;
+  /** Ephemeral: a cited line to scroll to and flash once, for `path` only.
+   *  Each open carries a new nonce. Not restored by normalization. */
+  fileReveal?: FileReveal;
   /** Explicit Files-tab viewer choice. Changes is a diff-only surface. */
   viewerMode?: ViewerMode;
+  /** File tab only: show the editable Diff view whatever the shared Diff view
+   *  preference says. Set by a Changes card's Edit file; another file or the
+   *  Diff view switch clears it, so the preference itself never changes. */
+  diffView?: boolean;
   /** File tab only: whether this tab's workspace tree is visible beside its
    * viewer. Owned by the individual tab so A → B → A restores independently.
    * Blank tabs are always visible/tree-only; direct path tabs start collapsed. */
@@ -291,6 +307,7 @@ export function createFilesTab(
     turnId?: string;
     discardable?: boolean;
     isNewFile?: boolean;
+    diffView?: boolean;
   },
 ): WorkbenchTab {
   if (!filePath.trim()) {
@@ -310,6 +327,7 @@ export function createFilesTab(
     ...(opts?.turnId ? { turnId: opts.turnId } : {}),
     ...(opts?.discardable ? { discardable: true } : {}),
     ...(opts?.isNewFile ? { isNewFile: true } : {}),
+    ...(opts?.diffView ? { diffView: true } : {}),
   };
 }
 
@@ -362,7 +380,9 @@ export function blankFixedFilesTab(tab: WorkbenchTab): WorkbenchTab {
     discardable: false,
     isNewFile: false,
     viewerMode: undefined,
+    diffView: undefined,
     contentRevision: undefined,
+    fileReveal: undefined,
   };
 }
 
@@ -751,6 +771,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
       changesPresentation: undefined,
       changesRequestedFile: undefined,
       changesRequestNonce: undefined,
+      fileReveal: undefined,
       id,
       type,
       title: typeof candidate.title === "string" ? candidate.title : "",
@@ -887,6 +908,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
                 : false
             : true,
           viewerMode: filePath ? validViewerMode(tab.viewerMode) : undefined,
+          diffView: filePath && tab.diffView === true ? true : undefined,
           title: filePath
             ? tab.title.trim().slice(0, 512) || baseName(filePath)
             : "Open file",
@@ -988,15 +1010,22 @@ export function migrateDesignPresentation(
 export type WorkbenchScopeMap = Record<string, WorkbenchScopeState>;
 
 /** The default slice for a fresh worktree: the fixed blank Files home first,
- *  then pinned Design/Changes/Review and a closable Setup terminal tab. */
-export function defaultTabs(): WorkbenchScopeState {
+ *  then pinned Design/Changes/Review and a closable Setup terminal tab. Files is
+ *  active unless `first` asks for a terminal, which lands on Setup. */
+export function defaultTabs(
+  first: "files" | "terminal" = "files",
+): WorkbenchScopeState {
   const tabs = normalizeWorkbenchTabs([
     createEmptyFilesTab(),
     createTerminalWorkbenchTab("setup", "Setup"),
   ]);
+  const setup =
+    first === "terminal"
+      ? tabs.find((t) => t.type === "terminal" && t.terminalId === "setup")
+      : undefined;
   return {
     tabs,
-    activeId: defaultActiveId(tabs),
+    activeId: setup?.id ?? defaultActiveId(tabs),
     recentBrowsers: [],
     terminalTabsInitialized: true,
   };
@@ -1095,7 +1124,7 @@ export function migrateScopes(parsed: WorkbenchScopeMap): WorkbenchScopeMap {
   for (const [scope, slice] of Object.entries(parsed ?? {}).slice(
     -MAX_PERSISTED_WORKBENCH_SCOPES,
   )) {
-    if (!slice || !Array.isArray(slice.tabs)) continue;
+    if (!slice || !Array.isArray(slice.tabs) || isRemoteDestinationValue(scope)) continue;
     const tabs = normalizeWorkbenchTabs(slice.tabs);
     if (
       slice.terminalTabsInitialized !== true &&
@@ -1164,8 +1193,12 @@ export function loadScopes(): WorkbenchScopeMap {
 export function saveScopes(map: WorkbenchScopeMap): void {
   if (typeof window === "undefined") return;
   try {
+    // A remote host's folder keeps its tabs in memory only: this Mac's storage
+    // never holds or restores a remote workspace.
     const bounded = Object.fromEntries(
-      Object.entries(map).slice(-MAX_PERSISTED_WORKBENCH_SCOPES),
+      Object.entries(map)
+        .filter(([scope]) => !isRemoteDestinationValue(scope))
+        .slice(-MAX_PERSISTED_WORKBENCH_SCOPES),
     );
     localStorage.setItem(STORAGE_KEY_SCOPES, JSON.stringify(bounded));
   } catch {

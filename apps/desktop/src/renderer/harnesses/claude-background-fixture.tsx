@@ -16,6 +16,7 @@ import { loadedBackgroundTaskState } from "../features/agent/background-task-sta
 import { turnFooterDuration } from "../features/agent/turn-footer";
 import { formatElapsed } from "../shared/ui/loading";
 import { TurnEventList } from "../features/agent/turn-event-list";
+import { BackgroundTasksCard } from "../features/agent/background-task-activity";
 import type { RendererContext } from "../features/agent/renderers";
 import { Button } from "../shared/ui/primitives/button";
 
@@ -107,9 +108,6 @@ export function ClaudeBackgroundFixture({ ctx }: { ctx: RendererContext }) {
           events={slot.messages}
           isActive
           isStreaming={activity === "running"}
-          backgroundTasks={
-            activity === "waiting" ? slot.backgroundTasks : undefined
-          }
           surfaceActive={active}
           activityStartedAt={startedAt}
           ctx={{
@@ -130,6 +128,20 @@ export function ClaudeBackgroundFixture({ ctx }: { ctx: RendererContext }) {
                 )}
               </div>
             ) : null
+          }
+        />
+        {/* Docked above the composer in the chat; the provider's next snapshot drops a stopped task. */}
+        <BackgroundTasksCard
+          tasks={slot.backgroundTasks}
+          waiting={activity === "waiting"}
+          active={active}
+          onStop={async (taskId) =>
+            update(
+              snapshot(
+                activity === "running" ? "running" : "idle",
+                slot.backgroundTasks.filter((task) => task.taskId !== taskId),
+              ),
+            )
           }
         />
       </div>

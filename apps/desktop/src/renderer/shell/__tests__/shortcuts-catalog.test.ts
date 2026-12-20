@@ -4,6 +4,7 @@ import {
   SHORTCUT_CATEGORIES,
   shortcutSearchValue,
 } from "../shortcuts-catalog";
+import { PALETTE_ACTION_SHORTCUTS } from "../command-palette-model";
 
 describe("SHORTCUT_CATEGORIES", () => {
   it("exposes the four review categories in order", () => {
@@ -38,10 +39,24 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(matches.map(shortcut => shortcut.id)).toEqual(["command-palette"]);
   });
 
+  it("lists Command+E as the file viewer's preview and code switch", () => {
+    const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes("⌘E"));
+    expect(matches.map(shortcut => shortcut.id)).toEqual(["toggle-file-preview"]);
+  });
+
+  it("reserves Command+P for file search", () => {
+    const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes("⌘P"));
+    expect(matches.map(shortcut => shortcut.id)).toEqual(["search-files"]);
+  });
+
   it("documents workspace positions, both tab strips, Create and user-message navigation", () => {
     const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
     for (const [id, keys] of [
+      ["go-home", ["⇧⌘H"]],
       ["create-workspace", ["⌘N"]],
+      ["create-workspace-from-source", ["⇧⌘N"]],
       ["workspace-by-number", ["⌘1–9"]],
       ["close-tab", ["⌘W"]],
       ["close-window", ["⇧⌘W"]],
@@ -51,10 +66,15 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["next-workspace", ["⌥⌘↓"]],
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
+      ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],
+      ["next-chat-needs-you", ["⇧⌘U"]],
       ["previous-side-tab", ["⌥⌘←"]],
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],
       ["scroll-agent-panel-bottom", ["⇧⌘↓"]],
+      ["copy-chat", ["⌥⌘C"]],
+      ["fork-chat", ["⌥⌘↵"]],
+      ["copy-link", ["⇧⌘C"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     for (const id of ["previous-message", "next-message"]) {
       expect(shortcuts.get(id)?.label).toContain("user message");
@@ -65,6 +85,45 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(shortcuts.has("last-message")).toBe(false);
     // Workspace tabs (decision 7): ⌘1–⌘8 by position, ⌘9 the last tab.
     expect(shortcuts.get("workspace-by-number")?.label).toBe("Go to tab 1–8, ⌘9 for the last");
+  });
+
+  it("keeps Control+Tab on workspace tabs and gives chat tabs Shift+Command+[/]", () => {
+    const owners = (chord: string) => SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes(chord)).map(shortcut => shortcut.id);
+    expect(owners("⌃Tab")).toEqual(["next-tab"]);
+    expect(owners("⇧⌘[")).toEqual(["cycle-chat-tabs"]);
+    expect(owners("⇧⌘]")).toEqual(["cycle-chat-tabs"]);
+  });
+
+  it("documents the terminal keys", () => {
+    const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
+    for (const [id, keys] of [
+      ["focus-terminal", ["⌃`"]],
+      ["toggle-terminal-panel", ["⌘J"]],
+      ["terminal-tab-by-number", ["⇧⌘1–9"]],
+      ["close-terminal", ["⌘W"]],
+      ["new-terminal", ["⌘T"]],
+    ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
+    expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
+    expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
+  });
+
+  it("lists every chord the command palette shows", () => {
+    const listed = new Set(SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys)));
+    expect(PALETTE_ACTION_SHORTCUTS.length).toBeGreaterThan(0);
+    expect(PALETTE_ACTION_SHORTCUTS.filter((chord) => !listed.has(chord))).toEqual([]);
+  });
+
+  it("lists Settings, parent sessions, Add to chat, Design Mode and Save", () => {
+    const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
+    for (const [id, keys] of [
+      ["open-settings", ["⌘,"]],
+      ["parent-session", ["⌘[", "⌘]"]],
+      ["add-selection-to-chat", ["⌘L"]],
+      ["browser-design-mode", ["⇧⌘D"]],
+      ["save-file", ["⌘S"]],
+      ["toggle-right-panel", ["⌥⌘B"]],
+    ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
   });
 
   it("gives every shortcut a label and non-empty key chords", () => {

@@ -738,6 +738,150 @@
         }
       }
     },
+    "annotate-1-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [218.06, 100.0, 81.76]
+      },
+      "$description": "words on an Annotate pill of pick colour 1: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-1-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-1-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 126
+        }
+      }
+    },
+    "annotate-2-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [333.08, 75.0, 79.61]
+      },
+      "$description": "words on an Annotate pill of pick colour 2: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-2-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-2-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 127
+        }
+      }
+    },
+    "annotate-3-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [145.0, 40.0, 70.59]
+      },
+      "$description": "words on an Annotate pill of pick colour 3: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-3-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-3-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 128
+        }
+      }
+    },
+    "annotate-4-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [25.71, 87.5, 78.04]
+      },
+      "$description": "words on an Annotate pill of pick colour 4: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-4-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-4-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 129
+        }
+      }
+    },
+    "annotate-5-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [258.16, 88.37, 83.14]
+      },
+      "$description": "words on an Annotate pill of pick colour 5: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-5-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-5-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 130
+        }
+      }
+    },
+    "annotate-6-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [180.0, 45.78, 67.45]
+      },
+      "$description": "words on an Annotate pill of pick colour 6: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-6-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-6-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 131
+        }
+      }
+    },
+    "annotate-7-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [358.46, 75.0, 79.61]
+      },
+      "$description": "words on an Annotate pill of pick colour 7: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-7-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-7-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 132
+        }
+      }
+    },
+    "annotate-8-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [45.6, 64.94, 69.8]
+      },
+      "$description": "words on an Annotate pill of pick colour 8: the pick colour lifted toward white so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-8-text",
+          "role": "text",
+          "section": "base-red-text",
+          "utility": "--color-annotate-8-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 133
+        }
+      }
+    },
     "red-bg": {
       "$type": "color",
       "$value": {
@@ -1290,6 +1434,42 @@
           "utility": "--color-accent-fg",
           "utilitySection": "utilities-red-text",
           "utilityOrder": 47
+        }
+      }
+    },
+    "accent-button-bg": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [219.57, 82.46, 48.0]
+      },
+      "$description": "the filled accent button (Annotate Send) and note number badges; deep enough to carry accent-fg words in both themes",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--accent-button-bg",
+          "role": "accent",
+          "section": "base-yellow-wash",
+          "utility": "--color-accent-button-bg",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 134
+        }
+      }
+    },
+    "accent-button-hover": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [219.57, 82.46, 42.0]
+      },
+      "$description": "hover on accent-button-bg: one step deeper, so the words gain contrast",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--accent-button-hover",
+          "role": "accent",
+          "section": "base-yellow-wash",
+          "utility": "--color-accent-button-hover",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 135
         }
       }
     },
@@ -2360,6 +2540,150 @@
           "utility": "--color-violet-950",
           "utilitySection": "utilities-red-50",
           "utilityOrder": 104
+        }
+      }
+    },
+    "annotate-1": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [217.86, 100.0, 63.33]
+      },
+      "$description": "Annotate pick colour 1, the same #4489ff the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-1",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-1",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 118
+        }
+      }
+    },
+    "annotate-2": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [332.87, 75.12, 59.02]
+      },
+      "$description": "Annotate pick colour 2, the same #e5488f the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-2",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-2",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 119
+        }
+      }
+    },
+    "annotate-3": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [144.71, 56.4, 41.37]
+      },
+      "$description": "Annotate pick colour 3, the same #2ea55f the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-3",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-3",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 120
+        }
+      }
+    },
+    "annotate-4": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [25.71, 86.73, 55.69]
+      },
+      "$description": "Annotate pick colour 4, the same #f0802c the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-4",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-4",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 121
+        }
+      }
+    },
+    "annotate-5": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [258.31, 89.53, 66.27]
+      },
+      "$description": "Annotate pick colour 5, the same #8b5cf6 the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-5",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-5",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 122
+        }
+      }
+    },
+    "annotate-6": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [179.6, 84.36, 35.1]
+      },
+      "$description": "Annotate pick colour 6, the same #0ea5a4 the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-6",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-6",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 123
+        }
+      }
+    },
+    "annotate-7": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [358.09, 75.12, 59.02]
+      },
+      "$description": "Annotate pick colour 7, the same #e5484d the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-7",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-7",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 124
+        }
+      }
+    },
+    "annotate-8": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [45.97, 100.0, 39.41]
+      },
+      "$description": "Annotate pick colour 8, the same #c99a00 the page draws its pick in; theme independent",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-8",
+          "role": "fixed",
+          "section": "base-red-50",
+          "utility": "--color-annotate-8",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 125
         }
       }
     }

@@ -56,13 +56,19 @@ const ALLOWLIST = new Set([
   // Appearance's accent choices: theme INPUT the generator turns into tokens
   // (ThemeV1.accent is a #rrggbb by schema), not colours the UI paints.
   "apps/desktop/src/renderer/shared/theme/theme-presets.ts",
+  // Bot avatar palettes: persisted CloudBotAvatarSchema values (the control
+  // plane validates the same #rrggbb lists), not colours the UI paints.
+  "apps/desktop/src/renderer/features/bots/avatar/avatar-config.ts",
+  // The avatar's procedural 2D-canvas renderer: per-pixel colour strings for
+  // CanvasRenderingContext2D, which cannot read CSS custom properties.
+  "apps/desktop/src/renderer/features/bots/avatar/avatar-paint.ts",
   // Portable design-document boundary. This module emits an authored
   // `Zeros Design/tokens.css` seed whose palette cannot consume app-chrome
   // custom properties (the resulting files also render outside Zeros).
-  "apps/desktop/src/engine/design/document-seeds.ts",
+  "packages/design-runtime/src/document-seeds.ts",
   // Tailwind's own stylesheets, embedded verbatim (scripts/codegen-design-tailwind.mjs)
   // so the Design engine can compile Tailwind style sources without node_modules.
-  "apps/desktop/src/engine/design/generated/tailwind-stylesheets.ts",
+  "packages/design-runtime/src/generated/tailwind-stylesheets.ts",
   // CanvasKit's generated Emscripten glue, committed byte-identical to its
   // pinned build (gpu/canvaskit/README.md); its HTML-canvas emulation parses CSS colors.
   "apps/desktop/src/renderer/features/design-workspace/gpu/canvaskit/canvaskit.js",

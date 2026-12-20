@@ -10,6 +10,8 @@ import {
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { turnIdentitySchema } from "@zeros/protocol/changes-history";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
+import { isRemoteDestinationValue, parseRemoteScopedId } from "@zeros/protocol/remote-host";
+import { isRemoteUnavailableError, remoteUnavailableError } from "./remote-unavailable";
 
 export type WireRecord = Record<string, unknown>;
 export interface CloudRuntimeScope extends CloudWorkspaceTarget {
@@ -32,9 +34,7 @@ export function cloudReplyOwnership(cwd: string | null | undefined, chatId: stri
 
 /** Only envelope identities select a runtime. Prompt text, tools, provider
  * bindings and arbitrary file content are never traversed or interpreted. */
-export function cloudRequestTarget(
-  message: WireRecord,
-): CloudWorkspaceTarget | null {
+export function requestIdentityValues(message: WireRecord): unknown[] {
   const candidates: unknown[] = [];
   const collect = (value: WireRecord) => {
     for (const key of [
@@ -46,11 +46,16 @@ export function cloudRequestTarget(
       "conversationId",
       "sourceChatId",
       "destinationChatId",
+      "parentChatId",
+      "rootChatId",
       "sessionId",
       "executionId",
+      "excludeChatId",
       "id",
     ])
       candidates.push(value[key]);
+    for (const key of ["chatIds", "sessionIds"])
+      if (Array.isArray(value[key])) candidates.push(...(value[key] as unknown[]));
   };
   collect(message);
   const params = record(message.params);
@@ -65,6 +70,108 @@ export function cloudRequestTarget(
       collect(record(record(params.history).to));
     }
   }
+  return candidates;
+}
+
+/** Identity-bearing keys that never select a Cloud peer but still name a
+ * place. Remote preflight reads them; Cloud target detection does not. */
+const REMOTE_ONLY_KEYS = [
+  "repoSlug",
+  "mainRepoRoot",
+  "worktreePath",
+  "projectId",
+  "organizationId",
+  "ownerOrganizationId",
+  "fromOrganizationId",
+  "toOrganizationId",
+  "optimisticChatId",
+] as const;
+const REMOTE_ROW_KEYS = ["chats", "projects", "workspaces", "chatDeletions"] as const;
+/** Ops whose params name a host filesystem location rather than a path inside
+ * a workspace, where a `remote:` file name could be legitimate. */
+const HOST_PATH_PARAMS: Record<string, readonly string[]> = {
+  "fs.listDir": ["path"],
+  "workspace.locate": ["path"],
+  "mcp.validateWorkingDirectory": ["directory", "workspace"],
+};
+
+/** Every identity in the envelope, including each batch row, before any
+ * grouping or dispatch. A row may be a bare id or a typed record. */
+export function remoteIdentityValues(message: WireRecord): unknown[] {
+  const values = requestIdentityValues(message);
+  const params = record(message.params);
+  for (const row of [message, params, record(params.chat), record(params.initialChat)])
+    for (const key of REMOTE_ONLY_KEYS) values.push(row[key]);
+  if (message.type === "WORKSPACE_REQUEST" && typeof message.op === "string" && Object.hasOwn(HOST_PATH_PARAMS, message.op))
+    for (const key of HOST_PATH_PARAMS[message.op]!) values.push(params[key]);
+  for (const key of ["ids", "repoRoots", "workspaceIds"])
+    if (Array.isArray(params[key])) values.push(...(params[key] as unknown[]));
+  for (const key of REMOTE_ROW_KEYS) {
+    if (!Array.isArray(params[key])) continue;
+    for (const entry of params[key] as unknown[]) {
+      if (!entry || typeof entry !== "object") {
+        values.push(entry);
+        continue;
+      }
+      const row = record(entry);
+      values.push(...requestIdentityValues(row), row.path);
+      for (const name of REMOTE_ONLY_KEYS) values.push(row[name]);
+    }
+  }
+  return values;
+}
+
+export { REMOTE_UNAVAILABLE_MESSAGE, remoteUnavailableError, isRemoteUnavailableError } from "./remote-unavailable";
+
+/** For native and direct paths that never pass through cloudRequestTarget:
+ * a value naming a remote host is refused before any IPC or socket. */
+export function refuseRemoteValues(...values: unknown[]): void {
+  if (values.some(namesRemote)) throw remoteUnavailableError();
+}
+
+/** A remote value, or a Cloud-scoped id that decodes into one. */
+export function namesRemote(value: unknown): boolean {
+  if (isRemoteDestinationValue(value)) return true;
+  try {
+    parseCloudScopedId(value);
+    return false;
+  } catch (error) {
+    return isRemoteUnavailableError(error);
+  }
+}
+
+/** A workspace-relative file name is data, so `remote:notes.md` is an
+ * ordinary file. Only a remote workspace key (any `remote://` form), a remote
+ * scoped id, or a Cloud id wrapping one names another machine. */
+export function fileNameNamesRemote(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (/^remote:\/\//i.test(value)) return true;
+  try {
+    if (parseRemoteScopedId(value)) return true;
+  } catch {
+    return true;
+  }
+  return !isRemoteDestinationValue(value) && namesRemote(value);
+}
+
+/** Refuses a file call whose workspace is remote or whose file name is itself
+ * a remote destination. */
+export function refuseRemoteFile(cwd: unknown, ...fileNames: unknown[]): void {
+  if (namesRemote(cwd) || fileNames.some(fileNameNamesRemote)) throw remoteUnavailableError();
+}
+
+/** Refuses the whole envelope when any identity in it names a remote host. */
+export function assertNoRemoteIdentity(message: WireRecord): void {
+  if (remoteIdentityValues(message).some(namesRemote)) throw remoteUnavailableError();
+}
+
+export function cloudRequestTarget(
+  message: WireRecord,
+): CloudWorkspaceTarget | null {
+  // A remote value belongs to another machine. No host adapter exists yet, so
+  // it fails here instead of reaching the Local engine or a Cloud peer.
+  assertNoRemoteIdentity(message);
+  const candidates = requestIdentityValues(message);
   let target: CloudWorkspaceTarget | null = null;
   for (const value of candidates) {
     const next = cloudTargetForValue(value);
@@ -73,7 +180,22 @@ export function cloudRequestTarget(
       throw new Error("A request cannot cross cloud workspace boundaries");
     target = next;
   }
+  assertCloudRelayOperation(message, target);
   return target;
+}
+
+/** A desktop Design request for a cloud checkout (direct-design-engine-v1): its VM answers it on the workspace's
+ * direct Design socket, never the relay. */
+export function isCloudDesignEngineRequest(message: WireRecord): boolean {
+  return message.type === "WORKSPACE_REQUEST" && typeof message.op === "string" && message.op.startsWith("design.") &&
+    isCloudWorkspace(record(message.params).workspaceId);
+}
+
+function assertCloudRelayOperation(message: WireRecord, target: CloudWorkspaceTarget | null = null): void {
+  // Direct source and preview or layer requests cannot enter either generic transport, even with an unscoped VM ID;
+  // no cloud Design request enters the relay: its VM answers it on the direct Design socket.
+  if (typeof message.op === "string" && (/^design\.(?:source|preview|layers)\./.test(message.op) || (target && message.op.startsWith("design."))))
+    throw new Error("Design requires a direct workspace connection.");
 }
 
 function nativeValue(
@@ -81,6 +203,8 @@ function nativeValue(
   value: unknown,
   path = false,
 ): unknown {
+  // Defense in depth for transports that translate without cloudRequestTarget.
+  if (isRemoteDestinationValue(value)) throw remoteUnavailableError();
   const target = cloudTargetForValue(value);
   if (!target) return value;
   if (cloudWorkspaceKey(scope) !== cloudWorkspaceKey(target))
@@ -106,6 +230,9 @@ function mapFields(
   chat = false,
 ): WireRecord {
   const mapped = { ...value };
+  // A Cloud peer never owns a remote identity; refuse before wrapping it as Cloud.
+  if (direction === "in")
+    refuseRemoteValues(...requestIdentityValues(value));
   for (const key of [
     "chatId",
     "conversationId",
@@ -172,6 +299,7 @@ export function cloudOutgoing(
   scope: CloudRuntimeScope,
   message: WireRecord,
 ): WireRecord {
+  assertCloudRelayOperation(message, scope);
   const out = mapFields(scope, message, "out");
   if (message.params) {
     const original = record(message.params);

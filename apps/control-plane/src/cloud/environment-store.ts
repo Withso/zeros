@@ -223,7 +223,7 @@ export class CloudEnvironments {
         INSERT INTO cloud_workspace_environment_current_pins(workspace_id,source_repository,org_id,owner_user_id,repository_id,update_id,version_id)
         SELECT w.id,s.source_repository,$1,$2,$3,$4,$5
         FROM cloud_v2_workspaces w JOIN cloud_v2_github_sources s ON s.workspace_id=w.id
-        WHERE w.org_id=$1 AND w.creator_user_id=$2 AND s.repository_id=$3
+        WHERE w.org_id=$1 AND w.creator_user_id=$2 AND s.repository_id=$3 AND w.bot_parent IS NULL
           AND w.state NOT IN ('deleting','deleted')
           AND (s.source_repository=lower(w.repository) OR EXISTS (
             SELECT 1 FROM cloud_v2_workspace_repositories r WHERE r.workspace_id=w.id AND lower(r.repository)=s.source_repository))
@@ -265,7 +265,7 @@ export class CloudEnvironments {
     const rows = (await tx.query<Omit<Head, "updated_at"> & { source_repository: string; update_id: string; repository_id: string }>(
       `SELECT p.source_repository,p.update_id,p.repository_id::text,p.version_id,v.revision::text,v.envelope
        FROM cloud_workspace_environment_current_pins p
-       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id
+       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id AND w.bot_parent IS NULL
        JOIN cloud_v2_github_sources s ON s.workspace_id=p.workspace_id AND s.source_repository=p.source_repository AND s.repository_id=p.repository_id
        LEFT JOIN cloud_environment_versions v ON v.id=p.version_id AND v.org_id=p.org_id AND v.owner_user_id=p.owner_user_id AND v.repository_id=p.repository_id
        WHERE w.id=$1 AND w.org_id=$2 AND w.creator_user_id=$3 AND w.execution_mode<>'active' AND w.execution_transition_id IS NULL
@@ -286,7 +286,7 @@ export class CloudEnvironments {
     const read = async (tx: Tx): Promise<CloudWorkspaceEnvironment | undefined> => {
       const row = (await tx.query<{ id: string; repository_id: string; revision: string; envelope: CloudEnvironmentEnvelope }>(
         `SELECT v.id,p.repository_id::text,v.revision::text,v.envelope FROM cloud_workspace_environment_pins p
-         JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id
+         JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id AND w.bot_parent IS NULL
          JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(w.repository) AND s.repository_id=p.repository_id
          JOIN cloud_environment_versions v ON v.id=p.version_id AND v.org_id=p.org_id AND v.owner_user_id=p.owner_user_id AND v.repository_id=p.repository_id
          WHERE w.id=$1 AND w.org_id=$2 AND w.creator_user_id=$3 AND w.state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS}`,
@@ -311,7 +311,7 @@ export class CloudEnvironments {
     requireWorkspaceCreator(workspace);
     const rows = (await tx.query<{ id: string; repository_id: string; revision: string; envelope: CloudEnvironmentEnvelope }>(
       `SELECT v.id,p.repository_id::text,v.revision::text,v.envelope FROM cloud_workspace_environment_repository_pins p
-       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id
+       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id AND w.bot_parent IS NULL
        JOIN cloud_v2_workspace_repositories r ON r.workspace_id=w.id AND r.position > 0
        JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(r.repository) AND s.repository_id=p.repository_id
        JOIN cloud_environment_versions v ON v.id=p.version_id AND v.org_id=p.org_id AND v.owner_user_id=p.owner_user_id AND v.repository_id=p.repository_id

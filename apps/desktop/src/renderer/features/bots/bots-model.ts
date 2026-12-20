@@ -1,0 +1,340 @@
+// Pure presentation rules for Bots: which Bots each surface lists, the one
+// live activity line, the pending-sends card and the model choices. Kept free
+// of React so the rules stay testable and shared by every surface.
+
+import type {
+  BotActivity,
+  BotHistory,
+  BotLifecycle,
+  BotMessage,
+  BotModel,
+  BotOptions,
+  BotQueueItem,
+  BotResult,
+  BotSummary,
+} from "../../platform/cloud-bots";
+import { ControlPlaneError } from "../team/control-plane";
+import { formatCompactAge } from "../agent/format-age";
+import type { ChatEffort } from "../../state/store";
+import { displayModelLabel, effortLabel, resolveModelOption } from "../agent/model-catalog";
+import type { Channel } from "../../config/release-channel";
+
+/** Alpha and Production offer Bots to engineers who keep the Internal switch on.
+ * Dev builds also follow their control plane, whose preview owners hold no staff role. */
+export const botsOffered = (channel: Channel, internalUser: boolean, internalActive: boolean) =>
+  internalActive || (channel === "dev" && !internalUser);
+
+export type BotsTab = "personal" | "archived";
+
+/** The sidebar lists active and paused Bots only; archived ones live in All Bots. */
+export function sidebarBots(bots: readonly BotSummary[]): BotSummary[] {
+  return bots.filter((bot) => bot.lifecycle !== "archived");
+}
+
+export function directoryBots(bots: readonly BotSummary[], tab: BotsTab, query: string): BotSummary[] {
+  const needle = query.trim().toLocaleLowerCase();
+  return bots.filter((bot) =>
+    (tab === "archived") === (bot.lifecycle === "archived") &&
+    (!needle || bot.name.toLocaleLowerCase().includes(needle)));
+}
+
+export function botIsBusy(activity: BotActivity): boolean {
+  return activity === "waking" || activity === "working";
+}
+
+/** All Bots tile metadata: what the Bot did last, never a status sentence. */
+export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt">, now = Date.now()): string {
+  if (botIsBusy(bot.activity)) return "Active now";
+  const age = formatCompactAge(Date.parse(bot.updatedAt), now);
+  return !age || age === "now" ? "Just now" : `${age} ago`;
+}
+
+/** The sidebar row's trailing word: only states the owner must act on. */
+export function sidebarWord(bot: Pick<BotSummary, "lifecycle" | "activity">): { label: string; tone: "fg3" | "red" } | null {
+  if (bot.lifecycle === "paused") return { label: "Paused", tone: "fg3" };
+  if (bot.activity === "failed") return { label: "Needs attention", tone: "red" };
+  return null;
+}
+
+export const ACTIVITY_LABEL: Record<"waking" | "working", string> = {
+  waking: "Waking up",
+  working: "Working",
+};
+
+/** The single live line in the thread: present only while a turn runs. */
+export function liveActivity(history: Pick<BotHistory, "activity" | "lifecycle"> & { activityLabel?: string | null }):
+  { phase: "waking" | "working"; label: string } | null {
+  if (history.lifecycle === "archived") return null;
+  if (history.activity !== "waking" && history.activity !== "working") return null;
+  const label = history.activity === "working" && history.activityLabel?.trim()
+    ? history.activityLabel.trim()
+    : ACTIVITY_LABEL[history.activity];
+  return { phase: history.activity, label };
+}
+
+/** The pending-sends card's one action. Normal completion advances the queue
+ * on the service; after Stop or a reply that finished mid-edit the queue waits
+ * for an explicit Send, and while paused it offers Resume, which never sends. */
+export type QueueAction = "send" | "resume" | null;
+
+export function queueAction(
+  queue: readonly BotQueueItem[],
+  lifecycle: BotLifecycle,
+  activity: BotActivity,
+): QueueAction {
+  if (queue.length === 0 || lifecycle === "archived") return null;
+  if (lifecycle === "paused") return "resume";
+  if (botIsBusy(activity)) return null;
+  return "send";
+}
+
+export function queueCountLabel(count: number): string {
+  return `${count} queued message${count === 1 ? "" : "s"}`;
+}
+
+/** How a Bot whose machine is lost comes back, as history reports it.
+ * Only these offer Recover; an ordinary failed turn does not. */
+export type BotRecovery = "replace" | "restart";
+
+export function recoveryOf(history: unknown): BotRecovery | null {
+  const value = (history as { recovery?: unknown } | null | undefined)?.recovery;
+  return value === "replace" || value === "restart" ? value : null;
+}
+
+/** What sits above the composer, in priority order: one surface at a time.
+ * A paused Bot refuses new sends, so nothing may cover its Resume: a message
+ * a blocker kept joins the queue card, whose action is Resume. */
+export type DockKind = "restore" | "blocker" | "recovery" | "queue" | "paused" | null;
+
+export function dockKind(state: {
+  lifecycle: BotLifecycle;
+  blocked: boolean;
+  recovery: BotRecovery | null;
+  queueLength: number;
+}): DockKind {
+  if (state.lifecycle === "archived") return "restore";
+  if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
+  if (state.blocked) return "blocker";
+  if (state.recovery) return "recovery";
+  if (state.queueLength > 0) return "queue";
+  return null;
+}
+
+/** The newest request ended without an answer on a healthy machine and
+ * nothing else is waiting: the owner may send it again, as a new send. Older
+ * unsuccessful requests keep only their outcome note. */
+export function retryableTurn(
+  messages: readonly BotMessage[],
+  state: { lifecycle: BotLifecycle; activity: BotActivity; queueLength: number; recovery: BotRecovery | null; pending: boolean },
+): { messageId: string; text: string } | null {
+  if (state.lifecycle !== "active" || botIsBusy(state.activity) || state.queueLength > 0 || state.recovery || state.pending) return null;
+  const last = messages[messages.length - 1];
+  if (!last || (last.status !== "failed" && last.status !== "interrupted")) return null;
+  // A failed or interrupted request is the newest entry, with no reply.
+  if (last.role === "user") return last.text.trim() ? { messageId: last.id, text: last.text } : null;
+  for (let index = messages.length - 2; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.role === "user") return message.text.trim() ? { messageId: last.id, text: message.text } : null;
+  }
+  return null;
+}
+
+/** A session a Bot started, as the Sessions list shows it: the newest
+ * reference wins and each session appears once. */
+export interface BotSessionRef extends BotResult {
+  kind: "session";
+  at: number;
+}
+
+export function botSessions(messages: readonly BotMessage[]): BotSessionRef[] {
+  const seen = new Map<string, BotSessionRef>();
+  for (const message of messages) {
+    const at = Date.parse(message.createdAt);
+    for (const result of message.results ?? []) {
+      if (result.kind !== "session") continue;
+      const previous = seen.get(result.id);
+      if (!previous || at >= previous.at) seen.set(result.id, { ...result, kind: "session", at });
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.at - a.at);
+}
+
+/** Model menu choices: a change keeps what the new model supports and drops
+ * the rest (effort to the model's default, then High, then its first level). */
+export function fitEffort(model: BotModel | undefined, effort: string | null): string | null {
+  const levels = model?.effortLevels ?? [];
+  if (levels.length === 0) return null;
+  if (effort && levels.includes(effort)) return effort;
+  if (model?.defaultEffort && levels.includes(model.defaultEffort)) return model.defaultEffort;
+  const high = levels.find((level) => level.toLowerCase() === "high");
+  return high ?? levels[0] ?? null;
+}
+
+export function fitFast(model: BotModel | undefined, fast: boolean): boolean {
+  return fast && model?.supportsFast === true;
+}
+
+export interface ModelChoice {
+  agent: BotOptions["agents"][number]["id"];
+  model: string;
+  effort: string | null;
+  fast: boolean;
+}
+
+export function modelOf(options: BotOptions | undefined, agent: string, model: string): BotModel | undefined {
+  return options?.agents.find((entry) => entry.id === agent)?.models.find((entry) => entry.id === model);
+}
+
+/** The first valid choice for these options, keeping what the owner already
+ * picked when it is still offered. */
+export function fitChoice(options: BotOptions, previous: Partial<ModelChoice> = {}): ModelChoice | null {
+  const agentEntry = options.agents.find((entry) => entry.id === previous.agent) ?? options.agents[0];
+  if (!agentEntry) return null;
+  const model = agentEntry.models.find((entry) => entry.id === previous.model)
+    ?? agentEntry.models.find((entry) => entry.id === agentEntry.defaultModel)
+    ?? agentEntry.models[0];
+  if (!model) return null;
+  return {
+    agent: agentEntry.id,
+    model: model.id,
+    effort: fitEffort(model, previous.effort ?? null),
+    fast: fitFast(model, previous.fast ?? false),
+  };
+}
+
+export function changeAgent(options: BotOptions, choice: ModelChoice, agent: ModelChoice["agent"]): ModelChoice {
+  if (agent === choice.agent) return choice;
+  return fitChoice(options, { agent, effort: choice.effort, fast: choice.fast }) ?? choice;
+}
+
+export function changeModel(options: BotOptions, choice: ModelChoice, model: string): ModelChoice {
+  const next = modelOf(options, choice.agent, model);
+  if (!next) return choice;
+  return { ...choice, model, effort: fitEffort(next, choice.effort), fast: fitFast(next, choice.fast) };
+}
+
+export const AGENT_LABEL: Record<ModelChoice["agent"], string> = { claude: "Claude", cursor: "Cursor" };
+
+export function modelLabel(options: BotOptions | undefined, agent: string, model: string): string {
+  return modelOf(options, agent, model)?.label ?? model;
+}
+
+/** The model pill: the short model name, its effort and Fast. */
+export function modelSummary(label: string, effort: string | null, fast: boolean, agent: string | null = null): string {
+  const short = label.replace(/^Claude\s+/i, "");
+  return [short, effort ? botEffortLabel(agent, effort) : null, fast ? "Fast" : null].filter(Boolean).join(" ");
+}
+
+/** A saved Bot's model in the chat catalog's words, without waiting on the
+ * organization's options: "Opus 5.5 1M Medium". Unknown ids stay as stored. */
+export function profileModelSummary(agent: string, model: string, effort: string | null, fast: boolean): string {
+  const label = resolveModelOption(agent, model, null)?.label ?? model;
+  return modelSummary(displayModelLabel(agent, label), effort, fast, agent);
+}
+
+/** Effort in the chat composer's words; levels it does not know stay as sent. */
+export function botEffortLabel(agent: string | null, effort: string): string {
+  return effortLabel(agent, effort as ChatEffort);
+}
+
+// ── Send outcomes ───────────────────────────────────────────
+
+/** What blocks a pending send, and the one action that resolves it. Unknown
+ * receipts are checked by repeating the same key and text, never by a fresh send. */
+export type SendBlocker =
+  | { kind: "offline" }
+  | { kind: "unconfirmed" }
+  | { kind: "unavailable"; message: string }
+  | { kind: "reconnect"; agent: string | null }
+  | { kind: "project" }
+  | { kind: "failed"; message: string };
+
+export function sendBlocker(error: unknown): SendBlocker {
+  if (error instanceof ControlPlaneError) {
+    if (error.code === "agent_login_required") return { kind: "reconnect", agent: error.agent ?? null };
+    if (error.code === "project_changed") return { kind: "project" };
+    if (error.code === "bot_delivery_unavailable") return { kind: "unavailable", message: "Delivery isn’t available" };
+    if (error.status >= 500 || error.status === 0 || error.status === 408) return { kind: "unconfirmed" };
+    return { kind: "failed", message: error.message || "Couldn’t send" };
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return { kind: "offline" };
+  // A network failure or timeout leaves the receipt unknown.
+  return { kind: "unconfirmed" };
+}
+
+export const BLOCKER_TITLE: Record<SendBlocker["kind"], string> = {
+  offline: "You’re offline",
+  unconfirmed: "Delivery unconfirmed",
+  unavailable: "Delivery isn’t available",
+  reconnect: "Agent disconnected",
+  project: "Project changed",
+  failed: "Not sent",
+};
+
+/** The card's title; a disconnected agent is named, as the approved card does. */
+export function blockerTitle(blocker: SendBlocker): string {
+  if (blocker.kind === "reconnect") {
+    const agent = blocker.agent ? blocker.agent.charAt(0).toUpperCase() + blocker.agent.slice(1) : null;
+    return agent ? `${agent} is disconnected` : BLOCKER_TITLE.reconnect;
+  }
+  return BLOCKER_TITLE[blocker.kind];
+}
+
+export function isAccessLost(error: unknown): boolean {
+  return error instanceof ControlPlaneError && (error.status === 401 || error.status === 403);
+}
+
+export function isMissing(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 404;
+}
+
+export function isRevisionConflict(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 409 &&
+    (error.code === "bot_revision_conflict" || error.code === "revision_conflict" || error.code === "conflict");
+}
+
+export function errorText(error: unknown, fallback: string): string {
+  if (error instanceof ControlPlaneError && error.message) return error.message;
+  return fallback;
+}
+
+// ── Thread grouping ─────────────────────────────────────────
+
+/** Thread entries in order, with a day stamp before the first message of each day. */
+export type ThreadEntry =
+  | { kind: "stamp"; key: string; label: string }
+  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean };
+
+export function threadEntries(messages: readonly BotMessage[], now = Date.now()): ThreadEntry[] {
+  const out: ThreadEntry[] = [];
+  let day = "";
+  messages.forEach((message, index) => {
+    const at = new Date(message.createdAt);
+    const thisDay = Number.isNaN(at.getTime()) ? "" : at.toDateString();
+    if (thisDay && thisDay !== day) {
+      day = thisDay;
+      out.push({ kind: "stamp", key: `stamp:${thisDay}`, label: dayStamp(at, now) });
+    }
+    const next = messages[index + 1];
+    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role });
+  });
+  return out;
+}
+
+function dayStamp(at: Date, now: number): string {
+  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const today = new Date(now);
+  const yesterday = new Date(now - 86_400_000);
+  if (at.toDateString() === today.toDateString()) return `Today at ${time}`;
+  if (at.toDateString() === yesterday.toDateString()) return `Yesterday at ${time}`;
+  return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at ${time}`;
+}
+
+/** A request's outcome when it got no answer, shown with the request. History
+ * puts the status on the user's request; a bot message may carry one too. */
+export function turnOutcome(message: BotMessage): string | null {
+  if (message.status === "interrupted") return "Interrupted";
+  if (message.status === "cancelled") return "Stopped";
+  if (message.status === "failed" && (message.role === "user" || !message.text.trim())) return "No answer";
+  return null;
+}

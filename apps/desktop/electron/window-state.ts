@@ -13,6 +13,7 @@
 // — everything is parameterized by dir / displays — so the logic is
 // unit-testable like migrate-identity.ts; main.ts owns the wiring.
 
+import { onWindowClosed } from "./window-closed";
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserWindow } from "electron";
@@ -172,5 +173,5 @@ export function attachWindowStatePersistence(
   // `close` fires before destruction (getBounds still works); `closed`
   // only clears a straggling timer so nothing touches a dead window.
   win.on("close", save);
-  win.on("closed", clearTimer);
+  onWindowClosed(win, clearTimer);
 }

@@ -17,7 +17,7 @@ import { codeThemesForVariant } from "../../shared/theme/code-themes";
 import { hslCss, oklchToRgb } from "../../shared/theme/color-math";
 import { CHAT_WIDTH_OPTIONS, type ChatWidth, type ThemeMode, type ThemeVariant } from "../../shared/theme/prefs";
 import { useAppearance, useColorTheme } from "../../shared/theme/provider";
-import { saveColorTheme } from "../../shared/theme/store";
+import { flushColorThemeSave, saveColorTheme } from "../../shared/theme/store";
 import type { ThemeColorInput } from "../../shared/theme/theme-generator";
 import {
   ACCENT_SWATCHES,
@@ -29,6 +29,7 @@ import {
 import { isDefaultPalette } from "../../shared/theme/theme-schema";
 import { useThemeVariant } from "../../shared/theme/use-theme-variant";
 import { CodeThemePreview } from "./code-theme-preview";
+import { APP_ZOOM_PERCENT, useAppZoom } from "./app-zoom";
 import { SettingsGroup, SettingsList, SettingsRow, SettingsSection } from "./settings-ui";
 
 type Generator = typeof import("../../shared/theme/theme-generator");
@@ -160,6 +161,22 @@ const intensityTrack = (hue: number) => `linear-gradient(to right, ${hueColor(hu
 const VALUE_CLS = "text-fg2 w-14 shrink-0 text-right text-xs leading-4.5 tabular-nums";
 const SLIDER_CLS = "w-48";
 
+/** Applied on release: zooming while dragging would move the slider under the pointer. */
+function ZoomRow() {
+  const [zoom, setZoom] = useAppZoom();
+  const [draft, setDraft] = React.useState<number | null>(null);
+  if (zoom === null) return null;
+  const shown = draft ?? zoom;
+  return (
+    <SettingsRow label="Zoom" hint="Kept after restart.">
+      <Slider className={SLIDER_CLS} label="Zoom" {...APP_ZOOM_PERCENT} value={[shown]} marks={[100]} valueText={`${shown}%`}
+        onValueChange={([value]) => setDraft(value!)}
+        onValueCommit={([value]) => { setDraft(null); setZoom(value!); }} />
+      <span className={VALUE_CLS}>{shown}%</span>
+    </SettingsRow>
+  );
+}
+
 export function AppearancePanel() {
   const { prefs, setPrefs } = useAppearance();
   const variant = useThemeVariant();
@@ -170,7 +187,8 @@ export function AppearancePanel() {
   const preset = matchPreset(theme);
   const custom = state.custom ?? STARTER_CUSTOM;
 
-  // Every change is saved as it happens, so a drag repaints the app live.
+  // Every change is shown and cached as it happens, so a drag repaints the
+  // app live; the store saves once the drag ends (onValueCommit) or pauses.
   const save = (next: ThemeColorInput) =>
     void saveColorTheme(next, matchPreset(next) ? {} : { custom: next });
   const setBase = (patch: Partial<ThemeColorInput["base"]>) => save({ ...theme, base: { ...theme.base, ...patch } });
@@ -220,12 +238,13 @@ export function AppearancePanel() {
           <SettingsRow label="Hue" hint="Tints surfaces once Intensity is above 0.">
             <Slider className={SLIDER_CLS} label="Hue" min={0} max={360} step={1} value={[theme.base.hue]}
               trackBackground={HUE_TRACK} valueText={`${theme.base.hue} degrees`}
-              onValueChange={([hue]) => setBase({ hue: hue % 360 })} />
+              onValueChange={([hue]) => setBase({ hue: hue % 360 })} onValueCommit={flushColorThemeSave} />
             <span className={VALUE_CLS}>{theme.base.hue}°</span>
           </SettingsRow>
           <SettingsRow label="Intensity">
             <Slider className={SLIDER_CLS} label="Intensity" min={0} max={100} step={1} value={[theme.base.intensity]}
-              trackBackground={intensityTrack(theme.base.hue)} onValueChange={([intensity]) => setBase({ intensity })} />
+              trackBackground={intensityTrack(theme.base.hue)} onValueChange={([intensity]) => setBase({ intensity })}
+              onValueCommit={flushColorThemeSave} />
             <span className={VALUE_CLS}>{theme.base.intensity}</span>
           </SettingsRow>
           <div className="flex flex-col">
@@ -248,9 +267,10 @@ export function AppearancePanel() {
           <SettingsRow label="Contrast" hint="Text never drops below the default.">
             <Slider className={SLIDER_CLS} label="Contrast" min={0} max={100} step={5} value={[Math.round(theme.contrast * 100)]}
               marks={[50]} valueText={contrastLabel(theme.contrast)}
-              onValueChange={([c]) => save({ ...theme, contrast: c / 100 })} />
+              onValueChange={([c]) => save({ ...theme, contrast: c / 100 })} onValueCommit={flushColorThemeSave} />
             <span className={VALUE_CLS}>{contrastLabel(theme.contrast)}</span>
           </SettingsRow>
+          <ZoomRow />
         </SettingsList>
       </SettingsSection>
 

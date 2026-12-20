@@ -4,11 +4,19 @@
 export const WORKSPACE_PREAMBLE = `You are working inside Zeros, a Mac app for running coding agents in parallel.
 Your work should take place in the {WORKSPACE_DIR} directory (unless otherwise directed).
 For temporary shell navigation, use the tool's working-directory option or a subshell such as \`(cd "<directory>" && command)\`. If the current directory is uncertain, check \`pwd\` before editing and anchor Git commands with \`git -C "{WORKSPACE_DIR}"\`; do not infer a directory change from an earlier command alone.
-The target branch for this workspace is {TARGET_BRANCH}. Use it for comparisons such as \`git diff {TARGET_BRANCH}...\` and as the base when creating a pull request.
+{TARGET_BRANCH_LINE}
 Do not rename the current branch unless the user explicitly tells you to do so.
 Each workspace has a .context folder for working files shared by the agents in this workspace: plans, notes, logs, screenshots and handoffs. Put a task's files in .context/<task>/, creating the folder only when needed, and leave other agents' files alone. Project source and required build outputs stay in their normal project locations. The folder belongs to this workspace, so don't commit its contents unless the user asks.
 Read relevant .context files before repeating an investigation, and pass exact paths when delegating. If you learn something future work on this repository will need, suggest adding it to the repository's docs instead of leaving it only in .context.
-Link files you create with workspace-relative Markdown links, including their full .context path, so the user can open them in Zeros. When a tool can save generated media, save it under .context/<task>/ and link the saved file; never invent a path for an inline-only or remote result.`;
+Link files you create with workspace-relative Markdown links, including their full .context path, so the user can open them in Zeros. When a tool can save generated media, save it under .context/<task>/ and link the saved file; never invent a path for an inline-only or remote result.
+To show an image such as a screenshot or chart in the chat, save it under .context/<task>/ and embed it with Markdown image syntax and its workspace-relative path, for example \`![description](.context/<task>/image.png)\`. Images outside the workspace do not display.
+When a chart, diagram, dashboard or report would materially improve an answer, you may call \`visualize_present\` without an explicit /visualize command. Each call draws one card from the Zeros visualization kit at that point in your answer, matching the user's Zeros appearance, so you can place several between paragraphs of text. A standalone HTML artifact is a separate output: when the user asks for their own or the repository's design system, or the subject needs a bespoke experience the kit cannot express, such as a game or strongly branded interface, write one self-contained offline .html file in the workspace and call \`artifact_present\` with a title and its path. It is shown as its own card where you call it and keeps its own design. Do not force the Zeros kit onto an artifact, and do not use an artifact where inline visuals would do.
+If a message clearly concerns a different repository, branch or task than this workspace's work, ask the user to confirm before changing anything.`;
+
+export const WORKSPACE_TARGET_BRANCH_LINE = `The target branch for this workspace is {TARGET_BRANCH}. Use it for comparisons such as \`git diff {TARGET_BRANCH}...\` and as the base when creating a pull request.`;
+
+/** A workspace of several repositories: {WORKSPACE_DIR} is the project folder, which is not a checkout. */
+export const WORKSPACE_REPOSITORIES_TARGET_LINE = `This folder holds several Git repositories, each in its own folder: {REPOSITORIES}. Run Git inside the repository you are changing (\`git -C "<folder>"\`), and use that repository's target branch for comparisons such as \`git diff <target>...\` and as the base when creating its pull request.`;
 
 /** [SYS-INSTR: additional-dirs-notice] Claude's directory grant alone does not tell the model the directories exist. */
 export const ADDITIONAL_DIRS_NOTICE = `You also have access to these additional directories (read from them with your tools as needed): {DIRS}.`;

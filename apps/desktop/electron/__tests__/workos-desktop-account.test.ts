@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   WorkOSDesktopAccountError,
+  resolveWorkOSDesktopAccount,
   resolveWorkOSDesktopAccountId,
 } from "../workos-desktop-account";
 
@@ -17,6 +18,16 @@ afterEach(() => {
 });
 
 describe("WorkOS desktop account resolution", () => {
+  it("reads the database-backed staff role beside the account id, and null when it is absent or not a string", async () => {
+    process.env.ZEROS_CONTROL_PLANE_URL = "https://api-alpha.zeros.build";
+    const id = "00000000-0000-4000-8000-0000000000aa";
+    for (const [staffRole, expected] of [["developer", "developer"], [undefined, null], [7, null], [null, null]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user: { id, ...(staffRole === undefined ? {} : { staffRole }) } })));
+      await expect(resolveWorkOSDesktopAccount("access-token")).resolves.toEqual({ accountId: id, staffRole: expected });
+      await expect(resolveWorkOSDesktopAccountId("access-token")).resolves.toBe(id);
+    }
+  });
+
   it("preserves only a bounded public recovery locator from the control plane", async () => {
     process.env.ZEROS_CONTROL_PLANE_URL = "https://api-alpha.zeros.build";
     vi.stubGlobal(

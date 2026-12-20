@@ -168,6 +168,8 @@ describe("settledTurnFailurePresentation", () => {
     expect(settledTurnFailurePresentation(failure, false)).toEqual({ card: null, label: "CONNECTION LOST" });
     expect(settledTurnFailurePresentation({ ...failure, kind: "provider-refusal" }, false))
       .toEqual({ card: null, label: "AGENT STOPPED" });
+    expect(settledTurnFailurePresentation({ ...failure, kind: "protocol-error", contextFull: true }, false))
+      .toEqual({ card: null, label: "PROMPT TOO LONG" });
   });
   it("shows nothing for a turn without a failure", () => {
     expect(settledTurnFailurePresentation(null, false)).toEqual({ card: null, label: null });
@@ -544,6 +546,41 @@ describe("turn footer first paint after a reopen", () => {
     expect(retry?.[1]).not.toContain("bg-primary-button-bg");
   });
 
+  describe("a full context", () => {
+    const codexNotice: AgentMessage = {
+      kind: "error_notice", id: "notice-full", severity: "error", code: "contextWindowExceeded", failureKind: "protocol-error",
+      message: "Codex: Codex ran out of room in the model's context window.", createdAt: 2_000,
+    } as AgentMessage;
+    const card = (html: string) => html.match(/<section[^>]*data-context-full-card[^>]*>.*?<\/section>/s)?.[0];
+
+    it.each([
+      ["claude", row({ agentId: "claude", status: "completed", stopReason: "prompt_too_long" }), []],
+      ["codex", row({ agentId: "codex", status: "failed", stopReason: "max_turn_requests" }), [codexNotice]],
+    ] as const)("ends the last %s turn with one Compact & retry card", (provider, turn, events) => {
+      turnRowCache.setData(turnRowKey("chat-1", "user-1"), turn);
+      const html = renderFooter({ provider, events: [...events], onRetry: vi.fn(), onCompactAndRetry: vi.fn() });
+      expect(card(html)).toContain("This chat is too long for the model&#x27;s context.");
+      expect(card(html)).toContain("Compact &amp; retry");
+      expect(html).not.toContain("PROMPT TOO LONG");
+      expect(html).not.toContain("data-turn-failure-card");
+      expect(html.indexOf("data-context-full-card")).toBeGreaterThan(html.indexOf("data-turn-footer-actions"));
+    });
+
+    it("offers Retry alone without compaction, and keeps the pill on history or read-only turns", () => {
+      turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ agentId: "claude", status: "completed", stopReason: "prompt_too_long" }));
+      const retryOnly = card(renderFooter({ provider: "cursor", onRetry: vi.fn() }));
+      expect(retryOnly).toContain(">Retry</button>");
+      expect(retryOnly).not.toContain("Compact");
+      for (const html of [
+        renderFooter({ isLastTurn: false, onRetry: vi.fn(), onCompactAndRetry: vi.fn() }),
+        renderFooter({ readOnly: true, onRetry: vi.fn(), onCompactAndRetry: vi.fn() }),
+      ]) {
+        expect(card(html)).toBeUndefined();
+        expect(html).toContain("PROMPT TOO LONG");
+      }
+    });
+  });
+
   it("keeps cloud auth failure copy and action styling unchanged", () => {
     turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
     const html = renderFooter({
@@ -733,5 +770,43 @@ describe("turn footer first paint after a reopen", () => {
 
   it("without a cached row there is nothing to paint — hence the cache", () => {
     expect(renderFooter()).not.toContain("STOPPED BY USER");
+  });
+
+  it.each(["/personal/local", "/organization/local", "cloud"])("quiets older %s turn actions until the turn is hovered or focused", (placement) => {
+    const summary = row({ status: "failed", stopReason: null, files: [{ path: "src/a.ts", status: "modified", additions: 2, deletions: 1 }] });
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), summary);
+    const props: Partial<Parameters<typeof TurnFooter>[0]> = {
+      events: [{ kind: "text", role: "agent", id: "answer", text: "Done.", createdAt: 1_500 }],
+      onFork: vi.fn(), onSideChat: vi.fn(),
+      ...(placement === "cloud" ? {
+        chatId: "cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:chat",
+        recordedSummary: summary,
+      } : { folder: placement }),
+    };
+    const actions = (html: string) => {
+      const start = html.indexOf("data-turn-footer-actions");
+      expect(start).toBeGreaterThan(-1);
+      const open = html.lastIndexOf("<div", start);
+      return { tag: html.slice(open, html.indexOf(">", start) + 1), after: html.slice(start) };
+    };
+
+    const older = renderFooter({ ...props, isLastTurn: false });
+    const quiet = actions(older);
+    expect(quiet.tag).toContain("opacity-0");
+    expect(quiet.tag).toContain("group-hover/turn:opacity-100");
+    expect(quiet.tag).toContain("group-focus-within/turn:opacity-100");
+    // An open usage card or actions menu keeps its trigger in view.
+    expect(quiet.tag).toContain("has-[[data-state=open]]:opacity-100");
+    for (const label of ["Turn usage", "Copy output", "Side chat from here", "Turn actions"]) {
+      expect(quiet.after).toContain(label);
+    }
+    // Status and the changes toggle stay outside the quiet group.
+    expect(older.indexOf("AGENT STOPPED")).toBeLessThan(older.indexOf("data-turn-footer-actions"));
+    expect(quiet.after.indexOf("data-turn-changes-toggle")).toBeGreaterThan(quiet.after.indexOf("Turn actions"));
+    expect(older.match(/data-turn-changes-toggle[^>]*/)?.[0]).not.toContain("opacity-0");
+
+    const latest = actions(renderFooter({ ...props, isLastTurn: true }));
+    expect(latest.tag).not.toContain("opacity-0");
+    expect(latest.after).toContain("Copy output");
   });
 });

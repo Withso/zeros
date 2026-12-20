@@ -3,7 +3,7 @@ import { ControlPlaneError } from "../../features/team/control-plane";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { resetSidebarListPreferencesForTests, setSidebarRepositoryIds, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "../sidebar-list-preferences";
 import { changedSidebarWorkspaceFolders } from "../../shell/sidebar-workspace-activity";
-import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { notifyProjectsChanged, peekProjects, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { cloudGithubPrCatalogContext, hasCloudGithubPrCapability } from "../../platform/cloud-github-pr-capability";
 import { cloudV2Document, CloudV2WorkspaceReplySchema } from "../../platform/cloud-v2";
@@ -12,6 +12,7 @@ import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-ro
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
+import { peekLastRunAction, recordLastRunAction } from "../../shell/terminal/last-run-action";
 const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), lifecycle: vi.fn(), forget: vi.fn(), projects: vi.fn(() => [] as unknown[]), rollout: false, complete: true }));
 vi.mock("../../platform/cloud-workspace-access", async importOriginal => ({
   ...await importOriginal<typeof import("../../platform/cloud-workspace-access")>(), forgetCloudWorkspacePortForwarding:api.forget,
@@ -46,7 +47,9 @@ import {
   cloudWorkspaceDetails,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
+  subscribeCloudWorkspaceLifecycleRequests,
 } from "../cloud-workspace-catalog";
+import { cloudWorkspaceAsleep } from "../../shell/sidebar-cloud-mark";
 const target = {
   organizationId: "11111111-1111-4111-8111-111111111111",
   workspaceId: "22222222-2222-4222-8222-222222222222",
@@ -64,6 +67,35 @@ it("keeps Viewed marks across account retirement and clears them on a cloud tomb
   acceptCloudWorkspaceDocument(doc(2, "deleted"));
   expect(isFileViewed(key, "file.md")).toBe(false);
   expect(isFileViewed(repositoryKey, "file.md")).toBe(false);
+});
+
+it("keeps the last run script through account retirement and partial snapshots, then forgets a deleted Cloud workspace", async () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const otherOrganization = "33333333-3333-4333-8333-333333333333";
+  try {
+    acceptCloudWorkspaceDocument(doc(1));
+    recordLastRunAction(key, "test");
+    recordLastRunAction("ws_local_last_run", "test");
+    clearCloudWorkspaceCatalog();
+    expect(peekLastRunAction(key)).toBe("test");
+    acceptCloudWorkspaceDocument(doc(2));
+    api.complete = false;
+    api.list.mockResolvedValueOnce([]);
+    await refreshCloudWorkspaceCatalog();
+    expect(cloudWorkspaceDocument(target)).toBeDefined();
+    expect(peekLastRunAction(key)).toBe("test");
+    api.complete = true;
+    api.list.mockResolvedValueOnce([]);
+    await refreshCloudWorkspaceCatalog([otherOrganization]);
+    expect(cloudWorkspaceDocument(target)).toBeDefined();
+    expect(peekLastRunAction(key)).toBe("test");
+    acceptCloudWorkspaceDocument(doc(3, "deleted"));
+    expect(peekLastRunAction(key)).toBeNull();
+    expect(peekLastRunAction("ws_local_last_run")).toBe("test");
+  } finally {
+    api.complete = true;
+    api.list.mockReset();
+  }
 });
 
 it("keeps terminal layouts across archive and account retirement, then prunes a deleted Cloud workspace", () => {
@@ -163,6 +195,17 @@ it.each(["capability", "branch", "repository"])("retires protected PR presentati
   acceptCloudWorkspaceDocument(next);
   expect(cloudGithubPrScope(key)).not.toBe(scope);
   expect(githubReviewCache.peekSnapshot(reviewKey).data).toBeUndefined();
+});
+
+it("carries the PR title from the cloud document, and none from an older control plane", () => {
+  const initial = doc(1);
+  initial.github = { repositoryId: "42", branch: "feature", baseBranch: "main", headSha: "a".repeat(40), prNumber: 7, prState: "ready",
+    prUrl: "https://github.com/example/fixture/pull/7", prTitle: "Fix login redirect loop" };
+  acceptCloudWorkspaceDocument(initial);
+  expect(getCloudWorkspaceRows()[0]).toMatchObject({ prNumber: 7, prTitle: "Fix login redirect loop" });
+  const { prTitle: _prTitle, ...older } = initial.github;
+  acceptCloudWorkspaceDocument({ ...initial, version: 2, github: older });
+  expect(getCloudWorkspaceRows()[0]).toMatchObject({ prNumber: 7, prTitle: null });
 });
 
 it("retains unchanged PR context but retires it across a branch round trip", () => {
@@ -612,6 +655,25 @@ describe("cloud workspace catalog ownership", () => {
       expect(api.lifecycle).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
+  // R13-10: a row shows a stopped machine asleep, but not while this Mac's wake request is in flight.
+  it("tells rows when a wake request starts and settles, and a row is not asleep meanwhile", async () => {
+    const folder = `cloud://${target.organizationId}/${target.workspaceId}`;
+    acceptCloudWorkspaceDocument(doc(1, "stopped"));
+    expect(cloudWorkspaceAsleep(folder)).toBe(true);
+    let resolve!: (document: CloudWorkspaceDocument) => void;
+    api.lifecycle.mockImplementationOnce(() => new Promise<CloudWorkspaceDocument>(done => { resolve = done; }));
+    const woke = vi.fn(), off = subscribeCloudWorkspaceLifecycleRequests(woke);
+    const pending = manageCloudWorkspace(target, "wake");
+    expect(woke).toHaveBeenCalledTimes(1);
+    expect(cloudWorkspaceDocument(target)?.status).toBe("stopped");
+    expect(cloudWorkspaceAsleep(folder)).toBe(false);
+    resolve(doc(2, "waking")); await pending; off();
+    expect(woke).toHaveBeenCalledTimes(2);
+    expect(cloudWorkspaceAsleep(folder)).toBe(false);
+    acceptCloudWorkspaceDocument(doc(3, "stopped"));
+    expect(cloudWorkspaceAsleep(folder)).toBe(true);
+    expect(cloudWorkspaceAsleep("/local/repo")).toBe(false);
+  });
   it("publishes a bounded local Stop fence before HTTP settles and clears it with the account", async () => {
     acceptCloudWorkspaceDocument(doc(1));
     let resolve!: (document: CloudWorkspaceDocument) => void;
@@ -945,7 +1007,7 @@ describe("a workspace of several repositories", () => {
         { repository: "withso/api", checkoutPath: "/home/user/zeros-app/api", branch: "zeros/app-1", baseBranch: "main" },
         { repository: "withso/web", checkoutPath: "/home/user/zeros-app/web", branch: "zeros/app-1", baseBranch: "next",
           github: { repositoryId: "44", branch: "zeros/app-1", baseBranch: "release", headSha: "b".repeat(40), prNumber: 9, prState: "draft",
-            prUrl: "https://github.com/withso/web/pull/9" } },
+            prUrl: "https://github.com/withso/web/pull/9", prTitle: "Show the new dashboard" } },
       ] };
   }
   beforeEach(() => clearCloudWorkspaceCatalog());
@@ -957,9 +1019,9 @@ describe("a workspace of several repositories", () => {
     expect(row!.repositories).toEqual([
       expect.objectContaining({ repository: "withso/api", folder: "api", target: `${key}/api`, branch: "zeros/app-1", baseBranch: "main", prNumber: null }),
       { repository: "withso/web", folder: "web", target: `${key}/web`, branch: "zeros/app-1", baseBranch: "release", prNumber: 9, prState: "draft",
-        prUrl: "https://github.com/withso/web/pull/9" }]);
-    // Its one mark: web's open draft, whichever repository is current.
-    expect(row).toMatchObject({ prNumber: 9, prState: "draft", prUrl: "https://github.com/withso/web/pull/9" });
+        prUrl: "https://github.com/withso/web/pull/9", prTitle: "Show the new dashboard" }]);
+    // Its one mark: web's open draft, whichever repository is current, with its title.
+    expect(row).toMatchObject({ prNumber: 9, prState: "draft", prUrl: "https://github.com/withso/web/pull/9", prTitle: "Show the new dashboard" });
     const [group] = getCloudProjects();
     // Its project, never a repository: no remote, so it joins no Mac folder.
     expect(group).toMatchObject({ id: `cloud-project:${target.organizationId}:project:${project.id}`, name: "Zeros App", originUrl: null });
@@ -1005,6 +1067,66 @@ describe("a workspace of several repositories", () => {
     clearCloudWorkspaceCatalog();
     acceptCloudWorkspaceDocument(several(3, "Fixture App"));
     expect(getCloudProjects().map(group => group.name)).toEqual(["Fixture App"]);
+  });
+
+  it("labels a one-repository group after the one project the person named, keeping its repository key", () => {
+    const one = (id: string, version: number, named?: { id: string; name: string }): CloudWorkspaceDocument =>
+      ({ ...doc(version), id, ...(named ? { project: named } : {}) });
+    const first = "44444444-4444-4444-8444-444444444444";
+    const second = "55555555-5555-4555-8555-555555555555";
+    const groupKey = `cloud-repository:${target.organizationId}:github.com:example/fixture`;
+    const label = () => getCloudProjects().map(group => [group.id, group.name, group.cloudProjectName]);
+    acceptCloudWorkspaceDocument(one(first, 1, project));
+    acceptCloudWorkspaceDocument(one(second, 1, project));
+    expect(label()).toEqual([[groupKey, "fixture", "Zeros App"]]);
+    // Two projects share the repository.
+    acceptCloudWorkspaceDocument(one(second, 2, { id: "66666666-6666-4666-8666-666666666666", name: "Other" }));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+    // A project named only after its repository.
+    clearCloudWorkspaceCatalog();
+    acceptCloudWorkspaceDocument(one(first, 1, { ...project, name: "FIXTURE" }));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+    // Ready copies off: no projects.
+    clearCloudWorkspaceCatalog();
+    acceptCloudWorkspaceDocument(one(first, 1));
+    acceptCloudWorkspaceDocument(one(second, 1));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+    // One workspace from before projects.
+    acceptCloudWorkspaceDocument(one(second, 2, project));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+  });
+
+  it("ignores a deleted workspace from another project", () => {
+    const other = { ...doc(1), id: "55555555-5555-4555-8555-555555555555", project: { id: "66666666-6666-4666-8666-666666666666", name: "Other" } };
+    acceptCloudWorkspaceDocument({ ...doc(1), project });
+    acceptCloudWorkspaceDocument(other);
+    expect(getCloudProjects().map(group => group.cloudProjectName)).toEqual([undefined]);
+    acceptCloudWorkspaceDocument({ ...other, version: 2, deletedAt: "2026-09-26T00:00:09Z", status: "deleted" });
+    expect(getCloudProjects().map(group => group.cloudProjectName)).toEqual(["Zeros App"]);
+  });
+
+  it("repaints the registry's label on each transition", () => {
+    const label = () => {
+      notifyProjectsChanged();
+      return peekProjects().filter(group => group.id.startsWith("cloud-repository:")).map(group => group.cloudProjectName ?? group.name);
+    };
+    const second = { ...doc(1), id: "55555555-5555-4555-8555-555555555555" };
+    // The registry the UI reads: Local folders (none here), then the catalog's groups.
+    api.projects.mockImplementation(() => [...getCloudProjects()]);
+    try {
+      acceptCloudWorkspaceDocument({ ...doc(1), project });
+      expect(label()).toEqual(["Zeros App"]);
+      acceptCloudWorkspaceDocument({ ...doc(2), project: { ...project, name: "Renamed" } });
+      expect(label()).toEqual(["Renamed"]);
+      acceptCloudWorkspaceDocument({ ...second, project: { id: "66666666-6666-4666-8666-666666666666", name: "Other" } });
+      expect(label()).toEqual(["fixture"]);
+      acceptCloudWorkspaceDocument({ ...second, version: 2, deletedAt: "2026-09-26T00:00:09Z", status: "deleted" });
+      expect(label()).toEqual(["Renamed"]);
+    } finally {
+      api.projects.mockReset();
+      api.projects.mockReturnValue([]);
+      notifyProjectsChanged();
+    }
   });
 
   it("reads a malformed repository list as one repository, never as a misplaced folder", () => {

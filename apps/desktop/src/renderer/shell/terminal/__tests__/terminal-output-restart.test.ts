@@ -45,6 +45,10 @@ vi.mock("@xterm/xterm", async () => {
         if (this.keyHandler?.(event) !== false) this.sendKey("\r");
         return event;
       }
+      keepsKey(options: KeyboardEventInit) {
+        const event = new KeyboardEvent("keydown", { cancelable: true, ...options });
+        return { forwarded: this.keyHandler?.(event) !== false, event };
+      }
       refresh() {}
       focus() {}
       onKey(listener: () => void) {
@@ -117,6 +121,7 @@ type InputTerminal = Terminal & {
   host: HTMLElement;
   linksAt(line: number): Promise<import("@xterm/xterm").ILink[] | undefined>;
   pressEnter(options?: KeyboardEventInit): KeyboardEvent;
+  keepsKey(options: KeyboardEventInit): { forwarded: boolean; event: KeyboardEvent };
   sendKey(value: string): void;
 };
 let root: Root | undefined;
@@ -219,6 +224,15 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     expect(transport.openUrl).not.toHaveBeenCalled();
     flushSync(() => handler.leave?.(new MouseEvent("mousemove"), url, range));
     expect(document.body.textContent).not.toContain(url);
+  });
+
+  it("hands Control+Tab and Control+Shift+Tab to xterm for the shell or TUI", async () => {
+    const term = await mount(folder, createSession(folder));
+    for (const shiftKey of [false, true]) {
+      const { forwarded, event } = term.keepsKey({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey });
+      expect(forwarded).toBe(true);
+      expect(event.defaultPrevented).toBe(false);
+    }
   });
 
   it("uses legacy Enter until the program enables disambiguation, and restores it on pop", async () => {

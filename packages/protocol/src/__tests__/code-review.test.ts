@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   codeReviewAnchorSchema, codeReviewCreateInputSchema, codeReviewListInputSchema,
   codeReviewPathSchema, codeReviewReplyInputSchema, codeReviewSetResolvedInputSchema,
-  CODE_REVIEW_BODY_LIMIT,
+  CODE_REVIEW_BODY_LIMIT, codeReviewEditCommentInputSchema,
   mergeCodeReviewThreads, type CodeReviewThread,
 } from "../code-review";
 
@@ -47,6 +47,28 @@ describe("workspace code review protocol", () => {
     expect(full[0]).toMatchObject({ resolved: true, version: 5, commentsComplete: true });
     expect(full[0]!.commentsCursor).toBeUndefined();
     expect(() => mergeCodeReviewThreads(full, [{ ...first, workspaceId: "B" }])).toThrow(/workspaces/i);
+  });
+
+  it("shows an edited body over an older page's copy of the same comment", () => {
+    const author = { id: "human:one", name: "Reviewer", kind: "human" as const };
+    const original = { id: "comment", author, body: "Original", sequence: 1, createdAt: 1 };
+    const older: CodeReviewThread = {
+      id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" }, comments: [original],
+      resolved: false, version: 1, createdAt: 1, updatedAt: 1, commentCount: 1, commentsComplete: true,
+    };
+    const latest = { ...older, version: 2, updatedAt: 2, comments: [{ ...original, body: "Edited", editedAt: 2 }] };
+    expect(mergeCodeReviewThreads([latest], [older])[0]!.comments).toEqual(latest.comments);
+    expect(mergeCodeReviewThreads([older], [latest])[0]!.comments).toEqual(latest.comments);
+    expect(mergeCodeReviewThreads([older], [{ ...older }])[0]!.comments[0]).toBe(original);
+  });
+
+  it("accepts a whole-file anchor and an edit only within the same limits", () => {
+    expect(codeReviewAnchorSchema.parse({ ...anchor, scope: "file" })).toMatchObject({ scope: "file" });
+    expect(codeReviewAnchorSchema.safeParse({ ...anchor, scope: "line" }).success).toBe(false);
+    const edit = { workspaceId: "A", threadId: "thread", commentId: "comment", body: "Edited" };
+    expect(codeReviewEditCommentInputSchema.parse(edit)).toEqual(edit);
+    expect(codeReviewEditCommentInputSchema.safeParse({ ...edit, body: " " }).success).toBe(false);
+    expect(codeReviewEditCommentInputSchema.safeParse({ ...edit, author: "someone" }).success).toBe(false);
   });
 
   it("never reintroduces deleted comments from older pages, even if an append restores the count", () => {

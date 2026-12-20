@@ -24,8 +24,13 @@ import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import { Placeholder, UndoRedo } from "@tiptap/extensions";
 import { closeHistory } from "@tiptap/pm/history";
-import { TextSelection } from "@tiptap/pm/state";
-import { X as XIcon } from "lucide-react";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { ChevronLeft, ChevronRight, X as XIcon } from "lucide-react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
+import { useAttachmentImageSource } from "../attachment-image-source";
+import { stepPreviewIndex, type ImagePreviewItem } from "../image-preview-gallery";
 
 import "./composer-editor.css";
 import { MentionNode, AttachmentNode, SkillNode } from "./nodes";
@@ -41,11 +46,16 @@ import {
 } from "./suggestion";
 import { ComposerSuggestionPopup } from "./suggestion-popup";
 import { ComposerEditorProvider } from "./composer-editor-context";
-import { serializeComposer, type ComposerSerialized } from "./serialize";
+import { serializeComposer, serializeComposerDocument, type ComposerSerialized } from "./serialize";
 import { filesToAttachments, textFileAttachment } from "./attachment-io";
 import { registerAttachmentSourceOwner } from "../attachment-source-retention";
 import { classifyComposerPaste, longPasteToAttachment } from "./long-paste";
-import { copyComposerSelection, pasteComposerClipboard } from "./clipboard";
+import {
+  copyComposerSelection,
+  pasteComposerClipboard,
+  type PlacedCloudAttachmentTransfer,
+} from "./clipboard";
+import { readCloudAttachmentFile } from "../cloud-attachment-copy";
 import {
   collectAttachmentIds,
   collectSourceKeys,
@@ -58,34 +68,40 @@ import { resetComposerHistory } from "./history";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import {
+  WORKSPACE_PATH_DRAG_TYPE,
+  droppedItems,
+  hasDroppedFolder,
+  pathMentionContent,
+  readFolderFiles,
+  readWorkspacePathDrag,
+  workspaceRelativeFolder,
+  type DroppedItem,
+} from "./folder-drop";
+import {
   executeGraphSync,
   planGraphSync,
   planSeedStage,
 } from "./context-graph-staging";
 import type { AttachmentValidation } from "../agent-attachments";
 import {
+  buildAgentMentions,
   buildPathMentions,
   collectMentions,
   filterMentions,
   type MentionItem,
 } from "../mentions";
 import { MentionFileSearch } from "../mention-files-cache";
+import { buildTerminalMentions } from "../terminal-mentions";
+import { terminalAttachmentName, terminalTitle } from "../../../shell/terminal/terminal-chat-attach";
+import { TERMINAL_OUTPUT_SOURCE, terminalOutputText } from "../../../shell/terminal/terminal-chat-output";
 import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
-import {filterCloudNativeCommands} from "../cloud-native-ui";
-import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
+import { slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
 import { filterPrs, type PrPickerItem } from "../pr-picker";
-import {
-  composerCommandsFor,
-  mergeCommands,
-} from "../../../platform/bridge/agent-events";
-import type { AvailableCommand } from "../../../platform/bridge/agent-events";
-import type { Skill } from "../../../platform/app";
-import { skillCatalog, skillCatalogKey, fetchSkillCatalog, loadSkillCatalog } from "../../../platform/skill-catalog";
-import { useCachedRead } from "../../../state/use-cached-read";
-import { canBackgroundSyncCloudWorkspace, subscribeCloudWorkspaces } from "../../../state/cloud-workspace-catalog";
-import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import type { AvailableCommand, AvailableSubagent } from "../../../platform/bridge/agent-events";
+import { loadSkillCatalog } from "../../../platform/skill-catalog";
+import { useSlashCommands } from "./use-slash-commands";
 import { filePillPath } from "../../../shell/workbench/file-pill-navigation";
 import { validSkillSource } from "../../../platform/skill-source";
 import { useBrowserPickerSelection } from "../../../state/workspace-store";
@@ -101,17 +117,18 @@ import type {
 
 // 40px editor + 4px wrapper gap + 36px toolbar + 24px card padding + 2px
 // border = the shared 106px resting composer. Longer drafts still grow to the
-// scroll cap below. Keep the entire empty area editable and clickable.
-const EDITOR_MIN_HEIGHT_CLASS = "min-h-[40px]";
+// scroll cap below. Keep the entire empty area editable and clickable. A
+// height dragged on the card's resize edge holds the editor at that height.
+const EDITOR_MIN_HEIGHT_CLASS = "min-h-[var(--composer-editor-min-height,40px)]";
 const COMPOSER_FALLBACK_MIN_HEIGHT = 44;
-const EMPTY_SKILLS: Skill[] = [];
 
-// The 200px cap and its overflow must live on the same element, the
-// .composer-pm contenteditable, or a long paste grows past the composer card.
+// The cap and its overflow must live on the same element, the .composer-pm
+// contenteditable, or a long paste grows past the composer card. The cap is
+// 200px unless the card's resize edge sets a taller one.
 // The chat's reading text, 14px on 22px lines: taller than a 20px inline pill,
 // so a line holding one never grows.
 // overscroll-contain keeps the scroll from chaining into the transcript.
-const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[200px] overflow-y-auto overscroll-contain p-0 text-reading text-fg1`;
+const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[var(--composer-editor-max-height,200px)] overflow-y-auto overscroll-contain p-0 text-reading text-fg1`;
 
 /** Editor state seed for a draft restore / edit-in-place. */
 export interface ComposerInitialContent {
@@ -148,6 +165,8 @@ export interface UseComposerEditorOpts {
   originUrl: string | null;
   /** Session-discovered slash commands (merged under the curated floor). */
   availableCommands: AvailableCommand[];
+  /** The session's subagents; Claude's appear under @. */
+  availableSubagents?: readonly AvailableSubagent[];
   placeholder: string;
   /** Plain Enter / ⌘Enter. */
   onSubmit: () => void;
@@ -157,12 +176,21 @@ export interface UseComposerEditorOpts {
   /** ⌘/Ctrl+Enter, tried before onSubmit — e.g. "send queued row now".
    *  Return false to fall through to the normal submit. */
   onModEnter?: () => boolean;
+  /** ⌥/Alt+Enter while no picker is open. Return false to do nothing. */
+  onAltEnter?: () => boolean;
   /** ArrowUp/ArrowDown/Backspace hooks for the queued-messages card's
    *  virtual selection. Return true to consume the key, false for the
    *  editor default (caret movement / character deletion). */
   onArrowUp?: () => boolean;
   onArrowDown?: () => boolean;
   onDeleteKey?: () => boolean;
+  /** ⌥↑/⌥↓ and ⌘C for the selected queued row; false = editor default. */
+  onMoveUp?: () => boolean;
+  onMoveDown?: () => boolean;
+  onCopy?: () => boolean;
+  /** Shift+Tab while no picker is open; return false to keep the browser's
+   *  backward focus move. */
+  onShiftTab?: () => boolean;
   /** Inline-action slash commands (returns true if it ran the action). */
   onSlashCommand?: (name: string) => boolean;
   /** Request live commands when the picker first opens, without sending text. */
@@ -180,6 +208,9 @@ export interface ComposerEditorApi {
   isEmpty: boolean;
   /** Snapshot the editor for submit / draft. Null before the editor mounts. */
   serialize: () => ComposerSerialized | null;
+  /** The same snapshot for a document held outside the editor (a parked turn),
+   *  using this editor's schema. Null before mount or for an unreadable document. */
+  serializeContent: (content: ComposerInitialContent) => ComposerSerialized | null;
   /** Stage files (paste/drop/pick) as inline attachment pills at the caret.
    *  Background deliveries append with atEnd and focus: false, preserving the
    *  current selection. Multiple files form one attachment group. */
@@ -234,6 +265,9 @@ export interface ComposerEditorApi {
   imagePreviewOverlay: ReactNode;
   /** Open the lightbox for a data: URL (sent-bubble image clicks reuse it). */
   openPreview: (dataUri: string) => void;
+  /** Open the lightbox on one of a sent message's images; ← → step through
+   *  the rest. */
+  openPreviewGallery: (items: readonly ImagePreviewItem[], index: number) => void;
   dragActive: boolean;
   dragHandlers: {
     onDragEnter: (e: React.DragEvent) => void;
@@ -255,6 +289,29 @@ export function removeBySourceKey(ed: Editor, sourceKey: string): boolean {
   // Already sorted highest-position-first — see findAttachmentsBySourceKey.
   for (const hit of hits) tr.delete(hit.from, hit.to);
   ed.view.dispatch(tr);
+  return true;
+}
+
+function pastedPathIntact(doc: ProseMirrorNode, range: { from: number; to: number; text: string }): boolean {
+  return range.from >= 0 && range.to <= doc.content.size && range.from <= range.to &&
+    doc.textBetween(range.from, range.to, "\n") === range.text;
+}
+
+/** Swap a cross-workspace paste's path text for its copied chips, as its own
+ *  undo step. False once the user has edited that text. The side store must
+ *  already hold the bytes. */
+export function replacePastedPathWithAttachments(
+  ed: Editor,
+  range: { from: number; to: number; text: string; groupName?: string },
+  attachments: readonly ComposerAttachment[],
+): boolean {
+  if (attachments.length === 0 || !pastedPathIntact(ed.state.doc, range)) return false;
+  const { schema } = ed.state;
+  const nodes = attachmentNodeContent(attachments, range.groupName)
+    .filter(node => node.type === "attachment")
+    .map(node => schema.nodeFromJSON(node));
+  ed.view.dispatch(closeHistory(ed.state.tr.replaceWith(range.from, range.to, nodes)));
+  ed.view.dispatch(closeHistory(ed.state.tr));
   return true;
 }
 
@@ -298,6 +355,7 @@ function looksLikeFileDrag(e: DragEvent | React.DragEvent): boolean {
   if (dt.types.length === 0) return false;
   return (
     dt.types.includes("Files") ||
+    dt.types.includes(WORKSPACE_PATH_DRAG_TYPE) ||
     dt.types.includes("application/x-moz-file") ||
     dt.types.includes("text/uri-list")
   );
@@ -325,6 +383,7 @@ export function useComposerEditor(
   const videoReadsRef = useRef(
     new Map<string, { read: Promise<void>; controller: AbortController }>(),
   );
+  const cloudCopiesRef = useRef(new Map<Promise<void>, AbortController>());
   useEffect(() => registerAttachmentSourceOwner(() => [...attachmentMapRef.current.values()]), []);
   // Seed staged attachment bytes from the initial content ONCE (draft/edit).
   const seededRef = useRef(false);
@@ -415,32 +474,11 @@ export function useComposerEditor(
   const browserSelectionRef = useRef(browserSelection);
   browserSelectionRef.current = browserSelection;
 
-  // Project skills (<cwd>/skills/*.md) populate the picker the moment "/" opens,
-  // with no live session, and are Cursor's only skill source.
-  const skillKey = opts.discoverSkills === false ? null : skillCatalogKey(cwd, agentId);
-  const skillDiscoveryReady = useSyncExternalStore(subscribeCloudWorkspaces, () => {
-    const target = parseCloudWorkspaceKey(cwd);
-    return !target || canBackgroundSyncCloudWorkspace(target);
+  const { slashCommands, skillSources } = useSlashCommands({
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
   });
-  const skillSnapshot = useCachedRead(skillCatalog, skillKey, fetchSkillCatalog, {
-    maxAgeMs: 10_000, enabled: attachmentImagesActive && skillDiscoveryReady,
-  });
-  const skillSources = skillSnapshot.data ?? EMPTY_SKILLS;
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
-  const projectSkills = useMemo<AvailableCommand[]>(() => skillSources.map(skill => ({
-    name: skill.id, description: skill.description || skill.name, kind: "skill",
-  })), [skillSources]);
-
-  const slashCommands = useMemo(
-    // Runtime entries take precedence over project skills of the same kind in Codex.
-    () =>
-      filterCloudNativeCommands(composerCommandsFor(
-        agentId,
-        (agentId === "codex" ? mergeCodexCommands : mergeCommands)(projectSkills, availableCommands),
-      ),agentId==="codex"?cwd:null),
-    [agentId, availableCommands, projectSkills,cwd],
-  );
   const slashCommandsRef = useRef(slashCommands);
   slashCommandsRef.current = slashCommands;
   useEffect(() => { store.dismiss(); }, [store, cwd, agentId, attachmentImagesActive]);
@@ -512,7 +550,10 @@ export function useComposerEditor(
         ? entries.filter(entry => workspacePathScore(untrimmed, entry) !== null)
         : entries;
       const paths = buildPathMentions(matching, query, 8);
-      return [...sel, ...paths].slice(0, 10);
+      const agents = optsRef.current.agentId === "claude" && !trailingSpace
+        ? buildAgentMentions(optsRef.current.availableSubagents ?? [], query) : [];
+      const terminals = buildTerminalMentions(dir, query);
+      return [...sel, ...agents, ...terminals, ...paths].slice(0, 10);
     },
     [filesSearch],
   );
@@ -582,8 +623,32 @@ export function useComposerEditor(
   }, [store, getMentionItems, getSlashItems, getFilesStatus, getPrItems, getPrStatus]);
   refreshRef.current = refreshActiveSuggestion;
 
+  // Defined below; a picked terminal stages its output through it.
+  const insertTextAttachmentRef = useRef<ComposerEditorApi["insertTextAttachment"]>(() => null);
   const onPickMention = useCallback(
     (editor: Editor, range: Range, item: MentionItem) => {
+      if (item.kind === "agent") {
+        editor.chain().insertContentAt(range, [{ type: "text", text: `${item.token} ` }]).scrollIntoView().run();
+        editor.view.focus();
+        return;
+      }
+      if (item.kind === "terminal" || item.kind === "terminal-command") {
+        // Read when picked, so the pill holds what the terminal shows now.
+        const text = item.kind === "terminal" ? terminalOutputText(item.query) : item.expansion;
+        editor.chain().deleteRange(range).run();
+        if (!text) {
+          toast.info("No output to attach yet.");
+          editor.view.focus();
+          return;
+        }
+        insertTextAttachmentRef.current({
+          sourceKey: `${TERMINAL_OUTPUT_SOURCE}${crypto.randomUUID()}`,
+          name: terminalAttachmentName(terminalTitle(item.query)),
+          text,
+          label: item.label,
+        });
+        return;
+      }
       editor
         .chain()
         .insertContentAt(range, [
@@ -619,10 +684,13 @@ export function useComposerEditor(
         editor.view.focus();
         return;
       }
-      // Inline action / terminal command → run it, insert nothing.
+      // Inline action / terminal command → run it, insert nothing. /clear and
+      // /compact insert instead, unless the user typed the whole name.
+      const typed = editor.state.doc.textBetween(range.from + 1, range.to);
       if (
-        optsRef.current.onSlashCommand?.(item.name) ||
-        optsRef.current.onTerminalCommand?.(item.name)
+        (slashCommandRunsOnPick(item.name) || typed === item.name) &&
+        (optsRef.current.onSlashCommand?.(item.name) ||
+          optsRef.current.onTerminalCommand?.(item.name))
       ) {
         // The action may have opened another editor or menu. It owns focus.
         editor.chain().deleteRange(range).run();
@@ -660,6 +728,10 @@ export function useComposerEditor(
     if (store.isOpen) return false;
     return optsRef.current.onModEnter?.() ?? false;
   }, [store]);
+  const handleAltEnter = useCallback(() => {
+    if (store.isOpen) return false;
+    return optsRef.current.onAltEnter?.() ?? false;
+  }, [store]);
   const handleArrowUp = useCallback(
     () => optsRef.current.onArrowUp?.() ?? false,
     [],
@@ -672,6 +744,23 @@ export function useComposerEditor(
     () => optsRef.current.onDeleteKey?.() ?? false,
     [],
   );
+  const handleMoveUp = useCallback(
+    () => !store.isOpen && (optsRef.current.onMoveUp?.() ?? false),
+    [store],
+  );
+  const handleMoveDown = useCallback(
+    () => !store.isOpen && (optsRef.current.onMoveDown?.() ?? false),
+    [store],
+  );
+  const handleCopy = useCallback(
+    () => optsRef.current.onCopy?.() ?? false,
+    [],
+  );
+
+  const handleShiftTab = useCallback(() => {
+    if (store.isOpen) return false;
+    return optsRef.current.onShiftTab?.() ?? false;
+  }, [store]);
 
   const [isEmpty, setIsEmpty] = useState(true);
 
@@ -689,9 +778,14 @@ export function useComposerEditor(
         onSubmit: handleSubmit,
         onEscape: handleEscape,
         onModEnter: handleModEnter,
+        onAltEnter: handleAltEnter,
         onArrowUp: handleArrowUp,
         onArrowDown: handleArrowDown,
         onDeleteKey: handleDeleteKey,
+        onMoveUp: handleMoveUp,
+        onMoveDown: handleMoveDown,
+        onCopy: handleCopy,
+        onShiftTab: handleShiftTab,
       }),
       ComposerSuggestions.configure({
         store,
@@ -728,10 +822,12 @@ export function useComposerEditor(
     [],
   );
 
+  const insertDroppedItemsRef = useRef<(items: DroppedItem[]) => Promise<void>>(async () => {});
   const insertFilesRef = useRef<
-    (files: FileList | File[] | null | undefined) => Promise<void>
+    (files: FileList | File[] | null | undefined, options?: { pasted?: boolean }) => Promise<void>
   >(async () => {});
   const insertPastedTextRef = useRef<(text: string) => void>(() => {});
+  const copyCloudAttachmentsRef = useRef<(placed: PlacedCloudAttachmentTransfer[]) => void>(() => {});
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
 
@@ -754,7 +850,14 @@ export function useComposerEditor(
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
       handlePaste: (view, event) => {
-        if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current)) return true;
+        if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
+          placed => copyCloudAttachmentsRef.current(placed))) return true;
+        const pasted = droppedItems(event.clipboardData);
+        if (hasDroppedFolder(pasted)) {
+          event.preventDefault();
+          void insertDroppedItemsRef.current(pasted);
+          return true;
+        }
         const payload = classifyComposerPaste(event.clipboardData);
         if (!payload) {
           // A paste is its own undo step: never merged with the typing just
@@ -763,7 +866,7 @@ export function useComposerEditor(
           queueMicrotask(() => { if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr)); });
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
-          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled ? links.scheme : undefined, true) : null;
+          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud ? links.scheme : undefined, true, links) : null;
           if (!slice) return false;
           event.preventDefault();
           view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());
@@ -771,17 +874,17 @@ export function useComposerEditor(
         }
         event.preventDefault();
         if (payload.kind === "files") {
-          void insertFilesRef.current(payload.files);
+          void insertFilesRef.current(payload.files, { pasted: true });
         } else {
           insertPastedTextRef.current(payload.text);
         }
         return true;
       },
       handleDrop: (_view, event) => {
-        const files = (event as DragEvent).dataTransfer?.files;
-        // Block ProseMirror's default file handling; the card-level onDrop
-        // (which bubbles) performs the insert at the caret.
-        return !!(files && files.length > 0);
+        const transfer = (event as DragEvent).dataTransfer;
+        // Block ProseMirror's default file and text handling; the card-level
+        // onDrop (which bubbles) performs the insert.
+        return !!(transfer?.files.length || transfer?.types.includes(WORKSPACE_PATH_DRAG_TYPE));
       },
     },
     onCreate: ({ editor: e }) => {
@@ -907,15 +1010,86 @@ export function useComposerEditor(
       .map(([, { read }]) => read);
   }, []);
   const hasPendingAttachmentReads = useCallback(
-    () => videoReadsInDocument().length > 0,
+    () => videoReadsInDocument().length > 0 || cloudCopiesRef.current.size > 0,
     [videoReadsInDocument],
   );
   const waitForAttachmentReads = useCallback(async () => {
-    await Promise.allSettled(videoReadsInDocument());
+    await Promise.allSettled([...videoReadsInDocument(), ...cloudCopiesRef.current.keys()]);
   }, [videoReadsInDocument]);
 
+  // A chip pasted from another cloud workspace lands as its source path. Read
+  // each file from that workspace and swap the untouched path text for a fresh
+  // upload; on failure the path stays and a toast names the file.
+  const abandonCloudCopies = useCallback(() => {
+    for (const controller of cloudCopiesRef.current.values()) controller.abort();
+    cloudCopiesRef.current.clear();
+  }, []);
+  useEffect(() => abandonCloudCopies, [abandonCloudCopies, cwd]);
+  const copyCloudAttachments = useCallback(
+    (placed: PlacedCloudAttachmentTransfer[]) => {
+      const ed = editorRef.current;
+      if (!ed || ed.isDestroyed) return;
+      const capturedCwd = optsRef.current.cwd;
+      const controller = new AbortController();
+      const { signal } = controller;
+      const ranges = placed.map(transfer => ({ ...transfer }));
+      const track = ({ transaction, appendedTransactions = [] }: { transaction: Transaction; appendedTransactions?: Transaction[] }) => {
+        for (const { mapping } of [transaction, ...appendedTransactions])
+          for (const range of ranges) {
+            range.from = mapping.map(range.from, 1);
+            range.to = Math.max(range.from, mapping.map(range.to, -1));
+          }
+      };
+      ed.on("transaction", track);
+      const current = () =>
+        !signal.aborted && !ed.isDestroyed && editorRef.current === ed && optsRef.current.cwd === capturedCwd;
+      const untouched = (range: (typeof ranges)[number]) => pastedPathIntact(ed.state.doc, range);
+      const copy = (async () => {
+        const read = await Promise.all(ranges.map(async range => {
+          try {
+            return { range, files: await Promise.all(range.attachments.map(a => readCloudAttachmentFile(a, signal))) };
+          } catch (error) {
+            if (current() && untouched(range)) {
+              const name = range.groupName ?? range.attachments.map(a => a.name).join(", ");
+              const reason = error instanceof Error && error.message ? error.message.replace(/\.?$/, ".") : "";
+              toast.error(`Couldn't copy ${name}`, { description: `${reason} Its path was pasted instead.`.trim() });
+            }
+            return null;
+          }
+        }));
+        if (!current()) return;
+        const v = optsRef.current;
+        let replaced = false;
+        // Replace from the end so earlier positions stay valid.
+        for (const item of read.filter(Boolean).sort((a, b) => b!.range.from - a!.range.from)) {
+          const { range, files } = item!;
+          if (!untouched(range)) continue;
+          const atts = await filesToAttachments(files, {
+            agentName: v.agentName,
+            agentSupportsImage: v.agentSupportsImage,
+            modelId: v.modelId,
+            portableSources: v.portableAttachmentSources,
+          });
+          if (!current() || !untouched(range)) continue;
+          // The side store must hold the bytes before onUpdate stages the nodes.
+          for (const a of atts) attachmentMapRef.current.set(a.id, a);
+          replaced = replacePastedPathWithAttachments(ed, range, atts) || replaced;
+        }
+        if (!replaced) return;
+        setIsEmpty(ed.isEmpty);
+        syncSourceKeys(ed);
+      })().catch(() => {}).finally(() => {
+        ed.off("transaction", track);
+        cloudCopiesRef.current.delete(copy);
+      });
+      cloudCopiesRef.current.set(copy, controller);
+    },
+    [syncSourceKeys],
+  );
+  copyCloudAttachmentsRef.current = copyCloudAttachments;
+
   const insertFiles = useCallback(
-    async (files: FileList | File[] | null | undefined, options?: { focus?: boolean; atEnd?: boolean; groupName?: string }) => {
+    async (files: FileList | File[] | null | undefined, options?: { focus?: boolean; atEnd?: boolean; groupName?: string; pasted?: boolean }) => {
       const ed = editorRef.current;
       if (!ed || ed.isDestroyed) return;
       const mayFocus = options?.focus === false ? () => false : captureDeferredFocus(ed.view.dom);
@@ -926,6 +1100,7 @@ export function useComposerEditor(
         agentSupportsImage: v.agentSupportsImage,
         modelId: v.modelId,
         portableSources: v.portableAttachmentSources,
+        pasted: options?.pasted,
       });
       if (atts.length === 0) return;
       if (editorRef.current !== ed || ed.isDestroyed || optsRef.current.cwd !== v.cwd) return;
@@ -950,6 +1125,47 @@ export function useComposerEditor(
     [syncSourceKeys],
   );
   insertFilesRef.current = insertFiles;
+
+  // A workspace file or folder becomes the same mention the @ menu inserts.
+  const insertPathMentions = useCallback((mentions: { path: string; kind: "file" | "folder" }[], at?: number | null) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || mentions.length === 0) return;
+    const content = pathMentionContent(mentions);
+    const chain = ed.chain();
+    (at == null ? chain.insertContent(content) : chain.insertContentAt(at, content)).scrollIntoView().run();
+    ed.view.focus();
+    setIsEmpty(ed.isEmpty);
+  }, []);
+
+  // A folder in this Local workspace is mentioned; any other folder attaches
+  // its files as one bounded group, which cloud uploads like any attachment.
+  const insertDroppedItems = useCallback(async (items: DroppedItem[]) => {
+    const cwd = optsRef.current.cwd;
+    const mentions: { path: string; kind: "folder" }[] = [];
+    const files: File[] = [];
+    const outside: Extract<DroppedItem, { kind: "folder" }>[] = [];
+    for (const item of items) {
+      if (item.kind === "file") files.push(item.file);
+      else {
+        const relative = workspaceRelativeFolder(cwd, item.path);
+        if (relative) mentions.push({ path: relative, kind: "folder" });
+        else outside.push(item);
+      }
+    }
+    insertPathMentions(mentions);
+    if (files.length) await insertFiles(files);
+    for (const folder of outside) {
+      const read = await readFolderFiles(folder.entry).catch(() => null);
+      if (optsRef.current.cwd !== cwd) return;
+      if (!read?.files.length) {
+        toast.error(`Couldn't attach ${folder.name}`, { description: read ? "It has no files to attach." : "Its files couldn't be read." });
+        continue;
+      }
+      await insertFiles(read.files, { groupName: folder.name });
+      if (!read.complete) toast(`Attached the first ${read.files.length} files of ${folder.name}`);
+    }
+  }, [insertFiles, insertPathMentions]);
+  insertDroppedItemsRef.current = insertDroppedItems;
 
   // Unlike File.text(), the clipboard already gave us the exact string. Build
   // and insert synchronously so fast follow-up typing cannot move the pill
@@ -1047,6 +1263,7 @@ export function useComposerEditor(
     },
     [syncSourceKeys],
   );
+  insertTextAttachmentRef.current = insertTextAttachment;
 
   const removeAttachmentBySourceKey = useCallback(
     (sourceKey: string) => {
@@ -1115,30 +1332,70 @@ export function useComposerEditor(
         e.preventDefault();
         dragDepth.current = 0;
         setDragActive(false);
+        const tree = readWorkspacePathDrag(e.dataTransfer);
+        if (tree) {
+          if (tree.owner !== optsRef.current.cwd) return;
+          const ed = editorRef.current;
+          const at = ed && !ed.isDestroyed ? ed.view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos : null;
+          insertPathMentions([tree], at);
+          return;
+        }
+        const items = droppedItems(e.dataTransfer);
+        if (hasDroppedFolder(items)) { void insertDroppedItems(items); return; }
         const files = e.dataTransfer.files;
         if (files && files.length > 0) void insertFiles(files);
       },
     }),
-    [insertFiles],
+    [insertFiles, insertDroppedItems, insertPathMentions],
   );
 
-  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
-  const openPreview = useCallback((src: string) => setPreviewSrc(src), []);
-  const closePreview = useCallback(() => setPreviewSrc(null), []);
+  const [preview, setPreview] = useState<{ items: readonly ImagePreviewItem[]; index: number } | null>(null);
+  const openPreview = useCallback((src: string) => setPreview({ items: [{ name: "", src }], index: 0 }), []);
+  const openPreviewGallery = useCallback((items: readonly ImagePreviewItem[], index: number) => {
+    if (items.length > 0) setPreview({ items, index: stepPreviewIndex(index, 0, items.length) });
+  }, []);
+  const closePreview = useCallback(() => setPreview(null), []);
+  const stepPreview = useCallback((delta: number) => setPreview(current =>
+    current && { ...current, index: stepPreviewIndex(current.index, delta, current.items.length) }), []);
+  const previewOpen = preview !== null;
+  const previewGallery = (preview?.items.length ?? 0) > 1;
   useEffect(() => {
     if (!attachmentImagesActive) { closePreview(); return; }
-    if (!previewSrc) return;
+    if (!previewOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") closePreview();
     };
+    // Capture, so the editor or a list behind the lightbox never also moves.
+    const onArrow = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stepPreview(e.key === "ArrowLeft" ? -1 : 1);
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [previewSrc, closePreview, attachmentImagesActive]);
+    if (previewGallery) window.addEventListener("keydown", onArrow, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onArrow, true);
+    };
+  }, [previewOpen, previewGallery, closePreview, stepPreview, attachmentImagesActive]);
 
   const serialize = useCallback((): ComposerSerialized | null => {
     const ed = editorRef.current;
     if (!ed) return null;
     return serializeComposer(ed, (id) => attachmentMapRef.current.get(id));
+  }, []);
+
+  const serializeContent = useCallback((content: ComposerInitialContent): ComposerSerialized | null => {
+    const ed = editorRef.current;
+    if (!ed || !content.json) return null;
+    const attachments = new Map(content.attachments.map((attachment) => [attachment.id, attachment]));
+    try {
+      return serializeComposerDocument(ed.schema.nodeFromJSON(content.json), content.json, (id) => attachments.get(id));
+    } catch {
+      return null;
+    }
   }, []);
 
   const clear = useCallback(() => {
@@ -1289,7 +1546,7 @@ export function useComposerEditor(
   );
 
   const imagePreviewOverlay =
-    attachmentImagesActive && previewSrc && typeof document !== "undefined"
+    attachmentImagesActive && preview && typeof document !== "undefined"
       ? createPortal(
           <div data-zeros-root="">
             <div
@@ -1315,11 +1572,20 @@ export function useComposerEditor(
               >
                 <XIcon size={16} />
               </button>
-              <img
-                src={previewSrc}
-                alt=""
-                className="ring-fg1/10 max-h-[90vh] max-w-[min(90vw,1200px)] cursor-default rounded-lg ring-1"
-              />
+              <PreviewImage item={preview.items[preview.index]} />
+              {preview.items.length > 1 && (
+                <Toolbar role="group" aria-label="Images" className="absolute bottom-4 left-1/2 -translate-x-1/2">
+                  <IconButton label="Previous image" disabled={preview.index === 0} onClick={() => stepPreview(-1)}>
+                    <ChevronLeft />
+                  </IconButton>
+                  <span className="text-fg2 text-3xxs shrink-0 px-1 leading-4 tabular-nums">
+                    {preview.index + 1} / {preview.items.length}
+                  </span>
+                  <IconButton label="Next image" disabled={preview.index === preview.items.length - 1} onClick={() => stepPreview(1)}>
+                    <ChevronRight />
+                  </IconButton>
+                </Toolbar>
+              )}
             </div>
           </div>,
           document.body,
@@ -1330,6 +1596,7 @@ export function useComposerEditor(
     editor,
     isEmpty,
     serialize,
+    serializeContent,
     insertFiles,
     hasPendingAttachmentReads,
     waitForAttachmentReads,
@@ -1345,7 +1612,27 @@ export function useComposerEditor(
     suggestionPopup,
     imagePreviewOverlay,
     openPreview,
+    openPreviewGallery,
     dragActive,
     dragHandlers,
   };
+}
+
+/** The lightbox's image. A transcript image is read only while it is the one
+ *  on screen, so stepping through a long message holds one full-size image. */
+function PreviewImage({ item }: { item: ImagePreviewItem }) {
+  const source = useAttachmentImageSource({
+    cwd: item.cwd,
+    diskPath: item.diskPath,
+    attachmentId: item.attachmentId,
+    legacyUri: item.src,
+  });
+  if (!source) return null;
+  return (
+    <img
+      src={source}
+      alt={item.name}
+      className="ring-fg1/10 max-h-[90vh] max-w-[min(90vw,1200px)] cursor-default rounded-lg ring-1"
+    />
+  );
 }

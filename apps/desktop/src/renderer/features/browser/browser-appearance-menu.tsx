@@ -1,3 +1,4 @@
+import { SunMoon } from "lucide-react";
 import {
   normalizeBrowserAppearance,
   type BrowserAppearance,
@@ -27,12 +28,14 @@ export function BrowserAppearanceMenu({
   onAppearanceChange: (appearance: BrowserAppearance | undefined) => void;
 }) {
   const current = appearance ?? "system";
-  const currentLabel = BROWSER_APPEARANCE_OPTIONS.find(
-    (option) => option.value === current,
-  )?.label;
+  const currentLabel =
+    BROWSER_APPEARANCE_OPTIONS.find((option) => option.value === current)
+      ?.label ?? "System";
+  // The current choice shows dim before the chevron; the submenu checks it.
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
+        <SunMoon aria-hidden="true" />
         <span className="flex-1">Appearance</span>
         <span className="text-fg3">{currentLabel}</span>
       </DropdownMenuSubTrigger>

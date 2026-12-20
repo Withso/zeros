@@ -17,7 +17,7 @@ import {
   sanitizeGithubCredential,
 } from "@zeros/protocol/github-auth";
 
-import { opSettingsResolve, opSettingsWrite } from "../src/engine/settings";
+import { readGithubSettings, writeGithubSettings as writeStoredGithubSettings } from "./github-settings-store";
 import { readGhCliCredential, verifyGithubToken, type TokenStore } from "../src/engine/git/github";
 import { findLocalGitExecutable, hasAmbientGitHubCredential } from "../src/engine/git/credential-broker";
 import { createAgentGitCredentialsPolicy } from "./github-agent-credentials";
@@ -42,17 +42,8 @@ import { githubCredentialForEngine } from "./github-engine-credential";
 import { isGithubAppRejected, markGithubAppRejected, withoutRejectedGithubApp } from "./github-app-rejection";
 import { getProductAccountIdForMain } from "./ipc/commands/auth-session";
 
-interface GithubSettingsTable {
-  auth_method?: unknown;
-  disconnected_at?: unknown;
-  agent_credentials?: unknown;
-}
-
-function githubSettings(): GithubSettingsTable {
-  const table = opSettingsResolve().effective.github;
-  return table && typeof table === "object" && !Array.isArray(table)
-    ? (table as GithubSettingsTable)
-    : {};
+function githubSettings() {
+  return readGithubSettings();
 }
 
 function readSelectedMethod(): GithubAuthMethod | null {
@@ -67,8 +58,8 @@ export function githubAuthMethodUnset(): boolean {
   return readSelectedMethod() === null;
 }
 
-function writeGithubSettings(patch: Record<string, unknown>): void {
-  opSettingsWrite("user", { github: patch });
+function writeGithubSettings(patch: Parameters<typeof writeStoredGithubSettings>[0]): void {
+  writeStoredGithubSettings(patch);
 }
 
 export const githubCredentialStore = createGithubCredentialStore({

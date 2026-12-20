@@ -10,7 +10,7 @@ import {
   updateRegistry,
   upsertInstance,
 } from "../local-instance-registry.mjs";
-import { acquireExclusiveLock, launcherOwnerClassifier } from "../exclusive-file-lock.mjs";
+import { acquireExclusiveLock, launcherOwnerClassifier, lockOwnerIdentity } from "../exclusive-file-lock.mjs";
 
 const homes: string[] = [];
 function home() {
@@ -249,11 +249,28 @@ describe("launcher lock", () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
     try {
-      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "suspended", at: 0 }));
+      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "suspended", at: Date.now(), ...lockOwnerIdentity(holder.pid) }));
       const old = new Date(Date.now() - 10 * 60_000);
       fs.utimesSync(`${file}.lock`, old, old);
       expect(() => updateRegistry(file, () => {}, { timeoutMs: 150 })).toThrow(/busy/);
       expect(JSON.parse(fs.readFileSync(`${file}.lock`, "utf8")).token).toBe("suspended");
+    } finally {
+      holder.kill("SIGKILL");
+    }
+  });
+
+  // After a power loss the PID a lock names is likely alive again as another process.
+  it("retires a registry lock whose live PID now names another run", () => {
+    const h = home(), file = registryPath({ ...at, home: h });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+    try {
+      const identity = lockOwnerIdentity();
+      // Written an hour before this process started, by a run of the same boot.
+      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "earlier", at: Date.now() - 3_600_000,
+        machineBoot: identity.machineBoot, started: identity.started === null ? null : "1" }));
+      updateRegistry(file, () => {}, { timeoutMs: 150 });
+      expect(exists(`${file}.lock`)).toBe(false);
     } finally {
       holder.kill("SIGKILL");
     }
@@ -275,9 +292,9 @@ describe("launcher lock", () => {
     const classify = launcherOwnerClassifier("electron-local.mjs", "incomplete", "invalid", {
       readCommand: () => { throw new Error("ps unavailable"); },
     });
-    expect(classify({ owner: { pid: process.pid } })).toBe("live");
+    expect(classify({ owner: { pid: process.ppid } })).toBe("live");
     const recycled = launcherOwnerClassifier("electron-local.mjs", "incomplete", "invalid", { readCommand: () => "/usr/bin/other" });
-    expect(recycled({ owner: { pid: process.pid } })).toBe("stale");
+    expect(recycled({ owner: { pid: process.ppid } })).toBe("stale");
     expect(launcherOwnerClassifier("electron-local.mjs", "i", "v")({ owner: { pid: DEAD_PID } })).toBe("stale");
   });
 
@@ -285,7 +302,7 @@ describe("launcher lock", () => {
     const h = home(), file = path.join(h, "launcher.lock");
     fs.writeFileSync(file, JSON.stringify({ pid: DEAD_PID, token: "old" }));
     const fence = path.join(h, `recovery-${createHash("sha256").update(fs.readFileSync(file, "utf8")).digest("hex")}.lock`);
-    fs.writeFileSync(fence, JSON.stringify({ pid: process.pid }));
+    fs.writeFileSync(fence, JSON.stringify({ pid: process.ppid }));
     const old = new Date(Date.now() - 10 * 60_000);
     fs.utimesSync(fence, old, old);
     expect(() => acquireExclusiveLock({ file, classify: () => "stale" })).toThrow(/recovery/i);

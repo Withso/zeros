@@ -161,6 +161,17 @@ it("keeps strict HTTPS outbox outcomes and receipts compatible in both direction
   expect(CloudV2PromptStatusSchema.parse(previous.CloudV2PromptStatusSchema.parse(status))).toEqual(status);
 });
 
+// A failed message whose turn began (prompt-begun-v1). The current Mac must decode it, or every status page carrying it
+// fails and a whole chat's receipts stop updating; a released Mac rejects it, which is why only an opted-in reader gets it.
+it("decodes a begun failure only on a Mac that opts in to it", () => {
+  const status = { receipt: { workspaceId: config.workspace.id, chatId: "chat", userMessageId: "prompt", sequence: "1", epoch: "0", acceptedAt: new Date(0).toISOString(), workspaceState: "running" },
+    state: "failed", payload: null, cancelRequested: false, begun: true };
+  expect(CloudV2PromptStatusSchema.parse(status)).toEqual(status);
+  expect(() => previous.CloudV2PromptStatusSchema.parse(status)).toThrow();
+  const { begun: _begun, ...released } = status;
+  expect(previous.CloudV2PromptStatusSchema.parse(CloudV2PromptStatusSchema.parse(released))).toEqual(released);
+});
+
 it.each(["/local/personal", "/local/organization"])("keeps %s readiness and transport recovery unchanged", folder => {
   const agent = { id: "codex", name: "Codex", version: "fixture", description: folder, installed: true,
     authenticationUnavailableReason: "The Local execution prerequisite could not be checked." };

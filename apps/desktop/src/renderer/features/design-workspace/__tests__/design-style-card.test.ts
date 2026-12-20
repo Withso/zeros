@@ -127,7 +127,7 @@ describe("the Style panel's hover card", () => {
     const sized: DesignRuntimeNodeDetails = { ...layer, authoredStyles: { ...layer.authoredStyles, width: { ...btn, value: "calc(100% - 48px)" } } };
     const card = designStyleCardContent(field("width"), designFieldOrigins([sized], context, null), catalog);
     expect(card.notes).toEqual(["Uses calc()."]);
-    expect(card.actions).toEqual([{ kind: "css", label: "Edit in CSS" }]);
+    expect(card.actions).toEqual([{ kind: "css", label: "Edit in Code" }]);
     // A component's layers have no CSS tab: the agent changes it instead.
     const main = designStyleCardContent(field("width"), designFieldOrigins([sized], context, null), catalog, false, { css: false });
     expect(main.actions).toEqual([{ kind: "agent", label: "Ask agent to change" }]);

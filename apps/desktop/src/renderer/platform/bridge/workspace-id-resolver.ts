@@ -1,6 +1,7 @@
 
 import type { Workspace } from "../git";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { runtimeExecutionKey, type RuntimeClient } from "./ws-client";
 import { requestWorkspaceList } from "./workspace-bridge";
 import {
@@ -61,6 +62,7 @@ export async function resolveBridgeWorkspaceIdForCwd(
   bridge: RuntimeClient,
   cwd: string | null | undefined,
 ): Promise<string | null> {
+  if (isRemoteDestinationValue(cwd)) return null;
   const cloud = parseCloudWorkspaceKey(cwd);
   if (cloud) return cloudWorkspaceKey(cloud);
   const cached = workspaceIdForCwd(cwd, lookupFor(bridge).rows);

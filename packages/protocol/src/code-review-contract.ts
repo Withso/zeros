@@ -30,6 +30,9 @@ export const codeReviewAnchorSchema = z.object({
   endLine: z.number().int().safe().positive().max(10_000_000),
   revision: z.string().min(1).max(1_024).refine(noControls).refine((value) => !!value.trim()),
   context: z.string().max(CODE_REVIEW_CONTEXT_LIMIT).refine((value) => !value.includes("\0")).optional(),
+  /** A discussion about the whole file. Its line range is a placeholder
+   * (1–1); clients without the file/edit capability never receive one. */
+  scope: z.literal("file").optional(),
 }).strict().refine((value) => value.endLine >= value.startLine, {
   message: "The end line must follow the start line.", path: ["endLine"],
 });
@@ -42,6 +45,8 @@ export const codeReviewCommentSchema = z.object({
   createdAt: timestamp,
   sequence: z.number().int().safe().positive().optional(),
   position: z.number().int().safe().positive().optional(),
+  /** When its author last changed the text. */
+  editedAt: timestamp.optional(),
 }).strict();
 export const codeReviewThreadSchema = z.object({
   id: identity,
@@ -93,6 +98,12 @@ export const codeReviewDeleteCommentInputSchema = z.object({
   threadId: identity,
   commentId: identity,
 }).strict();
+export const codeReviewEditCommentInputSchema = z.object({
+  workspaceId: workspaceIdentity,
+  threadId: identity,
+  commentId: identity,
+  body: codeReviewBodySchema,
+}).strict();
 export const codeReviewDeleteCommentResultSchema = z.object({
   workspaceId: workspaceIdentity,
   threadId: identity,
@@ -118,14 +129,23 @@ export type CodeReviewCreateInput = z.infer<typeof codeReviewCreateInputSchema>;
 export type CodeReviewReplyInput = z.infer<typeof codeReviewReplyInputSchema>;
 export type CodeReviewSetResolvedInput = z.infer<typeof codeReviewSetResolvedInputSchema>;
 export type CodeReviewDeleteCommentInput = z.infer<typeof codeReviewDeleteCommentInputSchema>;
+export type CodeReviewEditCommentInput = z.infer<typeof codeReviewEditCommentInputSchema>;
 export type CodeReviewDeleteCommentResult = z.infer<typeof codeReviewDeleteCommentResultSchema>;
 export type CodeReviewDeletion = Pick<CodeReviewDeleteCommentResult, "threadId" | "commentId">;
 export type CodeReviewListResult = z.infer<typeof codeReviewListResultSchema>;
 
 export const CODE_REVIEW_OPERATIONS = [
   "codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment",
+  "codeReview.editComment",
 ] as const;
 export const CODE_REVIEW_DELETE_CAPABILITY = "code-review-delete-v1";
+/** Editing your own comments, `editedAt`, and whole-file discussions. A
+ * client that has it sends `fileEditAware: true`; others receive neither. */
+export const CODE_REVIEW_FILE_EDIT_CAPABILITY = "code-review-file-edit-v1";
+/** The stored revision of a whole-file discussion. Its anchor row stays in
+ * the shape older stores read, which show it as an outdated file note. */
+export const CODE_REVIEW_FILE_REVISION = "zeros:file";
+export const isCodeReviewFileAnchor = (anchor: Pick<CodeReviewAnchor, "scope">): boolean => anchor.scope === "file";
 export type CodeReviewOperation = typeof CODE_REVIEW_OPERATIONS[number];
 export const isCodeReviewOperation = (op: string): op is CodeReviewOperation =>
   (CODE_REVIEW_OPERATIONS as readonly string[]).includes(op);
@@ -144,8 +164,14 @@ export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], in
       threads.set(thread.id, latest);
       continue;
     }
+    // Keep known comment objects for structural sharing unless the newer
+    // snapshot carries an edit to one.
     const commentsById = new Map(prior.comments.map((comment) => [comment.id, comment]));
-    for (const comment of thread.comments) if (!commentsById.has(comment.id)) commentsById.set(comment.id, comment);
+    for (const comment of thread.comments) {
+      const known = commentsById.get(comment.id);
+      if (!known || (latest === thread && (known.body !== comment.body || known.editedAt !== comment.editedAt)))
+        commentsById.set(comment.id, comment);
+    }
     const comments = [...commentsById.values()].sort((a, b) =>
       a.sequence !== undefined && b.sequence !== undefined ? a.sequence - b.sequence : a.createdAt - b.createdAt);
     const commentCount = latest.commentCount ?? comments.length;

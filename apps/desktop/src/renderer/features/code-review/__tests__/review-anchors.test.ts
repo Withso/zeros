@@ -132,6 +132,12 @@ describe("review line anchors", () => {
     ).toEqual({ lineNumber: 0, state: "outdated" });
   });
 
+  it("places a whole-file discussion at the top of the file whatever the content", () => {
+    const anchor = { path: diff.path, side: "new" as const, startLine: 1, endLine: 1, revision: "file", scope: "file" as const };
+    expect(reviewThreadPlacement(thread(anchor), diff)).toEqual({ lineNumber: 0, state: "current" });
+    expect(reviewThreadPlacement(thread(anchor), file)).toEqual({ lineNumber: 0, state: "current" });
+  });
+
   it("retains missing original ranges as file-level annotations", () => {
     const anchor = {
       path: diff.path,

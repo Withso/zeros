@@ -25,6 +25,10 @@ const SYSTEM_APPS: DetectedOpenApp[] = [
 
 const DETECTED_KEY = "open-in-detected-apps";
 const DEFAULT_KEY = "open-in-default-app";
+/** Bump when main's app registry grows, so a profile detected by an older
+ *  build probes once more for the new apps. */
+const DETECTED_REGISTRY_KEY = "open-in-detected-registry";
+const REGISTRY_REVISION = 2;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -55,6 +59,7 @@ export function refreshDetectedOpenApps(): Promise<void> {
       const apps = await nativeInvoke<DetectedOpenApp[]>("detect_open_apps");
       if (Array.isArray(apps)) {
         setSetting(DETECTED_KEY, apps);
+        setSetting(DETECTED_REGISTRY_KEY, REGISTRY_REVISION);
         notify();
       }
     } catch {
@@ -64,6 +69,15 @@ export function refreshDetectedOpenApps(): Promise<void> {
     }
   })();
   return refreshInFlight;
+}
+
+/** Probe when nothing is cached yet, or when the cache predates the current
+ *  app registry. Detection otherwise runs when a workspace is created. */
+export function ensureDetectedOpenApps(): Promise<void> {
+  const current =
+    getDetectedOpenApps() !== null &&
+    getSetting<number>(DETECTED_REGISTRY_KEY, 1) === REGISTRY_REVISION;
+  return current ? Promise.resolve() : refreshDetectedOpenApps();
 }
 
 export function useDetectedOpenApps(): DetectedOpenApp[] | null {

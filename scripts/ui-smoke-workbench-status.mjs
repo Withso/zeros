@@ -3,6 +3,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 const types = ["files", "changes", "review", "design", "browser", "terminal", "simulator"];
+// Browser tabs have no banner: their status is a bottom card over content,
+// or the page's empty state when there is none.
+const bannerTypes = types.filter((type) => type !== "browser");
 const copy = {
   files: ["Files", "files", "Retry to load files."],
   changes: ["Changes", "changes", "Choose another comparison or retry."],
@@ -54,6 +57,8 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   };
   const banner = () => page.locator("[data-workbench-banner]:visible");
   const empty = () => page.locator("[data-workbench-empty]:visible");
+  const statusCard = () =>
+    page.locator('[data-browser-notice="frame-status"]:visible');
   const noToast = () =>
     expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
   await page.clock.install();
@@ -140,7 +145,8 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
         const visibleBanner = [...document.querySelectorAll("[data-workbench-banner]")]
           .some((element) => !element.hidden);
         const empty = document.querySelector("[data-workbench-empty]");
-        if (visibleBanner || empty) window.fixtureTransientMutations.push("status flash");
+        const card = document.querySelector('[data-browser-notice="frame-status"]');
+        if (visibleBanner || empty || card) window.fixtureTransientMutations.push("status flash");
       });
       window.fixtureTransientObserver.observe(document.querySelector("main"), {
         subtree: true, attributes: true, childList: true,
@@ -225,20 +231,28 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     await expect(banner()).toHaveCount(0);
     await expect(empty()).toHaveCount(0);
     await page.clock.runFor(1_600);
-    await expect(banner()).toContainText(`Couldn't load ${copy[type][1]}.`);
-    await expect(empty()).toHaveText(copy[type][2]);
-    // The frame centres its fallback inside the remaining body, including
-    // Design: no icon can be pushed against the bottom by retained children.
-    const frameBox = await page.locator("[data-workbench-frame]").boundingBox();
-    const bannerBox = await banner().boundingBox();
-    const iconBox = await empty().locator("svg").boundingBox();
-    expect(iconBox.y).toBeGreaterThan(bannerBox.y + bannerBox.height);
-    expect(iconBox.y + iconBox.height).toBeLessThan(frameBox.y + frameBox.height - 40);
+    if (type === "browser") {
+      // Nothing to show: the failure and its button fill the page instead.
+      await expect(banner()).toHaveCount(0);
+      await expect(statusCard()).toHaveCount(0);
+      await expect(empty()).toContainText("Couldn’t load the preview");
+      await expect(empty().getByRole("button", { name: "Try again" })).toHaveCount(1);
+    } else {
+      await expect(banner()).toContainText(`Couldn't load ${copy[type][1]}.`);
+      await expect(empty()).toHaveText(copy[type][2]);
+      // The frame centres its fallback inside the remaining body, including
+      // Design: no icon can be pushed against the bottom by retained children.
+      const frameBox = await page.locator("[data-workbench-frame]").boundingBox();
+      const bannerBox = await banner().boundingBox();
+      const iconBox = await empty().locator("svg").boundingBox();
+      expect(iconBox.y).toBeGreaterThan(bannerBox.y + bannerBox.height);
+      expect(iconBox.y + iconBox.height).toBeLessThan(frameBox.y + frameBox.height - 40);
+    }
     await screenshot(type, "read-fails-twice");
     await noToast();
     check(`${type}: no connection banners at 3s, 15s or 60s; retained content and one silent read retry`, true);
   }
-  for (const type of types) {
+  for (const type of bannerTypes) {
     await page.goto(`${harnessBase}/harness-workbench-status.html?cold=1`);
     await page.waitForFunction(() => !!window.workbenchStatusFixture);
     await page.evaluate((type) => {
@@ -469,6 +483,89 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     );
   }
 
+  // The Browser tab's version: quiet cloud availability, its failure as the
+  // page's state or as one bottom card over content, Try again, recovery.
+  {
+    await page.goto(`${harnessBase}/harness-workbench-status.html?cold=1`);
+    await page.waitForFunction(() => !!window.workbenchStatusFixture);
+    await page.evaluate(() => {
+      const fixture = window.workbenchStatusFixture;
+      fixture.state("setting_up");
+      fixture.connection("disconnected");
+      fixture.render("browser", { target: "cold-browser", surface: "contract", active: true });
+    });
+    await expect(banner()).toHaveCount(0);
+    await expect(statusCard()).toHaveCount(0);
+    await expect(empty()).toHaveText(cloudNotReadyCopy.browser);
+    await page.evaluate(() => {
+      const fixture = window.workbenchStatusFixture;
+      fixture.state("ready");
+      fixture.connection("connected");
+    });
+    await expect(page.locator("[data-confirmed-content]:visible")).toHaveCount(1);
+
+    await page.evaluate(() => {
+      const fixture = window.workbenchStatusFixture;
+      fixture.fail("Error: Content read timed out");
+      fixture.render("browser", { target: "failure-browser" });
+    });
+    await page.clock.runFor(1_600);
+    await expect(banner()).toHaveCount(0);
+    await expect(statusCard()).toHaveCount(0);
+    await expect(empty()).toContainText("The preview took too long to load");
+    await expect(empty().getByRole("button")).toHaveCount(1);
+    await noToast();
+    await screenshot("browser", "load-failure");
+    await page.evaluate(() => window.workbenchStatusFixture.fail(null));
+    await expect(empty()).toHaveCount(0);
+
+    // Over confirmed content the failure is a card at the bottom.
+    await page.evaluate(() => window.workbenchStatusFixture.fail("Comments unavailable", true));
+    await page.clock.runFor(1_600);
+    await expect(statusCard()).toHaveCount(1);
+    await expect(statusCard()).toContainText("Couldn’t load the preview");
+    await expect(statusCard().locator("[role=alert]")).toHaveCount(1);
+    await expect(page.locator("[data-confirmed-content]:visible")).toHaveCount(1);
+    await expect(empty()).toHaveCount(0);
+    // Measured once the 8px rise has finished: 12px above the tab's bottom.
+    await statusCard().evaluate((element) =>
+      Promise.all(element.getAnimations().map((animation) => animation.finished)),
+    );
+    const frameBox = await page.locator("[data-workbench-frame]").boundingBox();
+    const cardBox = await statusCard().boundingBox();
+    expect(Math.round(frameBox.y + frameBox.height - (cardBox.y + cardBox.height))).toBe(12);
+    await screenshot("browser", "content-error-card");
+    await page.evaluate(() => {
+      const fixture = window.workbenchStatusFixture;
+      fixture.fail(null);
+      fixture.hold(true);
+    });
+    const tryAgain = statusCard().getByRole("button", { name: "Try again" });
+    await tryAgain.click();
+    await page.evaluate(() => window.workbenchStatusFixture.release());
+    await expect(statusCard()).toHaveCount(0);
+
+    // Closing the card keeps it closed until the status says something else.
+    await page.evaluate(() => window.workbenchStatusFixture.fail("Comments unavailable", true));
+    await page.clock.runFor(1_600);
+    await statusCard().getByRole("button", { name: "Dismiss" }).click();
+    await expect(statusCard()).toHaveCount(0);
+    await page.clock.runFor(1_600);
+    await expect(statusCard()).toHaveCount(0);
+
+    // A hidden tab shows no cards.
+    await page.evaluate(() => {
+      const fixture = window.workbenchStatusFixture;
+      fixture.render("browser", { active: false });
+    });
+    await expect(page.locator('[data-slot="browser-bottom-cards"]:visible')).toHaveCount(0);
+    await noToast();
+    check(
+      "browser: quiet cloud availability, failure as page state or one bottom card, Try again, close and hidden inertness",
+      true,
+    );
+  }
+
   await page.goto(`${harnessBase}/harness-workbench-status.html`);
   await page.waitForFunction(() => !!window.workbenchStatusFixture);
   await page.evaluate(() => {
@@ -665,8 +762,13 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     await page.waitForFunction(() => !!window.workbenchStatusFixture);
     await page.evaluate((type) => {
       const fixture = window.workbenchStatusFixture;
+      // A Cloud Design tab mounts its editor only for its current owner once its VM serves the
+      // engine, so the shared Design editor's own reads run on a Local worktree. A failure
+      // belongs to the selected folder: select it before the feature mounts.
+      const placement = type === "design" ? { workspace: "local" } : {};
+      if (type === "design") fixture.render(type, placement);
       fixture.fail("Content read timed out");
-      fixture.render(type, { target: `real-${type}`, surface: "feature" });
+      fixture.render(type, { target: `real-${type}`, surface: "feature", ...placement });
     }, type);
     await page.clock.runFor(1_600);
     await expect(banner()).toHaveCount(1);
@@ -703,14 +805,17 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
       await window.workbenchStatusFixture.refreshFeature();
     });
     await expect(banner()).toHaveCount(0);
-    if (type === "design")
+    if (type === "design") {
       await expect(
         page.getByRole("button", {
           name: "Create design directory",
           exact: true,
         }),
       ).toBeVisible();
-    else
+      // Design's own glyph is PenTool; Frame is only the Frame tool (D1).
+      await expect(page.locator("[data-design-tab-empty] svg.lucide-pen-tool")).toBeVisible();
+      check("design: the empty Design tab shows the PenTool glyph", true);
+    } else
       await expect(
         page.getByText(
           type === "files" ? "Confirmed file content" : "Confirmed description",
@@ -774,11 +879,44 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   }
   check("review: a refused GitHub connection names its condition and opens GitHub settings for Local, organization-local and cloud", true);
 
+  // A cloud PR diff GitHub can't produce (406) is named, not a connection
+  // failure: the banner offers Retry and the pull request on GitHub.
+  for (const [category, message] of [
+    ["too_large", "Diff too large to show."],
+    ["diff_unavailable", "GitHub can't show this diff."],
+  ]) {
+    await page.goto(`${harnessBase}/harness-workbench-status.html`);
+    await page.waitForFunction(() => !!window.workbenchStatusFixture);
+    await page.evaluate((category) => {
+      const fixture = window.workbenchStatusFixture;
+      window.openedUrls = [];
+      window.open = (url) => { window.openedUrls.push(String(url)); return null; };
+      fixture.diffUnavailable(category);
+      fixture.render("review", { workspace: "a", target: `diff-${category}`, surface: "feature", sub: "changes", publishedDiff: true });
+      return fixture.refreshFeature();
+    }, category);
+    await page.clock.runFor(1_600);
+    await expect(banner()).toHaveCount(1);
+    await expect(banner()).toContainText(message);
+    await expect(banner()).not.toContainText("Couldn't load the review.");
+    await expect(empty()).toHaveText("View the changes on GitHub.");
+    await noToast();
+    await screenshot("review", `diff-${category}`);
+    await banner().getByRole("button", { name: "Open on GitHub", exact: true }).click();
+    expect(await page.evaluate(() => window.openedUrls)).toEqual(["https://github.com/example/fixture/pull/42"]);
+    await banner().getByRole("button", { name: "Retry loading the review", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.workbenchStatusFixture.retriedDiffs.length)).toBe(1);
+  }
+  check("review: a cloud diff GitHub can't produce is named, opens on GitHub and keeps Retry", true);
+
   // R11-3: while GitHub's read after a push is in flight, cloud Commits shows
   // one placeholder row at a commit row's height on top of the older rows.
   // Counts move with the real row only; nothing above the list moves. Local
   // Review is unchanged.
   await page.setViewportSize({ width: 760, height: 550 });
+  // These commits sit up to 41 minutes before the page clock, which runs ahead
+  // of real time by now: near midnight they would split into Today and Yesterday.
+  await page.clock.setSystemTime(await page.evaluate(() => new Date().setHours(12, 0, 0, 0)));
   for (const workspace of ["a", "local"]) {
     await page.goto(`${harnessBase}/harness-workbench-status.html`);
     await page.waitForFunction(() => !!window.workbenchStatusFixture);
@@ -854,17 +992,16 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   await expect(empty()).toHaveCount(0);
   await page.clock.runFor(1_600);
   await page.clock.fastForward(31_000);
-  await expect(banner()).toContainText("The preview took too long to load.");
-  await expect(empty()).toHaveText(copy.browser[2]);
+  // No preview yet: the page area names the failure and offers Try again.
+  await expect(banner()).toHaveCount(0);
+  await expect(empty()).toContainText("The preview took too long to load");
   await noToast();
   await screenshot("browser", "feature-load-failure");
-  const previewRetry = banner().getByRole("button", {
-    name: "Retry loading the preview",
-  });
+  const previewRetry = empty().getByRole("button", { name: "Try again" });
   await previewRetry.click();
-  await expect(previewRetry).toBeDisabled();
   releasePreview();
-  await expect(banner()).toHaveCount(0);
+  await expect(empty()).toHaveCount(0);
+  await expect(statusCard()).toHaveCount(0);
   await expect(
     page.frameLocator("iframe").getByText("Confirmed preview content"),
   ).toBeVisible();

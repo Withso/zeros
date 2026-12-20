@@ -10,24 +10,26 @@
 //   pnpm electron:cloud --seed               seed a running stack's test organization
 //   pnpm electron:cloud --stop | --doctor
 //   pnpm electron:cloud --reset [--yes]      delete this checkout's VMs and data
-//   pnpm electron:dev --env <slot>/<lease> [--instances N]
+//   pnpm electron:dev --env <slot>/<lease> [--instances N] [--fixture a[,b...]]
 //                                            open N (1-4) Dev desktops against one
-//                                            Zeros Dev preview; no local stack starts
+//                                            Zeros Dev preview; no local stack starts.
+//                                            --fixture opens each copy signed in as
+//                                            that fixture once its challenge is registered
 //
 // Startup resolves/builds the runtime by this checkout's worker source hash.
 // --runtime and ZEROS_CLOUD_V2_RUNTIME_SHA256 remain explicit overrides.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_PREVIEW_INSTANCES, parsePreviewTarget } from "./dev-preview-profile.mjs";
+import { MAX_PREVIEW_INSTANCES, parsePreviewFixtures, parsePreviewTarget } from "./dev-preview-profile.mjs";
 
 const MODES = { "--stop": "stop", "--doctor": "doctor", "--seed": "seed", "--reset": "archive" };
 const SHA256 = /^[0-9a-f]{64}$/;
 
 /** `--env` selects a hosted preview instead of this checkout's stack, so it
- * combines with nothing but --instances. */
+ * combines with nothing but --instances and --fixture. */
 function previewCommand(argv) {
-  let target, instances;
+  let target, instances, fixtures;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--env" && target === undefined) { target = parsePreviewTarget(argv[++index]).value; continue; }
@@ -36,9 +38,15 @@ function previewCommand(argv) {
       if (!new RegExp(`^[1-${MAX_PREVIEW_INSTANCES}]$`).test(instances)) throw new Error(`--instances needs a count from 1 to ${MAX_PREVIEW_INSTANCES}`);
       continue;
     }
+    if (arg === "--fixture" && fixtures === undefined) { fixtures = argv[++index] ?? ""; continue; }
     throw new Error(`Unknown electron:dev --env option ${arg}`);
   }
-  return { action: "preview", args: [target, "--instances", instances ?? "1"], runtime: undefined };
+  const args = [target, "--instances", instances ?? "1"];
+  if (fixtures !== undefined) {
+    parsePreviewFixtures(fixtures, Number(instances ?? "1"), parsePreviewTarget(target));
+    args.push("--fixture", fixtures);
+  }
+  return { action: "preview", args, runtime: undefined };
 }
 
 /** Pure flag parsing; `defaultRuntime` is for tests and callers that pin one. */

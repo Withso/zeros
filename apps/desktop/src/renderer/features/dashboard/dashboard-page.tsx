@@ -12,7 +12,11 @@ import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { DashboardAgentStatusMark, useDashboardAgentStatus } from "./dashboard-agent-status";
+import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
+import { workspaceNumberName } from "../../shared/lib/workspace-name";
+import { useOptionalAddProject } from "../../shell/add-project-provider";
+import React, { useEffect, useMemo, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
   Archive as ArchiveIcon,
@@ -106,8 +110,13 @@ import {
 import { PrPill } from "../../shell/pr/pr-pill";
 import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
 import { usePrMergeDenied } from "../../platform/pr-merge-access";
+import { mergeFailureToast } from "../../shell/pr/merge-failure-toast";
+import { noticeBranchDeletion } from "../../shell/pr/branch-deletion-notice";
+import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-method";
+import { allChecksHoldReason, getWaitForAllChecks } from "../settings/wait-for-all-checks";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
+import { DashboardOrganizationLine } from "./dashboard-organization-line";
 import {
   DashboardList,
   DashboardListRow,
@@ -123,7 +132,6 @@ import {
 import { useSidebarWorkspaceActivity } from "../../shell/sidebar-workspace-activity";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { reconcileExternalMerges } from "./merge-reconciliation";
 import { prefetchWorkspaceSurface } from "../../shell/prefetch-workspace-surface";
 import {
   restoreWorkspaceWithFeedback,
@@ -132,6 +140,7 @@ import {
 import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
+  ghPrChecks,
   ghPrMergeDefault,
   workspaceDeleteSnapshot,
   type Workspace,
@@ -150,6 +159,7 @@ import {
   localWorkShowsEverywhere,
   personalCloudApplicabilityState,
 } from "../team/organization-capabilities";
+import { isDeviceOrganizationEntry } from "../team/personal-organization";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useFolderWorkspaces } from "../../state/use-folder-workspaces";
 import type { Project } from "../../state/projects-store";
@@ -173,6 +183,7 @@ const CARD_CLS =
   "border-border1 bg-bg2 hover:border-border3 hover:bg-selected-bg focus-visible:outline-accent flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors duration-fast ease-out select-none focus-visible:outline-1 focus-visible:-outline-offset-2";
 const CARD_TOP_CLS = "flex h-5 items-center gap-2";
 const CARD_BRANCH_CLS = "text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5";
+const CARD_NUMBER_CLS = "text-fg3 text-3xxs shrink-0 leading-4.5 tabular-nums";
 const CARD_TITLE_CLS = "text-fg1 mt-1 truncate text-xs leading-4.5 font-medium";
 const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
@@ -215,9 +226,9 @@ export function DashboardPage() {
   );
   const activePage = useActivePage();
   const active = useDocumentActive(activePage === "dashboard");
-  const owner = activeOrganization?.isPersonal
+  const owner = !activeOrganization || isDeviceOrganizationEntry(activeOrganization)
     ? "local"
-    : (activeOrganization?.id ?? "local");
+    : activeOrganization.id;
   const preferences = useDashboardPreferences();
   const includesArchives = preferences.archive !== "active";
   const personalCloudApplicability = personalCloudApplicabilityState({
@@ -252,9 +263,10 @@ export function DashboardPage() {
   const [search, setSearch] = useState({ owner, query: "" });
   const query = search.owner === owner ? search.query : "";
   const setQuery = (value: string) => setSearch({ owner, query: value });
-  // Team sharing: By (anyone, me, a person) and the Creator's name, only for an organization that shares.
+  // Team sharing: By (anyone, me, a person) and the Creator's name, only for an
+  // organization the server says shares; a default organization's once others share in it.
   const sharingOrganizationId =
-    activeOrganization && !activeOrganization.isPersonal ? activeOrganization.id : null;
+    activeOrganization && !isDeviceOrganizationEntry(activeOrganization) ? activeOrganization.id : null;
   const sharing = useSharingOrganization(sharingOrganizationId);
   const roster = useOrganizationRoster(sharingOrganizationId, sharing && active);
   const me = useMyUserId();
@@ -275,7 +287,7 @@ export function DashboardPage() {
     [sharing, sharingOrganizationId, byValue, setBy, roster, me],
   );
   const ownerName = (workspace: Workspace) => {
-    if (!workspace.organizationId || activeOrganization?.isPersonal)
+    if (!workspace.organizationId || isDeviceOrganizationEntry(activeOrganization))
       return localWorkShowsEverywhere() ? "You" : "Local";
     const creator = sharing ? creatorOf(workspace) : null;
     if (creator) return creator === me ? "You" : memberName(roster, creator);
@@ -329,11 +341,6 @@ export function DashboardPage() {
   const showArchived = preferences.archive !== "active";
   const revealArchived = () => updateDashboardPreferences({ archive: "all" });
 
-  const syncedRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (active) reconcileExternalMerges(workspaces, syncedRef.current);
-  }, [workspaces, active]);
-
   const historyWorkspaces = useMemo(
     () => selectWorkspaceHistory(accessibleLiveWorkspaces, archivedWorkspaces),
     [accessibleLiveWorkspaces, archivedWorkspaces],
@@ -361,6 +368,8 @@ export function DashboardPage() {
     [projects, chats, activity, projectGroupOf],
   );
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
+  const agentStatusOf = useDashboardAgentStatus(workspaces, chats, active);
+  const addProject = useOptionalAddProject();
   // In-flight optimistic creates as board placeholders, deduped against the real
   // union so a placeholder vanishes the instant its real row lands.
   const dedupedPending = useMemo(
@@ -466,6 +475,7 @@ export function DashboardPage() {
         view={preferences.view}
         display={preferences.display}
         ownerName={ownerName(row.workspace)}
+        agentStatus={agentStatusOf(row.workspace)}
         rowIndex={rowIndex}
         measurement={measurement}
         onOpen={() => openWorkspace(row.workspace)}
@@ -490,6 +500,7 @@ export function DashboardPage() {
           </span>
         )}
         <DashboardViewToggle view={preferences.view} />
+        <DashboardOrganizationLine organization={activeOrganization} active={active} />
       </div>
       <DashboardToolbar
         key={owner}
@@ -547,6 +558,7 @@ export function DashboardPage() {
           query={query}
           repoFilter={repoFilter}
           refreshArchives={retryArchiveSources}
+          onCreate={addProject ? () => addProject.openDispatcher() : undefined}
           onClearFilters={() => {
             setQuery("");
             setRepoFilter(null);
@@ -1044,6 +1056,7 @@ function DashboardCard({
   view,
   display,
   ownerName,
+  agentStatus,
   rowIndex,
   measurement,
 }: {
@@ -1055,15 +1068,18 @@ function DashboardCard({
   view: DashboardView;
   display: DashboardDisplay;
   ownerName: string;
+  agentStatus: SidebarRowStatus | null;
   rowIndex?: number;
   measurement?: DashboardListMeasurement;
 }) {
   const w = row.workspace;
+  const number = workspaceNumberName(w);
   const archiveWorkspace = useArchiveWorkspace();
   const mutating = useWorkspaceArchiving(w.id);
   const prTarget = pullRequestTarget(w);
   const prTone = workspacePrTone(w, usePrIslandKind(prTarget, w.prNumber));
   const mergeDenied = usePrMergeDenied(prTarget, w.prNumber);
+  const mergeMethods = usePrMergeMethods(prTarget, w.prNumber);
   const [busy, setBusy] = useState<null | "merge">(null);
   // Lazy, tri-state dirtiness probe (replaces the removed heavy withChanges list
   // column). `undefined` until the first probe resolves → resolveCardActionKind
@@ -1085,16 +1101,19 @@ function DashboardCard({
     if (w.prNumber == null || mergeDenied) return;
     setBusy("merge");
     try {
-      await ghPrMergeDefault({
+      if (getWaitForAllChecks()) {
+        const hold = allChecksHoldReason(await ghPrChecks({ workspaceId: prTarget, prNumber: w.prNumber }));
+        if (hold) throw new Error(hold);
+      }
+      const merged = await ghPrMergeDefault({
         workspaceId: prTarget,
         prNumber: w.prNumber,
       });
       notifyWorkspacesChanged(w.repoSlug);
       toast.success(`Merged "${row.title}"`);
+      noticeBranchDeletion(merged);
     } catch (err) {
-      toast.error("Couldn't merge PR", {
-        description: err instanceof Error ? err.message : String(err),
-      });
+      mergeFailureToast("Couldn't merge PR", err, w.prUrl, (error) => error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(null);
     }
@@ -1193,6 +1212,7 @@ function DashboardCard({
         aria-rowindex={rowIndex}
         display={display}
         ownerName={ownerName}
+        agentStatus={agentStatus}
         active={active}
         onOpen={onOpen}
         onWarm={warm}
@@ -1219,7 +1239,7 @@ function DashboardCard({
         role="button"
         tabIndex={0}
         data-dashboard-workspace={w.id}
-        aria-label={`Open ${row.title}`}
+        aria-label={`Open ${row.title}${agentStatus ? `, ${agentStatus.label}` : ""}`}
         onPointerEnter={warm}
         onFocus={warm}
         onClick={() => {
@@ -1243,7 +1263,9 @@ function DashboardCard({
             />
           )}
           <span className={CARD_BRANCH_CLS}>{row.branch}</span>
+          {number && <span className={CARD_NUMBER_CLS}>{number}</span>}
           <DashboardPlacement workspace={w} active={active} />
+          <DashboardAgentStatusMark status={agentStatus} />
           {localFolder ? (
             <Folder className="text-fg2 size-3.5" strokeWidth={1.5} />
           ) : missing ? (
@@ -1267,22 +1289,24 @@ function DashboardCard({
         />
         <div className={CARD_ACTIONS_CLS}>
           {action && ActionIcon && (
-            <Button
-              variant="secondary"
-              size="compact"
-              onClick={(event) => {
-                stop(event);
-                action?.run();
-              }}
-              disabled={busy !== null || mutating || (action.busyKey === "merge" && mergeDenied)}
-            >
-              {spinning ? <ZerosSpinner size={12} /> : <ActionIcon />}
-              <span>
-                {mutating && action.busyKey === "archive"
-                  ? "Archiving…"
-                  : action.label}
-              </span>
-            </Button>
+            <Tooltip label={action.busyKey === "merge" ? mergeButtonTooltip(mergeMethods) : null}>
+              <Button
+                variant="secondary"
+                size="compact"
+                onClick={(event) => {
+                  stop(event);
+                  action?.run();
+                }}
+                disabled={busy !== null || mutating || (action.busyKey === "merge" && mergeDenied)}
+              >
+                {spinning ? <ZerosSpinner size={12} /> : <ActionIcon />}
+                <span>
+                  {mutating && action.busyKey === "archive"
+                    ? "Archiving…"
+                    : action.label}
+                </span>
+              </Button>
+            </Tooltip>
           )}
           <div className={CARD_END_CLS}>
             {prLink}

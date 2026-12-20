@@ -1,0 +1,20 @@
+[
+  {
+    "msgId": "review-1",
+    "kind": "text",
+    "payload": "{\"role\": \"user\", \"text\": \"Plan how to add the plan review card to the iOS chat.\"}",
+    "createdAt": 1700000100000
+  },
+  {
+    "msgId": "review-2",
+    "kind": "text",
+    "payload": "{\"role\": \"agent\", \"text\": \"I read the chat screen and the send queue. Here is the plan.\"}",
+    "createdAt": 1700000112000
+  },
+  {
+    "msgId": "review-3",
+    "kind": "tool",
+    "payload": "{\"toolCallId\": \"exit-plan\", \"title\": \"ExitPlanMode\", \"toolKind\": \"switch_mode\", \"status\": \"pending\", \"rawInput\": {\"plan\": \"1. Read set-aside plans from the transcript.\\n2. Draw the plan as one card with an orange edge.\\n3. Send Approve and build through the send queue.\\n4. Add a fixture and a test.\"}, \"rawOutput\": {\"zerosPlanReview\": \"5f0c8a2e-3b7d-4c1e-9a6f-2d8e4b1c7a90\"}}",
+    "createdAt": 1700000118000
+  }
+]

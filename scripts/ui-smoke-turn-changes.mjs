@@ -25,14 +25,16 @@ export async function runTurnChangesSmoke({ page, check }) {
       check(`${owner}/${agent}: the footer's time and actions sit 2px apart`, footerGaps.length >= 2 && footerGaps.every((gap) => Math.abs(gap - 2) <= 0.5), JSON.stringify(footerGaps));
       if (owner === "cloud") expect(await page.evaluate(() => window.__turnChanges.requests().filter(request => request.op?.startsWith("turns.")).length)).toBe(0);
       await page.getByRole("button", { name: "Turn actions" }).click();
-      const reset = page.getByRole("menuitem", { name: "Reset changes", exact: true });
+      const reset = page.getByRole("menuitem", { name: "Reset chat", exact: true });
       await reset.click();
-      const dialog = page.getByRole("dialog", { name: "Reset changes?" });
+      const dialog = page.getByRole("dialog", { name: "Reset chat?" });
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-      await expect(dialog.getByRole("button", { name: "Reset changes", exact: true })).toBeEnabled();
-      const description = dialog.locator("[id]").filter({ hasText: /^(Reset this chat and its changes to this point\.|Resets changes and removes this turn onward\.)/ }).last();
-      await expect(description).toHaveText("Resets changes and removes this turn onward. You can undo.");
+      await expect(dialog.getByRole("button", { name: "Reset chat", exact: true })).toBeEnabled();
+      // Files stay unless asked for; the count is this turn's distinct files and every later one's.
+      await expect(dialog.getByRole("checkbox", { name: "Also reset files (20)" })).not.toBeChecked();
+      const description = dialog.locator("[id]").filter({ hasText: /^Removes this turn onward\./ }).last();
+      await expect(description).toHaveText("Removes this turn onward. You can undo.");
       // The dialog opens with a 200 ms zoom from 97%. getBoundingClientRect
       // includes that transform, so measure the settled dialog.
       await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true })
@@ -112,6 +114,21 @@ export async function runTurnChangesSmoke({ page, check }) {
       await page.getByRole("button", { name: "Finish turn", exact: true }).click();
       // An empty actual tail never promotes the newest turn that has edits.
       await expect(page.locator("[data-turn-changes]")).toHaveCount(0);
+      // Older turns quiet their actions; the latest turn keeps them visible.
+      const opacity = (turn, name) => turn.getByRole("button", { name, exact: true }).evaluate(element => Number(getComputedStyle(element.closest("[data-turn-footer-actions]")).opacity));
+      const latest = page.locator("[data-fixture-turn]").last();
+      await page.mouse.move(1400, 880);
+      await expect.poll(() => opacity(first, "Copy output")).toBe(0);
+      expect(await opacity(latest, "Copy output")).toBe(1);
+      await expect(toggle).toBeVisible();
+      await first.locator("p").hover();
+      await expect.poll(() => opacity(first, "Copy output")).toBe(1);
+      await page.mouse.move(1400, 880);
+      await expect.poll(() => opacity(first, "Copy output")).toBe(0);
+      await first.getByRole("button", { name: "Copy output", exact: true }).focus();
+      await expect.poll(() => opacity(first, "Turn actions")).toBe(1);
+      await first.getByRole("button", { name: "Copy output", exact: true }).blur();
+      check(`${owner}/${agent}: older turn actions reveal on hover and keyboard focus`, true);
       for (const theme of ["dark", "light"]) {
         await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
         await toggle.hover();

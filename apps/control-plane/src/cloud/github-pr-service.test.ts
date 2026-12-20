@@ -170,6 +170,47 @@ describe("cloud PR service authority", () => {
       },
     });
   });
+  /** GitHub refuses the diff (406); `pulls` answers each JSON read of the PR in turn, `refused` runs as the refusal arrives. */
+  const refusingDiff = (f: ReturnType<typeof fixture>, pulls: Array<typeof pull> = [pull], refused?: () => void) => {
+    const replies = [...pulls];
+    f.fetch.mockImplementation(async (url: string | URL | Request, input?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/repositories/42") return Response.json(repository);
+      if (new Headers(input?.headers).get("accept") === "application/vnd.github.diff") {
+        refused?.();
+        return new Response(JSON.stringify({ errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }] }), { status: 406 });
+      }
+      return Response.json(replies.length > 1 ? replies.shift() : replies[0]);
+    });
+  };
+  it("answers a Review diff GitHub cannot produce as 422 github_diff_unavailable with its revision, after the same checks", async () => {
+    const f = fixture(), { service, fetch, deps } = f;
+    refusingDiff(f);
+    await expect(service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } }))
+      .rejects.toMatchObject({ status: 422, code: "github_diff_unavailable", details: { reason: "too_large", headSha: head, baseSha: base } });
+    expect(deps.mutate).not.toHaveBeenCalled();
+    fetch.mockClear();
+    await expect(service.execute("workspace", "other", { op: "gh.prReviewDiff", params: { prNumber: 7 } }))
+      .rejects.toMatchObject({ status: 404 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([["head", { head: { ...pull.head, sha: "c".repeat(40) } }], ["base", { base: { ...pull.base, sha: "d".repeat(40) } }]])(
+    "answers GitHub's temporary error, naming no revision, when the %s moved while the diff was read", async (_moved, change) => {
+      const f = fixture();
+      refusingDiff(f, [pull, { ...pull, ...change }]);
+      const error = await f.service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } })
+        .catch((caught: unknown) => caught as HttpError);
+      expect(error).toMatchObject({ status: 503, code: "github_unavailable" });
+      expect(error.details).toBeUndefined();
+    });
+  it("answers no refusal, and no revision, once authority is revoked during the exchange", async () => {
+    const f = fixture();
+    refusingDiff(f, [pull], f.revoke);
+    const error = await f.service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } })
+      .catch((caught: unknown) => caught as HttpError);
+    expect(error).toMatchObject({ code: "github_authorization_changed" });
+    expect((error as HttpError).details).toBeUndefined();
+  });
   it("reads a stopped workspace entirely through GitHub without a lifecycle mutation", async () => {
     const { service, deps } = fixture();
     await expect(
@@ -245,6 +286,52 @@ describe("cloud PR service authority", () => {
     });
     expect(writes).toBe(1);
     expect(f.deps.access).toHaveBeenCalledOnce();
+  });
+  it("passes a merge's request to delete its head branch to the merge", async () => {
+    const f = fixture();
+    await expect(f.service.execute("workspace", "creator", { ...merge, params: { ...merge.params, deleteBranch: true } }))
+      .resolves.toMatchObject({ authority, result: { sha: "c".repeat(40), branchDeletion: { branch: "topic" } } });
+  });
+  it("accepts turning auto-merge on as a fenced write", async () => {
+    const f = fixture();
+    const original = f.fetch.getMockImplementation()!;
+    f.fetch.mockImplementation(async (url, input) => new URL(String(url)).pathname === "/graphql"
+      ? Response.json({ data: { enablePullRequestAutoMerge: { pullRequest: { id: pull.node_id, autoMergeRequest: { mergeMethod: "SQUASH" } } } } })
+      : original(url, input));
+    await expect(f.service.execute("workspace", "creator", {
+      op: "gh.prAutoMerge", expected: authority, params: { prNumber: 7, headSha: head, baseSha: base, enable: true, method: "squash" },
+    })).resolves.toMatchObject({ authority, result: { autoMerge: { method: "squash" } } });
+    expect(f.deps.mutate).toHaveBeenCalled();
+  });
+  it("reads a failed check run's annotations for the workspace branch's PR without a lifecycle mutation", async () => {
+    const f = fixture();
+    f.fetch.mockImplementation(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/repositories/42/check-runs/9001/annotations")
+        return Response.json([{ annotation_level: "failure", title: null, message: "Process completed with exit code 1." }]);
+      return Response.json(pull);
+    });
+    await expect(f.service.execute("workspace", "creator", { op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 9001 } }))
+      .resolves.toMatchObject({ authority, result: { reason: "Process completed with exit code 1." } });
+    expect(f.deps.mutate).not.toHaveBeenCalled();
+    expect(f.deps.recordPr).not.toHaveBeenCalled();
+  });
+  it("reads a GitHub Actions job's log for the workspace branch's PR, from its storage without the token", async () => {
+    const f = fixture();
+    f.fetch.mockImplementation(async (url: string | URL | Request) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === "logs.example.test") return new Response("##[error]Process completed with exit code 1.\n");
+      if (parsed.pathname === "/repositories/42") return Response.json(repository);
+      if (parsed.pathname === "/repositories/42/actions/jobs/9001/logs")
+        return new Response(null, { status: 302, headers: { location: "https://logs.example.test/job/9001?sig=synthetic" } });
+      return Response.json(pull);
+    });
+    await expect(f.service.execute("workspace", "creator", { op: "gh.prCheckLog", params: { prNumber: 7, checkRunId: 9001 } }))
+      .resolves.toMatchObject({ authority, result: { log: "##[error]Process completed with exit code 1.\n", truncated: false } });
+    const storage = f.fetch.mock.calls.find(([url]) => String(url).startsWith("https://logs.example.test/"))!;
+    expect(new Headers((storage[1] as RequestInit).headers).has("authorization")).toBe(false);
+    expect(f.deps.mutate).not.toHaveBeenCalled();
   });
   it("rejects another creator before requesting a credential or GitHub data", async () => {
     const { service, deps, fetch } = fixture();

@@ -16,6 +16,7 @@ import {
   sidebarSignalMovedOn,
   sidebarWorkspaceComparator,
   workspacePullRequests,
+  prMarkTooltip,
   workspaceUpdatedAt,
   type SidebarWorkspaceSignal,
 } from "../sidebar-view-model";
@@ -122,6 +123,20 @@ describe("sidebar PR marks", () => {
     ],
   } as unknown as Partial<Workspace>);
 
+  it("carries each pull request's title into the mark's tooltip", () => {
+    const one = ws("t", { prNumber: 42, prState: "ready", prUrl: "u", prTitle: "Fix login redirect loop" } as Partial<Workspace>);
+    expect(workspacePullRequests(one)[0]?.title).toBe("Fix login redirect loop");
+    expect(prMarkTooltip(workspacePullRequests(one))).toBe("#42 · Fix login redirect loop");
+    expect(prMarkTooltip(workspacePullRequests(ws("u", { prNumber: 42, prState: "ready", prUrl: "u" } as Partial<Workspace>)))).toBeNull();
+    const titled = ws("v", {
+      repositories: [
+        { repository: "acme/api", prNumber: 1, prState: "ready", prUrl: "u1", prTitle: "Add the endpoint" },
+        { repository: "acme/web", prNumber: 2, prState: "ready", prUrl: "u2", prTitle: null },
+      ],
+    } as unknown as Partial<Workspace>);
+    expect(prMarkTooltip(workspacePullRequests(titled))).toBe("acme/api #1 · Add the endpoint\nacme/web #2");
+  });
+
   it("lists one pull request per repository", () => {
     expect(workspacePullRequests(multi).map((pull) => [pull.number, pull.tone])).toEqual([[1, "draft"], [2, "merged"], [3, "closed"]]);
     expect(workspacePullRequests(ws("none"))).toEqual([]);
@@ -142,6 +157,35 @@ describe("sidebar PR marks", () => {
   });
 });
 
+describe("sidebar PR marks: only ready is green", () => {
+  const open = ws("o", { prNumber: 9, prState: "ready", prUrl: null } as unknown as Partial<Workspace>);
+
+  it("keeps a ready PR apart from one still waiting, while both stay Open for filters and groups", () => {
+    const ready = workspacePullRequests(open, "ready-to-merge");
+    expect(ready).toEqual([{ number: 9, url: null, repository: null, tone: "open", ready: true }]);
+    for (const kind of ["review-required", "merge-queue", "checks-waiting", "checks-pending", "blocked", null]) {
+      expect(workspacePullRequests(open, kind)).toEqual([{ number: 9, url: null, repository: null, tone: "open" }]);
+    }
+    expect(prMarkGroups([...ready, { number: 10, url: null, repository: null, tone: "open" }]).map((group) => group.tone))
+      .toEqual(["ready", "open"]);
+    expect(extraGroupOf("pr", open, { signal: NO_SIGNAL, island: "ready-to-merge" }).key).toBe("open");
+    expect(filterSidebarWorkspaces([open], view({ prStates: ["open"] }), signals({}), undefined, () => "ready-to-merge"))
+      .toEqual([open]);
+  });
+
+  it("colours the ready mark green and a waiting one neutral", () => {
+    const groups = prMarkGroups([
+      { number: 1, url: null, repository: null, tone: "open", ready: true },
+      { number: 2, url: null, repository: null, tone: "open" },
+    ]);
+    const markup = renderToStaticMarkup(createElement(SidebarPrMarks, { groups, layout: "separate" }));
+    const cls = (label: string) => markup.match(new RegExp(`aria-label="${label}"[^>]*class="([^"]*)"`))?.[1].split(" ") ?? [];
+    expect(cls("1 ready pull request")).toContain("text-green-text");
+    expect(cls("1 open pull request")).toContain("text-fg2");
+    expect(cls("1 open pull request")).not.toContain("text-green-text");
+  });
+});
+
 describe("sidebar row status", () => {
   const base = { archiving: false, setupFailed: false, cloudStatus: null, awaiting: null, working: false, unread: false } as const;
   it("follows the agreed priority and colours", () => {
@@ -155,6 +199,21 @@ describe("sidebar row status", () => {
     expect(sidebarRowStatus({ ...base, cloudStatus: "starting" })).toEqual({ label: "Waking", tone: "muted" });
     expect(sidebarRowStatus({ ...base, cloudStatus: "unhealthy", awaiting: "plan" })).toEqual({ label: "Cloud error", tone: "failed" });
   });
+  // A run failure reads like a setup failure: below it and below a question
+  // for the user, above Working until its Run tab is seen.
+  it("says Run failed for an unseen run failure", () => {
+    expect(sidebarRowStatus({ ...base, runFailed: true, unread: true })).toEqual({ label: "Run failed", tone: "failed" });
+    expect(sidebarRowStatus({ ...base, runFailed: true, setupFailed: true })).toEqual({ label: "Setup failed", tone: "failed" });
+    expect(sidebarRowStatus({ ...base, runFailed: true, awaiting: "approval" })).toEqual({ label: "Needs approval", tone: "attention" });
+    expect(sidebarRowStatus({ ...base, runFailed: true, working: true })).toEqual({ label: "Run failed", tone: "failed" });
+  });
+  it("says Compacting while a chat compacts, below anything that needs the person", () => {
+    expect(sidebarRowStatus({ ...base, working: true, compacting: true })).toEqual({ label: "Compacting", tone: "working" });
+    expect(sidebarRowStatus({ ...base, working: true, compacting: true, awaiting: "approval" })).toEqual({ label: "Needs approval", tone: "attention" });
+    expect(sidebarRowStatus({ ...base, working: true, compacting: false })).toEqual({ label: "Working", tone: "working" });
+    // An asleep cloud machine runs nothing: the caller passes working false.
+    expect(sidebarRowStatus({ ...base, working: false, compacting: true, cloudStatus: "stopped" })).toEqual({ label: "Asleep", tone: "muted" });
+  });
   // The cloud catalog reports a machine error as a failed setup; the row says
   // what actually broke. A cloud setup_failed is a real setup failure.
   it("names a cloud machine error, not a setup failure", () => {
@@ -163,6 +222,17 @@ describe("sidebar row status", () => {
     }
     expect(sidebarRowStatus({ ...base, setupFailed: true, cloudStatus: "setup_failed" })).toEqual({ label: "Setup failed", tone: "failed" });
     expect(sidebarRowStatus({ ...base, setupFailed: true, cloudStatus: "ready" })).toEqual({ label: "Setup failed", tone: "failed" });
+  });
+  // Callers pass `working` already following the lifecycle (cloudWorkspaceAsleep): a stopped machine whose stale chat
+  // was overridden reads Asleep, and an unread finish still reads Done.
+  it("shows a stopping or stopped cloud workspace asleep once its stale work is set aside", () => {
+    for (const cloudStatus of ["stopping", "stopped"]) {
+      expect(sidebarRowStatus({ ...base, working: false, cloudStatus })).toEqual({ label: "Asleep", tone: "muted" });
+      expect(sidebarRowStatus({ ...base, working: false, unread: true, cloudStatus })).toEqual({ label: "Done", tone: "done" });
+      // A wake or a send this Mac holds keeps the row working.
+      expect(sidebarRowStatus({ ...base, working: true, cloudStatus })).toEqual({ label: "Working", tone: "working" });
+    }
+    expect(sidebarRowStatus({ ...base, working: true, cloudStatus: "waking" })).toEqual({ label: "Working", tone: "working" });
   });
 });
 

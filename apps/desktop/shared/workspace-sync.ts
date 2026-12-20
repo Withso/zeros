@@ -17,8 +17,11 @@ export interface WorkspaceSyncStatus {
   state: "syncing" | "in_sync" | "paused" | "error";
   /** Files still to write in this cycle. */
   files?: number;
-  /** A closed code: too_many_files, too_many_bytes, update_required, folder_*, write_failed. */
+  /** A closed code: too_many_files, too_many_bytes, update_required, folder_*, write_failed, repositories_changed. */
   reason?: string;
+  /** sync-repositories-v1: in a workspace of several repositories, the subfolder (the repository's folder) the reason
+   * came from. */
+  repository?: string;
   /** Paths not mirrored (skipped by the cloud or refused here). */
   problems: number;
   /** 12.z: This Mac's own folder, for the popup's path field; main adds it, never the server. */

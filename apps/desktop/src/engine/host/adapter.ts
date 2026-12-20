@@ -1,0 +1,1668 @@
+import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
+import type { HostTerminalScope } from "./terminals";
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+import {
+  acceptRemoteOperation,
+  authorizeRemote,
+  authorizeRemoteAnswer,
+  lookupRemoteOperationStatus,
+  remoteOperationCapability,
+  RemoteDestinationSchema,
+  RemoteOperationRequestSchema,
+  RemotePrincipalSchema,
+  RemoteWorkspaceBindingSchema,
+  remoteGrantStanding,
+  type RemoteCapability,
+  type RemoteDenial,
+  type RemoteEventScope,
+  type RemoteGrant,
+  type RemoteOperationLedger,
+  type RemoteReceiptReader,
+  type RemoteOperationOutcome,
+  type RemotePendingAnswer,
+  type RemotePrincipal,
+  type RemoteResolvedTarget,
+  type RemoteWorkspaceBinding,
+} from "@zeros/protocol/remote-host";
+import {
+  remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
+  type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
+} from "@zeros/protocol/remote-agents";
+import {
+  checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
+  type CheckoutRead, type CheckoutWrite,
+} from "../../../shared/remote-checkout-contract";
+import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
+import type { WorkspaceReservation } from "./bindings";
+import {
+  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
+} from "./operation-params";
+import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
+
+/**
+ * The gate 1 host adapter: the only path from an authenticated controller to
+ * the host engine. It implements a deliberately narrow slice of the protocol's
+ * operation registry; the registry is the most a controller may ever ask for,
+ * this table is what the host actually offers today. Native workspace ids come
+ * only from the host's binding store, and nothing returned to a controller
+ * carries a native id or a host path.
+ */
+
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
+/** Bounds of a `git.diff` read. */
+export const HOST_DIFF_LIMITS = Object.freeze({ maxBytes: 256 * 1024, maxFiles: 200 });
+/**
+ * Bounds of a snapshot, whole response included: the encoded result never
+ * exceeds `maxBytes`, each workspace lists at most `chatsPerWorkspace` of its
+ * newest chats, and transcripts fill what room is left. Whatever is left out
+ * is flagged and read with `workspace.list`, `chats.list` or `messages.window`.
+ */
+export const HOST_SNAPSHOT_LIMITS = Object.freeze({ maxBytes: 4 * 1024 * 1024, chatsPerWorkspace: 200, transcriptEntries: 50 });
+/** Room kept for the transport's envelope (result id, boot id and cursor). */
+const SNAPSHOT_ENVELOPE_BYTES = 4 * 1024;
+/** How many times a snapshot is collected again when chat or workspace membership changed during collection. */
+const SNAPSHOT_ATTEMPTS = 4;
+
+export type { HostOperationName, HostReadName };
+
+/** Every registered name this host serves. Anything else in the registry is refused as not available. */
+export const HOST_IMPLEMENTED_OPERATIONS: readonly string[] = Object.freeze([
+  ...Object.keys(HOST_OPERATION_PARAMS),
+  ...Object.keys(HOST_READ_PARAMS),
+].sort());
+
+const isOperation = (name: string): name is HostOperationName => Object.hasOwn(HOST_OPERATION_PARAMS, name);
+const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_PARAMS, name);
+
+/** What the engine exposes to the adapter. Every id here is native and stays on the host. */
+export interface HostEnginePort {
+  terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
+    { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
+  readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
+  readonly publishingEnabled?: boolean;
+  changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number }): Promise<unknown>;
+  /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
+  allocateNativeWorkspaceId(prompt?: string): string;
+  /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
+  createWorkspace(input: {
+    operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
+    baseBranch?: string; prompt?: string; agentId?: string;
+  }): Promise<{ nativeWorkspaceId: string }>;
+  /**
+   * What a reservation's create left behind. `complete` only with evidence the
+   * workspace is this reservation's own: the engine's create journal is closed,
+   * the workspace row carries this reservation's operation and remote
+   * workspace marker (written with the row), it came from the approved
+   * repository's recorded checkout, and its checkout exists inside the host
+   * profile with a verified Git identity. `absent` when no workspace has the
+   * reserved id; `incomplete` while the journal is open; `unverified` when a
+   * workspace has the id but the evidence doesn't match or can't be checked.
+   */
+  workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState>;
+  /** The host administrator's approval is current and still names its recorded checkout. */
+  repositoryApproved(repositoryId: string): boolean;
+  getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null>;
+  /** The native workspace a chat belongs to, or null for an unknown or unbound chat. */
+  chatWorkspace(chatId: string): Promise<string | null>;
+  listChats(nativeWorkspaceId: string): Promise<HostChatView[]>;
+  /** One atomic write: saves the chat only when it already lives in this workspace or never existed. */
+  upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatClaim>;
+  /**
+   * Starts the provider only when `authorize`, which must not run Git, still
+   * holds after the chat's ownership lookup. False: refused, nothing started.
+   */
+  startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  stopTurns?(): Promise<void>;
+  /**
+   * Opens a terminal running the provider's own login, while `authorized`
+   * holds. "busy" while another controller signs in to that provider;
+   * "unsupported" for a version whose login the host doesn't know; null when
+   * the provider can't be signed in to here now. Absent on a host that runs
+   * none of the providers' own agents.
+   */
+  signIn?(native: string, repository: string, scope: HostTerminalScope, request: { provider: HostSignInProvider; cols: number; rows: number },
+    authorized: () => boolean): Promise<{ terminalId: string } | "busy" | "unsupported" | null>;
+  /** For a sign-in terminal this host issued, settles once it has ended; otherwise null. */
+  signInEnded?(terminalId: string): Promise<void> | null;
+  /**
+   * Starts the provider's own login for a link and code, with no terminal,
+   * while `authorized` holds. "busy" while another sign-in to that provider
+   * runs; null when it can't be signed in to this way here now.
+   */
+  signInLink?(native: string, repository: string, scope: HostTerminalScope, provider: HostLinkSignInProvider,
+    authorized: () => boolean): Promise<{ signInId: string; expiresAt: number } | "busy" | null>;
+  /** A link sign-in as the controller that started it from this workspace sees it. */
+  signInLinkState?(scope: HostTerminalScope, signInId: string): RemoteAgentSignInState;
+  /** Ends a link sign-in that controller started and that still waits. */
+  cancelSignInLink?(scope: HostTerminalScope, signInId: string): boolean;
+  /**
+   * Saves a chat's permission mode or model for its next turn. `invalid`:
+   * one its provider doesn't offer on a host now; `not-available`: none is
+   * chosen for that chat's agent here. Absent on a host that runs none of
+   * the providers' own agents.
+   */
+  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string): Promise<"saved" | "invalid" | "not-available">;
+  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null): Promise<"saved" | "invalid" | "not-available">;
+  /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
+  listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
+  cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
+  answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
+  /**
+   * Uncommitted changes against HEAD, with repository-relative paths only.
+   * Null for an unknown workspace, or one whose checkout is not proven, before
+   * Git runs and again before delivery, to be the managed checkout of
+   * `repositoryId` (the binding's trusted repository).
+   */
+  diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null>;
+  /**
+   * The turn's one controlled edit: a tracked file in the proven managed
+   * checkout of `repositoryId`, with no link on its path, written only if
+   * `verify` (which may run Git) and then `authorize` (which must not, and is
+   * called immediately before the write, after every slower check) say yes.
+   * `settle` records the outcome before the provider hears it. Always answers
+   * the provider. `refused` means nothing was written; `uncertain` that the
+   * write started and failed.
+   */
+  writeFixtureFile(input: {
+    nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
+    verify?: () => boolean; authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
+  }): Promise<"written" | "refused" | "uncertain">;
+  /** Answers an edit request as refused without touching any checkout: the host is stopping. */
+  declineFixtureEdit(providerRequestId: string): void;
+  /**
+   * Answers a permission the host never offered, because the turn's owner
+   * lacks the capability it `needs`: denied, and the work it guards skipped
+   * without being reported as agent text.
+   */
+  refuseForCapability(providerRequestId: string): void;
+}
+
+export interface HostDiffView {
+  files: Array<{ path: string; additions: number | null; deletions: number | null }>;
+  patch: string;
+  /** More files or bytes changed than the read returns. */
+  truncated: boolean;
+}
+
+export type HostCreationState = "complete" | "incomplete" | "absent" | "unverified";
+export type HostCreationReservation = { operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string; reservedAt: number };
+
+/** `foreign`: another workspace's chat. `unbound`: a chat with no workspace. `tombstoned`: a deleted id. */
+export type HostChatClaim =
+  | { status: "saved"; chat: HostChatView }
+  | { status: "foreign" | "unbound" | "tombstoned" };
+
+export interface HostWorkspaceView {
+  branch: string;
+  title: string | null;
+  status: string;
+}
+
+export interface HostChatView {
+  chatId: string;
+  title: string | null;
+  agentId: string | null;
+  updatedAt: number;
+}
+
+export type HostAnswerResponse = { decision: "allow" | "deny" } | { text: string };
+
+/** Agent activity the engine reports for a turn the adapter started. A
+ * prompt's `deadline` is the provider's own, when it has one. A permission's
+ * `needs` is the capability it asks for, stated by the provider and never
+ * inferred from its title. */
+export type HostAgentEvent =
+  | { kind: "text"; turnId: string; text: string }
+  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; deadline?: number }
+  | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
+  /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
+  | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
+  /** A provider session's activity, as a version 4 controller sees it. */
+  | { kind: "update"; turnId: string; update: RemoteAgentUpdate }
+  | { kind: "done"; turnId: string; stopReason: RemoteStopReason };
+
+/** What a controller may see of agent activity: remote ids only. */
+export type RemoteHostEvent =
+  | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
+  | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
+  | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
+  /** A provider session's activity. Recorded in full; a session that doesn't speak agent sessions sees its reply text or nothing. */
+  | { kind: "update"; workspaceId: string; chatId: string; turnId: string; update: RemoteAgentUpdate }
+  /** `failed` and `interrupted` reach a session that doesn't speak agent sessions as `cancelled`. */
+  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: RemoteStopReason }
+  /** The agent asked for something the turn's owner isn't granted, so the host never offered it. Visible like text. */
+  | { kind: "refused"; workspaceId: string; chatId: string; turnId: string; capability: "edit"; reason: "capability-not-granted" };
+
+/**
+ * What routing needs beyond the scope to decide, at every delivery and replay,
+ * whether an event still applies: the binding generation the turn ran under and
+ * the grant epoch of the request that started it.
+ */
+export interface HostEventRouting {
+  workspaceId: string;
+  bindingGeneration: number;
+  turnGrantEpoch: number;
+}
+
+export type HostRefusal =
+  | RemoteDenial | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
+
+export type HostResult =
+  | { ok: true; result: unknown; replayed?: true }
+  | { ok: false; reason: HostRefusal; error?: { code: string; message: string } };
+
+/**
+ * Why a host operation failed, for the host's own log only: never sent to a
+ * controller. Fixed fields: an error code, never the error's text, which can
+ * hold paths, repository details or Git's own output.
+ */
+export interface HostDiagnostic {
+  operationId: string;
+  operation: "workspace.create";
+  stage: "reserve" | "engine-create" | "bind";
+  /** The failing error's code when it is one of DIAGNOSTIC_CATEGORIES, else UNEXPECTED. */
+  category: string;
+  /** What the controller was told: failed (nothing kept) or unknown (reconciled at the next start). */
+  outcome: "failed" | "unknown";
+}
+
+/** The only error codes a diagnostic may name: a code is data the error's maker chose, so anything else is UNEXPECTED. */
+const DIAGNOSTIC_CATEGORIES: ReadonlySet<string> = new Set([
+  // The engine's Git errors a create can raise.
+  "NOT_A_REPO", "VALIDATION_FAILED", "WORKSPACE_ALREADY_EXISTS", "GIT_COMMAND_FAILED", "WORKTREE_NOT_FOUND", "WORKTREE_MISSING",
+  "BRANCH_IN_USE", "MERGE_IN_PROGRESS", "REBASE_IN_PROGRESS", "CONTAINMENT_TEARDOWN_FAILED",
+  // The host's own refusals.
+  "HOST_ENGINE_PORT", "HOST_REPOSITORY_REFUSED",
+  // File system.
+  "ENOENT", "EACCES", "EPERM", "EEXIST", "ENOTDIR", "EISDIR", "ENOTEMPTY", "EROFS", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE",
+  "ENAMETOOLONG", "ELOOP", "EIO", "EBUSY", "ETIMEDOUT",
+  // SQLite (extended codes count as their primary code).
+  "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL", "SQLITE_IOERR", "SQLITE_CONSTRAINT", "SQLITE_CORRUPT", "SQLITE_READONLY", "SQLITE_CANTOPEN",
+]);
+
+export function hostDiagnosticCategory(error: unknown): string {
+  const code = error !== null && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (typeof code !== "string") return "UNEXPECTED";
+  const primary = /^SQLITE_[A-Z]+/.exec(code)?.[0] ?? code;
+  return DIAGNOSTIC_CATEGORIES.has(primary) ? primary : "UNEXPECTED";
+}
+
+export interface HostAdapterDeps {
+  hostId: string;
+  profileId: string;
+  /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
+  ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
+  bindings: {
+    get(workspaceId: string): RemoteWorkspaceBinding | undefined;
+    list(hostId: string, profileId: string): RemoteWorkspaceBinding[];
+    reserve(reservation: Omit<WorkspaceReservation, "reservedAt">): WorkspaceReservation;
+    bindReservation(operationId: string): RemoteWorkspaceBinding;
+    unboundReservations(hostId: string, profileId: string): WorkspaceReservation[];
+    abandonReservation(operationId: string): boolean;
+  };
+  port: HostEnginePort;
+  /** The current grant of one controller on this host profile. */
+  grant: (controllerId: string) => RemoteGrant | undefined;
+  /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
+  publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
+  digest?: (canonical: string) => string;
+  now?: () => number;
+  newId?: () => string;
+  /** The host-owned transcript (host.db). Without it `messages.window` is not available. */
+  transcript?: Pick<HostTranscript, "append" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
+  /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
+  fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
+  /** The host's own log; see HostDiagnostic. */
+  diagnostic?: (entry: HostDiagnostic) => void;
+  /** Tests only: smaller snapshot bounds. */
+  snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
+}
+
+/** Fixed, path-free error text for stored outcomes. */
+const FAILURES = {
+  "chat-not-in-workspace": "That chat belongs to another workspace.",
+  "chat-unavailable": "That chat id can't be used in this workspace.",
+  "turn-not-owned": "That turn belongs to another controller or workspace.",
+  "access-changed": "Access to this workspace changed before the host could run it.",
+  "binding-failed": "The host created the workspace but could not record it.",
+  "host-operation-failed": "The host could not complete this operation.",
+  "sign-in-unavailable": "That agent can't be signed in to on this host now.",
+  "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
+  "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
+  "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
+  "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
+  ...CHECKOUT_REFUSALS,
+} as const;
+type FailureCode = keyof typeof FAILURES;
+
+class HostFailure extends Error {
+  constructor(readonly failure: FailureCode) {
+    super(FAILURES[failure]);
+  }
+}
+
+/** Access was revoked or the workspace remapped while the host awaited the engine. */
+class AccessChanged extends HostFailure {
+  constructor(readonly reason: HostRefusal) {
+    super("access-changed");
+  }
+}
+
+const failureOutcome = (error: unknown): RemoteOperationOutcome => {
+  const code: FailureCode = error instanceof HostFailure ? error.failure : error instanceof CheckoutRefused ? error.code : "host-operation-failed";
+  return { error: { code, message: FAILURES[code] } };
+};
+
+const fixedError = (code: FailureCode) => ({ code, message: FAILURES[code] });
+const hostFailed = (): HostResult => ({ ok: false, reason: "failed", error: fixedError("host-operation-failed") });
+
+type Allowed = { ok: true } | { ok: false; reason: HostRefusal };
+
+type Turn = {
+  turnId: string;
+  workspaceId: string;
+  chatId: string;
+  repositoryId: string;
+  nativeWorkspaceId: string;
+  bindingGeneration: number;
+  ownerId: string;
+  grantEpoch: number;
+  /** The receipt of the operation that started the turn. */
+  operationId: string;
+  /** Edit was granted when the turn started; the write checks it again. */
+  editAtStart: boolean;
+};
+
+/** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
+type Pending = RemotePendingAnswer & {
+  providerRequestId: string; chatId: string; expiresAt: number;
+  /** Exactly what the owner was shown, for the pending snapshot. */
+  event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
+};
+
+const ReadEnvelopeSchema = z.object({
+  principal: RemotePrincipalSchema,
+  operation: z.string().min(1).max(128),
+  destination: RemoteDestinationSchema.optional(),
+  params: z.unknown().optional(),
+}).strict();
+
+const AnswerEnvelopeSchema = z.object({
+  principal: RemotePrincipalSchema,
+  answer: z.object({
+    destination: z.object({ hostId: uuid, workspaceId: uuid }).strict(),
+    requestId: uuid,
+    resolverEpoch: z.number().int().positive().safe(),
+    turnId: uuid,
+    kind: z.enum(["permission", "question"]),
+  }).strict(),
+  response: z.union([
+    z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
+    z.object({ text: z.string().max(4096) }).strict(),
+  ]),
+}).strict();
+
+const samePrincipal = (a: RemotePrincipal, b: RemotePrincipal) =>
+  a.hostId === b.hostId && a.profileId === b.profileId && a.controllerId === b.controllerId && a.grantEpoch === b.grantEpoch;
+
+const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
+
+/** The engine may or may not have kept what it started; only the host administrator can tell. */
+class OutcomeUnknown extends Error {}
+
+const workspaceTarget = (binding: RemoteWorkspaceBinding): RemoteResolvedTarget => ({
+  kind: "workspace", repositoryId: binding.repositoryId,
+  nativeWorkspaceId: binding.nativeWorkspaceId, bindingGeneration: binding.generation,
+});
+
+export class HostAdapter {
+  private readonly turns = new Map<string, Turn>();
+  private readonly pending = new Map<string, Pending>();
+  private readonly starting = new Map<string, Array<() => void>>();
+  /** Creates this run started and has not finished; reconciliation leaves them alone. */
+  private readonly creating = new Set<string>();
+  /** Controlled edits decided and not yet settled; stopping waits for them. */
+  private readonly editing = new Set<Promise<void>>();
+  /** Once stopping, a new edit request is declined without touching any checkout. */
+  private stopping = false;
+  /**
+   * Transcript entries published live that the host could not record, by
+   * chat, until the next entry that is recorded writes them down as a gap.
+   * Reads report them, so a controller never takes a short transcript as whole.
+   */
+  private readonly unrecorded = new Map<string, number>();
+  /**
+   * Turns whose `done` entry could not be recorded, by chat: their durable
+   * open-turn record stays until the gap that accounts for them is written.
+   */
+  private readonly endedUnrecorded = new Map<string, Set<string>>();
+  /**
+   * Moves on whenever a chat or workspace may have joined or left a
+   * workspace's membership. A snapshot whose collection saw it move collects
+   * again, so a chat created in a workspace it already read can't be missed.
+   */
+  private membershipRevision = 0;
+  /** Write receipts of each provider sign-in terminal, until it ends and they are redacted. */
+  private readonly signInWrites = new Map<string, Set<string>>();
+  private readonly redactions = new Set<Promise<void>>();
+  private readonly digest: (canonical: string) => string;
+  private readonly now: () => number;
+  private readonly newId: () => string;
+
+  constructor(private readonly deps: HostAdapterDeps) {
+    this.digest = deps.digest ?? (input => createHash("sha256").update(input).digest("hex"));
+    this.now = deps.now ?? Date.now;
+    this.newId = deps.newId ?? randomUUID;
+  }
+
+  /**
+   * A state-changing operation. `session` is the authenticated controller,
+   * never read from the request. Unsupported operations and malformed params
+   * are refused before a receipt is claimed, so they never reach the engine.
+   * Access is checked again after every engine call: work the host already
+   * started is kept, but its result is never delivered to a session whose
+   * grant, binding or repository approval changed meanwhile.
+   */
+  async operate(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+    try {
+      return await this.operateOnce(session, input, params);
+    } finally {
+      this.recordSignInWrite(input, params);
+    }
+  }
+
+  /**
+   * A write to a provider sign-in terminal carries what a person typed there.
+   * Once that terminal ends, the digests of its write receipts are redacted
+   * from host.db and its log (`HostReceiptLedger.redactDigests`).
+   */
+  private recordSignInWrite(input: unknown, params: unknown): void {
+    const request = RemoteOperationRequestSchema.safeParse(input);
+    if (!request.success || request.data.operation !== "PTY_WRITE" || !this.deps.ledger.redactDigests) return;
+    const write = terminalChanges.PTY_WRITE.safeParse(params);
+    const ended = write.success ? this.deps.port.signInEnded?.(write.data.terminalId) : null;
+    if (!write.success || !ended) return;
+    const { terminalId } = write.data;
+    let writes = this.signInWrites.get(terminalId);
+    if (!writes) {
+      this.signInWrites.set(terminalId, writes = new Set());
+      // Shutdown stops the sign-in first, then waits for this (`drainEdits`) before host.db closes.
+      const redaction = ended.then(() => this.redactSignInWrites(terminalId));
+      this.redactions.add(redaction);
+      void redaction.finally(() => this.redactions.delete(redaction));
+    }
+    writes.add(request.data.operationId);
+  }
+
+  /** Another connection using host.db can hold up the redaction or the checkpoint for a moment: each is tried again. */
+  private async redactSignInWrites(terminalId: string): Promise<void> {
+    let pending = [...this.signInWrites.get(terminalId) ?? []];
+    this.signInWrites.delete(terminalId);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (this.deps.ledger.redactDigests!(pending)) return;
+        // Redacted; only the log's checkpoint is left.
+        pending = [];
+      } catch { /* tried again below */ }
+      if (attempt === 5) return console.error("Host sign-in receipts could not be redacted");
+      await new Promise(resolve => setTimeout(resolve, 200 * attempt));
+    }
+  }
+
+  private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+    const parsed = RemoteOperationRequestSchema.safeParse(input);
+    if (!parsed.success) return refuse("invalid-request");
+    const request = parsed.data;
+    if (!isOperation(request.operation))
+      return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
+    const checked = HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {});
+    if (!checked.success) return refuse("invalid-params");
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+
+    if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
+        !this.deps.port.publishingEnabled) return refuse("not-available");
+    if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
+        (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
+
+    const decision = await acceptRemoteOperation({
+      ledger: this.deps.ledger,
+      input,
+      params,
+      authenticated: session,
+      grant: () => this.deps.grant(session.controllerId),
+      binding: workspaceId => this.deps.bindings.get(workspaceId),
+      digest: this.digest,
+      now: this.now,
+    });
+    const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
+    switch (decision.action) {
+      case "reject":
+        return refuse(decision.reason);
+      case "report-unknown":
+        return refuse("outcome-unknown");
+      case "replay": {
+        // The stored state decides, never the shape of the stored outcome.
+        // Verifying the repository can run Git for seconds, so the grant is
+        // read again after it: a settled outcome is kept, never re-executed,
+        // and never returned to a grant that expired meanwhile.
+        const { receipt } = decision;
+        const capability = remoteOperationCapability(request.operation);
+        if (!capability) return refuse("unknown-operation");
+        const current = this.recheck(session, capability, receipt.target, workspaceId);
+        if (!current.ok) return refuse(current.reason);
+        if (receipt.state !== "succeeded")
+          return { ok: false, reason: "failed", error: receipt.outcome?.error ?? fixedError("host-operation-failed") };
+        return { ok: true, result: receipt.outcome?.result ?? null, replayed: true };
+      }
+      case "execute":
+        break;
+    }
+
+    const { target, capability } = decision;
+    let outcome: RemoteOperationOutcome;
+    let changed: HostRefusal | undefined;
+    try {
+      outcome = {
+        result: await this.execute(request.operationId, request.operation, checked.data, target, session, workspaceId, capability) as RemoteOperationOutcome["result"],
+      };
+    } catch (error) {
+      if (error instanceof OutcomeUnknown || error instanceof CheckoutUncertain) {
+        await this.deps.ledger.settle(request.operationId, "unknown", this.now());
+        return refuse("outcome-unknown");
+      }
+      if (error instanceof AccessChanged) changed = error.reason;
+      outcome = failureOutcome(error);
+    }
+    await this.deps.ledger.settle(request.operationId, outcome.error ? "failed" : "succeeded", this.now(), outcome);
+    if (changed) return refuse(changed);
+    const after = this.recheck(session, capability, target, workspaceId);
+    if (!after.ok) return refuse(after.reason);
+    return outcome.error ? { ok: false, reason: "failed", error: outcome.error } : { ok: true, result: outcome.result ?? null };
+  }
+
+  /**
+   * What the host knows about an operation the controller already sent, by its
+   * original request and params. It only reads the receipt: with none, the
+   * answer is `unconfirmed` (acceptance cannot be confirmed; an earlier send may
+   * still arrive) and nothing is started. The stored outcome
+   * is returned only while the controller may still see it, under the same
+   * checks a replay gets.
+   */
+  async status(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+    const parsed = RemoteOperationRequestSchema.safeParse(input);
+    if (!parsed.success) return refuse("invalid-request");
+    const request = parsed.data;
+    if (!isOperation(request.operation))
+      return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
+    if (!HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+
+    const found = await lookupRemoteOperationStatus({
+      receipts: this.deps.ledger,
+      input,
+      params,
+      authenticated: session,
+      grant: () => this.deps.grant(session.controllerId),
+      binding: workspaceId => this.deps.bindings.get(workspaceId),
+      digest: this.digest,
+      now: this.now,
+    });
+    if (!found.ok) return refuse(found.reason);
+    const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
+    // Repository verification can run Git; recheck reads the grant again after it.
+    const current = this.recheck(session, found.capability, found.target, workspaceId);
+    if (!current.ok) return refuse(current.reason);
+    const { status } = found;
+    if (status.state === "succeeded") return { ok: true, result: { state: "succeeded", result: status.outcome.result ?? null } };
+    if (status.state === "failed")
+      return { ok: true, result: { state: "failed", error: status.outcome.error ?? fixedError("host-operation-failed") } };
+    // Kept so the controller retries under the same id, which is claimed at most once.
+    if (status.state === "unconfirmed") return { ok: true, result: { state: "unconfirmed", operationId: status.operationId } };
+    return { ok: true, result: { state: status.state } };
+  }
+
+  /** A read. Reads claim no receipt; each is authorized against the current grant and binding. */
+  async read(session: RemotePrincipal, input: unknown): Promise<HostResult> {
+    const parsed = ReadEnvelopeSchema.safeParse(input);
+    if (!parsed.success) return refuse("invalid-request");
+    const { principal, operation, destination, params } = parsed.data;
+    if (!samePrincipal(principal, session)) return refuse("identity-changed");
+    if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
+    const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
+    if (!checked.success) return refuse("invalid-params");
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    try {
+      return await this.readChecked(session, operation, destination, checked.data);
+    } catch {
+      return hostFailed();
+    }
+  }
+
+  /** A permission or question answer: only the turn's owner, for the exact pending request and binding. */
+  async answer(session: RemotePrincipal, input: unknown): Promise<HostResult> {
+    const parsed = AnswerEnvelopeSchema.safeParse(input);
+    if (!parsed.success) return refuse("invalid-request");
+    const { principal, answer, response } = parsed.data;
+    if (!samePrincipal(principal, session)) return refuse("identity-changed");
+    const pending = this.pending.get(answer.requestId);
+    if (!pending) return refuse("wrong-request");
+    if (("decision" in response) !== (pending.kind === "permission")) return refuse("wrong-kind");
+    const decision = authorizeRemoteAnswer(
+      this.deps.grant(session.controllerId), session, pending, answer,
+      this.deps.bindings.get(answer.destination.workspaceId), this.now(),
+    );
+    if (!decision.ok) return refuse(decision.reason);
+    if (pending.expiresAt <= this.now()) {
+      await this.expire(pending);
+      return refuse("expired");
+    }
+    if (!this.deps.port.repositoryApproved(pending.repositoryId)) return refuse("repository-unavailable");
+    // Verification can take seconds: the grant and the deadline are read again, last, before anything is forwarded.
+    const last = authorizeRemoteAnswer(
+      this.deps.grant(session.controllerId), session, pending, answer,
+      this.deps.bindings.get(answer.destination.workspaceId), this.now(),
+    );
+    if (!last.ok) return refuse(last.reason);
+    if (pending.expiresAt <= this.now()) {
+      await this.expire(pending);
+      return refuse("expired");
+    }
+    this.pending.delete(answer.requestId);
+    let delivered: boolean;
+    try {
+      delivered = await this.deps.port.answer({ providerRequestId: pending.providerRequestId, kind: pending.kind, response });
+    } catch {
+      // The request is gone, so the turn could never be answered again: end
+      // it, so the chat can answer, cancel or start the next turn.
+      await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
+      this.forgetTurn(pending.turnId);
+      return hostFailed();
+    }
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: pending.repositoryId,
+      nativeWorkspaceId: pending.nativeWorkspaceId, bindingGeneration: pending.bindingGeneration,
+    };
+    const after = this.recheck(session, "run-agent", target, pending.workspaceId);
+    if (!after.ok) return refuse(after.reason);
+    return delivered ? { ok: true, result: { answered: true } } : refuse("wrong-request");
+  }
+
+  /**
+   * The engine reports agent activity here; it is mapped to remote ids before
+   * anyone sees it. A turn whose workspace was remapped since it started keeps
+   * running on the host, but nothing it reports is published under the new mapping.
+   */
+  onAgentEvent(event: HostAgentEvent): void {
+    const turn = this.turns.get(event.turnId);
+    if (!turn) return;
+    if (event.kind === "done") this.forgetTurn(turn.turnId);
+    if (!this.turnBindingCurrent(turn)) return;
+    const base = { workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId };
+    const scope = (kind: RemoteEventScope["kind"]): RemoteEventScope => ({
+      hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: turn.repositoryId, kind, turnOwnerId: turn.ownerId,
+    });
+    const routing: HostEventRouting = {
+      workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, turnGrantEpoch: turn.grantEpoch,
+    };
+    // Held while the turn's start is in flight: a failed start publishes nothing.
+    // The host-owned transcript records each entry in the same synchronous
+    // step that publishes it, so a snapshot and its cursor always agree.
+    // Recorded and published in full; each session is shown the form its version takes (transport/remote-refusals.ts).
+    const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
+      if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
+      else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
+      else if (payload.kind === "done") this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+      else if (payload.kind === "refused")
+        this.recordTranscript(turn, { kind: "refused", capability: payload.capability, reason: payload.reason });
+      this.deps.publish?.(eventScope, payload, routing);
+    };
+    const publish = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
+      const held = this.starting.get(turn.turnId);
+      if (held) held.push(() => record(eventScope, payload));
+      else record(eventScope, payload);
+    };
+    switch (event.kind) {
+      case "text":
+        publish(scope("transcript"), { kind: "text", ...base, text: event.text });
+        return;
+      case "update":
+        publish(scope("transcript"), { kind: "update", ...base, update: event.update });
+        return;
+      case "permission":
+      case "question": {
+        const requestId = this.newId();
+        const expiresAt = this.promptExpiry(turn, event.deadline);
+        const shown: Pending["event"] = event.kind === "permission"
+          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: boundRemoteText(event.title, REMOTE_PROMPT_LIMITS.title) }
+          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: boundRemoteText(event.prompt, REMOTE_PROMPT_LIMITS.prompt) };
+        const pending: Pending = {
+          requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
+          nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
+          turnId: turn.turnId, turnOwnerId: turn.ownerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
+          providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt, event: shown,
+        };
+        const offer = () => {
+          // A turn that ended while its start was in flight leaves no prompt behind.
+          if (this.turns.get(turn.turnId) !== turn) return;
+          const standing = event.kind === "permission" && event.needs === "edit" ? this.editStanding(turn) : "granted";
+          if (standing === "missing") {
+            // Never offered: no prompt, nothing pending, no write. The refusal
+            // is recorded first, because the provider may finish the turn
+            // synchronously once it hears it.
+            record(scope("transcript"), { kind: "refused", ...base, capability: "edit", reason: "capability-not-granted" });
+            try {
+              this.deps.port.refuseForCapability(event.providerRequestId);
+            } catch {
+              // The provider can't hear the refusal, so nothing could ever answer it: end the turn.
+              this.abandonTurn(turn);
+            }
+            return;
+          }
+          // The owner's authority can't be established, so Edit can't be
+          // either: never offered, and not a refusal. The turn ends as one
+          // whose prompt expired does; a later successful check can't revive it.
+          if (standing === "unestablished") {
+            this.abandonTurn(turn);
+            return;
+          }
+          this.pending.set(requestId, pending);
+          this.deps.publish?.(scope(event.kind), shown, routing);
+        };
+        // Until the start succeeds the prompt does not exist for anyone: not in
+        // pending snapshots, not answerable. A failed start discards it unseen.
+        const held = this.starting.get(turn.turnId);
+        if (held) held.push(offer);
+        else offer();
+        return;
+      }
+      case "edit": {
+        const decide = () => {
+          if (this.stopping) {
+            this.deps.port.declineFixtureEdit(event.providerRequestId);
+            return;
+          }
+          const work = this.fixtureEdit(turn, event).catch(() => undefined).finally(() => this.editing.delete(work));
+          this.editing.add(work);
+        };
+        const held = this.starting.get(turn.turnId);
+        if (held) held.push(decide);
+        else decide();
+        return;
+      }
+      case "done":
+        publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
+    }
+  }
+
+  /**
+   * `missing` only when the owner's authority otherwise stands (grant, epoch,
+   * binding and repository, for Run agent) and Edit alone is absent, now or at
+   * the turn's start. Any other failure, a repository that can't be verified
+   * included, is `unestablished`: not a refusal, and never a prompt.
+   */
+  private editStanding(turn: Turn): "granted" | "missing" | "unestablished" {
+    const owner: RemotePrincipal = {
+      hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.ownerId, grantEpoch: turn.grantEpoch,
+    };
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
+    };
+    if (!this.recheck(owner, "run-agent", target, turn.workspaceId).ok) return "unestablished";
+    if (!turn.editAtStart) return "missing";
+    // Repository approval was just verified; the grant and clock are read again last.
+    const edit = this.finalCheck(owner, "edit", target, turn.workspaceId);
+    if (edit.ok) return "granted";
+    return edit.reason === "capability-not-granted" ? "missing" : "unestablished";
+  }
+
+  /**
+   * The turn's one controlled edit. It needs Edit granted when the turn
+   * started and again immediately before the write, under the turn's own
+   * grant epoch and binding, and a claim on the receipt of the operation that
+   * started the turn, so it happens at most once. The engine checks the path.
+   */
+  private async fixtureEdit(turn: Turn, event: Extract<HostAgentEvent, { kind: "edit" }>): Promise<void> {
+    const owner: RemotePrincipal = {
+      hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.ownerId, grantEpoch: turn.grantEpoch,
+    };
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
+    };
+    const current = () => turn.editAtStart && this.turns.get(turn.turnId) === turn && this.turnBindingCurrent(turn);
+    const allowed = () => current() && this.recheck(owner, "edit", target, turn.workspaceId).ok;
+    let claimed = false;
+    try {
+      claimed = allowed() && this.deps.fixtureEdits?.claim({
+        operationId: turn.operationId, turnId: turn.turnId, workspaceId: turn.workspaceId, path: event.path,
+      }) === true;
+    } catch {
+      claimed = false;
+    }
+    // The record settles inside the port, before the provider reports the
+    // outcome: completion is never shown for an edit the host has not recorded.
+    // A failure the port could not classify leaves the claim, which nothing
+    // ever retries.
+    await this.deps.port.writeFixtureFile({
+      nativeWorkspaceId: turn.nativeWorkspaceId, repositoryId: turn.repositoryId, providerRequestId: event.providerRequestId,
+      verify: () => claimed && allowed(),
+      // Repository approval can run Git for seconds; this runs none.
+      authorize: () => claimed && current() && this.finalCheck(owner, "edit", target, turn.workspaceId).ok,
+      settle: outcome => {
+        if (claimed) this.deps.fixtureEdits?.settle(turn.operationId, outcome);
+      },
+    });
+  }
+
+  /**
+   * Stopping: no new controlled edit starts, and every one already decided
+   * settles (written, refused or uncertain, and recorded) before this
+   * returns. The host releases nothing the edits use until then.
+   */
+  async drainEdits(): Promise<void> {
+    this.stopping = true;
+    while (this.editing.size || this.redactions.size) await Promise.allSettled([...this.editing, ...this.redactions]);
+  }
+
+  get outstandingEdits(): number {
+    return this.editing.size;
+  }
+
+  /** A turn in this native workspace has not finished, whatever became of its binding. */
+  hasTurnIn(nativeWorkspaceId: string): boolean {
+    return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
+  }
+
+  /**
+   * Records one transcript entry in the same synchronous step that publishes
+   * it. An entry that can't be written never stops the turn or its live
+   * events: it is counted, reads report the count, and the next entry that is
+   * written records it as a gap first.
+   */
+  private recordTranscript(
+    turn: Pick<Turn, "workspaceId" | "bindingGeneration" | "chatId" | "turnId">,
+    entry: HostTranscriptEntryInput,
+  ): void {
+    if (!this.deps.transcript) return;
+    const key = transcriptKey(turn.workspaceId, turn.bindingGeneration, turn.chatId);
+    const missing = this.unrecorded.get(key) ?? 0;
+    const ended = this.endedUnrecorded.get(key);
+    try {
+      this.deps.transcript.append(
+        { workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, chatId: turn.chatId, turnId: turn.turnId, ...entry },
+        missing ? { missingBefore: missing, closeTurns: [...(ended ?? [])] } : {},
+      );
+      this.unrecorded.delete(key);
+      this.endedUnrecorded.delete(key);
+    } catch {
+      this.unrecorded.set(key, missing + 1);
+      // The turn's open record stays, so a restart before the next recorded
+      // entry still shows this chat's history as incomplete.
+      if (entry.kind === "done") this.endedUnrecorded.set(key, (ended ?? new Set()).add(turn.turnId));
+      try {
+        this.deps.transcript.noteUnrecorded(turn.turnId);
+      } catch {
+        // The open record alone still marks the turn incomplete.
+      }
+    }
+  }
+
+  /** Entries of one chat published but not yet recorded, if any. */
+  private unrecordedOf(workspaceId: string, bindingGeneration: number, chatId: string): { unrecorded: number } | Record<string, never> {
+    const missing = this.unrecorded.get(transcriptKey(workspaceId, bindingGeneration, chatId));
+    return missing ? { unrecorded: missing } : {};
+  }
+
+  /**
+   * The authoritative list of this controller's own unanswered prompts, as the
+   * host holds them now and with their original deadlines: what a reconnecting
+   * controller uses when its replay buffer can't cover the gap. Only the turn's
+   * owner, under the grant epoch the turn ran under, ever sees a prompt here,
+   * and only while its binding, repository approval and deadline still stand.
+   */
+  async pendingRequests(session: RemotePrincipal): Promise<HostResult> {
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!standing.ok) return refuse(standing.reason);
+    const approved = this.approvalOnce();
+    const offered = [...this.pending.values()].filter(pending => this.promptOffered(session, pending, approved));
+    // Verification can take seconds: the grant and every deadline are read again, last, for the snapshot as returned.
+    const now = this.now();
+    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    if (!last.ok) return refuse(last.reason);
+    const requests = offered
+      .filter(pending => pending.expiresAt > now && this.pending.get(pending.requestId) === pending)
+      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
+      .map(pending => ({ ...pending.event }));
+    return { ok: true, result: { requests } };
+  }
+
+  /** Whether the host still holds this prompt, unanswered and unexpired, at this resolver epoch. */
+  promptLive(requestId: string, resolverEpoch: number): boolean {
+    const pending = this.pending.get(requestId);
+    return !!pending && pending.resolverEpoch === resolverEpoch && pending.expiresAt > this.now();
+  }
+
+  private promptOffered(session: RemotePrincipal, pending: Pending, approved: (repositoryId: string) => boolean): boolean {
+    if (pending.turnOwnerId !== session.controllerId || pending.grantEpoch !== session.grantEpoch) return false;
+    if (pending.expiresAt <= this.now()) return false;
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: pending.repositoryId,
+      nativeWorkspaceId: pending.nativeWorkspaceId, bindingGeneration: pending.bindingGeneration,
+    };
+    return this.recheck(session, "run-agent", target, pending.workspaceId, approved).ok;
+  }
+
+  /**
+   * Ends every turn whose prompt went unanswered past its expiry. Nobody else
+   * answers in the owner's place: the turn is cancelled, and its `done`
+   * reaches controllers like any other. Run periodically while serving.
+   */
+  async expirePending(): Promise<number> {
+    const now = this.now();
+    const expired = [...this.pending.values()].filter(pending => pending.expiresAt <= now);
+    for (const pending of expired) await this.expire(pending);
+    return expired.length;
+  }
+
+  /** The default response window, never longer than the owner's grant or the provider's own deadline. */
+  private promptExpiry(turn: Turn, deadline: number | undefined): number {
+    const limits = [this.now() + PERMISSION_RESPONSE_TIMEOUT_MS];
+    const grantExpiry = this.deps.grant(turn.ownerId)?.expiresAt;
+    if (grantExpiry !== undefined) limits.push(grantExpiry);
+    if (deadline !== undefined && Number.isFinite(deadline)) limits.push(deadline);
+    return Math.min(...limits);
+  }
+
+  private async expire(pending: Pending): Promise<void> {
+    if (this.pending.get(pending.requestId) !== pending) return;
+    this.pending.delete(pending.requestId);
+    await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
+    // A provider that reported no `done` for the cancel leaves nothing behind either.
+    this.forgetTurn(pending.turnId);
+  }
+
+  /**
+   * Run once at startup, before serving. A reservation with no binding is a
+   * create that an earlier run interrupted: it is bound when the engine proves
+   * the workspace complete, abandoned when nothing exists, and otherwise left
+   * for the host administrator. Its receipt stays `unknown` either way, because
+   * the run that claimed it is gone.
+   */
+  async reconcileReservations(): Promise<{ bound: number; abandoned: number; unresolved: number }> {
+    const counts = { bound: 0, abandoned: 0, unresolved: 0 };
+    for (const reservation of this.deps.bindings.unboundReservations(this.deps.hostId, this.deps.profileId)) {
+      if (this.creating.has(reservation.operationId)) continue;
+      // One reservation's repository can be unavailable without holding up
+      // the others: anything that can't be proven stays unresolved.
+      const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
+      if (state === "complete") {
+        this.deps.bindings.bindReservation(reservation.operationId);
+        this.membershipRevision += 1;
+        counts.bound += 1;
+      } else if (state === "absent") {
+        this.deps.bindings.abandonReservation(reservation.operationId);
+        counts.abandoned += 1;
+      } else {
+        counts.unresolved += 1;
+      }
+    }
+    return counts;
+  }
+
+  /**
+   * Every workspace this controller may read, with each engine view. Verifying
+   * a repository runs synchronous Git probes, so collection verifies each
+   * repository once, not once per workspace; grants and bindings are still
+   * read for every row. Callers check each row again at delivery.
+   */
+  private async collectWorkspaces(
+    session: RemotePrincipal, withChats: boolean,
+  ): Promise<Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView; chats: HostChatView[] }>> {
+    const collected: Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView; chats: HostChatView[] }> = [];
+    const collecting = this.approvalOnce();
+    for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
+      const target = workspaceTarget(binding);
+      if (!this.recheck(session, "read", target, binding.workspaceId, collecting).ok) continue;
+      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
+      if (!view) continue;
+      const chats = withChats ? await this.deps.port.listChats(binding.nativeWorkspaceId) : [];
+      collected.push({ workspaceId: binding.workspaceId, target, view, chats });
+    }
+    return collected;
+  }
+
+  /**
+   * The first half of a snapshot: everything that needs the engine. The
+   * returned `capture` is synchronous and reads only what the host holds
+   * (grants, bindings, prompts, the host.db transcript), so the transport can
+   * take the stream cursor in the same step: an event is either reflected in
+   * the snapshot or arrives after its cursor, never both and never neither.
+   * Chat and workspace membership is collected under one revision: when it
+   * moved during collection, collection runs again; when it moved after,
+   * `capture` returns null and the transport prepares again.
+   */
+  async prepareSnapshot(session: RemotePrincipal): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult | null }> {
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return { ok: false, reason: "wrong-host" };
+    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!standing.ok) return { ok: false, reason: standing.reason };
+    let collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>> | undefined;
+    let revision = -1;
+    for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS && revision !== this.membershipRevision; attempt += 1) {
+      revision = this.membershipRevision;
+      try {
+        collected = await this.collectWorkspaces(session, true);
+      } catch {
+        return { ok: false, reason: "failed" };
+      }
+    }
+    if (!collected || revision !== this.membershipRevision) return { ok: false, reason: "failed" };
+    const rowsCollected = collected;
+    return {
+      ok: true,
+      capture: () => (revision === this.membershipRevision ? this.captureSnapshot(session, rowsCollected) : null),
+    };
+  }
+
+  /** The synchronous half of a snapshot, bounded as a whole (`HOST_SNAPSHOT_LIMITS`). */
+  private captureSnapshot(
+    session: RemotePrincipal, collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>>,
+  ): HostResult {
+    const limits = this.deps.snapshotLimits ?? HOST_SNAPSHOT_LIMITS;
+    const now = this.now();
+    const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    if (!still.ok) return refuse(still.reason);
+    const approved = this.approvalOnce();
+    const rows = collected.filter(row => this.recheck(session, "read", row.target, row.workspaceId, approved).ok);
+    const offered = [...this.pending.values()]
+      .filter(pending => this.promptOffered(session, pending, approved) && pending.expiresAt > now)
+      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId));
+    const requests = offered.map(pending => ({ ...pending.event }));
+    const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8") + 1;
+    // Fixed parts first: the flags, then the prompts, which are few and the owner's alone.
+    let budget = limits.maxBytes - SNAPSHOT_ENVELOPE_BYTES
+      - size({ workspaces: [], requests: [], transcripts: [], transcriptsTruncated: true, workspacesTruncated: true });
+    budget -= size(requests);
+    if (budget < 0) return hostFailed();
+    const workspaces: Array<ReturnType<typeof workspaceResult> & { chats: Array<ReturnType<typeof chatResult>>; chatsTruncated?: true }> = [];
+    let workspacesTruncated = false;
+    for (const row of rows) {
+      const newest = [...row.chats].sort((a, b) => b.updatedAt - a.updatedAt || a.chatId.localeCompare(b.chatId));
+      const chats = newest.slice(0, limits.chatsPerWorkspace).map(chatResult);
+      const entry = {
+        ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), chats,
+        ...(newest.length > chats.length ? { chatsTruncated: true as const } : {}),
+      };
+      const cost = size(entry);
+      if (cost > budget) {
+        workspacesTruncated = true;
+        continue;
+      }
+      budget -= cost;
+      workspaces.push(entry);
+    }
+    const transcripts: Array<{ workspaceId: string; chatId: string; unrecorded?: number } & HostTranscriptWindow> = [];
+    let transcriptsTruncated = false;
+    const listed = new Map(rows.map(row => [row.workspaceId, row]));
+    for (const workspace of workspaces) {
+      const row = listed.get(workspace.workspaceId)!;
+      const generation = row.target.kind === "workspace" ? row.target.bindingGeneration : 0;
+      for (const chat of workspace.chats) {
+        const window = this.deps.transcript?.window({
+          workspaceId: row.workspaceId, bindingGeneration: generation, chatId: chat.chatId, limit: limits.transcriptEntries,
+        });
+        const gap = this.unrecordedOf(row.workspaceId, generation, chat.chatId);
+        if (!window?.entries.length && !("unrecorded" in gap)) continue;
+        const entry = { workspaceId: row.workspaceId, chatId: chat.chatId, ...(window ?? { entries: [], hasOlder: false }), ...gap };
+        const cost = size(entry);
+        if (cost > budget) {
+          transcriptsTruncated = true;
+          continue;
+        }
+        budget -= cost;
+        transcripts.push(entry);
+      }
+    }
+    const deliveredAt = this.now();
+    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, deliveredAt);
+    if (!last.ok) return refuse(last.reason);
+    // The same final check as pendingRequests(): a prompt that expired or was
+    // answered while the transcripts were read is not delivered. Leaving one
+    // out only shrinks what the budget already allowed for.
+    const delivered = offered
+      .filter(pending => pending.expiresAt > deliveredAt && this.pending.get(pending.requestId) === pending)
+      .map(pending => ({ ...pending.event }));
+    return {
+      ok: true,
+      result: {
+        workspaces, requests: delivered, transcripts, transcriptsTruncated, ...(workspacesTruncated ? { workspacesTruncated } : {}),
+      },
+    };
+  }
+
+  /** Agents are listed to a controller with Run agent in at least one granted repository. */
+  private agentListRefusal(session: RemotePrincipal): HostRefusal | null {
+    const grant = this.deps.grant(session.controllerId);
+    const standing = remoteGrantStanding(grant, session, this.now());
+    if (!standing.ok) return standing.reason;
+    return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).length ? null : "capability-not-granted";
+  }
+
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown): Promise<HostResult> {
+    if (operation === "workspace.list") {
+      if (destination) return refuse("invalid-request");
+      const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      if (!standing.ok) return refuse(standing.reason);
+      const collected = await this.collectWorkspaces(session, false);
+      // Every row is checked again once the last engine call returns: a row
+      // collected early whose repository was retired, grant narrowed or binding
+      // remapped while later rows loaded is left out.
+      const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      if (!still.ok) return refuse(still.reason);
+      const delivering = this.approvalOnce();
+      const workspaces = collected
+        .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
+        .map(row => workspaceResult(row.workspaceId, row.view, row.target.repositoryId));
+      // Delivery verification runs Git too: a grant that lapsed during it
+      // refuses the whole list rather than returning the rows checked earlier.
+      const delivered = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      if (!delivered.ok) return refuse(delivered.reason);
+      return { ok: true, result: { workspaces } };
+    }
+
+    if (operation === "agents.list") {
+      if (destination) return refuse("invalid-request");
+      const refusal = this.agentListRefusal(session);
+      if (refusal) return refuse(refusal);
+      if (!this.deps.port.listAgents) return refuse("not-available");
+      const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
+      // Detection runs provider CLIs; the grant may have changed meanwhile.
+      const still = this.agentListRefusal(session);
+      return still ? refuse(still) : { ok: true, result: list };
+    }
+
+    if (destination?.kind !== "workspace") return refuse("invalid-request");
+    if (destination.hostId !== session.hostId) return refuse("wrong-host");
+    const binding = this.trustedBinding(destination.workspaceId);
+    if (!binding) return refuse("unknown-workspace");
+    const target = workspaceTarget(binding);
+    const before = this.recheck(session, "read", target, binding.workspaceId);
+    if (!before.ok) return refuse(before.reason);
+
+    if (operation === "PTY_LIST") {
+      if (!this.deps.port.terminal || target.kind !== "workspace") return refuse("not-available");
+      const allowed = () => this.terminalAllowed(session, target, binding.workspaceId);
+      if (!allowed()) return refuse("capability-not-granted");
+      const result = await this.deps.port.terminal(binding.nativeWorkspaceId, binding.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch,
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+      }, { operation, params: params as TerminalQuery }, allowed);
+      const after = this.recheck(session, "terminal", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      if (!allowed()) return refuse("capability-not-granted");
+      return { ok: true, result: terminalView.parse(result) };
+    }
+    if (operation === "agents.signIn") {
+      // Answered only under every grant its sign-in took: the link and code are a way into the host's provider account.
+      for (const capability of ["edit", "terminal", "run-agent"] as const) {
+        const held = this.recheck(session, capability, target, binding.workspaceId);
+        if (!held.ok) return refuse(held.reason);
+      }
+      if (!this.deps.port.signInLinkState || target.kind !== "workspace") return refuse("not-available");
+      const { signInId } = params as z.infer<(typeof HOST_READ_PARAMS)["agents.signIn"]>;
+      const state = RemoteAgentSignInStateSchema.safeParse(this.deps.port.signInLinkState({
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch,
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+      }, signInId));
+      return state.success ? { ok: true, result: state.data } : hostFailed();
+    }
+    if (operation === "workspace.get") {
+      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      return view ? { ok: true, result: workspaceResult(binding.workspaceId, view, binding.repositoryId) } : refuse("unknown-workspace");
+    }
+    if (Object.hasOwn(checkoutReads, operation)) {
+      if (!this.deps.port.readCheckout) return refuse("not-available");
+      const request = { operation, params } as CheckoutRead;
+      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      const result = checkoutReadResults[request.operation].safeParse(value);
+      return result.success ? { ok: true, result: result.data } : hostFailed();
+    }
+    if (operation === "git.diff") {
+      const diff = await this.deps.port.diff(binding.nativeWorkspaceId, binding.repositoryId, HOST_DIFF_LIMITS);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      if (!diff) return refuse("unknown-workspace");
+      return {
+        ok: true,
+        result: {
+          files: diff.files.slice(0, HOST_DIFF_LIMITS.maxFiles).map(file => ({ path: file.path, additions: file.additions, deletions: file.deletions })),
+          patch: diff.patch, truncated: diff.truncated,
+        },
+      };
+    }
+    if (operation === "messages.window") {
+      const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
+      if (!this.deps.transcript) return refuse("not-available");
+      // Only a chat that lives in this workspace now; the transcript itself is the host's own record.
+      if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      const window = this.deps.transcript.window({
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation, chatId,
+        ...(before === undefined ? {} : { before }), ...(limit === undefined ? {} : { limit }),
+      });
+      const unrecorded = this.unrecordedOf(binding.workspaceId, binding.generation, chatId);
+      // The read can take long enough for the grant to lapse: access is checked again before delivery.
+      const delivering = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!delivering.ok) return refuse(delivering.reason);
+      return { ok: true, result: { chatId, ...window, ...unrecorded } };
+    }
+    const chats = await this.deps.port.listChats(binding.nativeWorkspaceId);
+    const after = this.recheck(session, "read", target, binding.workspaceId);
+    if (!after.ok) return refuse(after.reason);
+    return { ok: true, result: { chats: chats.map(chatResult) } };
+  }
+
+  /** Grant, binding and repository approval as they stand now, for a target resolved earlier; the clock is read last. */
+  private recheck(
+    session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null,
+    approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id),
+  ): Allowed {
+    const authorized = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
+    if (!authorized.ok) return authorized;
+    if (target.kind === "workspace") {
+      const binding = workspaceId ? this.trustedBinding(workspaceId) : undefined;
+      if (!binding) return { ok: false, reason: "unknown-workspace" };
+      if (binding.repositoryId !== target.repositoryId || binding.nativeWorkspaceId !== target.nativeWorkspaceId ||
+        binding.generation !== target.bindingGeneration)
+        return { ok: false, reason: "binding-changed" };
+    }
+    if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
+    // Approval can run Git for seconds: the grant, and with it its expiry, is read again last.
+    return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
+  }
+
+  /**
+   * Grant and binding as they stand now, without repository approval, so it
+   * runs no Git: the last check before a change or a delivery, after a
+   * `recheck` that verified the repository. The clock is read last.
+   */
+  private finalCheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): Allowed {
+    return this.recheck(session, capability, target, workspaceId, () => true);
+  }
+
+  private terminalAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    return this.finalCheck(session, "read", target, workspaceId).ok &&
+      this.finalCheck(session, "edit", target, workspaceId).ok &&
+      this.finalCheck(session, "terminal", target, workspaceId).ok;
+  }
+
+  /** Repository approval remembered for one synchronous pass over many rows. */
+  private approvalOnce(): (repositoryId: string) => boolean {
+    const seen = new Map<string, boolean>();
+    return repositoryId => {
+      let approved = seen.get(repositoryId);
+      if (approved === undefined) {
+        approved = this.deps.port.repositoryApproved(repositoryId);
+        seen.set(repositoryId, approved);
+      }
+      return approved;
+    };
+  }
+
+  /** Throws when access changed; used before anything the operation would change. */
+  private assertAccess(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): void {
+    const allowed = this.recheck(session, capability, target, workspaceId);
+    if (!allowed.ok) throw new AccessChanged(allowed.reason);
+  }
+
+  private turnBindingCurrent(turn: Turn): boolean {
+    const binding = this.trustedBinding(turn.workspaceId);
+    return !!binding && binding.nativeWorkspaceId === turn.nativeWorkspaceId &&
+      binding.generation === turn.bindingGeneration && binding.repositoryId === turn.repositoryId;
+  }
+
+  /** Ends a turn the host can no longer drive; its `done` reaches onAgentEvent like any other. */
+  private async endTurnQuietly(turnId: string, chatId: string, nativeWorkspaceId: string): Promise<void> {
+    try {
+      await this.deps.port.cancelTurn({ nativeWorkspaceId, chatId, turnId });
+    } catch {
+      // Nothing more the host can do; the caller drops the turn's state either way.
+    }
+  }
+
+  /** Ends a turn nothing can answer for, without waiting: its `done` arrives before it is forgotten. */
+  private abandonTurn(turn: Pick<Turn, "turnId" | "chatId" | "nativeWorkspaceId">): void {
+    void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => this.forgetTurn(turn.turnId));
+  }
+
+  private forgetTurn(turnId: string): void {
+    for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
+    this.turns.delete(turnId);
+  }
+
+  private trustedBinding(workspaceId: string): RemoteWorkspaceBinding | undefined {
+    const found = this.deps.bindings.get(workspaceId);
+    const binding = found && RemoteWorkspaceBindingSchema.safeParse(found).success ? found : undefined;
+    return binding && binding.workspaceId === workspaceId && binding.hostId === this.deps.hostId &&
+      binding.profileId === this.deps.profileId ? binding : undefined;
+  }
+
+  private async requireChatIn(chatId: string, nativeWorkspaceId: string): Promise<void> {
+    if (await this.deps.port.chatWorkspace(chatId) !== nativeWorkspaceId) throw new HostFailure("chat-not-in-workspace");
+  }
+
+  private async execute(
+    operationId: string,
+    operation: HostOperationName,
+    params: unknown,
+    target: RemoteResolvedTarget,
+    session: RemotePrincipal,
+    workspaceId: string | null,
+    capability: RemoteCapability,
+  ): Promise<unknown> {
+    this.assertAccess(session, capability, target, workspaceId);
+    if (operation === "workspace.create") {
+      if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
+      return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>) };
+    }
+    if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
+    const native = target.nativeWorkspaceId;
+
+    if (operation === "AGENT_SIGN_IN") {
+      // A sign-in runs the provider's own program outside the workspace sandbox, and is host-wide: the account it
+      // signs in to then serves every controller with Run agent on this host, in every repository. It takes every
+      // grant a real agent turn does, here and on every later read or write of its terminal. That adds no power to
+      // what such a controller already has: an agent's tools run as the host account and can reach its files.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      if (!this.deps.port.signIn) throw new HostFailure("sign-in-unavailable");
+      const { provider, cols, rows } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN"]>;
+      const result = await this.deps.port.signIn(native, target.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
+      }, { provider, cols, rows }, () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      if (result === "busy") throw new HostFailure("sign-in-busy");
+      if (result === "unsupported") throw new HostFailure("sign-in-unsupported");
+      if (result == null) throw new HostFailure("sign-in-unavailable");
+      const verified = terminalResults.PTY_CREATE.safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+
+    if (operation === "AGENT_SIGN_IN_LINK" || operation === "AGENT_SIGN_IN_CANCEL") {
+      // The same login as AGENT_SIGN_IN with no terminal, under the same grants.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      const scope = { controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration };
+      if (operation === "AGENT_SIGN_IN_CANCEL") {
+        if (!this.deps.port.cancelSignInLink) throw new HostFailure("sign-in-unavailable");
+        const { signInId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_CANCEL"]>;
+        return { cancelled: this.deps.port.cancelSignInLink(scope, signInId) };
+      }
+      if (!this.deps.port.signInLink) throw new HostFailure("sign-in-unavailable");
+      const { provider } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_LINK"]>;
+      const result = await this.deps.port.signInLink(native, target.repositoryId, scope, provider,
+        () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      if (result === "busy") throw new HostFailure("sign-in-busy");
+      if (result == null) throw new HostFailure("sign-in-unavailable");
+      const verified = RemoteAgentSignInLinkResultSchema.safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+
+    if (Object.hasOwn(terminalChanges, operation)) {
+      const command = { operation, params } as TerminalChange;
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      const result = await this.deps.port.terminal?.(native, target.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
+      }, command, () => this.terminalAllowed(session, target, workspaceId));
+      if (result == null) throw new HostFailure("host-operation-failed");
+      const verified = terminalResults[command.operation].safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+    if (Object.hasOwn(checkoutWrites, operation)) {
+      const request = { operation, params } as CheckoutWrite;
+      this.assertAccess(session, "read", target, workspaceId);
+      const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
+        operation === "git.abort";
+      if (switching) this.assertAccess(session, "edit", target, workspaceId);
+      const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
+        (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
+        this.finalCheck(session, "read", target, workspaceId).ok;
+      if (switching) this.membershipRevision++;
+      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize, {
+        ...session, workspaceId, bindingGeneration: target.bindingGeneration,
+      }).finally(() => {
+        if (switching) this.membershipRevision++;
+      });
+      if (result == null) throw new HostFailure("host-operation-failed");
+      const verified = checkoutWriteResults[request.operation].safeParse(result);
+      if (!verified.success) throw new CheckoutUncertain();
+      return verified.data;
+    }
+    if (operation === "chats.upsert") {
+      const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;
+      // Before and after the write: a snapshot collecting across it collects again.
+      this.membershipRevision += 1;
+      const claim = await this.deps.port.upsertChatIfOwnedOrAbsent(native, chat).finally(() => {
+        this.membershipRevision += 1;
+      });
+      if (claim.status === "foreign") throw new HostFailure("chat-not-in-workspace");
+      if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
+      return { chat: chatResult(claim.chat) };
+    }
+    if (operation === "AGENT_PROMPT") {
+      const { chatId, prompt } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
+      this.assertAccess(session, "read", target, workspaceId);
+      await this.requireChatIn(chatId, native);
+      this.assertAccess(session, capability, target, workspaceId);
+      this.assertAccess(session, "read", target, workspaceId);
+      const turnId = this.newId();
+      // Durable before the provider starts: if the host stops before the
+      // turn's last entry is recorded, the next start shows the gap.
+      if (this.deps.transcript) {
+        try {
+          this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId });
+        } catch {
+          throw new HostFailure("host-operation-failed");
+        }
+      }
+      // Recording the turn can outlast the grant: both capabilities are checked
+      // again, without Git, before the provider starts.
+      const starting = this.finalCheck(session, capability, target, workspaceId);
+      const reading = starting.ok ? this.finalCheck(session, "read", target, workspaceId) : starting;
+      if (!reading.ok) {
+        try {
+          this.deps.transcript?.closeTurn(turnId);
+        } catch {
+          // Left open, a restart records a gap: incomplete is never shown as whole.
+        }
+        throw new AccessChanged(reading.reason);
+      }
+      const terminalAtStart = this.terminalAllowed(session, target, workspaceId);
+      const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
+      // Recorded before the provider starts: a provider may raise its first
+      // prompt synchronously, and that prompt belongs to this turn's owner.
+      this.turns.set(turnId, {
+        turnId, workspaceId, chatId, repositoryId: target.repositoryId, nativeWorkspaceId: native,
+        bindingGeneration: target.bindingGeneration, ownerId: session.controllerId, grantEpoch: session.grantEpoch,
+        operationId, editAtStart,
+      });
+      // Events a provider raises while starting are held until the start
+      // succeeds: a failed start publishes nothing, prompts included.
+      const held: Array<() => void> = [];
+      this.starting.set(turnId, held);
+      // The port's ownership lookup is awaited after the check above: the
+      // same Git-free check runs again last, just before the provider starts.
+      const last: { check: Allowed } = { check: reading };
+      let started: boolean;
+      try {
+        started = await this.deps.port.startTurn({
+          scope: { ...session, repositoryId: target.repositoryId },
+          nativeWorkspaceId: native, chatId, turnId, prompt,
+          mayRunCommand: () => terminalAtStart && this.terminalAllowed(session, target, workspaceId),
+          authorize: () => {
+            const runAgain = this.finalCheck(session, capability, target, workspaceId);
+            last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;
+            return last.check.ok;
+          },
+        });
+      } catch (error) {
+        // A provider that fails after it started may still be running the turn:
+        // end it, so the chat is not left with a turn nobody can reach.
+        this.starting.delete(turnId);
+        this.forgetTurn(turnId);
+        await this.endTurnQuietly(turnId, chatId, native);
+        // Nothing it reported was published or recorded: its transcript is whole.
+        try {
+          this.deps.transcript?.closeTurn(turnId);
+        } catch {
+          // Left open, a restart records a gap: incomplete is never shown as whole.
+        }
+        throw error;
+      }
+      if (!started) {
+        this.starting.delete(turnId);
+        this.forgetTurn(turnId);
+        try {
+          this.deps.transcript?.closeTurn(turnId);
+        } catch {
+          // Left open, a restart records a gap: incomplete is never shown as whole.
+        }
+        if (last.check.ok) throw new HostFailure("host-operation-failed");
+        throw new AccessChanged(last.check.reason);
+      }
+      this.starting.delete(turnId);
+      // The prompt that started the turn is recorded once, with the turn's
+      // first reported output, so a restart restores the whole conversation.
+      // The receipt makes this operation run at most once.
+      this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, { kind: "user", text: prompt });
+      for (const deliver of held) deliver();
+      return { turnId };
+    }
+    if (operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
+      // A choice for the chat's real agent turns, under every grant such a turn takes.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      const { chatId } = params as { chatId: string };
+      await this.requireChatIn(chatId, native);
+      let saved: "saved" | "invalid" | "not-available" | undefined;
+      let result: { modeId: string; appliesTo: "next-turn" } | { modelId: string | null; appliesTo: "next-turn" };
+      if (operation === "AGENT_SET_MODE") {
+        const { modeId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODE"]>;
+        saved = await this.deps.port.setChatMode?.(native, chatId, modeId);
+        result = { modeId, appliesTo: "next-turn" };
+      } else {
+        const { modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
+        saved = await this.deps.port.setChatModel?.(native, chatId, modelId);
+        result = { modelId, appliesTo: "next-turn" };
+      }
+      if (saved === "invalid") throw new HostFailure("agent-choice-invalid");
+      if (saved !== "saved") throw new HostFailure("agent-choice-unavailable");
+      return result;
+    }
+    const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
+    await this.requireChatIn(chatId, native);
+    this.assertAccess(session, capability, target, workspaceId);
+    const turn = this.turns.get(turnId);
+    // A turn that already ended: a late Stop never reaches whatever runs now.
+    if (!turn) return { cancelled: false };
+    if (turn.chatId !== chatId || turn.workspaceId !== workspaceId || turn.nativeWorkspaceId !== native ||
+      turn.bindingGeneration !== target.bindingGeneration || turn.ownerId !== session.controllerId ||
+      turn.grantEpoch !== session.grantEpoch)
+      throw new HostFailure("turn-not-owned");
+    const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId });
+    return { cancelled: result.cancelled === true };
+  }
+
+  /**
+   * The remote id and the native id are reserved together before the engine
+   * creates anything, so a crash at any point leaves a record naming both. A
+   * create the engine cannot prove finished or absent reports `unknown`.
+   */
+  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
+    let reservation: WorkspaceReservation;
+    try {
+      reservation = this.deps.bindings.reserve({
+        operationId, workspaceId: this.newId(), hostId: this.deps.hostId, profileId: this.deps.profileId,
+        repositoryId, nativeWorkspaceId: this.deps.port.allocateNativeWorkspaceId(input.prompt),
+      });
+    } catch (error) {
+      // Nothing was reserved, so the engine was never asked to create anything.
+      this.diagnose(operationId, "reserve", error, "failed");
+      throw error;
+    }
+    this.creating.add(operationId);
+    try {
+      let created: { nativeWorkspaceId: string } | undefined;
+      try {
+        created = await this.deps.port.createWorkspace({
+          operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
+          repositoryId, ...input,
+        });
+      } catch (error) {
+        const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
+        if (state !== "complete") this.diagnose(operationId, "engine-create", error, state === "absent" ? "failed" : "unknown");
+        if (state === "absent") {
+          this.deps.bindings.abandonReservation(operationId);
+          throw new HostFailure("host-operation-failed");
+        }
+        // Only a workspace the engine proves is this reservation's own is bound:
+        // an "already exists" refusal names someone else's workspace.
+        if (state !== "complete") throw new OutcomeUnknown();
+      }
+      if (created && created.nativeWorkspaceId !== reservation.nativeWorkspaceId) throw new OutcomeUnknown();
+      try {
+        this.deps.bindings.bindReservation(operationId);
+        this.membershipRevision += 1;
+      } catch (error) {
+        // The workspace exists and its reservation still names it: reconciling
+        // at the next start binds it, so the outcome is unknown, not failed.
+        this.diagnose(operationId, "bind", error, "unknown");
+        throw new OutcomeUnknown();
+      }
+      return reservation.workspaceId;
+    } finally {
+      this.creating.delete(operationId);
+    }
+  }
+
+  private diagnose(operationId: string, stage: HostDiagnostic["stage"], error: unknown, outcome: HostDiagnostic["outcome"]): void {
+    try {
+      this.deps.diagnostic?.({ operationId, operation: "workspace.create", stage, category: hostDiagnosticCategory(error), outcome });
+    } catch {
+      // A log that can't be written never changes the operation's outcome.
+    }
+  }
+}
+
+function transcriptKey(workspaceId: string, bindingGeneration: number, chatId: string): string {
+  return `${workspaceId}\0${bindingGeneration}\0${chatId}`;
+}
+
+/**
+ * Explicit field lists: whatever else the engine returns stays on the host.
+ * The repository is named by the id the host's owner approved it under,
+ * which is also its display name; never by its folder.
+ */
+function workspaceResult(workspaceId: string, view: HostWorkspaceView, repositoryId: string) {
+  return {
+    workspaceId, branch: view.branch, title: view.title, status: view.status,
+    repository: { repositoryId, name: repositoryId },
+  };
+}
+
+function chatResult(chat: HostChatView) {
+  return { chatId: chat.chatId, title: chat.title, agentId: chat.agentId, updatedAt: chat.updatedAt };
+}

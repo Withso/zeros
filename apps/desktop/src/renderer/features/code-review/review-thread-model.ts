@@ -84,6 +84,8 @@ export interface CodeReviewOperations {
     resolved: boolean,
   ) => Promise<void>;
   deleteComment?: (thread: CodeReviewThreadItem, commentId: string) => Promise<void>;
+  /** Present when the workspace store can edit a person's own comments. */
+  editComment?: (thread: CodeReviewThreadItem, commentId: string, body: string) => Promise<void>;
   loadMoreComments?: (thread: CodeReviewThreadItem) => Promise<void>;
 }
 
@@ -113,7 +115,7 @@ export function reviewThreadRenderVersion(
       thread.commentCount,
       thread.commentsComplete,
       thread.commentsCursor,
-      thread.comments.map((comment) => comment.id),
+      thread.comments.map((comment) => [comment.id, comment.editedAt]),
     ]);
     renderVersions.set(thread, version);
   }
@@ -121,6 +123,7 @@ export function reviewThreadRenderVersion(
 }
 
 export function reviewRangeLabel(anchor: CodeReviewAnchor): string {
+  if (anchor.scope === "file") return "Whole file";
   const side =
     anchor.side === "old" ? "Old " : anchor.side === "new" ? "New " : "";
   return anchor.startLine === anchor.endLine

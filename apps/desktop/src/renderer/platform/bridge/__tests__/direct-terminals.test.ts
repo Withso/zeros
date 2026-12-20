@@ -84,6 +84,17 @@ describe("a cloud terminal's transport", () => {
     expect(calls("cloud_terminal_send")).toEqual([]);
   });
 
+  it("sends the scrollback size on the direct socket, the relay and the Local engine", async () => {
+    const scrollbackBytes = 10 * 1024 * 1024;
+    const client = bridge();
+    await create(client, "t1", { scrollbackBytes });
+    expect((calls("cloud_terminal_send")[0]!.frame as Record<string, unknown>).scrollbackBytes).toBe(scrollbackBytes);
+    openReply = { direct: false, reason: "rate_limited" };
+    await create(client, "t2", { scrollbackBytes });
+    await bridgePtyCreate(client as unknown as RuntimeClient, { sessionId: "local-1", cwd: "/Users/me/app", cols: 80, rows: 24, scrollbackBytes });
+    expect(client.request.mock.calls.map(([message]) => message.scrollbackBytes)).toEqual([scrollbackBytes, scrollbackBytes]);
+  });
+
   it("keeps a direct terminal direct across a reattach and does not ask again", async () => {
     const client = bridge();
     await create(client, "t1");

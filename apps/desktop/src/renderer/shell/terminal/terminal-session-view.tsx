@@ -14,6 +14,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import type { PtyWriteMessage } from "@zeros/protocol/messages";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
+import { terminalScrollbackLines } from "@zeros/protocol/terminal-scrollback";
 import "@xterm/xterm/css/xterm.css";
 // DOM renderer by design: xterm v6 has no canvas addon, and `@xterm/addon-webgl`
 // would hit Chromium's ~16 active WebGL contexts per renderer, which
@@ -31,6 +32,9 @@ import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
+import { trackTerminalOutput } from "./terminal-chat-output";
+import { addTerminalSelectionToChat } from "./terminal-chat-attach";
+import { TerminalAddToChat } from "./terminal-add-to-chat";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import {
   TERMINAL_FONT_FAMILY,
@@ -61,6 +65,10 @@ import {
 } from "./terminal-resize-scheduler";
 import { isContinuousLayoutResizeActive } from "./continuous-layout-resize";
 import { isUsableTerminalDimensions } from "./terminal-dimensions";
+import {
+  getTerminalScrollbackBytes,
+  subscribeTerminalScrollbackBytes,
+} from "../../features/settings/terminal-scrollback";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
@@ -180,6 +188,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const restartOnKeyRef = useRef(restartOnKey);
   restartOnKeyRef.current = restartOnKey;
   const xtermRef = useRef<XTerm | null>(null);
+  /** The terminal a chat can take output from; ephemeral and sign-in
+   *  terminals offer none. */
+  const [chatTerm, setChatTerm] = useState<XTerm | null>(null);
   const keyboardRef = useRef<ReturnType<typeof registerTerminalKeyboard>>(undefined);
   const fitRef = useRef<FitAddon | null>(null);
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
@@ -276,13 +287,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       fontSize: TERMINAL_FONT_SIZE_PX,
       cursorBlink: true,
       cursorStyle: "bar",
-      // xterm's buffer costs ~12 bytes/cell, so scrollback × cols is resident
-      // memory PER terminal — and terminals stay mounted across the retained
-      // folder deck. 10k lines × ~200 cols was ~25 MB apiece; 2k keeps deep
-      // history for real use while capping the fleet's floor. The engine-side
-      // reattach mirror replays ~256 KB anyway, so deeper renderer scrollback
-      // only ever outlives a live attach, never a reattach.
-      scrollback: 2_000,
+      // Scrollback × cols is resident memory per terminal, and terminals stay
+      // mounted across the retained folder deck, so the chosen size becomes
+      // rows from the width and follows resizes.
+      scrollback: terminalScrollbackLines(getTerminalScrollbackBytes(), 80),
       allowProposedApi: true,
       // Background comes from `surfaceToken` so this one shared component matches
       // whatever it sits on (--bg1 everywhere today — conversation pane agent terminals and
@@ -311,6 +319,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
+    const chatOutput = ephemeral || loginProvider ? undefined : trackTerminalOutput(sessionId, term);
+    if (chatOutput) setChatTerm(term);
     const writeToPty = (data: string, inputSource: PtyWriteMessage["inputSource"]) => {
       void ptyWrite({ sessionId, data, inputSource }).catch(() => {
         /* drop — pty likely exited */
@@ -390,6 +400,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         // paste handler, which adds bracketed-paste markers, so calling it pasted a
         // second copy. Returning false only stops xterm from also sending Ctrl+V (0x16)
         // to the PTY; it does not preventDefault, so exactly one paste happens.
+        return false;
+      }
+      // With a selection, ⌘L adds it to the chat; without one it reaches the
+      // shell (Ctrl+L clears the screen).
+      if (key === "l" && !evt.shiftKey && chatOutput && term.hasSelection()) {
+        addTerminalSelectionToChat(sessionId, term);
         return false;
       }
       if (key === "c" && term.hasSelection()) {
@@ -487,7 +503,14 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     // Mirror xterm grid resizes to the PTY. Also bound once; the
     // dim-equality check + createdRef latch keep a resize fired during
     // the spawn window (or after an exit) from IPC-ing a dead session.
+    const applyScrollback = () => {
+      const lines = terminalScrollbackLines(getTerminalScrollbackBytes(), term.cols);
+      if (term.options.scrollback !== lines) term.options.scrollback = lines;
+    };
+    applyScrollback();
+    const stopScrollback = subscribeTerminalScrollbackBytes(applyScrollback);
     term.onResize(({ cols: c, rows: r }) => {
+      applyScrollback();
       if (lastDimsRef.current.cols === c && lastDimsRef.current.rows === r) {
         return;
       }
@@ -591,6 +614,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       keyboardRef.current = undefined;
       localOutputRef.current?.dispose();
       localOutputRef.current = undefined;
+      stopScrollback();
+      chatOutput?.();
+      setChatTerm(null);
       term.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -701,6 +727,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           rows,
           ephemeral,
           loginProvider,
+          scrollbackBytes: getTerminalScrollbackBytes(),
           // A plain cloud shell comes back with its screen and directory after
           // the VM sleeps. Run, setup and agent terminals must launch again.
           ...(isCloudWorkspace(cwd) && !attachOnly && !ephemeral && !loginProvider &&
@@ -1136,6 +1163,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   return (
     <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
       <div ref={hostRef} className="size-full overflow-hidden" />
+      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} />
       {visible && linkDestination && (
         <div
           role="status"

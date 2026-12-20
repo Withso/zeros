@@ -180,78 +180,14 @@ describe("catalog reads through the real workspace facade", () => {
     },
   );
 
-  it.each([
-    "absent",
-    "retired",
-    "disconnected",
-    "old-engine",
-    "foreign-generation",
-    "foreign-execution",
-    "denied",
-  ])(
-    "refuses a %s peer without opening or falling back to Local",
-    async (condition) => {
-      const f = await fixture(true, condition !== "absent");
-      if (condition === "retired") f.client.clearCloudConnections();
-      if (condition === "disconnected") f.peer.status = "disconnected";
-      if (condition === "old-engine")
-        f.peer.supportsEngineCapability.mockReturnValue(false);
-      if (condition === "foreign-generation")
-        f.setIdentity("account-a:generation-8");
-      if (condition === "foreign-execution")
-        f.peer.executionIdentity.generation = 8;
-      if (condition === "denied") f.denyAccess();
-      await expect(
-        bridgeDesignCatalog(f.client, input, owner),
-      ).rejects.toThrow();
-      expect(f.requestConnected).not.toHaveBeenCalled();
-      expect(f.localSend).not.toHaveBeenCalled();
-      expect(f.request).not.toHaveBeenCalled();
-      expect(f.open).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    "account-ABA",
-    "generation",
-    "execution",
-    "access",
-    "replacement",
-    "disconnect",
-  ])("fences a held reply across %s", async (transition) => {
-    const f = await fixture();
-    let release!: (message: BridgeMessage) => void;
-    f.requestConnected.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-    );
-    const reading = bridgeDesignCatalog(f.client, input, owner);
-    expect(f.requestConnected).toHaveBeenCalledOnce();
-    if (transition === "account-ABA") f.client.clearCloudConnections();
-    if (transition === "generation") f.setIdentity("account-a:generation-8");
-    if (transition === "execution")
-      f.peer.executionIdentity = {
-        ...f.peer.executionIdentity,
-        authorityEpoch: 2,
-      };
-    if (transition === "access") f.denyAccess();
-    if (transition === "replacement") {
-      f.client.clearCloudConnections();
-      await f.client.warmWorkspace(scope);
-      f.open.mockClear();
-      f.request.mockClear();
-    }
-    if (transition === "disconnect") f.peer.status = "disconnected";
-    release({
-      type: "WORKSPACE_RESPONSE",
-      op: DESIGN_CATALOG_READ_OPERATION,
-      result: f.native,
-    } as unknown as BridgeMessage);
-    await expect(reading).rejects.toThrow();
-    expect(f.open).not.toHaveBeenCalled();
+  // A cloud owner's catalog is its VM's Design engine's, read on the Design socket
+  // (direct-design-engine.test.ts): a relay peer that lists the capability is never asked.
+  it.each([false, true])("never reads a cloud catalog through a relay peer or Local (warm peer %s)", async (admitted) => {
+    const f = await fixture(true, admitted);
+    await expect(bridgeDesignCatalog(f.client, input, owner)).rejects.toThrow();
+    expect(f.requestConnected).not.toHaveBeenCalled();
     expect(f.request).not.toHaveBeenCalled();
     expect(f.localSend).not.toHaveBeenCalled();
+    expect(f.open).not.toHaveBeenCalled();
   });
 });

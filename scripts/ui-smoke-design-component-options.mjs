@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
+import { openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 
 // The Controls section of a component frame (pricing.html as "Chat composer"
 // in the harness): present only for the frame itself, every row writes once
@@ -23,11 +23,25 @@ export async function runDesignComponentOptionsSmoke({ page, check }) {
   const previews = () => page.evaluate(() => window.__zerosHarnessComponentPreviewMessages());
   const frame = () => page.frameLocator('[data-design-frame="pricing.html"] iframe').first();
   const slider = (name) => section.getByRole("slider", { name, exact: true });
-  const selectComponent = () =>
-    expect(async () => {
+  // Rows live on the Layers tab; a main's options on the Controls tab.
+  const selectComponent = async () => {
+    await openLayersDrawer(page);
+    await expect(async () => {
       if ((await frameRow("pricing.html").getAttribute("aria-selected")) !== "true") await frameRow("pricing.html").click();
-      await expect(section).toHaveCount(1, { timeout: 2_000 });
+      await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true", { timeout: 1_000 });
     }).toPass();
+    await showPropertiesTab(page, "Controls");
+    await expect(section).toHaveCount(1);
+  };
+  const layer = (id) => page.locator(`[data-design-layer-id="${id}"]`);
+  const selectPrompt = async () => {
+    await openLayersDrawer(page);
+    // A main's frame row is its root layer: its layers sit right under it.
+    if (!(await layer("cc-prompt").count())) await frameRow("pricing.html").locator("[data-layer-disclosure]").click();
+    await layer("cc-prompt").click();
+    await expect(layer("cc-prompt")).toHaveAttribute("aria-selected", "true");
+    await showPropertiesTab(page);
+  };
   const settled = async (writesBefore) => {
     await expect.poll(writes).toBe(writesBefore + 1);
     // The write's generation arrives and the rows show it.
@@ -45,6 +59,7 @@ export async function runDesignComponentOptionsSmoke({ page, check }) {
   };
 
   // Plain frames and layers show no Options.
+  await openLayersDrawer(page);
   await frameRow("home.html").click();
   await expect(frameRow("home.html")).toHaveAttribute("aria-selected", "true");
   await waitForDesignInspectorSelection(page);
@@ -52,11 +67,7 @@ export async function runDesignComponentOptionsSmoke({ page, check }) {
   await selectComponent();
   const header = await page.locator("[data-design-inspector-header]").innerText();
   check("the selection header names the frame and says Component", header.includes("Chat composer") && header.includes("Component"), header);
-  const layer = (id) => page.locator(`[data-design-layer-id="${id}"]`);
-  if (!(await layer("cc-root").count())) await frameRow("pricing.html").locator("[data-layer-disclosure]").click();
-  if (!(await layer("cc-prompt").count())) await layer("cc-root").locator("[data-layer-disclosure]").click();
-  await layer("cc-prompt").click();
-  await expect(page.locator('[data-design-layer-id="cc-prompt"]')).toHaveAttribute("aria-selected", "true");
+  await selectPrompt();
   await waitForDesignInspectorSelection(page);
   check("a layer inside the component has no Options section", (await section.count()) === 0);
   await selectComponent();
@@ -198,9 +209,7 @@ export async function runDesignComponentOptionsSmoke({ page, check }) {
   const rootState = () => frame().locator('[data-oid="cc-root"]').getAttribute("data-zd-shown-state", { timeout: 1_000 }).catch(() => null);
   await expect.poll(rootState).toBe("hover");
   check("the main shows its hover state: the note and the root's shown state", true);
-  if (!(await layer("cc-prompt").count())) await layer("cc-root").locator("[data-layer-disclosure]").click();
-  await layer("cc-prompt").click();
-  await expect(layer("cc-prompt")).toHaveAttribute("aria-selected", "true");
+  await selectPrompt();
   await expect(stateNote).toBeVisible();
   after = await once("hover opacity", async () => {
     const opacity = page.locator("[data-design-inspector]").getByLabel("Opacity", { exact: true });

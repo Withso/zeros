@@ -33,9 +33,9 @@ import { ReadyCopySection } from "./ready-copy-section";
 import { SettingsGroup, SettingsPageSection, SettingsRow } from "./settings-ui";
 
 /** "Withso · 2 repositories" or "Only you · 3 repositories". */
-export function cloudProjectSubtitle(project: Pick<CloudProject, "level" | "repositories">, organizationName: string, personal = false): string {
+export function cloudProjectSubtitle(project: Pick<CloudProject, "level" | "repositories">, organizationName: string, solo = false): string {
   const count = project.repositories.length;
-  return `${project.level === "personal" || personal ? "Only you" : organizationName} · ${count} ${count === 1 ? "repository" : "repositories"}`;
+  return `${project.level === "personal" || solo ? "Only you" : organizationName} · ${count} ${count === 1 ? "repository" : "repositories"}`;
 }
 
 /**
@@ -45,10 +45,10 @@ export function cloudProjectSubtitle(project: Pick<CloudProject, "level" | "repo
  * can succeed (the server's `canShare`: an admin's own project whose every
  * repository an organization connection reaches).
  */
-export function cloudProjectSharing(project: Pick<CloudProject, "level" | "canEdit" | "canShare">, organizationName: string, personal = false):
+export function cloudProjectSharing(project: Pick<CloudProject, "level" | "canEdit" | "canShare">, organizationName: string, solo = false):
   { label: string; hint: string | null; share: boolean } {
-  // Personal's own cloud has one person: every project is only theirs, and nothing is shared.
-  if (personal) return { label: "Only you", hint: null, share: false };
+  // An organization of one member: every project is only theirs, and nothing is shared.
+  if (solo) return { label: "Only you", hint: null, share: false };
   if (project.level === "personal") return { label: "Only you", hint: null, share: project.canShare === true };
   return { label: `Shared with ${organizationName}`,
     hint: project.canEdit ? "Members can use it when they can read every repository on GitHub." : "Managed by admins", share: false };
@@ -63,8 +63,8 @@ export const SUBMODULES_HINT = "Each workspace fetches the GitHub submodules its
 /** A real limit of a project with several repositories, said where its repositories are listed. */
 export const SEVERAL_REPOSITORIES_AGENT_LIMIT = "Agents start in the project folder, so settings a repository keeps for its own agent (hooks, permissions, rules, its own MCP file) are not loaded. Instructions files are.";
 
-export function CloudProjectPage({ project, organization, userKey, connections, limits, localProjects, active, onChanged, onDeleted, onOpenFolder }: {
-  project: CloudProject; organization: { id: string; name: string; isPersonal?: boolean }; userKey: string;
+export function CloudProjectPage({ project, organization, canManage, userKey, connections, limits, localProjects, active, onChanged, onDeleted, onOpenFolder }: {
+  project: CloudProject; organization: { id: string; name: string }; canManage: boolean; userKey: string;
   connections: CloudGithubLevelConnections | null | undefined; limits: CloudProjects["limits"];
   /** This Mac's registered folders, to show each repository's. */
   localProjects: readonly Project[];
@@ -78,7 +78,7 @@ export function CloudProjectPage({ project, organization, userKey, connections, 
     ? (repository: string) => addProject.openGithubProject({ placement: "local", url: `https://github.com/${repository}.git` }) : null;
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null), [adding, setAdding] = useState(false);
-  const sharing = cloudProjectSharing(project, organization.name, organization.isPersonal === true);
+  const sharing = cloudProjectSharing(project, organization.name, connections?.solo === true);
   const save = async (repositories: CloudProjectRepositoryInput[]) => {
     setBusy(true); setError(null);
     try { onChanged(await updateCloudProject(organization.id, project.id, { repositories })); return true; }
@@ -168,7 +168,7 @@ export function CloudProjectPage({ project, organization, userKey, connections, 
           if (await save(projectRepositoryInputs(project).filter(row => row.repository !== editingEntry.repository))) setEditing(null);
         }} />
       {adding && (
-        <AddRepositoriesDialog project={project} organizationId={organization.id} userKey={userKey} connections={connections} limits={limits}
+        <AddRepositoriesDialog project={project} organizationId={organization.id} organizationName={organization.name} canManage={canManage} userKey={userKey} connections={connections} limits={limits}
           active={active} onClose={() => setAdding(false)}
           onAdd={async repositories => { if (await save([...projectRepositoryInputs(project), ...repositories.map(repository => ({ repository }))])) setAdding(false); }} />
       )}
@@ -227,7 +227,7 @@ function RepositorySheet({ project, entry, userKey, busy, active, onClose, onSav
         {entry && (
           <>
             <SettingsGroup title="Branch" description="New workspaces start from this branch unless you pick another on Create.">
-              <SettingsRow label="Default branch">
+              <SettingsRow label="Start from">
                 <RepositoryBranchSelect userKey={userKey} repositoryId={entry.repositoryId} repository={entry.repository} value={entry.defaultBranch}
                   disabled={busy} active={active} onChange={branch => void onSave({ defaultBranch: branch })} />
               </SettingsRow>
@@ -263,8 +263,8 @@ function RepositorySheet({ project, entry, userKey, busy, active, onClose, onSav
   );
 }
 
-export function AddRepositoriesDialog({ project, organizationId, userKey, connections, limits, active, onClose, onAdd }: {
-  project: CloudProject; organizationId: string; userKey: string; connections: CloudGithubLevelConnections | null | undefined;
+export function AddRepositoriesDialog({ project, organizationId, organizationName, canManage, userKey, connections, limits, active, onClose, onAdd }: {
+  project: CloudProject; organizationId: string; organizationName: string; canManage: boolean; userKey: string; connections: CloudGithubLevelConnections | null | undefined;
   limits: CloudProjects["limits"]; active: boolean; onClose(): void; onAdd(repositories: string[]): Promise<void>;
 }) {
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
@@ -279,7 +279,8 @@ export function AddRepositoriesDialog({ project, organizationId, userKey, connec
           <DialogDescription>{`Every new workspace of ${project.name} clones them.`}</DialogDescription>
         </DialogHeader>
         <DialogBody>
-          <ProjectRepositoryPicker userKey={userKey} organizationId={organizationId} connections={connections} level={project.level}
+          <ProjectRepositoryPicker userKey={userKey} organizationId={organizationId} organizationName={organizationName} canManage={canManage}
+            connections={connections} level={project.level}
             chosen={chosen} exclude={existing} limit={room} active={active}
             onToggle={name => setChosen(current => toggled(current, name))} />
         </DialogBody>
@@ -301,12 +302,13 @@ const toggled = (current: ReadonlySet<string>, name: string) => {
 };
 
 /** A new project: its name, who can use it, and its repositories. */
-export function NewProjectDialog({ organization, userKey, connections, projects, active, onClose, onCreated }: {
-  organization: { id: string; name: string; isPersonal?: boolean }; userKey: string; connections: CloudGithubLevelConnections | null | undefined;
+export function NewProjectDialog({ organization, canManage, userKey, connections, projects, active, onClose, onCreated }: {
+  organization: { id: string; name: string }; canManage: boolean; userKey: string; connections: CloudGithubLevelConnections | null | undefined;
   projects: CloudProjects; active: boolean; onClose(): void; onCreated(project: CloudProject): void;
 }) {
-  // Personal's own cloud has one person: its projects are its own, with no choice of who can use them.
-  const levels = organization.isPersonal ? (projects.canCreateOrganization ? ["organization" as const] : projects.personalAllowed ? ["personal" as const] : [])
+  // An organization of one member: its projects are that member's, with no choice of who can use them.
+  const solo = connections?.solo === true;
+  const levels = solo ? (projects.canCreateOrganization ? ["organization" as const] : projects.personalAllowed ? ["personal" as const] : [])
     : [...(projects.canCreateOrganization ? ["organization" as const] : []), ...(projects.personalAllowed ? ["personal" as const] : [])];
   const [level, setLevel] = useState<"organization" | "personal">(levels[0] ?? "personal");
   const [name, setName] = useState("");
@@ -327,7 +329,7 @@ export function NewProjectDialog({ organization, userKey, connections, projects,
         <DialogBody>
           {error && <MessageRow tone="error" role="alert" flush>{error}</MessageRow>}
           {levels.length === 0 ? (
-            <MessageRow tone="neutral" flush>{organization.isPersonal ? "Projects are not available for you yet." : `Only owners and admins of ${organization.name} create projects here.`}</MessageRow>
+            <MessageRow tone="neutral" flush>{solo ? "Projects are not available for you yet." : `Only owners and admins of ${organization.name} create projects here.`}</MessageRow>
           ) : (
             <>
               <Field label="Name">
@@ -344,7 +346,8 @@ export function NewProjectDialog({ organization, userKey, connections, projects,
                 </Field>
               )}
               <Field label="Repositories">
-                <ProjectRepositoryPicker userKey={userKey} organizationId={organization.id} connections={connections} level={level}
+                <ProjectRepositoryPicker userKey={userKey} organizationId={organization.id} organizationName={organization.name} canManage={canManage}
+                  connections={connections} level={level}
                   chosen={chosen} limit={projects.limits.repositories} active={active} onToggle={repository => setChosen(current => toggled(current, repository))} />
               </Field>
             </>

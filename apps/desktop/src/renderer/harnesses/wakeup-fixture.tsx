@@ -5,6 +5,7 @@ import { applyUpdate } from "@zeros/protocol/agent-messages";
 import { BLANK, useSessionsStore, useChatAgentActivity } from "../features/agent/sessions-store";
 import { loadedBackgroundTaskState } from "../features/agent/background-task-state";
 import { TurnEventList } from "../features/agent/turn-event-list";
+import { BackgroundTasksCard } from "../features/agent/background-task-activity";
 import { formatTranscript } from "../features/agent/transcript-format";
 import { turnFooterDuration } from "../features/agent/turn-footer";
 import { formatElapsed } from "../shared/ui/loading";
@@ -41,11 +42,12 @@ export function WakeupFixture({ ctx }: { ctx: RendererContext }) {
     <section id="wakeup-fixture" className="flex flex-col gap-3">
       <div data-wakeup-transcript>
         <TurnEventList events={slot.messages} isActive isStreaming={activity === "running"}
-          activityStartedAt={startedAt} backgroundTasks={activity === "waiting" ? slot.backgroundTasks : undefined}
+          activityStartedAt={startedAt}
           ctx={{ ...ctx, chatId: CHAT, isStreaming: activity === "running" }}
           footer={activity !== "running" ? <div data-wakeup-footer className="text-fg3 py-1 text-xs">
             Output footer · {formatElapsed(turnFooterDuration({ startedAt, endedAt: startedAt + 60_000 }, slot.messages, startedAt))}
           </div> : null} />
+        <BackgroundTasksCard tasks={slot.backgroundTasks} waiting={activity === "waiting"} onStop={async () => {}} />
       </div>
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => update({

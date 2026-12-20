@@ -12,6 +12,7 @@ import {
   parseWorkspaceListFilter,
   type WorkspaceListFilter,
 } from "./workspace-list-filter";
+import { isRemoteDestinationValue } from "./remote-destination";
 
 const STORAGE_KEY = "zeros:ui-state:v1";
 const DEBOUNCE_MS = 300;
@@ -52,6 +53,7 @@ const VALID_PAGES = new Set<WorkspacePage>([
   "settings",
   "dashboard",
   "customize",
+  "bots",
   "repo",
 ]);
 const VALID_REPO_VIEWS = new Set<RepoPageView>([
@@ -162,6 +164,21 @@ function parseBoundedTimestampMap(
       )
       .slice(-limit),
   );
+}
+
+/** A remote host's folder or chat is never written here and never restored:
+ * this snapshot seeds the Local workspace route on boot. Older snapshots may
+ * still hold one, so reads prune them too. */
+function withoutRemoteDestinations<T extends Partial<PersistedUiState>>(state: T): T {
+  const out: Record<string, unknown> = { ...state };
+  for (const [key, value] of Object.entries(out)) {
+    if (isRemoteDestinationValue(value)) out[key] = null;
+    else if (value && typeof value === "object" && !Array.isArray(value))
+      out[key] = Object.fromEntries(Object.entries(value).filter(
+        ([entryKey, entryValue]) => !isRemoteDestinationValue(entryKey) && !isRemoteDestinationValue(entryValue),
+      ));
+  }
+  return out as T;
 }
 
 function readLegacySettingString(key: string): string {
@@ -302,7 +319,7 @@ export function loadPersistedUiState(): Partial<PersistedUiState> {
         MAX_ACTIVE_CHAT_ENTRIES,
       );
     }
-    return out;
+    return withoutRemoteDestinations(out);
   } catch {
     return {};
   }
@@ -339,7 +356,7 @@ export function schedulePersistUiState(state: WorkspaceState): void {
   // store, reducers). Persistence is a browser concern; keep those imports
   // side-effect-free instead of requiring every test/runtime to fake Window.
   if (typeof window === "undefined") return;
-  pendingSnapshot = {
+  pendingSnapshot = withoutRemoteDestinations({
     activePage: state.activePage,
     workspaceListFilter: state.workspaceListFilter,
     workspaceActivityByFolder: state.workspaceActivityByFolder,
@@ -353,7 +370,7 @@ export function schedulePersistUiState(state: WorkspaceState): void {
     lastWorkspaceFolder: state.lastWorkspaceFolder,
     lastWorkspaceByRepoRoot: state.lastWorkspaceByRepoRoot,
     activeChatByFolder: state.activeChatByFolder,
-  };
+  });
   if (pendingTimer !== null) return;
   pendingTimer = window.setTimeout(() => {
     pendingTimer = null;

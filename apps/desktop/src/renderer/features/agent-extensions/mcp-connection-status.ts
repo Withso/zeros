@@ -30,6 +30,7 @@ export function rememberMcpConnection(owner: string, server: RawServer, result?:
   // A failed refresh must not erase a confirmed exact-key inventory. An
   // unverified save still clears it, and an authoritative [] replaces it.
   mcpConnectionCache.setData(key, { ...result,
-    ...(result.tools === undefined && previous?.tools ? { tools: previous.tools } : {}),
+    ...(result.tools === undefined && previous?.tools ? { tools: previous.tools,
+      ...(previous.readOnlyTools ? { readOnlyTools: previous.readOnlyTools } : {}) } : {}),
   });
 }

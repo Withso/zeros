@@ -22,10 +22,17 @@ import {
   cloudIncoming,
   cloudOutgoing,
   cloudRequestTarget,
+  isCloudDesignEngineRequest,
   record,
+  assertNoRemoteIdentity,
+  remoteUnavailableError,
+  isRemoteUnavailableError,
+  requestIdentityValues,
   type CloudRuntimeScope,
   type WireRecord,
 } from "./cloud-runtime-wire";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { remoteRouter } from "./remote-router";
 
 type Message = Partial<BridgeMessage> & { type: string };
 const MAX_CLOUD_CONNECTIONS = 16;
@@ -90,6 +97,12 @@ export interface WorkspaceRuntimeOptions {
   /** Direct reads: whether this workspace may open (and keep) its read socket now, as its revision; undefined when it
    * may not. Without this option every request goes over the relay. */
   directReads?: (target: CloudWorkspaceTarget) => string | undefined;
+  /** direct-design-engine-v1: a cloud checkout's Design requests and capabilities, from its VM's direct Design socket.
+   * Without this option a cloud Design request fails; it is never sent over the relay. */
+  designEngine?: {
+    request(message: WireRecord, options: number | RequestOptions): Promise<WireRecord>;
+    capabilities(key: string): ReadonlySet<string> | undefined;
+  };
 }
 interface WakeOwner { account: string; generation: number; stopVersion: number; lifecyclePending?: boolean; retargetVersion?: number }
 /** A reader's request that needs the worker is refused here, never sent (the control plane would answer 409 workspace_read_only). */
@@ -97,6 +110,30 @@ export { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 class CloudAdmissionGenerationChangedError extends Error {
   constructor(readonly generation: number) { super("Cloud workspace generation changed during admission"); }
 }
+/** A Cloud peer frame naming a remote host is dropped, never emitted as Cloud. */
+function dropRemoteFrame(handle: () => void): void {
+  try {
+    handle();
+  } catch (error) {
+    if (!isRemoteUnavailableError(error)) throw error;
+  }
+}
+
+/** The Local engine never owns a remote workspace; a row naming one, by any
+ * identity or by placement, is dropped rather than shown as Local. */
+function withoutRemoteRows(result: WireRecord): WireRecord {
+  const keep = (row: unknown) => {
+    const value = record(row);
+    return !isRemoteDestinationValue(row) && value.placement !== "remote" &&
+      ![value.path, value.repoSlug, value.parentWorkspaceId, value.mainRepoRoot, value.worktreePath].some(isRemoteDestinationValue) &&
+      !requestIdentityValues(value).some(isRemoteDestinationValue);
+  };
+  const out = { ...result };
+  for (const key of ["chats", "chatDeletions", "workspaces", "projects"])
+    if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).filter(keep);
+  return out;
+}
+
 function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: string): Error {
   if (response.type !== "WORKSPACE_ERROR") return new Error(invalidResponseMessage);
   return Object.assign(new Error(response.message), {
@@ -295,11 +332,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   /** Explicit Local navigation waits for fresh Local metadata; a warm cloud catalog is not a substitute. */
-  requestLocalMetadata(op: "project.list" | "workspace.list" | "chats.list"): Promise<BridgeMessage> {
+  async requestLocalMetadata(op: "project.list" | "workspace.list" | "chats.list"): Promise<BridgeMessage> {
     if (this.executionIdentity.kind !== "local") {
-      return Promise.reject(new Error("Local navigation requires the Local engine."));
+      throw new Error("Local navigation requires the Local engine.");
     }
-    return super.request({ type: "WORKSPACE_REQUEST", op } as Message, 10_000);
+    const response = await super.request({ type: "WORKSPACE_REQUEST", op } as Message, 10_000);
+    if (response.type !== "WORKSPACE_RESPONSE") return response;
+    const wire = response as unknown as WireRecord;
+    return { ...response, result: withoutRemoteRows(record(wire.result)) } as unknown as BridgeMessage;
   }
 
   /** Per workspace: the current admission's copy once it has read it; otherwise whichever was accepted last, a
@@ -443,7 +483,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       throw Object.assign(new Error("Local engine changed while loading the workspace snapshot"), { code: "WORKSPACE_READ_SUPERSEDED" });
     if (!local?.result && !hasCloud() && !cloudOnly)
       throw local?.error ?? new Error("No confirmed workspace snapshot is available");
-    const result = local?.result ?? {};
+    const result = withoutRemoteRows(local?.result ?? {});
     const confirmedLocal = !!local?.result && local.epoch === this.localEpoch &&
       local.confirmedMutation === local.mutation && !local.error;
     // A retained list is not a new confirmation; preserve newer consumer mutation receipts by surfacing failure.
@@ -494,6 +534,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
    * never opens a connection or wakes a VM to discover its filesystem root. */
   fileReferencePath(cwd: string, path: string): string | null {
     try {
+      if (isRemoteDestinationValue(cwd)) return null;
       const target = parseCloudWorkspaceKey(cwd);
       if (!target) return relativeWorkspaceFilePath(cwd, path);
       const peer = this.peers.get(cloudWorkspaceKey(target));
@@ -616,11 +657,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   /** Long-lived file sources and transfers fence each chunk against the exact
    * account/placement/generation captured at admission, including A → B → A. */
   workspaceExecutionKey(cwd: string): string {
+    if (isRemoteDestinationValue(cwd)) throw remoteUnavailableError();
     const target = parseCloudWorkspaceKey(cwd);
     return target ? `${cloudWorkspaceKey(target)}:${this.identity(target)}` : runtimeExecutionKey(this.executionIdentity);
   }
 
   workspaceAccessKey(cwd: string): string {
+    if (isRemoteDestinationValue(cwd)) throw remoteUnavailableError();
     const target = parseCloudWorkspaceKey(cwd);
     if (!target) return runtimeExecutionKey(this.executionIdentity);
     const owner = this.routing.wakeOwner?.(target);
@@ -977,6 +1020,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   statusForWorkspace(folder?: string | null): ConnectionStatus {
+    if (isRemoteDestinationValue(folder)) return "disconnected";
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.status;
     const key = cloudWorkspaceKey(target);
@@ -997,9 +1041,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return entry;
   }
 
+  private designEngine(message: WireRecord, options: number | RequestOptions): Promise<WireRecord> {
+    if (!this.routing.designEngine) return Promise.reject(new Error("Design requires a direct workspace connection."));
+    return this.routing.designEngine.request(message, options);
+  }
+
   override supportsEngineCapability(capability: string, workspaceId?: string): boolean {
+    if (isRemoteDestinationValue(workspaceId)) return false;
     const target = parseCloudWorkspaceKey(workspaceId);
     if (!target) return super.supportsEngineCapability(capability);
+    // A cloud checkout's Design capabilities are its VM's Design socket's, not the relay's.
+    if (capability.startsWith("design.")) return this.routing.designEngine?.capabilities(workspaceId!)?.has(capability) === true;
     return this.passivePeer(target)?.client.supportsEngineCapability(capability) === true;
   }
 
@@ -1007,6 +1059,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     message: Message,
     options: number | RequestOptions = 5000,
   ): Promise<T> {
+    const routed = remoteRouter();
+    if (routed?.claims(message as unknown as WireRecord)) return await routed.request(message as unknown as WireRecord) as unknown as T;
+    assertNoRemoteIdentity(message as unknown as WireRecord);
+    if (isCloudDesignEngineRequest(message as unknown as WireRecord)) return await this.designEngine(message as unknown as WireRecord, options) as unknown as T;
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) return super.requestConnected<T>(message, options);
     const entry = this.passivePeer(target);
@@ -1042,6 +1098,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   onWorkspaceStatusChange(folder: string, listener: () => void): () => void {
+    if (isRemoteDestinationValue(folder)) return () => {};
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.onStatusChange(listener);
     const key = cloudWorkspaceKey(target);
@@ -1068,7 +1125,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (entry.retired || entry.unsubscribers.has(type)) return;
     entry.unsubscribers.set(
       type,
-      entry.client.on(type, (message) => {
+      entry.client.on(type, (message) => dropRemoteFrame(() => {
         if (
           entry.retired ||
           entry.identity !== this.identity(entry.scope) ||
@@ -1113,7 +1170,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         )
           return;
         this.emit(type, cloudIncoming(entry.scope, wire));
-      }),
+      })),
     );
   }
 
@@ -1718,11 +1775,31 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       relayInstanceId: entry.client.status === "connected" ? entry.client.engineInstanceId : undefined });
   }
 
+  /** The checkpoint rail's prompt index is read from the control plane's mirror only, so listing a stopped
+   * workspace's prompts never opens or wakes its worker (which does not answer this read). */
+  private async readPromptIndex(target: CloudWorkspaceTarget, params: WireRecord): Promise<WireRecord> {
+    const read = this.routing.readHistory;
+    if (!read) throw new Error("Cloud history is unavailable for this workspace");
+    const epoch = this.accountEpoch, identity = this.identity(target);
+    const assertAccess = () => {
+      if (this.closed || epoch !== this.accountEpoch || identity !== this.identity(target) || (this.routing.canAccess && !this.routing.canAccess(target)))
+        throw new Error("Cloud history access changed");
+    };
+    assertAccess();
+    const op = "messages.prompts", scope = this.mirrorScope(target);
+    const reply = await read(target, op, record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params));
+    assertAccess();
+    return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
+  }
+
   private async cloudRequest(
     target: CloudWorkspaceTarget,
     message: Message,
     options: number | RequestOptions,
   ): Promise<BridgeMessage> {
+    if (message.type === "WORKSPACE_REQUEST" && (message as unknown as WireRecord).op === "messages.prompts")
+      return { type: "WORKSPACE_RESPONSE", op: "messages.prompts",
+        result: await this.readPromptIndex(target, record((message as unknown as WireRecord).params)) } as unknown as BridgeMessage;
     if (this.routing.readHistory && message.type === "WORKSPACE_REQUEST") {
       const wire = message as unknown as WireRecord;
       if (["chats.list", "messages.window", "messages.windowOlder", "messages.search"].includes(String(wire.op)))
@@ -1766,6 +1843,15 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     options: number | RequestOptions = 5000,
   ): Promise<T> {
     const wire = message as unknown as WireRecord;
+    // A request naming a remote host anywhere goes to the host or fails there:
+    // it never reaches Local credential preparation or a Cloud peer.
+    const routed = remoteRouter();
+    if (routed?.claims(wire)) return await routed.request(wire) as unknown as T;
+    // The whole envelope, every batch row included, is checked before any
+    // grouping, so a remote row cannot ride along with a valid Local or Cloud batch.
+    assertNoRemoteIdentity(wire);
+    // A cloud checkout's Design is served by its VM's own Design engine on the direct Design socket, never the relay.
+    if (isCloudDesignEngineRequest(wire)) return await this.designEngine(wire, options) as unknown as T;
     const params = record(wire.params);
     if (
       wire.type === "WORKSPACE_REQUEST" &&
@@ -1866,10 +1952,18 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (target) return (await this.cloudRequest(target, message, options)) as T;
     if (wire.type === "WORKSPACE_REQUEST" && ["chats.list", "workspace.list"].includes(String(wire.op)))
       return await this.aggregateList(message, options) as T;
+    if (wire.type === "WORKSPACE_REQUEST" && wire.op === "project.list") {
+      const response = await super.request<T>(message, options);
+      if (response.type !== "WORKSPACE_RESPONSE") return response;
+      return { ...response, result: withoutRemoteRows(record((response as unknown as WireRecord).result)) } as unknown as T;
+    }
     return super.request<T>(message, options);
   }
 
   override send(message: Message): void {
+    // Fire-and-forget has no remote form yet: a remote message is refused, never sent Local or Cloud.
+    if (remoteRouter()?.claims(message as unknown as WireRecord)) throw remoteUnavailableError();
+    assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) {
       super.send(message);

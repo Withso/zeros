@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptReceiptSchema, CloudV2PromptStatusSchema,
+import { CLOUD_PROMPT_BEGUN_FEATURE, CLOUD_PROMPT_CANCEL_CAUSE_FEATURE, CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptReceiptSchema, CloudV2PromptStatusSchema,
   CloudV2PromptStopReplySchema, type CloudV2Prompt, type CloudV2PromptReceipt } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { sharingFor } from "./team-sharing-registry";
 import { localCommandDevice } from "./local-commands";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
+import { refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 
 export const CloudV2PromptPageReplySchema = z.object({ epoch: CloudV2PromptCounterSchema,
   items: z.array(CloudV2PromptStatusSchema).max(100), nextAfter: CloudV2PromptCounterSchema.nullable(),
@@ -12,6 +13,9 @@ export const CloudV2PromptPageReplySchema = z.object({ epoch: CloudV2PromptCount
   queueRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() });
 
 export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
+  // A prompt from this Mac makes it the chat's local-command target; a remote
+  // identity must never claim that authority.
+  refuseRemoteValues(target.workspaceId, chatId);
   const path = `/v1/cloud-v2/workspaces/${z.string().uuid().parse(target.workspaceId)}/prompts`;
   CloudV2PromptIdSchema.parse(chatId);
   const check = (receipt: CloudV2PromptReceipt) => {
@@ -31,7 +35,7 @@ export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
     async list(after: string, includePayload: boolean) {
       const query = new URLSearchParams({ chatId, after: CloudV2PromptCounterSchema.parse(after), includePayload: String(includePayload) });
       const page = await cloudAccountRequest(`${path}?${query}`, CloudV2PromptPageReplySchema, undefined, { ...sharingFor(target.workspaceId), promptRecovery: true,
-        clientFeatures: [CLOUD_PROMPT_START_FAILED_FEATURE] });
+        clientFeatures: [CLOUD_PROMPT_START_FAILED_FEATURE, CLOUD_PROMPT_CANCEL_CAUSE_FEATURE, CLOUD_PROMPT_BEGUN_FEATURE] });
       for (const row of page.items) check(row.receipt);
       return page;
     },

@@ -78,6 +78,11 @@ export function useHomeSidebarWidth(): number {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+/** Test-only read of the committed width. */
+export function getHomeSidebarWidthForTests(): number {
+  return width;
+}
+
 /** Test-only reset for the module singleton. */
 export function resetHomeSidebarWidthForTests(): void {
   width = HOME_SIDEBAR_DEFAULT_PX;

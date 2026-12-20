@@ -122,7 +122,8 @@ describe("cloud v2 creation", () => {
     expect((await create({ branch: "unrelated" })).status).toBe(409);
     expect((await create({ baseBranch: "release" })).status).toBe(409);
     expect(f.createWorkspace).not.toHaveBeenCalled();
-    const created = await create({});
+    // The run assigns the branch; a creator's prefix never renames it.
+    const created = await create({ branchPrefix: "jordan" });
     expect(created.status).toBe(201);
     expect(prepare).toHaveBeenLastCalledWith({ organizationId: org, userId: member }, repository, "Bearer synthetic");
     expect(f.createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -404,6 +405,25 @@ describe("cloud v2 creation", () => {
     expect(f.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch: "fix/login", baseBranch: "release", sourceExisting: true }));
   });
 
+  it("names a fresh branch under the creator's own prefix, never a continued one", async () => {
+    const f = fixture();
+    expect((await f.create({ sourceBranch: "master", branchPrefix: "jordan" })).status).toBe(201);
+    expect(f.createWorkspace.mock.calls[0]![0]).toMatchObject({ baseBranch: "master", branch: expect.stringMatching(/^jordan\/project-[0-9a-f]{8}$/) });
+    expect((await f.create({ branchPrefix: "team/web" })).status).toBe(201);
+    expect(f.createWorkspace.mock.calls[1]![0]).toMatchObject({ branch: expect.stringMatching(/^team\/web\/project-[0-9a-f]{8}$/) });
+    // Settings › Git "None": the bare name.
+    expect((await f.create({ branchPrefix: "" })).status).toBe(201);
+    expect(f.createWorkspace.mock.calls[2]![0]).toMatchObject({ branch: expect.stringMatching(/^project-[0-9a-f]{8}$/) });
+    expect((await f.create({ sourceBranch: "feature/topic", branchPrefix: "jordan" })).status).toBe(201);
+    expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", sourceExisting: true }));
+  });
+
+  it.each(["/jordan", "jordan/", "a..b", "-x", "a//b", "a/.b", "a.lock", "a.", "x".repeat(65), "a b"])("refuses the unusable branch prefix %j", async branchPrefix => {
+    const f = fixture();
+    expect((await f.create({ branchPrefix })).status).toBe(400);
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+  });
+
   it("refuses a missing source branch and a source together with a new branch name", async () => {
     const f = fixture(); f.remoteHead.mockResolvedValue(null);
     const missing = await f.create({ sourceBranch: "feature/gone" });
@@ -457,6 +477,12 @@ describe("cloud v2 creation", () => {
       expect(f.createWorkspace.mock.calls[0]![0]).not.toHaveProperty("sourceRepositoryId");
       expect(f.authorizeBuildRepository).not.toHaveBeenCalled();
       expect(f.remoteHead).not.toHaveBeenCalled();
+    });
+
+    it("records a pending create under the creator's branch prefix", async () => {
+      const f = pendingFixture();
+      expect((await f.create({ branchPrefix: "jordan" })).status).toBe(201);
+      expect(f.createWorkspace.mock.calls[0]![0]).toMatchObject({ pendingSource: true, branch: expect.stringMatching(/^jordan\/project-[0-9a-f]{8}$/) });
     });
 
     it("records a pending continuation of a pull request's head, targeting its base", async () => {
@@ -868,6 +894,14 @@ describe("cloud v2 Keep (retention S3)", () => {
     const cleared = await app.request(`/v1/cloud-v2/workspaces/${id}/keep`, { method: "DELETE" });
     expect(await cleared.json()).toMatchObject({ workspace: { keep: false } });
     expect(store.setKeep.mock.calls).toEqual([[id, member, true], [id, member, false]]);
+  });
+
+  it("names the GitHub merge options a workspace with a pull request route accepts", async () => {
+    const { app, github } = setup();
+    github.documents.mockImplementation(async (workspaces: unknown[]) =>
+      workspaces.map(workspace => ({ ...(workspace as object), github: { repositoryId: "42", branch: "topic", baseBranch: "main" } })));
+    const set = await app.request(`/v1/cloud-v2/workspaces/${id}/keep`, { method: "PUT" });
+    expect((await set.json()).workspace.capabilities).toMatchObject({ githubPullRequests: 1, githubDeleteBranch: 1, githubAutoMerge: 1 });
   });
 
   it("refuses anyone the store refuses, and an invalid id", async () => {

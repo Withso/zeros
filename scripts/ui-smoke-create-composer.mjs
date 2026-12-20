@@ -385,10 +385,10 @@ export async function runCreatePlacementSmoke({ page, check, harnessBase }) {
   await expect(create).toBeEnabled();
   await expect(editor).toHaveText(draft);
   await expect(tray).toHaveCount(0);
-  // A This Mac draft belongs to the device, so the sidebar's Create shows it under an organization.
-  const sidebar = page.locator("[data-app-sidebar]");
-  const sidebarCreate = sidebar.getByRole("button", { name: "Create workspace", exact: true });
-  await sidebar.getByRole("button", { name: "Home", exact: true }).click();
+  // A This Mac draft belongs to the device, so the rail's Create shows it under an organization.
+  const rail = page.locator("[data-app-rail]");
+  const sidebarCreate = rail.getByRole("button", { name: "Create workspace", exact: true });
+  await rail.getByRole("button", { name: "Home", exact: true }).click();
   await expect(card).toHaveCount(0);
   await expect(sidebarCreate.locator("[data-composer-draft]")).toBeVisible();
   await sidebarCreate.click();
@@ -580,26 +580,26 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       const chat = state.chats.find(chat => chat.folder.includes(workspaceId));
       if (!chat) throw new Error("Missing optimistic Cloud chat");
       const { id: chatId, folder } = chat;
-      const draft = state.chatComposerDrafts[chatId];
-      // This harness has no AgentChat. Stage the file through the real attachment
-      // source store and publish the exact chat draft that its composer would save.
+      // The prompt waits as the chat's parked turn and the composer is free. This
+      // harness has no AgentChat: stage a file through the real attachment source
+      // store and publish the chat draft its composer would save after the prompt.
       const [added] = await filesToAttachments([
         new File(["# Added during setup\n\nThese are the new attachment bytes.\n"], "setup-notes.md", { type: "text/markdown" }),
       ], { agentName: chat.agentName, modelId: chat.model, agentSupportsImage: false, portableSources: true });
       await prepareAttachmentSource(added);
-      const json = structuredClone(draft.json);
-      json.content.push({ type: "paragraph", content: [{ type: "attachment", attrs: {
+      const json = { type: "doc", content: [{ type: "paragraph", content: [{ type: "attachment", attrs: {
         attachmentId: added.id, name: added.name, mimeType: added.mimeType, kind: added.kind,
-      } }] });
-      setLiveChatDraft(chatId, { ...draft, json, attachments: [...draft.attachments, added] });
+      } }] }] };
+      setLiveChatDraft(chatId, { text: "", json, attachments: [added] });
       useWorkspaceStore.setState({ pendingWorkspaceValidationFolder: folder, pendingChatHydrationFolder: folder });
       state.dispatch({ type: "SET_EDIT_DRAFT", chatId, messageId: "fixture-edit", stash: { text: "Fixture edit" } });
       state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
       useSessionsStore.getState().setSession(chatId, BLANK);
       useSessionsStore.getState().setPendingLocalTurn(chatId, "fixture-turn");
-      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, draft: Boolean(state.chatComposerDrafts[chatId]) };
+      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, parked: Boolean(state.parkedTurns[chatId]?.length),
+        draft: Boolean(state.chatComposerDrafts[chatId]) };
     }, initial.id);
-    expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, draft: true });
+    expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, parked: true, draft: false });
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toBeEmpty();
     await publish(failed);
@@ -629,6 +629,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       return {
         chat: state.chats.some(chat => chat.id === chatId),
         autoSend: state.pendingAutoSend[chatId] !== undefined,
+        parked: state.parkedTurns[chatId] !== undefined,
         draft: state.chatComposerDrafts[chatId] !== undefined,
         liveDraft: getLiveChatDraft(chatId) !== null,
         editDraft: Object.keys(state.editComposerDrafts).some(key => key.startsWith(`${chatId}:`)),
@@ -640,7 +641,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       };
     }, { workspaceId: initial.id, chatId: failedChat.chatId });
     expect(removedState).toEqual({
-      chat: false, autoSend: false, draft: false, liveDraft: false, editDraft: false, append: false,
+      chat: false, autoSend: false, parked: false, draft: false, liveDraft: false, editDraft: false, append: false,
       pendingValidation: false, pendingHydration: false, session: false, pendingTurn: false,
     });
     await page.screenshot({ path: ".context/cloud-create-missing-branch-restored.png" });
@@ -659,6 +660,50 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toBeEmpty();
     check("Cloud Create opens an empty repository and retains drafts across missing-branch failures.", true);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+export async function runCloudCreateAgentSmoke({ page, check, harnessBase }) {
+  let creates = 0;
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/computer/repositories")) return route.fulfill({
+      json: { repositories: [{ repository: "example/web", defaultBranch: "main" }] },
+    });
+    if (path.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: false }] },
+    });
+    if (path === "/v1/cloud-v2/workspaces" && request.method() === "POST") creates++;
+    if (path === "/v1/cloud-v2/workspaces" && request.method() === "GET") return route.fulfill({ json: { workspaces: [] } });
+    return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable", message: "Fixture unavailable" } } });
+  });
+  try {
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(() => window.setCreateOrganization("organization"));
+    await page.getByRole("tab", { name: "Cloud", exact: true }).click();
+    const card = page.locator("[data-dispatcher-composer]");
+    const create = card.getByRole("button", { name: "Create", exact: true });
+    const line = page.getByText(/^Connect Claude(?: Code)? for Organization 1 to create a cloud workspace\.$/);
+    await expect(line).toBeVisible();
+    await expect(create).toBeDisabled();
+    await card.locator(".composer-pm").fill("Show invoices in the account page");
+    await card.locator(".composer-pm").press("Enter");
+    expect(creates).toBe(0);
+    await page.screenshot({ path: ".context/cloud-create-connect-agent.png" });
+    const connect = page.getByRole("button", { name: "Connect", exact: true });
+    await expect(connect).toBeVisible();
+    check("Cloud Create waits for the selected agent's cloud login and names the next step", true);
+    await connect.click();
+    await expect.poll(() => page.evaluate(async () => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      return useWorkspaceStore.getState().activePage;
+    })).toBe("settings");
+    check("Connect opens Settings for the selected agent", true);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }

@@ -2,6 +2,8 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import {
   CloudGithubHttp,
+  GITHUB_DIFF_UNAVAILABLE,
+  GithubTemporaryError,
   githubDate,
   githubActorLogin,
   githubId,
@@ -119,11 +121,84 @@ function checkRunReason(
 ): string | undefined {
   if (!EXPLAINED_CONCLUSIONS.has(conclusion ?? "")) return undefined;
   const title = plainText(output?.title), summary = plainText(output?.summary);
-  const reason = [title, summary === title ? "" : summary].filter(Boolean).join("\n");
+  return bounded([title, summary === title ? "" : summary].filter(Boolean).join("\n"));
+}
+
+function bounded(reason: string): string | undefined {
   if (!reason) return undefined;
   if (reason.length <= CHECK_REASON_MAX_LENGTH) return reason;
   const cut = reason.slice(0, CHECK_REASON_MAX_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, ""), space = cut.lastIndexOf(" ");
   return `${(space > CHECK_REASON_MAX_LENGTH - 60 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** How many annotations one read asks GitHub for: its first page. */
+const CHECK_ANNOTATIONS_PAGE = 50;
+const ANNOTATION_LEVELS = ["failure", "warning", "notice"];
+
+/** Why a check run failed, from its annotations (where GitHub Actions puts a job's failure): failures first, then
+ * warnings and notices, each message once as plain text on its own line; undefined when none has text. */
+function checkRunAnnotationsReason(
+  annotations: ReadonlyArray<{
+    annotation_level?: string | null | undefined; title?: string | null | undefined; message?: string | null | undefined;
+  }>,
+): string | undefined {
+  const rank = (level: string | null | undefined) => {
+    const index = ANNOTATION_LEVELS.indexOf(level ?? "");
+    return index < 0 ? ANNOTATION_LEVELS.length : index;
+  };
+  const lines = new Set<string>();
+  for (const annotation of [...annotations].sort((a, b) => rank(a.annotation_level) - rank(b.annotation_level))) {
+    const line = plainText(annotation.message) || plainText(annotation.title);
+    if (line) lines.add(line);
+  }
+  return bounded([...lines].join("\n"));
+}
+
+/** The head commit's GitHub deployments, newest first, in the pull request's own query. */
+const DEPLOYMENTS_SELECTION = `deployments(first:20,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
+  environment state description latestStatus{state environmentUrl description}}}`;
+const DEPLOYMENTS_SHOWN = 10;
+const DEPLOYMENT_TEXT_MAX = 512;
+/** Commit status contexts shown as deployments rather than checks. */
+const DEPLOYMENT_CONTEXT = /deploy|pages|vercel|netlify|cloudflare|preview/i;
+
+type DeploymentCard = { environment: string; state: string; description: string | null; url: string | null };
+type GithubDeploymentNode = {
+  environment?: unknown; state?: unknown; description?: unknown;
+  latestStatus?: { state?: unknown; environmentUrl?: unknown; description?: unknown } | null | undefined;
+} | null;
+
+const deploymentText = (value: unknown) =>
+  typeof value === "string" && value.trim() ? value.trim().slice(0, DEPLOYMENT_TEXT_MAX) : null;
+/** Only a web address opens from a card. */
+const deploymentUrl = (value: unknown) =>
+  typeof value === "string" && value.length <= 2048 && /^https?:\/\/[^\s]+$/i.test(value) ? value : null;
+
+/** GitHub deployments (GraphQL, newest first) as deployment cards: the newest per environment, with its latest status's
+ * state and address. A deployment's own state stands in until it has a status. */
+function githubDeploymentCards(nodes: readonly GithubDeploymentNode[]): DeploymentCard[] {
+  const cards = new Map<string, DeploymentCard>();
+  for (const node of nodes) {
+    const environment = deploymentText(node?.environment);
+    if (!environment || cards.has(environment)) continue;
+    const status = node?.latestStatus ?? null;
+    const raw = (typeof status?.state === "string" ? status.state : typeof node?.state === "string" ? node.state : "pending")
+      .toLowerCase().slice(0, 32);
+    const state = raw === "active" ? "success" : raw === "abandoned" || raw === "destroyed" ? "inactive" : raw;
+    cards.set(environment, { environment, state, description: deploymentText(status?.description) ?? deploymentText(node?.description),
+      url: deploymentUrl(status?.environmentUrl) });
+    if (cards.size === DEPLOYMENTS_SHOWN) break;
+  }
+  return [...cards.values()];
+}
+
+/** Deployment cards from commit statuses, then the GitHub deployments that repeat none of them by name or address. */
+function mergeDeploymentCards(fromStatuses: DeploymentCard[], githubNodes: readonly GithubDeploymentNode[]): DeploymentCard[] {
+  const address = (url: string | null) => url?.toLowerCase().replace(/\/+$/, "") ?? null;
+  const names = new Set(fromStatuses.map(card => card.environment.toLowerCase()));
+  const urls = new Set(fromStatuses.map(card => address(card.url)).filter(Boolean));
+  return [...fromStatuses, ...githubDeploymentCards(githubNodes)
+    .filter(card => !names.has(card.environment.toLowerCase()) && !(card.url && urls.has(address(card.url))))];
 }
 
 function projection(p: Pull) {
@@ -175,6 +250,70 @@ function projection(p: Pull) {
   };
 }
 export type CloudGithubPullRequest = ReturnType<typeof projection>;
+
+// Keep in sync with apps/desktop/src/engine/git/pr-merge-state.ts.
+const autoMergeRequestSchema = z.object({ mergeMethod: z.string().max(32).nullable().optional(), enabledAt: z.string().max(64).nullable().optional() });
+const mergeStateSchema = z.object({
+  data: z.object({
+    node: z
+      .object({
+        id: z.string().max(256),
+        reviewDecision: z.string().max(64).nullable().optional(),
+        mergeQueueEntry: z.object({ position: z.number().int().nullable().optional() }).nullable().optional(),
+        autoMergeRequest: autoMergeRequestSchema.nullable().optional(),
+        viewerCanEnableAutoMerge: z.boolean().optional(),
+        viewerCanDisableAutoMerge: z.boolean().optional(),
+      })
+      .nullable(),
+  }),
+});
+/** What deleting a merged PR's head branch did; mirrors PrBranchDeletion in the desktop engine's types. */
+type BranchDeletion = { status: "deleted" | "skipped" | "failed"; branch: string; reason?: string };
+type AutoMerge = { method: "squash" | "merge" | "rebase" | null; enabledAt: number | null };
+type MergeState = {
+  reviewDecision?: "approved" | "changes_requested" | "review_required" | null;
+  mergeQueue?: { position: number | null } | null;
+  autoMerge?: AutoMerge | null;
+  canEnableAutoMerge?: boolean;
+  canDisableAutoMerge?: boolean;
+};
+function projectAutoMerge(request: z.infer<typeof autoMergeRequestSchema> | null | undefined): AutoMerge | null {
+  if (!request) return null;
+  const method = request.mergeMethod?.toLowerCase();
+  const enabledAt = request.enabledAt ? Date.parse(request.enabledAt) : NaN;
+  return {
+    method: method === "squash" || method === "merge" || method === "rebase" ? method : null,
+    enabledAt: Number.isFinite(enabledAt) ? enabledAt : null,
+  };
+}
+function projectMergeState(node: NonNullable<z.infer<typeof mergeStateSchema>["data"]["node"]>): MergeState {
+  const decision = node.reviewDecision?.toLowerCase() ?? null;
+  const position = node.mergeQueueEntry?.position;
+  return {
+    reviewDecision:
+      decision === "approved" || decision === "changes_requested" || decision === "review_required" ? decision : null,
+    mergeQueue: node.mergeQueueEntry
+      ? { position: position != null && Number.isSafeInteger(position) && position > 0 ? position : null }
+      : null,
+    ...(node.autoMergeRequest !== undefined ? { autoMerge: projectAutoMerge(node.autoMergeRequest) } : {}),
+    ...(node.viewerCanEnableAutoMerge !== undefined ? { canEnableAutoMerge: node.viewerCanEnableAutoMerge } : {}),
+    ...(node.viewerCanDisableAutoMerge !== undefined ? { canDisableAutoMerge: node.viewerCanDisableAutoMerge } : {}),
+  };
+}
+
+/** GitHub's refusal to arm auto-merge, in plain words. Keep in sync with autoMergeRefusal in
+ *  apps/desktop/src/engine/git/github.ts. */
+function autoMergeRefusal(message: string | undefined): string {
+  const lower = (message ?? "").toLowerCase();
+  if (/auto.?merge.*(not allowed|disabled|not enabled)|allow auto.?merge/.test(lower))
+    return "Auto-merge is turned off for this repository.";
+  if (/clean status|is in (a )?clean/.test(lower)) return "This pull request can be merged now.";
+  if (/permission|not authorized|forbidden|resource not accessible/.test(lower))
+    return "Your GitHub connection can't turn on auto-merge here.";
+  if (/head (sha|oid|ref).*(changed|expected|not match)|expected head/.test(lower))
+    return "The pull request changed. Refresh and try again.";
+  return "GitHub couldn't turn on auto-merge for this pull request.";
+}
 
 /** Stateless GitHub operations. The caller owns the connection generation,
  * workspace authorization and confirmed branch; this service never wakes a VM. */
@@ -250,12 +389,30 @@ export class CloudGithubApi {
 
   async get(target: CloudGithubPrTarget, number: number) {
     const { repo, pull } = await this.readPull(target, number);
+    const mergeState = pull.state === "open" && !pull.merged_at && !pull.draft ? await this.mergeState(pull.node_id) : {};
     return {
       ...projection(pull),
       canMerge: repo.canPush,
       baseRepositoryPrivate: repo.private,
       ...(repo.allowedMergeMethods === undefined ? {} : { allowedMergeMethods: repo.allowedMergeMethods }),
+      ...mergeState,
     };
+  }
+
+  /** The review decision and merge queue entry, which REST does not report. A field GitHub refuses (a token without
+   *  merge queue access) reads as null; a failed read leaves both unknown rather than failing the PR read. */
+  private async mergeState(nodeId: string): Promise<MergeState> {
+    const query = `query ($id: ID!) { node(id: $id) { ... on PullRequest { id reviewDecision mergeQueueEntry { position }
+      autoMergeRequest { mergeMethod enabledAt } viewerCanEnableAutoMerge viewerCanDisableAutoMerge } } }`;
+    try {
+      const result = await this.http.json("/graphql", mergeStateSchema, {
+        method: "POST",
+        body: { query, variables: { id: nodeId } },
+      });
+      return result.data.node?.id === nodeId ? projectMergeState(result.data.node) : {};
+    } catch {
+      return {};
+    }
   }
 
   async list(
@@ -440,6 +597,7 @@ export class CloudGithubApi {
       headSha?: string | undefined;
       commitTitle?: string | undefined;
       commitMessage?: string | undefined;
+      deleteBranch?: boolean | undefined;
     },
   ) {
     const { repo, pull } = await this.readPull(target, number);
@@ -474,7 +632,87 @@ export class CloudGithubApi {
         "github_merge_blocked",
         "GitHub did not merge this pull request. Check its required checks and reviews.",
       );
-    return { sha: result.sha };
+    if (!input.deleteBranch) return { sha: result.sha };
+    // The merge is done: a refused deletion is reported beside it, never as its failure.
+    const branchDeletion = await this.deleteMergedBranch(repo, pull).catch(
+      (error: unknown): BranchDeletion => ({
+        status: "failed",
+        branch: pull.head.ref,
+        reason: error instanceof HttpError ? error.message : "GitHub didn't delete the branch.",
+      }),
+    );
+    return { sha: result.sha, branchDeletion };
+  }
+
+  /** Deletes a merged PR's head branch, as GitHub's Delete branch button does. Leaves it when the repository deletes
+   *  head branches itself, it is the default or a protected branch, has moved since the merge, or is still the head or
+   *  base of another open PR. Fork heads never reach here: `validatePull` admits only same-repository PRs. */
+  private async deleteMergedBranch(repo: CloudGithubRepositoryIdentity, pull: Pull): Promise<BranchDeletion> {
+    const branch = pull.head.ref;
+    const skipped = (reason: string): BranchDeletion => ({ status: "skipped", branch, reason });
+    if (repo.deleteBranchOnMerge === true) return skipped("repository");
+    if (branch === repo.defaultBranch) return skipped("default");
+    const ref = branch.split("/").map(encodeURIComponent).join("/");
+    let head: { protected: boolean; commit: { sha: string } };
+    try {
+      head = await this.http.json(`${repoPath(repo)}/branches/${ref}`,
+        z.object({ protected: z.boolean(), commit: z.object({ sha: githubSha }) }));
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return skipped("gone");
+      throw error;
+    }
+    if (head.protected) return skipped("protected");
+    if (head.commit.sha !== pull.head.sha) return skipped("moved");
+    const owner = repo.repository.split("/")[0];
+    for (const filter of [`head=${encodeURIComponent(`${owner}:${branch}`)}`, `base=${encodeURIComponent(branch)}`]) {
+      const open = await this.http.json(`${repoPath(repo)}/pulls?state=open&per_page=1&${filter}`, z.array(z.unknown()).max(100));
+      if (open.length > 0) return skipped("open-pull-requests");
+    }
+    try {
+      await this.http.request(`${repoPath(repo)}/git/refs/heads/${ref}`, { method: "DELETE" });
+    } catch (error) {
+      // GitHub deleted it first (the repository's own setting, or another client).
+      if (!(error instanceof HttpError) || (error.status !== 422 && error.status !== 404)) throw error;
+    }
+    return { status: "deleted", branch };
+  }
+
+  /** Turns GitHub auto-merge on (with a method) or off for exactly the reviewed head. GitHub's refusal (auto-merge off
+   *  for the repository, no permission, a PR that can merge now) is reported in plain words. */
+  async autoMerge(
+    target: CloudGithubPrTarget,
+    number: number,
+    input: { enable: boolean; method?: "squash" | "merge" | "rebase" | undefined; headSha?: string | undefined },
+  ) {
+    const { repo, pull } = await this.readPull(target, number);
+    this.writeAccess(repo);
+    if ((input.headSha && input.headSha !== pull.head.sha) || pull.state !== "open") throw prChanged();
+    if (input.enable && !input.method) throw new HttpError(422, "invalid_input", "Choose a merge method for auto-merge.");
+    const field = input.enable ? "enablePullRequestAutoMerge" : "disablePullRequestAutoMerge";
+    const query = input.enable
+      ? `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID) { ${field}(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) { pullRequest { id autoMergeRequest { mergeMethod enabledAt } } } }`
+      : `mutation($id: ID!) { ${field}(input: { pullRequestId: $id }) { pullRequest { id autoMergeRequest { mergeMethod enabledAt } } } }`;
+    const result = await this.http.request("/graphql", {
+      method: "POST",
+      mutation: true,
+      body: {
+        query,
+        variables: { id: pull.node_id, ...(input.enable ? { method: input.method!.toUpperCase(), head: pull.head.sha } : {}) },
+      },
+    });
+    const parsed = z.object({
+      data: z.record(z.string(), z.object({
+        pullRequest: z.object({ id: z.literal(pull.node_id), autoMergeRequest: autoMergeRequestSchema.nullable() }),
+      }).nullable()),
+    }).safeParse(result);
+    const confirmed = parsed.success ? parsed.data.data[field] : null;
+    if (!confirmed) {
+      const errors = (result as { errors?: Array<{ message?: unknown }> } | null)?.errors;
+      const message = typeof errors?.[0]?.message === "string" ? errors[0].message : undefined;
+      throw new HttpError(409, "github_auto_merge_refused",
+        input.enable ? autoMergeRefusal(message) : "GitHub couldn't turn off auto-merge for this pull request.");
+    }
+    return { autoMerge: projectAutoMerge(confirmed.pullRequest.autoMergeRequest) };
   }
 
   private async sameRevision(
@@ -495,7 +733,15 @@ export class CloudGithubApi {
     const patch = (await this.http.request(
       `${repoPath(repo)}/pulls/${number}`,
       { text: true },
-    )) as string;
+    ).catch(async (error: unknown) => {
+      if (!(error instanceof HttpError) || error.code !== GITHUB_DIFF_UNAVAILABLE) throw error;
+      // The diff is read by PR number: a head or base that moved meanwhile may be the revision GitHub refused, so the
+      // refusal names a revision only while both are unchanged; otherwise it is GitHub's ordinary temporary error.
+      const current = (await this.readPull(target, number, repo)).pull;
+      if (current.head.sha !== pull.head.sha || current.base.sha !== pull.base.sha)
+        throw new GithubTemporaryError("github_unavailable");
+      throw new HttpError(422, error.code, error.message, { ...error.details, headSha: pull.head.sha, baseSha: pull.base.sha });
+    })) as string;
     await this.sameRevision(target, repo, pull);
     return { headSha: pull.head.sha, baseSha: pull.base.sha, patch };
   }
@@ -539,6 +785,28 @@ export class CloudGithubApi {
         },
       )
       .then((row) => ({ id: row.id, url: row.html_url }));
+  }
+
+  /** Submits an approving review of exactly the head the person reviewed. */
+  async approve(
+    target: CloudGithubPrTarget,
+    number: number,
+    input: { headSha: string; baseSha: string },
+  ) {
+    const { repo, pull } = await this.readPull(target, number);
+    if (
+      pull.head.sha !== input.headSha ||
+      pull.base.sha !== input.baseSha ||
+      pull.state !== "open" ||
+      pull.draft
+    )
+      throw prChanged();
+    const row = await this.http.json(
+      `${repoPath(repo)}/pulls/${number}/reviews`,
+      z.object({ id: githubId, html_url: z.string().url() }),
+      { method: "POST", body: { event: "APPROVE", commit_id: input.headSha } },
+    );
+    return { id: row.id, url: row.html_url };
   }
 
   async comment(target: CloudGithubPrTarget, number: number, body: string) {
@@ -661,7 +929,7 @@ export class CloudGithubApi {
       ),
       this.http.pages(
         `${path}/issues/${number}/comments`,
-        z.object({ ...common, created_at: githubDate }),
+        z.object({ ...common, created_at: githubDate, updated_at: githubDate.optional() }),
       ),
     ]);
     await this.sameRevision(target, repo, pull);
@@ -677,6 +945,8 @@ export class CloudGithubApi {
           body: row.body ?? "",
           url: row.html_url,
           createdAt: Date.parse(row.submitted_at!),
+          // REST reports no edit time for a review.
+          editedAt: null,
         })),
       ...comments.map((row) => ({
         kind: "comment" as const,
@@ -687,6 +957,11 @@ export class CloudGithubApi {
         body: row.body ?? "",
         url: row.html_url,
         createdAt: Date.parse(row.created_at),
+        // `updated_at` moves only when the comment is edited.
+        editedAt:
+          row.updated_at && Date.parse(row.updated_at) > Date.parse(row.created_at)
+            ? Date.parse(row.updated_at)
+            : null,
       })),
     ].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
   }
@@ -787,12 +1062,69 @@ export class CloudGithubApi {
     return { rerun };
   }
 
+  /** A failed check run's first page of annotations as one plain-text reason, read only while the PR is the workspace
+   * branch's own. */
+  async checkAnnotations(target: CloudGithubPrTarget, number: number, checkRunId: number) {
+    if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+      throw new HttpError(422, "invalid_input", "Invalid check run.");
+    const { repo } = await this.readPull(target, number);
+    const text = z.string().max(65_536).nullable().optional().catch(null);
+    const rows = await this.http.json(
+      `${repoPath(repo)}/check-runs/${checkRunId}/annotations?per_page=${CHECK_ANNOTATIONS_PAGE}`,
+      z.array(z.object({ annotation_level: text, title: text, message: text })).max(100),
+    );
+    return { reason: checkRunAnnotationsReason(rows) ?? null };
+  }
+
+  /** A GitHub Actions job's log (its check run ID is the job's): its end, or null when too large to read. Read only
+   * while the PR is the workspace branch's own. */
+  async checkLog(target: CloudGithubPrTarget, number: number, checkRunId: number) {
+    if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+      throw new HttpError(422, "invalid_input", "Invalid check run.");
+    const { repo } = await this.readPull(target, number);
+    return this.http.log(`${repoPath(repo)}/actions/jobs/${checkRunId}/logs`);
+  }
+
+  /** The head commit's GitHub deployments, read with the PR's GraphQL ID. Empty when they cannot be read (a token
+   * without deployment access, say): they never fail the checks. */
+  private async headDeployments(nodeId: string, sha: string): Promise<GithubDeploymentNode[]> {
+    const text = z.unknown();
+    const result = await this.http.json("/graphql", z.object({
+      data: z.object({
+        node: z.object({
+          commits: z.object({
+            nodes: z.array(z.object({
+              commit: z.object({
+                oid: z.string().max(64),
+                deployments: z.object({
+                  nodes: z.array(z.object({
+                    environment: text, state: text, description: text,
+                    latestStatus: z.object({ state: text, environmentUrl: text, description: text }).nullable().optional(),
+                  }).nullable()).max(20),
+                }).nullable().optional(),
+              }),
+            })).max(1),
+          }),
+        }).nullable(),
+      }),
+    }), {
+      method: "POST",
+      body: {
+        query: `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}}}}`,
+        variables: { id: nodeId },
+      },
+    });
+    const commit = result.data.node?.commits.nodes[0]?.commit;
+    return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
+  }
+
   async checks(target: CloudGithubPrTarget, number: number) {
     const { repo, pull } = await this.readPull(target, number),
       path = repoPath(repo),
       sha = pull.head.sha;
     const requiredNames = this.requiredCheckNames(path, pull.base.ref).catch(() => null);
     const check = z.object({
+      id: z.number().int().positive().safe().optional().catch(undefined),
       name: z.string().max(512),
       status: z.string().max(64),
       conclusion: z.string().max(64).nullable(),
@@ -828,6 +1160,7 @@ export class CloudGithubApi {
           "The check list is incomplete. Open it in GitHub.",
         );
     }
+    const githubDeployments = this.headDeployments(pull.node_id, sha).catch(() => []);
     const statuses = await this.http.pages(
       `${path}/commits/${sha}/statuses`,
       z.object({
@@ -839,6 +1172,7 @@ export class CloudGithubApi {
     );
     const checks: {
       name: string;
+      checkRunId?: number;
       status: string;
       conclusion: string | null;
       detailsUrl: string | null;
@@ -851,6 +1185,7 @@ export class CloudGithubApi {
       const reason = checkRunReason(row.conclusion, row.output);
       return {
         name: row.name,
+        ...(row.id !== undefined ? { checkRunId: row.id } : {}),
         status: row.status,
         conclusion: row.conclusion,
         detailsUrl: row.details_url ?? row.html_url ?? null,
@@ -860,20 +1195,15 @@ export class CloudGithubApi {
         ...(reason ? { reason } : {}),
       };
     });
-    const deployments: {
-        environment: string;
-        state: string;
-        description: string | null;
-        url: string | null;
-      }[] = [],
+    const statusDeployments: DeploymentCard[] = [],
       seen = new Set<string>();
     const required = await requiredNames;
     for (const row of statuses) {
       if (seen.has(row.context)) continue;
       seen.add(row.context);
-      const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(row.context);
+      const isDeployment = DEPLOYMENT_CONTEXT.test(row.context);
       if (isDeployment)
-        deployments.push({
+        statusDeployments.push({
           environment: row.context,
           state: row.state,
           description: row.description,
@@ -895,6 +1225,7 @@ export class CloudGithubApi {
       const reported = new Set(checks.map((row) => row.name));
       expected = [...required].filter((name) => !reported.has(name)).map((name) => ({ name }));
     }
+    const deployments = mergeDeploymentCards(statusDeployments, await githubDeployments);
     await this.sameRevision(target, repo, pull);
     const passed = checks.filter((row) =>
       ["success", "neutral", "skipped"].includes(row.conclusion ?? ""),

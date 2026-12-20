@@ -3,7 +3,7 @@ import { isGitErrorShape } from "./git";
 export interface PlainGitFailure {
   /** One sentence: what went wrong and what to do next. */
   summary: string;
-  /** The raw text (it can name workspace ids and paths): for the log and Copy details. */
+  /** The raw text (it can name workspace ids and paths): for the log and the error toast's Copy icon. */
   detail: string;
   /** Whether the summary came from the engine or a recognised failure. */
   known: boolean;

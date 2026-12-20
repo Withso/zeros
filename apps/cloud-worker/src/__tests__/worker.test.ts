@@ -18,7 +18,7 @@ import { CLIENT_A, CLIENT_B, WORKSPACE_ID, WORKSPACE_KEY, FakeDriver, FakeRelay,
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex" | "claude" | "cursor" = "codex") {
+async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex" | "claude" | "cursor" = "codex", extraConfig: Record<string, unknown> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-worker-routing-"));
   const relay = new FakeRelay();
   const drivers: FakeDriver[] = [];
@@ -27,7 +27,7 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
   } } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
   worker.start();
-  await relay.receive({ ...config, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } } });
+  await relay.receive({ ...config, ...extraConfig, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } } });
   await relay.receive({ t: "open", clientId: CLIENT_A });
   await relay.receive({ t: "open", clientId: CLIENT_B });
   async function op(op: string, params: Record<string, unknown> = {}, clientId = CLIENT_A) {
@@ -52,16 +52,34 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 
 describe("worker bridge routing through a fake relay", () => {
   it("returns only the active execution's MCP inventory and keeps OAuth host-only", async () => {
-    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "slow", name: "slow", status: "deferred", environmentId: "staging" }] }] };
+    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "slow", name: "slow", status: "deferred", environmentId: "staging" }, { id: "linear", name: "Linear", status: "connected", toolCount: 12 }] }] };
     const { op, chat } = await setup(driver => Object.assign(driver, { toolsInventory: async () => snapshot }));
     const sessionId = await chat();
     const query = { workspaceId: WORKSPACE_ID, agentId: "codex", sessionId };
     const old = await op("tools.session.inventory", query);
-    expect(old).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", status: "connecting" }] }] } });
+    expect(old).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", status: "connecting" }, { id: "linear" }] }] } });
     expect(JSON.stringify(old)).not.toContain("environmentId");
-    expect(await op("tools.session.scopedInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    expect(JSON.stringify(old)).not.toContain("toolCount");
+    const scoped = await op("tools.session.scopedInventory", query);
+    expect(scoped).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", environmentId: "staging" }, { id: "linear" }] }] } });
+    expect(JSON.stringify(scoped)).not.toContain("toolCount");
+    expect(await op("tools.session.countedInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    expect(await op("tools.session.labeledInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
     expect(await op("tools.session.inventory", { ...query, sessionId: "other" })).toMatchObject({ type: "WORKSPACE_ERROR" });
     expect(await op("tools.session.authenticate", { ...query, toolId: "slow" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  });
+
+  it("lists servers Used in leaves out of this repository only on the repository inventory op (U6)", async () => {
+    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "linear", name: "Linear", status: "connected", toolCount: 12 }] }] };
+    const { op, chat } = await setup(driver => Object.assign(driver, { toolsInventory: async () => snapshot }), "codex", { mcpOffHere: ["Notion", "linear"] });
+    const sessionId = await chat();
+    const query = { workspaceId: WORKSPACE_ID, agentId: "codex", sessionId };
+    const repository = await op("tools.session.repositoryInventory", query) as Extract<BridgeMessage, { type: "WORKSPACE_RESPONSE" }>;
+    const entries = (repository.result as typeof snapshot).groups[0]!.entries;
+    expect(entries.map(entry => [entry.name, entry.status])).toEqual([["Linear", "connected"], ["Notion", "excluded"]]);
+    for (const older of ["tools.session.labeledInventory", "tools.session.countedInventory", "tools.session.scopedInventory", "tools.session.inventory"]) {
+      expect(JSON.stringify(await op(older, query))).not.toContain("excluded");
+    }
   });
 
   it.each(["pull", "terminal", "rebase", "wake", "first push"] as const)("runs deferred repository setup once when the first commit is available via %s", async arrival => {
@@ -173,12 +191,12 @@ describe("worker bridge routing through a fake relay", () => {
     expect(await op("messages.window", { chatId: "chat" }, CLIENT_B)).toMatchObject({ result: { messages: [], historyState: { revision: 1 } } });
   });
 
-  it.each(["claude", "codex", "cursor"] as const)("keeps manual compaction unavailable for cloud %s", async provider => {
+  it.each(["claude", "codex", "cursor"] as const)("refuses manual compaction before a cloud %s chat has history, without a prompt", async provider => {
     const { relay, chat, drivers } = await setup(undefined, provider);
     const sessionId = await chat();
     const request = browserFrame("AGENT_COMPACT", { agentId: provider, sessionId });
     await relay.request(CLIENT_A, request);
-    expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "CLOUD_V2_UNSUPPORTED", message: expect.stringContaining("not available in cloud") });
+    expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "VALIDATION_FAILED", message: "There is nothing to compact yet." });
     expect(drivers[0].prompts).toHaveLength(0);
   });
   it("reports the relay's later reconfiguration separately from the initial configuration", async () => {
@@ -273,6 +291,88 @@ describe("worker bridge routing through a fake relay", () => {
     }
     expect(drivers[0].disposed).toBe(true);
     drivers[1].complete(); await worker.flush();
+  });
+
+  describe("servers a configuration leaves out (D87)", () => {
+    const server = (name: string) => ({ id: randomUUID(), name, transport: "http", url: `https://${name}.example.test` });
+    const upstream = (driver: FakeDriver) => Object.keys(driver.opened?.mcpServers ?? {}).filter(name => name !== "zeros_workspace");
+    const key = (entry: { name: string; id: string }) => `${entry.name}_${entry.id.replaceAll("-", "")}`;
+    // A method the gateway refuses on a server it still serves (405), and on one it no longer has (404).
+    const status = async (driver: FakeDriver, entry: { id: string }) => {
+      const served = Object.values(driver.opened!.mcpServers!).find(value => value.url.endsWith(`/mcp/${entry.id}`))!;
+      return (await fetch(served.url, { method: "PUT", headers: served.headers })).status;
+    };
+
+    it("keeps one its person's choice left out for the running turn only, never for a turn that starts meanwhile", async () => {
+      const { relay, drivers, worker, chat, prompt } = await setup();
+      const stays = server("stays"), chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", mcpServers: [stays, chosen] });
+      const first = await chat("first");
+      await relay.request(CLIENT_A, prompt(first));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      await relay.receive({ ...config, loginRevision: "2", mcpServers: [stays], mcpKeepRunning: [chosen.id] });
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // Another chat's turn starts while the first runs: it never gets the kept server.
+      const second = await chat("second");
+      await relay.request(CLIENT_A, prompt(second));
+      await expect.poll(() => drivers[1]?.prompts.length).toBe(1);
+      expect(upstream(drivers[1])).toEqual([key(stays)]);
+      // The first turn ends: the kept server goes, though the second turn still runs.
+      drivers[0].complete(); await worker.flush();
+      await expect.poll(() => status(drivers[0], chosen)).toBe(404);
+      await relay.request(CLIENT_A, prompt(first));
+      await expect.poll(() => drivers.length).toBe(3);
+      expect(upstream(drivers[2])).toEqual([key(stays)]);
+      drivers[1].complete(); drivers[2].complete(); await worker.flush();
+    });
+
+    it("drops one an admin turned off, deleted or scoped away at once, even while a turn runs", async () => {
+      const { relay, drivers, worker, chat, prompt } = await setup();
+      const removed = server("removed"), chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", mcpServers: [removed, chosen] });
+      const sessionId = await chat();
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      // Only the member's choice is listed to keep.
+      await relay.receive({ ...config, loginRevision: "2", mcpServers: [], mcpKeepRunning: [chosen.id] });
+      expect(await status(drivers[0], removed)).toBe(404);
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // From an older control plane (no list) nothing is kept.
+      await relay.receive({ ...config, loginRevision: "3", mcpServers: [] });
+      expect(await status(drivers[0], chosen)).toBe(404);
+      drivers[0].complete(); await worker.flush();
+    });
+
+    it("keeps it while the turn's background discovery is pending, and drops it when the chat's history is cut", async () => {
+      const { relay, drivers, worker, chat, prompt, op } = await setup();
+      const chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", historyReplacement: 1, mcpServers: [chosen] });
+      const sessionId = await chat();
+      await op("messages.import", { chatId: "chat", messages: [{ msgId: "one", kind: "text", createdAt: 1,
+        payload: JSON.stringify({ id: "one", kind: "text", role: "user", text: "fixture", createdAt: 1 }) }] });
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      await relay.receive({ ...config, loginRevision: "2", historyReplacement: 1, mcpServers: [], mcpKeepRunning: [chosen.id] });
+      (drivers[0] as { backgroundWorkPending?: boolean }).backgroundWorkPending = true;
+      drivers[0].complete(); await worker.flush();
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // Cutting the history retires the chat's route without a driver callback.
+      expect(await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one" })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+      await worker.flush();
+      await expect.poll(() => status(drivers[0], chosen)).toBe(404);
+    });
+
+    it("drops one at once when no turn is running", async () => {
+      const { relay, drivers, worker, chat, prompt } = await setup();
+      const chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", mcpServers: [chosen] });
+      const sessionId = await chat();
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      drivers[0].complete(); await worker.flush();
+      await relay.receive({ ...config, loginRevision: "2", mcpServers: [], mcpKeepRunning: [chosen.id] });
+      expect(await status(drivers[0], chosen)).toBe(404);
+    });
   });
 
   it.each(["low", "high", "max", "ultracode"])("opens a pinned chat with its %s effort at the native driver", async effort => {

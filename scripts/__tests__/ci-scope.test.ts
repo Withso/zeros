@@ -77,6 +77,14 @@ const jobs = (
   }).jobs;
 
 describe("CI scope job mapping", () => {
+  it("runs relay tests and typechecks for Worker-only changes", () => {
+    const decision = decide([change("apps/relay/src/index.ts")]);
+    expect(decision.full).toBe(false);
+    expect(selectChecks(POLICY, decision)).toEqual(
+      expect.arrayContaining(["root-vitest", "desktop-static"]),
+    );
+  });
+
   it("selects the simulator and layout contracts for the iOS app", () => {
     const decision = decide([change("apps/ios/Sources/ZerosCore/APIClient.swift")]);
 

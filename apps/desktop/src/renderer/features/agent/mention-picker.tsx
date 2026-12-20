@@ -15,6 +15,8 @@ import type { SuggestionStatus } from "./composer-editor/suggestion";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { normalizeWorkspacePathQuery, workspacePathMatch } from "@zeros/protocol/workspace-paths";
 import { Button } from "../../shared/ui";
+import { Bot, SquareTerminal } from "lucide-react";
+import { MatchedText } from "../../shared/ui/matched-text";
 
 interface MentionPickerProps {
   items: MentionItem[];
@@ -34,6 +36,9 @@ const KIND_LABEL: Record<MentionKind, string> = {
   selection: "Selection",
   file: "File",
   folder: "Folder",
+  agent: "Agent",
+  terminal: "Terminal",
+  "terminal-command": "Command",
 };
 
 export function MentionPicker({
@@ -61,7 +66,7 @@ export function MentionPicker({
   const normalized = normalizeWorkspacePathQuery(query);
   // A row's path is `${hint}/${label}`, so one set of path indexes covers both.
   const matches = (item: MentionItem): ReadonlySet<number> =>
-    item.kind === "selection" ? NO_MATCH
+    item.kind !== "file" && item.kind !== "folder" ? NO_MATCH
       : new Set(workspacePathMatch(normalized, { path: item.query, kind: item.kind }) ?? []);
 
   if (items.length === 0) {
@@ -110,12 +115,14 @@ export function MentionPicker({
             >
               {/* Single-line row like the slash picker: the Files-tab colored
                   file-type glyph, name, dir hint inline, kind label trailing. */}
-              <FileTypeIcon
+              {item.kind === "agent" ? <Bot aria-hidden="true" className="text-fg2 size-3.5 shrink-0" />
+                : item.kind === "terminal" || item.kind === "terminal-command" ? <SquareTerminal aria-hidden="true" className="text-fg2 size-3.5 shrink-0" />
+                : <FileTypeIcon
                 name={item.query}
                 kind={item.kind}
                 size={14}
                 className="shrink-0"
-              />
+              />}
               <div className="flex min-w-0 flex-1 items-baseline gap-2">
                 <span className={PICKER_NAME_CLS}>
                   <MatchedText text={item.label} from={item.hint ? item.hint.length + 1 : 0} matches={matched} />
@@ -134,18 +141,3 @@ export function MentionPicker({
 }
 
 const NO_MATCH: ReadonlySet<number> = new Set();
-
-/** `text` starts at path index `from`; matched letters render semibold fg1. */
-function MatchedText({ text, from, matches }: { text: string; from: number; matches: ReadonlySet<number> }) {
-  if (matches.size === 0) return text;
-  const runs: { text: string; matched: boolean }[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const matched = matches.has(from + i);
-    const last = runs[runs.length - 1];
-    if (last && last.matched === matched) last.text += text[i];
-    else runs.push({ text: text[i], matched });
-  }
-  return runs.map((run, i) => run.matched
-    ? <span key={i} data-match className="text-fg1 font-semibold">{run.text}</span>
-    : run.text);
-}

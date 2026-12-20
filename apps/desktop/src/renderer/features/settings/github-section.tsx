@@ -54,6 +54,7 @@ import {
   ghMethodSelect,
   ghPatConnect,
   ghPatRestore,
+  ghSettingsReset,
   githubAppErrorReason,
   isGitErrorShape,
   onGithubAppConnected,
@@ -81,6 +82,7 @@ import {
   githubMethodLabel,
   githubMethodStatusCopy,
   githubRefreshFailureSnapshot,
+  githubSettingsUnreadable,
   shouldShowGithubTopRefresh,
 } from "./github-connection-model";
 import {
@@ -266,6 +268,8 @@ export function GitHubSection({
   const hasConfirmedSnapshot = connection.data !== undefined;
   const snapshot = connection.data ?? EMPTY_SNAPSHOT;
   const accountState = githubAccountState(snapshot);
+  const settingsUnreadable = githubSettingsUnreadable(connection.error ?? connection.readError);
+  const [resettingSettings, setResettingSettings] = useState(false);
   const confirmedCloudMethod = shared.read.readError ? null : shared.read.data?.selectedMethod;
 
   const refreshSnapshot = useCallback(
@@ -305,6 +309,20 @@ export function GitHubSection({
     },
     [accountId, authKey],
   );
+
+  // D67: the damaged file is kept as a copy; the person then chooses the connection again.
+  const resetSettings = useCallback(async () => {
+    setResettingSettings(true);
+    try {
+      const { result } = await ghSettingsReset(accountId);
+      await refreshSnapshot();
+      if (result === "reset") toast.success("GitHub settings reset", { description: "Choose how to connect GitHub." });
+    } catch (error) {
+      toast.error("Couldn’t reset GitHub settings", { description: errorMessage(error) });
+    } finally {
+      setResettingSettings(false);
+    }
+  }, [accountId, refreshSnapshot]);
 
   // The account is connected but this Mac has no token for it yet: selecting fetches one, no browser.
   const selectAccountOnMac = useCallback(async () => {
@@ -741,6 +759,19 @@ export function GitHubSection({
 
   return (
     <>
+      {settingsUnreadable && (
+        <SettingsGroup aria-label="GitHub connection">
+          <SettingsRow
+            label="Can’t read your GitHub settings"
+            hint="You’ll choose the connection again"
+            leading={<TriangleAlert className="text-yellow-text size-3.5 shrink-0" aria-hidden="true" />}
+          >
+            <Button size="compact" loading={resettingSettings} onClick={() => void resetSettings()}>
+              Reset
+            </Button>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
       {snapshot.agentCredentials?.notice && (
         <SettingsGroup aria-label="Agent Git login">
           <SettingsRow label="Agent Git login" hint="Agents use your Zeros GitHub method">
@@ -1273,7 +1304,7 @@ export function GitHubSection({
             {shared.read.error.message} <Button variant="ghost" onClick={shared.read.refresh}>Refresh</Button>
           </div>
         )}
-        {connection.error && !connection.data ? (
+        {connection.error && !connection.data && !settingsUnreadable ? (
           <div className="bg-bg1-raised text-fg2 flex items-start gap-2.5 rounded-md px-3 py-2.5 text-xs">
             <TriangleAlert
               className="text-yellow-text mt-0.5 size-3.5 shrink-0"

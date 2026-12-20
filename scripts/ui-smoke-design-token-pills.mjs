@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { openLayersDrawer, showPropertiesTab, editLayer } from "./ui-smoke-design-helpers.mjs";
 
 // Tokens as pills: the field, its picker of tokens of the field's own type by
 // role, typing over a pill, Detach on every selected layer, a token the frame
@@ -32,7 +32,7 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
       return match ? match[1].trim() : "";
     }, property);
 
-  await layer("home-card").click();
+  await editLayer(page, layer("home-card"));
   await pillOf("background-color").waitFor();
   check(
     "a layer's colour, radius, padding, gap and stroke tokens read as pills",
@@ -113,7 +113,7 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
     pricingOffers.includes("--brand-accent") && !pricingOffers.includes("--surface"),
     pricingOffers.join(","),
   );
-  await layer("home-card").click();
+  await editLayer(page, layer("home-card"));
 
   // The radius picker offers sizes only, by role, and marks the current one.
   await pillOf("border-radius").click();
@@ -170,7 +170,9 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
 
   // Detach on two layers that read the same token: each keeps its value,
   // and one undo brings the token back on both.
+  await openLayersDrawer(page);
   await layer("home-chip").click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   const fills = () => Promise.all([style("home-card", "background-color"), style("home-chip", "background-color")]);
   await expect(pillOf("background-color")).toHaveAttribute("data-design-style-token", "--bg2");
   await field("background-color").hover();
@@ -183,7 +185,7 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   check("one undo restores the token on both layers", true);
 
   // A colour that differs by theme says what Detach keeps.
-  await layer("home-card").click();
+  await editLayer(page, layer("home-card"));
   await field("background-color").hover();
   const detachFill = field("background-color").getByRole("button", { name: "Detach token", exact: true });
   await detachFill.hover();
@@ -198,7 +200,7 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   await hint.waitFor({ state: "detached" });
 
   // A token the frame no longer declares.
-  await layer("home-missing").click();
+  await editLayer(page, layer("home-missing"));
   const missing = pillOf("border-radius");
   await missing.waitFor();
   check(
@@ -211,8 +213,10 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
 
   // Two layers that read different tokens are Mixed, never one pill.
   const styleRow = inspector.locator("[data-design-text-style]");
+  await openLayersDrawer(page);
   await layer("home-heading").click();
   await layer("home-copy").click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   await expect(styleRow).toHaveAttribute("data-design-text-style", "");
   check(
     "layers with different tokens read Mixed",
@@ -221,7 +225,7 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   );
 
   // Text styles: the Style row holds the heading's style as a pill.
-  await layer("home-heading").click();
+  await editLayer(page, layer("home-heading"));
   await expect(styleRow).toHaveAttribute("data-design-text-style", "--text-heading-lg");
   await styleRow.getByRole("button", { name: "Text style: token text-heading-lg" }).click();
   await picker.waitFor();

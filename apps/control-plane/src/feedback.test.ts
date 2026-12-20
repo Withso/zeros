@@ -46,6 +46,7 @@ let intercomFails = false;
 let linearIssueFails = false;
 let uploadFails = false;
 let unsafeUploadUrl = false;
+let commentFails = false;
 
 function parseBody(init?: RequestInit): FetchCall["body"] {
   const raw = init?.body;
@@ -64,6 +65,7 @@ beforeEach(() => {
   linearIssueFails = false;
   uploadFails = false;
   unsafeUploadUrl = false;
+  commentFails = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal(
@@ -131,12 +133,18 @@ beforeEach(() => {
               issueCreate: {
                 success: true,
                 issue: {
+                  id: "issue-uuid-1",
                   identifier: "ISSUE-1",
                   url: "https://linear.app/test/issue/ISSUE-1",
                 },
               },
             },
           });
+        }
+        if (body.query?.includes("commentCreate")) {
+          return commentFails
+            ? Response.json({ errors: [{ message: "private-comment-detail" }] })
+            : Response.json({ data: { commentCreate: { success: true } } });
         }
       }
 
@@ -155,10 +163,11 @@ afterEach(() => {
 
 function feedbackApp(
   feedbackConfig: FeedbackBackendConfig | null = config,
+  user: AuthedUser = sender,
 ): Hono {
   const app = new Hono();
   app.use("/v1/*", async (c, next) => {
-    c.set("user", sender);
+    c.set("user", user);
     await next();
   });
   app.route("/", createFeedbackRoutes(feedbackConfig));
@@ -177,12 +186,32 @@ function feedbackApp(
 async function post(
   body: Record<string, unknown>,
   feedbackConfig: FeedbackBackendConfig | null = config,
+  path = "/v1/feedback",
+  user: AuthedUser = sender,
 ): Promise<Response> {
-  return feedbackApp(feedbackConfig).request("/v1/feedback", {
+  return feedbackApp(feedbackConfig, user).request(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+async function sendForId(
+  feedbackConfig: FeedbackBackendConfig = config,
+): Promise<string> {
+  const response = await post({ message: "logs follow" }, feedbackConfig);
+  expect(response.status).toBe(200);
+  const { feedback_id } = (await response.json()) as { feedback_id: string };
+  calls.length = 0;
+  return feedback_id;
+}
+
+function postLogs(
+  body: Record<string, unknown>,
+  feedbackConfig: FeedbackBackendConfig | null = config,
+  user: AuthedUser = sender,
+): Promise<Response> {
+  return post(body, feedbackConfig, "/v1/feedback/logs", user);
 }
 
 describe("feedback route", () => {
@@ -227,6 +256,7 @@ describe("feedback route", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       ok: true,
+      feedback_id: expect.any(String),
       conversation: "convo-9",
       linear_issue: "ISSUE-1",
       type: "bug",
@@ -474,6 +504,142 @@ describe("feedback route", () => {
       message: "not a supported type",
     });
     expect(response.status).toBe(422);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("feedback logs route", () => {
+  it("attaches logs to the conversation and issue the feedback created", async () => {
+    const feedbackId = await sendForId();
+
+    const response = await postLogs({
+      feedback_id: feedbackId,
+      logs: "LATE LOG LINE",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      conversation: true,
+      linear_issue: true,
+    });
+    const reply = calls.find((call) =>
+      call.url.endsWith("/conversations/convo-9/reply"),
+    )!.body as Record<string, string>;
+    expect(reply).toMatchObject({
+      message_type: "comment",
+      type: "user",
+      intercom_user_id: "contact-1",
+    });
+    expect(reply.body).toContain("LATE LOG LINE");
+    const comment = calls.find((call) =>
+      (call.body as { query?: string })?.query?.includes("commentCreate"),
+    )!.body as { variables: { input: { issueId: string; body: string } } };
+    expect(comment.variables.input.issueId).toBe("issue-uuid-1");
+    expect(comment.variables.input.body).toContain("asset-42.jsonl");
+  });
+
+  it("only attaches to the destinations the feedback reached", async () => {
+    const intercomOnly = { ...config, linear: null };
+    const feedbackId = await sendForId(intercomOnly);
+
+    const response = await postLogs(
+      { feedback_id: feedbackId, logs: "line" },
+      intercomOnly,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      conversation: true,
+      linear_issue: false,
+    });
+    expect(calls.some((call) => call.url.includes("linear"))).toBe(false);
+  });
+
+  it("refuses another sender's feedback id", async () => {
+    const feedbackId = await sendForId();
+    const other: AuthedUser = {
+      ...sender,
+      id: "00000000-0000-0000-0000-000000000009",
+    };
+
+    const response = await postLogs(
+      { feedback_id: feedbackId, logs: "line" },
+      config,
+      other,
+    );
+
+    expect(response.status).toBe(404);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses an altered, foreign-key or expired feedback id", async () => {
+    const feedbackId = await sendForId();
+    const [body, mac] = feedbackId.split(".");
+    const altered = Buffer.from(
+      Buffer.from(body!, "base64url")
+        .toString("utf8")
+        .replace("convo-9", "convo-1"),
+    ).toString("base64url");
+    const rotated: FeedbackBackendConfig = {
+      ...config,
+      intercom: { ...config.intercom!, token: "rotated-intercom-token-0000" },
+    };
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 16 * 60_000);
+    const expired = await postLogs({ feedback_id: feedbackId, logs: "line" });
+    vi.mocked(Date.now).mockRestore();
+
+    for (const response of [
+      expired,
+      await postLogs({ feedback_id: `${altered}.${mac}`, logs: "line" }),
+      await postLogs({ feedback_id: "not-a-receipt", logs: "line" }),
+      await postLogs({ feedback_id: feedbackId, logs: "line" }, rotated),
+    ]) {
+      expect(response.status).toBe(404);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("succeeds when one destination accepts the logs", async () => {
+    const feedbackId = await sendForId();
+    intercomFails = true;
+
+    const response = await postLogs({ feedback_id: feedbackId, logs: "line" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      conversation: false,
+      linear_issue: true,
+    });
+  });
+
+  it("returns a generic 502 when no destination accepts the logs", async () => {
+    const feedbackId = await sendForId();
+    intercomFails = true;
+    commentFails = true;
+
+    const response = await postLogs({ feedback_id: feedbackId, logs: "line" });
+
+    expect(response.status).toBe(502);
+    const body = JSON.stringify(await response.json());
+    expect(body).toContain("feedback_logs_failed");
+    expect(body).not.toContain("private-upstream-detail");
+    expect(body).not.toContain("private-comment-detail");
+  });
+
+  it("validates the payload strictly and needs configuration", async () => {
+    const feedbackId = await sendForId();
+    for (const body of [
+      { feedback_id: feedbackId },
+      { feedback_id: feedbackId, logs: "" },
+      { feedback_id: feedbackId, logs: "line", email: "x@example.test" },
+    ]) {
+      expect((await postLogs(body)).status).toBe(422);
+    }
+    expect(
+      (await postLogs({ feedback_id: feedbackId, logs: "line" }, null)).status,
+    ).toBe(503);
     expect(calls).toHaveLength(0);
   });
 });

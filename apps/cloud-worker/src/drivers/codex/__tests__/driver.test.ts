@@ -36,6 +36,17 @@ describe("Codex driver with an offline app-server process", () => {
     expect(JSON.parse(prose(events))).toEqual({ config: 'review_model="repo-review"', target: { type: "uncommittedChanges" } });
   });
 
+  it("runs a native review at the repository's review effort, then restores the chat's", async () => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, effort: "low", reviewModel: "repo-review", reviewEffort: "high" });
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events)).settings).toEqual([{ threadId: expect.any(String), effort: "high" }]);
+    events.length = 0;
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events)).settings.slice(1)).toEqual([
+      { threadId: expect.any(String), effort: "low", serviceTier: null }, { threadId: expect.any(String), effort: "high" }]);
+  });
+
   it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
     const { driver, events } = setup({ modelListUnavailable: true });
     const onLog = vi.fn();
@@ -155,6 +166,13 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.prompt(content("machine-instructions"));
     const native = JSON.parse(prose(events));
     expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
+    expect(native.developerInstructions).toContain("read-only mirror of this checkout");
+  });
+  it.each([undefined, "native-chat"])("adds the workspace instructions on start and resume (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId, instructions: "The target branch for this workspace is origin/dev." });
+    await driver.prompt(content("machine-instructions"));
+    expect(JSON.parse(prose(events)).developerInstructions).toMatch(/apt-get[^\n]*\n\nThe target branch for this workspace is origin\/dev\.$/);
   });
 
   it("keeps a lost settings reply from closing the process or failing the active turn", async () => {
@@ -182,9 +200,12 @@ describe("Codex driver with an offline app-server process", () => {
     const mcpServers = { tools: { type: "http" as const, url: "http://127.0.0.1:3222/mcp/fixture", headers: { Authorization: "Bearer fixture-mcp-secret" } } };
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
-    expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" } } } }, secretInArgs: false });
+    expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" },
+      default_tools_approval_mode: "approve", tool_timeout_sec: 1020 } } }, secretInArgs: false });
   });
 
+  // D52: the worker gateway asks for tools set to Ask, so Codex does not ask
+  // again, and waits as long as the chat's card can.
   it("keeps the user's own MCP servers beside zeros_workspace in the one native mcp_servers table", async () => {
     const { driver, events } = setup();
     const mcpServers = {
@@ -194,7 +215,8 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
-      fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" } },
+      fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" },
+        default_tools_approval_mode: "approve", tool_timeout_sec: 1020 },
       zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" } },
     } }, secretInArgs: false });
   });
@@ -447,6 +469,22 @@ it("holds a string-id native question while streaming notifications and returns 
   expect(prose(events)).toBe('waiting{"answers":{"route":{"answers":["B","custom"]}}}');
 });
 
+it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {
+  const { driver, events } = setup();
+  let answer!: (response: QuestionResponse) => void;
+  const onQuestion = vi.fn((_request: QuestionRequest) => new Promise<QuestionResponse>(resolve => { answer = resolve; }));
+  await driver.open({ ...openInput, onQuestion });
+  const turn = driver.prompt(content("elicitation-roundtrip"));
+  await expect.poll(() => prose(events)).toContain("waiting");
+  expect(onQuestion).toHaveBeenCalledOnce();
+  expect(onQuestion.mock.calls[0]![0]).toMatchObject({ toolCallId: "mcp-elicitation:request-elicitation", nativeRequestId: "request-elicitation",
+    blocking: true, allowDecline: true, questions: [{ id: "file", header: "Figma" }] });
+  answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
+  await turn;
+  expect(prose(events)).toBe('waiting{"action":"accept","content":{"file":"Design system v2"},"_meta":null}');
+  expect(events.some(event => event.update.sessionUpdate === "error_notice")).toBe(false);
+});
+
 it("uses Local's read-only native policy for a Plan thread and each turn", async () => {
   const { driver, events } = setup();
   await driver.open({ ...openInput, modeId: "read-only" });
@@ -528,4 +566,29 @@ it("shows the same concrete outside-workspace write scope as Local", async () =>
   } })}`));
   expect(onPermission.mock.calls[0]![0]).toMatchObject({ title: "Do you want to allow write access outside the workspace?",
     contextItems: ["Write · ../one.txt"], toolCall: { rawInput: { codexWriteAccessPath: "../one.txt" } } });
+});
+
+it("compacts through thread/compact/start as a standalone manual row and settles on its native turn", async () => {
+  const { driver, events } = setup();
+  await driver.open(openInput);
+  await driver.prompt(content("first"));
+  events.length = 0;
+  const { settled } = await driver.compact();
+  await settled;
+  const rows = events.flatMap(({ update }) => update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ? [update] : []);
+  expect(rows[0]).toMatchObject({ sessionUpdate: "tool_call", kind: "compaction", rawInput: { trigger: "manual" } });
+  expect(rows.at(-1)).toMatchObject({ title: "Context compacted", status: "completed" });
+  expect(events.some(({ update }) => update.sessionUpdate === "usage_update")).toBe(true);
+  await expect(driver.prompt(content("after"))).resolves.toMatchObject({ stopReason: "end_turn" });
+});
+
+it("interrupts a running compaction's native turn on Stop", async () => {
+  const { driver, events } = setup();
+  await driver.open(openInput);
+  await driver.prompt(content("hold-compaction"));
+  const { settled } = await driver.compact();
+  await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "tool_call" && update.kind === "compaction")).toBe(true);
+  await driver.interrupt();
+  await settled;
+  await expect(driver.prompt(content("after"))).resolves.toMatchObject({ stopReason: "end_turn" });
 });

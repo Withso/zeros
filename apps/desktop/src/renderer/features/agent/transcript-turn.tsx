@@ -20,7 +20,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { promptTerminal } from "./cloud-prompt-channel";
 import type { CloudTurnEnding } from "./cloud-turn-presentation";
 import type { AgentFailure } from "../../platform/bridge/failure";
-import type { BackgroundTask, WorkflowProgress } from "../../platform/bridge/agent-events";
+import type { WorkflowProgress } from "../../platform/bridge/agent-events";
 import { AuthenticationNotice } from "./authentication-notice";
 import {
   authenticationFailureMessage,
@@ -53,6 +53,7 @@ export interface TranscriptTurnActions {
     segments?: ComposerSegment[],
   ) => void | boolean | Promise<void | boolean>;
   retryTurn: (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => Promise<void>;
+  compactAndRetryTurn: (prompt: AgentTextMessage, events: AgentMessage[]) => Promise<void>;
   warmRetryTranscript: (prompt: AgentTextMessage, events: AgentMessage[]) => void;
   continueTurn: () => void;
   forkToNewTab: (messageId: string, text: string) => void;
@@ -81,6 +82,8 @@ export interface TranscriptTurnShared {
   interactive: boolean;
   hasChatThread: boolean;
   designRole: boolean;
+  /** The agent can compact its context here (the context ring's Compact now). */
+  compactionAvailable: boolean;
   /** Codex in a cloud workspace whose runtime can fork natively. */
   setEditingMessageId: (id: string | null) => void;
   /** Renderer context without per-message streaming fields; TurnEventList
@@ -98,7 +101,6 @@ export interface TranscriptTurnTail {
   activeTurnStartedAt: number | null;
   backgroundContinuationActive: boolean;
   backgroundStartedAt: number | null | undefined;
-  backgroundTasks: BackgroundTask[] | undefined;
   workflow: WorkflowProgress | null;
 }
 
@@ -111,6 +113,8 @@ export interface TranscriptTurnProps {
   receiptState?: CloudV2PromptState;
   presentation?: CloudTurnEnding;
   startedAt?: number;
+  /** A cloud message the running workspace has not begun: when it was sent. */
+  cloudWaitingSince?: number;
   isActiveProviderSegment: boolean;
   ownsProviderFooter: boolean;
   turnIsPendingLocal: boolean;
@@ -136,6 +140,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   receiptState,
   presentation,
   startedAt,
+  cloudWaitingSince,
   isActiveProviderSegment,
   ownsProviderFooter,
   turnIsPendingLocal,
@@ -194,6 +199,10 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   );
   const retry = useCallback(
     () => actions.retryTurn(prompt!, providerEvents, false),
+    [actions, prompt, providerEvents],
+  );
+  const compactAndRetry = useCallback(
+    () => actions.compactAndRetryTurn(prompt!, providerEvents),
     [actions, prompt, providerEvents],
   );
   const retryNewChat = useCallback(
@@ -290,6 +299,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               )}
               localFrom={prompt.localFrom}
               sender={sender}
+              pending={prompt.queued === true && prompt.queuedDelivery === "sending"}
               onEdit={editable ? onEdit : undefined}
               editToolbarPills={editToolbarPills}
               editAgentContext={editAgentContext}
@@ -326,7 +336,6 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               isActive={isActiveProviderSegment}
               isStreaming={turnInFlight && !authStopped}
               showActivity={isActivityTail}
-              backgroundTasks={tail?.backgroundTasks}
               surfaceActive={shared.surfaceActive}
               activityEvents={turn.providerEvents}
               activityStartedAt={startedAt ?? pickStartedAt(
@@ -338,6 +347,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                   : null,
               )}
               workflow={tail?.workflow ?? null}
+              cloudWaitingSince={cloudWaitingSince}
               onStopWorkflow={shared.transcriptReadOnly ? undefined : actions.stopWorkflow}
               ctx={eventCtx}
               footer={
@@ -391,6 +401,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     presentation={presentation}
                     onRetryNewChatIntent={retryable && shared.hasChatThread ? warmRetry : undefined}
                     onRetry={retryable && (isVisualTail || durablePrompt) ? retry : undefined}
+                    onCompactAndRetry={retryable && isVisualTail && shared.compactionAvailable ? compactAndRetry : undefined}
                     onRetryNewChat={retryable && isVisualTail && !shared.designRole && !durablePrompt ? retryNewChat : undefined}
                     onReconnect={shared.interactive ? actions.signIn : undefined}
                     onStartNewSession={retryable && isVisualTail && isCloudWorkspace(shared.folder) ? fork : undefined}

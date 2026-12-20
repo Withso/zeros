@@ -169,7 +169,7 @@ export class DesignPreviewCache<T extends CachedImage = DesignPreviewImage> {
     return this.entries.get(key)?.image ?? null;
   }
 
-  put(key: string, image: T): boolean {
+  put(key: string, image: T, wanted?: ReadonlySet<string>): boolean {
     const costs = imageCosts(key, image);
     if (
       !costs ||
@@ -208,11 +208,17 @@ export class DesignPreviewCache<T extends CachedImage = DesignPreviewImage> {
       count <= this.limits.maxEntries &&
       encoded <= this.limits.maxEncodedBytes &&
       decoded <= this.limits.maxDecodedBytes;
-    for (const entry of this.entries.values()) {
-      if (fits()) break;
-      if (entry === previous || entry.pins > 0) continue;
-      reclaim(entry);
-    }
+    // Unleased pictures can still be waiting for their first paint. A
+    // speculative zoom level must not displace the requested miniature.
+    const reclaimOldest = (requested: boolean) => {
+      for (const entry of this.entries.values()) {
+        if (fits()) break;
+        if (entry === previous || entry.pins > 0 || !!wanted?.has(entry.key) !== requested) continue;
+        reclaim(entry);
+      }
+    };
+    if (!fits()) reclaimOldest(false);
+    if (!fits() && wanted?.has(key)) reclaimOldest(true);
     if (!fits()) return false;
     for (const entry of victims) {
       this.entries.delete(entry.key);

@@ -2,3 +2,5 @@
 .swiftpm/
 DerivedData/
 ZerosApp.xcodeproj/
+TestResults.xcresult/
+Screenshots/

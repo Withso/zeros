@@ -7,6 +7,7 @@ import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
 import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
+import { DeviceCommandReceivedRequestSchema, DeviceMachineClaimRequestSchema } from "./machine-contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
 import type { CloudLocalDevices } from "./devices.js";
 import type { CloudLocalCommandSignals } from "./signals.js";
@@ -136,15 +137,23 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       return c.json(await requests.setting(c.get("user"),localUuid(c.req.param("org")),input.localCommandsEnabled));
     });
     app.get(requestPath, async c => c.json(await requests.deviceRead(c.get("user"),binding(c),localUuid(c.req.param("requestId")))));
+    // A paired machine's `received` names its challenge for the request (CLOUD_V2_DEVICE_COMMANDS); off, the body is empty as always.
+    const receivedBody = requests.machineTargets ? z.union([DeviceCommandReceivedRequestSchema, empty]) : empty;
     app.post(`${requestPath}/received`, async c => {
-      await localBody(c,empty,true); return c.json(await requests.received(c.get("user"),binding(c),localUuid(c.req.param("requestId"))));
+      const input: { challenge?: string } = await localBody(c,receivedBody,true);
+      return c.json(await requests.received(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.challenge));
     });
+    // A paired machine's claim carries its key's signature (CLOUD_V2_DEVICE_COMMANDS); without that flag both bodies
+    // are exactly what they always were.
+    const claimBody = requests.machineTargets ? z.union([DeviceMachineClaimRequestSchema, z.object({ decision: z.enum(["approve","deny"]) }).strict()])
+      : z.object({ decision: z.enum(["approve","deny"]) }).strict();
+    const resultBody = z.object({ result: requests.machineTargets ? LocalMacResultSchema : LocalMacResultSchema.refine(value => value.mayHaveRun === undefined) }).strict();
     app.post(`${requestPath}/claim`, async c => {
-      const input = await localBody(c,z.object({ decision: z.enum(["approve","deny"]) }).strict());
-      return c.json(await requests.claim(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.decision));
+      const input: { decision: "approve" | "deny"; signature?: string; approvedVia?: "terminal" | "app" | "always" } = await localBody(c,claimBody);
+      return c.json(await requests.claim(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.decision,input.signature,input.approvedVia));
     });
     app.post(`${requestPath}/result`, async c => {
-      const input = await localBody(c,z.object({ result: LocalMacResultSchema }).strict());
+      const input = await localBody(c,resultBody);
       return c.json(await requests.result(c.get("user"),binding(c),localUuid(c.req.param("requestId")),input.result));
     });
     app.post(`${requestPath}/ack`, async c => {
@@ -154,20 +163,26 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
     const opened = await openDeviceStream(deps, user, identity);
+    // Keyed by the person and the device their registration was just checked for. A stream opened while the process
+    // drains is taken and ends with the window; the drain counts a Mac it already ended that comes back.
+    const key = `device:${user.id}:${identity.deviceId.toLowerCase()}`;
     return streamSSE(c, async stream => {
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       let drained = false;
-      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); });
+      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); }, key);
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
       // An access token lives minutes and the session outlives it. The channel
       // ends cleanly just before its token does, so the Mac reconnects with a
       // fresh one; "revoked" is kept for a session that is really gone.
       const expiresAt = user.authentication.tokenExpiresAt, tokenEnd = expiresAt ? expiresAt*1000 : Number.POSITIVE_INFINITY;
       try {
-        await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
+        const ended = await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
           abortedAs: () => drained ? "deploy_drain" : undefined, write: (event, data) => stream.writeSSE({ event, data }),
           options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: c.req.header(SYNC_WANTED_HEADER) === "1",
             syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" } });
+        // A clean end names its reason, so the Mac's log says why; the Mac reopens as for any clean end.
+        if ((ended === "deploy_drain" || ended === "token_end") && !stream.aborted && !c.req.raw.signal.aborted)
+          await stream.writeSSE({ event: "ending", data: JSON.stringify({ reason: ended }) }).catch(() => {});
       } finally { controller.abort(); leaveDrain?.(); }
     });
   });
