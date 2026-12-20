@@ -51,6 +51,42 @@ function machine(options: {
 }
 
 describe("updating with host services", () => {
+  it("keeps a host running when its migration evidence cannot be read before an update", () => {
+    const m = machine();
+    m.deps.readDir = () => { throw new Error("EACCES"); };
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/profile/);
+    expect(m.version()).toBe(1);
+    expect(m.running.has("/srv/a")).toBe(true);
+    expect(m.calls.some(command => command.includes("service stop"))).toBe(false);
+  });
+
+  it("does not start a service on an empty mount after publication", () => {
+    const m = machine();
+    m.deps.readDir = () => m.version() === 1 ? ["host.db", "zeros.db"] : [];
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow();
+    expect(m.calls.slice(0, m.calls.indexOf("reject 2"))).not.toContain("host service start --profile /srv/a");
+    expect(m.version()).toBe(1);
+  });
+
+  it.each(["unreadable", "unmounted", "lost-backup"])("never opens a possibly migrated profile on rollback when %s", failure => {
+    const m = machine({ serves: (_, version) => version === 1, migratesOn: 2 });
+    let checked = false;
+    m.deps.readDir = () => {
+      if (!checked) {
+        checked = true;
+        return ["host.db", "zeros.db", "host.db.pre-migration-v13-20261219T000000Z.bak"];
+      }
+      if (failure === "unreadable") throw new Error("EACCES");
+      return failure === "unmounted" ? [] : ["host.db", "zeros.db"];
+    };
+    let refused: unknown;
+    try { serviceAwareUpdate(root, m.publish, m.deps); } catch (error) { refused = error; }
+    expect(refused).toBeInstanceOf(UpdateRefused);
+    expect(refused).toMatchObject({ exit: 8, message: expect.stringMatching(/profile.*verif/) });
+    expect(m.running.has("/srv/a")).toBe(false);
+    expect(m.calls.slice(m.calls.indexOf("reject 2"))).toEqual(["reject 2"]);
+  });
+
   it("stops only the running services of this installation, updates, and starts them again on the new version", () => {
     const m = machine();
     expect(serviceAwareUpdate(root, m.publish, m.deps)).toBe(2);
