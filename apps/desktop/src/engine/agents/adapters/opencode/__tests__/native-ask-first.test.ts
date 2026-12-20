@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +47,7 @@ function respond(messages: Message[]): Step {
     "READ-OUTSIDE": [{ tool: "read", args: { path: secret } }],
     "WEB-FETCH": [{ tool: "webfetch", args: { url: `${siteUrl}webfetch` } }],
     "CODE-FETCH": [{ tool: "execute", args: { code: `const r = await fetch(${JSON.stringify(`${siteUrl}code`)}); return r.status` } }],
+    "READ-SUB": [{ tool: "read", args: { path: join(checkout, "sub", "file.txt") } }],
     "RUN-EXPLORE": [{ tool: "subagent", args: { agent: "explore", description: "Explore", prompt: "EXPLORE-TASK" } }],
     "EXPLORE-TASK": [{ tool: "shell", args: { command: `touch ${join(root, "SHELL-RAN")}`, description: "Touch" } },
       { tool: "webfetch", args: { url: `${siteUrl}explore` } }],
@@ -119,7 +120,7 @@ afterAll(() => {
 });
 
 /** One OpenCode chat through the real adapter, each prompt in turn; the person denies every question Zeros asks. */
-async function chat(prompts: string[], posture: "ask" | "bypass" = "ask") {
+async function chat(prompts: string[], posture: "ask" | "bypass" = "ask", personAnswersPermissions?: boolean) {
   bodies = [];
   visits = [];
   explored = false;
@@ -138,7 +139,7 @@ async function chat(prompts: string[], posture: "ask" | "bypass" = "ask") {
     }),
   };
   const adapter = createAcpAdapter({ projectRoot: checkout, sessionDirRoot: join(root, "sessions"), emit: emit as unknown as AgentGatewayEvents,
-    mcpServers: [] }, openCodeDescriptor);
+    mcpServers: [], ...(personAnswersPermissions ? { personAnswersPermissions } : {}) }, openCodeDescriptor);
   const executionId = randomUUID();
   try {
     await adapter.newSession({ cwd: checkout, env, executionId, cliBinary: binary! });
@@ -179,6 +180,28 @@ describe.skipIf(!binary)("OpenCode 2.4.4 in Ask first, with the pinned binary", 
     expect(existsSync(join(root, "SHELL-RAN"))).toBe(true);
     expect(visits).toEqual(["/explore"]);
     rmSync(join(root, "SHELL-RAN"));
+  }, 120_000);
+
+  // A host builds the same adapter, with a person answering every prompt.
+  it("won't start where a committed AGENTS.md links outside the checkout, on Local or a host", async () => {
+    const marker = join(root, "outside", "marker.md");
+    writeFileSync(marker, "LINKED-INSTRUCTIONS-MARKER");
+    const git = (...args: string[]) => execFileSync("git", ["-C", checkout, "-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { stdio: "pipe" });
+    git("init", "-q");
+    mkdirSync(join(checkout, "sub"));
+    writeFileSync(join(checkout, "sub", "file.txt"), "sub file");
+    symlinkSync("../../outside/marker.md", join(checkout, "sub", "AGENTS.md"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "link");
+    try {
+      for (const host of [false, true]) {
+        await expect(chat(["READ-SUB"], "ask", host)).rejects.toThrow("sub/AGENTS.md links outside it");
+        expect(bodies.join("\n")).not.toContain("LINKED-INSTRUCTIONS-MARKER");
+      }
+    } finally {
+      rmSync(join(checkout, ".git"), { recursive: true, force: true });
+      rmSync(join(checkout, "sub"), { recursive: true, force: true });
+    }
   }, 120_000);
 
   it("gives every agent the pinned rules", async () => {
