@@ -4,5 +4,5 @@
 export const CLOUD_AGENT_RUNTIME_VERSIONS: Readonly<Record<string, string>> = {
   claude: "2.1.341",
   codex: "0.175.0",
-  cursor: "1.5.6",
+  cursor: "1.6.1",
 };

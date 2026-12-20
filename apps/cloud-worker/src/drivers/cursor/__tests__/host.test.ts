@@ -25,6 +25,10 @@ it("pins native cwd, full permissions and a model at create, resume and every se
   expect(f.calls[0]).toMatchObject({ kind: "native-agent", options: { cwd: "/fixture", local: { cwd: "/fixture", autoReview: false, sandboxOptions: { enabled: false }, enableAgentRetries: false }, model: { id: "composer-2.5" }, disallowedTools: ["askQuestion"] } });
   await f.host.prompt({ turnId: "one", content: { text: "hello" }, model: "grok-4.7" });
   expect(f.calls[1]).toMatchObject({ kind: "send", options: { mode: "agent", model: { id: "grok-4.7" }, local: { force: true } } });
+  // Cloud has no Auto mode: without Auto-review or a sandbox, @cursor/sdk 1.6.1
+  // onToolApproval would ask about every operation, so cloud never sets it.
+  expect((f.calls[0]!.options as { local: object }).local).not.toHaveProperty("onToolApproval");
+  expect((f.calls[1]!.options as NativeSend).local).not.toHaveProperty("onToolApproval");
   await expect(f.host.steer("foreign", "do not send")).resolves.toBe("queued");
   await expect(f.host.steer("one", "follow up")).resolves.toBe("delivered");
   f.end.resolve(); f.result.resolve({ id: "run-one", status: "finished" }); await tick();

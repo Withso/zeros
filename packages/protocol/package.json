@@ -52,6 +52,7 @@
     "./agent-messages": "./src/agent-messages.ts",
     "./conversation-replay": "./src/conversation-replay.ts",
     "./claude-auto-mode": "./src/claude-auto-mode.ts",
+    "./cursor-tool-approval": "./src/cursor-tool-approval.ts",
     "./claude-startup-notice": "./src/claude-startup-notice.ts",
     "./claude-output-style": "./src/claude-output-style.ts",
     "./design-runtime": "./src/design-runtime.ts",

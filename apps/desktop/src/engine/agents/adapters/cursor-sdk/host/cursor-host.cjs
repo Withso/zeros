@@ -1315,14 +1315,15 @@ async function prewarmWorkspace(opts) {
 }
 
 // Agent.create, Agent.resume and every send validate `model` against the
-// account's catalog with GET /v1/models, after the engine already read the
-// same catalog. Re-read in @cursor/sdk 1.5.5: listModelsForLocalValidation
-// still reads CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON (including variants'
-// isMaxMode) before that request; create/resume now give up on the request
-// after 10s and leave the check to the first send. Keeping the variable saves
-// that wait and request on every create, resume and send, so the engine sends
-// the confirmed record for the selected model and the host exposes it for
-// that call only. Not yet timed against a live account. Calls take turns so no call validates against
+// account's catalog, after the engine already read the same catalog. Re-read
+// in @cursor/sdk 1.6.1: listModelsForLocalValidation still reads
+// CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON (including variants' isMaxMode) before
+// its request, now an API key exchange plus the session RPC
+// AiService/AvailableModels; create/resume give up on it after 10s and
+// continue unchecked. Keeping the variable saves that wait and request on
+// every create, resume and send, so the engine sends the confirmed record for
+// the selected model and the host exposes it for that call only. Not yet
+// timed against a live account. Calls take turns so no call validates against
 // a record meant for another; children spawned meanwhile inherit only this
 // bounded, credential-free JSON.
 //
@@ -1590,6 +1591,7 @@ const endedRunSweep = setInterval(() => {
       runs.delete(runId);
       observedRuns.delete(runId);
       settleElicitations(runId);
+      settleToolApprovals(runId);
     }
   }
 }, 60_000);
@@ -1674,6 +1676,71 @@ function settleElicitations(runId) {
   }
 }
 
+// Tool approvals (SDK 1.6.1 onToolApproval): with Auto-review on, the SDK asks
+// about each operation it would otherwise refuse. The engine shows the
+// person's permission card; anything but an explicit approval rejects. The
+// engine's own deadline is 30 minutes; this one only frees a run whose answer
+// was lost.
+const TOOL_APPROVAL_TIMEOUT_MS = 35 * 60_000;
+const MAX_PENDING_TOOL_APPROVALS = 16;
+const TOOL_APPROVAL_REJECTED = "The person declined this action.";
+const toolApprovals = new Map();
+const rejectedApproval = () => ({ kind: "rejected", reason: TOOL_APPROVAL_REJECTED });
+function approvalText(value, limit) {
+  return typeof value === "string" ? value.slice(0, limit) : undefined;
+}
+function approvalRequest(request) {
+  if (!request || typeof request !== "object") return null;
+  const out = { kind: approvalText(request.kind, 40) };
+  for (const [key, limit] of [
+    ["toolCallId", 200], ["command", 16_384], ["workingDirectory", 4096], ["reason", 2000],
+    ["path", 4096], ["diff", 65_536], ["serverName", 200], ["toolName", 200],
+  ]) {
+    const value = approvalText(request[key], limit);
+    if (value !== undefined) out[key] = value;
+  }
+  if (typeof request.isNewFile === "boolean") out.isNewFile = request.isNewFile;
+  if (request.args && typeof request.args === "object" && !Array.isArray(request.args)) {
+    try {
+      const json = JSON.stringify(request.args);
+      out.args = json.length <= 32_768 ? JSON.parse(json) : { truncated: true };
+    } catch {
+      out.args = {};
+    }
+  }
+  return out;
+}
+function approveTool(runId, request, context) {
+  const signal = context && context.signal;
+  const payload = approvalRequest(request);
+  if (!observedRuns.has(runId) || toolApprovals.size >= MAX_PENDING_TOOL_APPROVALS || !payload || (signal && signal.aborted)) {
+    return Promise.resolve(rejectedApproval());
+  }
+  const approvalId = randomUUID();
+  return new Promise((resolve) => {
+    const finish = (decision, notify) => {
+      const pending = toolApprovals.get(approvalId);
+      if (!pending) return;
+      toolApprovals.delete(approvalId);
+      clearTimeout(pending.timer);
+      if (signal) signal.removeEventListener("abort", pending.onAbort);
+      if (notify) send({ k: "ev", ev: "run.toolApprovalSettled", runId, approvalId });
+      resolve(decision);
+    };
+    const timer = setTimeout(() => finish(rejectedApproval(), true), TOOL_APPROVAL_TIMEOUT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    const onAbort = () => finish(rejectedApproval(), true);
+    toolApprovals.set(approvalId, { runId, timer, onAbort, finish });
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    send({ k: "ev", ev: "run.toolApproval", runId, approvalId, request: payload });
+  });
+}
+function settleToolApprovals(runId) {
+  for (const [, pending] of toolApprovals) {
+    if (pending.runId === runId) pending.finish(rejectedApproval(), true);
+  }
+}
+
 async function handle(m) {
   const { id, op } = m;
   const args = m.args || {};
@@ -1727,7 +1794,8 @@ async function handle(m) {
       const observeStep = args.observers && args.observers.step === true;
       const observeConnection = args.observers && args.observers.connection === true;
       const observeElicitation = args.observers && args.observers.elicitation === true;
-      if (observeDelta || observeStep || observeConnection || observeElicitation) {
+      const observeToolApproval = args.observers && args.observers.toolApproval === true;
+      if (observeDelta || observeStep || observeConnection || observeElicitation || observeToolApproval) {
         observedRuns.add(runId);
       }
       if (observeDelta) {
@@ -1769,6 +1837,9 @@ async function handle(m) {
       if (observeElicitation) {
         local.onMcpElicitation = (request) => elicit(runId, request);
       }
+      if (observeToolApproval) {
+        local.onToolApproval = (request, context) => approveTool(runId, request, context);
+      }
       if (Object.keys(local).length) sendOptions.local = local;
       const sendStartedAt = Date.now();
       let run;
@@ -1786,6 +1857,7 @@ async function handle(m) {
       } catch (error) {
         observedRuns.delete(runId);
         settleElicitations(runId);
+        settleToolApprovals(runId);
         throw error;
       }
       const timing = {
@@ -1846,6 +1918,7 @@ async function handle(m) {
         if (runs.get(args.runId) === entry) runs.delete(args.runId);
         observedRuns.delete(args.runId);
         settleElicitations(args.runId);
+        settleToolApprovals(args.runId);
       }
       debugCursorTransport(
         `run ${args.runId} wait completed (status=${String(
@@ -1888,6 +1961,7 @@ async function handle(m) {
         // sweep reaps it if that wait never arrives.
         observedRuns.delete(args.runId);
         settleElicitations(args.runId);
+        settleToolApprovals(args.runId);
         entry.cancelled = true;
         entry.endedAt = entry.endedAt || Date.now();
         try {
@@ -1895,6 +1969,26 @@ async function handle(m) {
         } catch {
           /* best effort */
         }
+      }
+      ok(id, null);
+      return;
+    }
+    case "approval.respond": {
+      const pending = toolApprovals.get(args.approvalId);
+      if (pending) {
+        const decision = args.decision;
+        pending.finish(
+          decision && decision.kind === "approved"
+            ? { kind: "approved" }
+            : {
+                kind: "rejected",
+                reason:
+                  decision && typeof decision.reason === "string" && decision.reason.trim()
+                    ? decision.reason.slice(0, 2000)
+                    : TOOL_APPROVAL_REJECTED,
+              },
+          false,
+        );
       }
       ok(id, null);
       return;

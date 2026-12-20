@@ -3,7 +3,9 @@
 // against a fresh GET /v1/models on every call), doubling that wait before the
 // first turn. The host now gives the SDK the record it just read, through the
 // SDK's CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON, for that call only. Builds the
-// shipped host entry against the REAL SDK and a loopback backend.
+// shipped host entry against the REAL SDK and a loopback backend. Since
+// @cursor/sdk 1.6 the SDK's own check is the session RPC AiService/AvailableModels
+// (after the API key exchange); the host's listing is still GET /v1/models.
 
 import { fork, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -30,10 +32,36 @@ async function realHost(): Promise<string> {
   return path;
 }
 
-async function backend(): Promise<{ url: string; catalogReads: () => number }> {
-  let reads = 0;
+const varint = (value: number): number[] => {
+  const bytes: number[] = [];
+  for (; value > 127; value >>>= 7) bytes.push((value & 127) | 128);
+  return [...bytes, value];
+};
+const field = (number: number, bytes: Buffer) =>
+  Buffer.concat([Buffer.from(varint((number << 3) | 2)), Buffer.from(varint(bytes.length)), bytes]);
+/** aiserver.v1.AvailableModelsResponse: models[{ name: 1, client_display_name: 17,
+ *  gateway_published_model_id: 49 }], use_model_parameters: 11. The SDK skips the
+ *  check for a catalog with no parameters, variants or gateway id. */
+const SESSION_MODELS = Buffer.concat([
+  field(2, Buffer.concat([field(1, Buffer.from("composer-2.5")), field(17, Buffer.from("Composer 2.5")), field(49, Buffer.from("composer-2.5"))])),
+  Buffer.from([11 << 3, 1]),
+]);
+
+async function backend(): Promise<{ url: string; catalogReads: () => number; sessionChecks: () => number }> {
+  let reads = 0, checks = 0;
   const server: Server = createServer((request, response) => {
     response.setHeader("content-type", "application/json");
+    if (request.method === "POST" && request.url === "/auth/exchange_user_api_key") {
+      response.end(JSON.stringify({ accessToken: "loopback-access-token" }));
+      return;
+    }
+    if (request.method === "POST" && request.url === "/aiserver.v1.AiService/AvailableModels") {
+      checks++;
+      request.resume();
+      response.setHeader("content-type", "application/proto");
+      response.end(SESSION_MODELS);
+      return;
+    }
     if (request.method === "GET" && request.url === "/v1/models") {
       reads++;
       response.end(JSON.stringify({ items: [{ id: "composer-2.5", displayName: "Composer 2.5" }] }));
@@ -44,7 +72,7 @@ async function backend(): Promise<{ url: string; catalogReads: () => number }> {
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   cleanup.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, catalogReads: () => reads };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, catalogReads: () => reads, sessionChecks: () => checks };
 }
 
 function request(child: ChildProcess, method: string, params: unknown): Promise<{ value?: unknown; error?: string }> {
@@ -68,6 +96,7 @@ it("opens a session with one catalog read", async () => {
   expect(reply.error).toBeUndefined();
   expect(reply.value).toMatchObject({ nativeSessionId: expect.any(String) });
   expect(server.catalogReads()).toBe(1);
+  expect(server.sessionChecks()).toBe(0);
 }, 30_000);
 
 // Regression (Mac, 2026-11-07): a session's first send read the catalog again,
@@ -92,6 +121,7 @@ it("sends the first prompt without reading the catalog again", async () => {
   // The loopback backend refuses the run itself; only the catalog read matters.
   await call(2, "prompt", { turnId: "turn-1", content: { text: "hi" }, model: "composer-2.5" });
   expect(server.catalogReads()).toBe(1);
+  expect(server.sessionChecks()).toBe(0);
 }, 30_000);
 
 it("exposes a valid record only for its call and serializes callers", async () => {

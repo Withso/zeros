@@ -88,6 +88,8 @@ interface Described {
   command: string | null;
   /** Adapter-selected, display-only scope for a Codex filesystem escalation. */
   writeAccessPath?: string;
+  /** The change as a diff (a new file's contents), when the provider sends it. */
+  diff?: string;
 }
 
 /** Show a tool's file path workspace-relative. Claude's read/edit tools pass
@@ -182,12 +184,14 @@ export function describePermission(
         command: null,
       };
     }
+    const diff = str(raw.diff);
     return {
       title: titleOverride ?? "Do you want to apply this change?",
       Icon: FilePen,
       label: label ?? "Edit",
       detail: singleFilePath,
       command: null,
+      ...(diff ? { diff } : {}),
     };
   }
   // Everything else — including Claude's Read and any tool that names a file.
@@ -265,7 +269,7 @@ export const PermissionCard = memo(function PermissionCard({
   chatId,
   cwd,
 }: PermissionCardProps) {
-  const { title, Icon, label, detail, command, writeAccessPath } = describePermission(
+  const { title, Icon, label, detail, command, writeAccessPath, diff } = describePermission(
     request,
     cwd,
   );
@@ -453,8 +457,8 @@ export const PermissionCard = memo(function PermissionCard({
         ) : null}
         <div className="border-border1 mt-3 flex items-center gap-1.5 border-t px-2.5 py-2">
           {reject ? (
-            <Tooltip label="Deny" shortcut="⌫">
-              <Button type="button" variant="ghost" onClick={() => respondWith(reject)}>
+            <Tooltip label="Deny" shortcut={requiresExplicitApproval ? "↵" : "⌫"}>
+              <Button ref={rejectRef} type="button" variant="ghost" onClick={() => respondWith(reject)}>
                 {reject.name}
               </Button>
             </Tooltip>
@@ -468,9 +472,9 @@ export const PermissionCard = memo(function PermissionCard({
             </Tooltip>
           ) : null}
           {allowOnce ? (
-            <Tooltip label="Allow once" shortcut="↵">
+            <Tooltip label="Allow once" shortcut={requiresExplicitApproval ? undefined : "↵"}>
               <Button type="button" variant="primary" onClick={() => respondWith(allowOnce)}>
-                {allowOnce.name}
+                {approveOnce ? "Approve once" : allowOnce.name}
               </Button>
             </Tooltip>
           ) : null}
@@ -516,6 +520,15 @@ export const PermissionCard = memo(function PermissionCard({
             </span>
           )}
         </Inline>
+      ) : null}
+
+      {diff ? (
+        <pre
+          data-permission-diff=""
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 whitespace-pre select-text"
+        >
+          {diff}
+        </pre>
       ) : null}
 
       <div className="-mx-2 -mb-1.5 flex flex-col gap-0.5">

@@ -159,6 +159,53 @@ describe("cursor-host run lifecycle", () => {
     expect(host.events.some((event) => event.ev === "run.elicitation")).toBe(false);
   });
 
+  it("asks the engine about a tool approval and answers Cursor with its decision", async () => {
+    const { host, agent } = await start();
+    const sending = host.request("agent.send", {
+      ...agent, runId: "r20", message: { text: "approve" }, options: {},
+      observers: { toolApproval: true },
+    });
+    const asked = await host.next((event) => event.ev === "run.toolApproval");
+    expect(asked.request).toEqual({
+      kind: "write", toolCallId: "call-2", path: "/repo/a.ts", isNewFile: false, diff: "-a\n+b", reason: "Auto-review flagged it",
+    });
+    await host.request("approval.respond", { approvalId: asked.approvalId, decision: { kind: "approved", interrupt: true } });
+    await sending;
+    await expect(host.request("run.wait", { runId: "r20" })).resolves.toMatchObject({ result: JSON.stringify({ kind: "approved" }) });
+  });
+
+  it("rejects a tool approval on any answer but approved, and asks nothing when not observing", async () => {
+    const { host, agent } = await start();
+    const sending = host.request("agent.send", {
+      ...agent, runId: "r21", message: { text: "approve" }, options: {},
+      observers: { toolApproval: true },
+    });
+    const asked = await host.next((event) => event.ev === "run.toolApproval");
+    await host.request("approval.respond", { approvalId: asked.approvalId, decision: { kind: "yes" } });
+    await sending;
+    await expect(host.request("run.wait", { runId: "r21" })).resolves.toMatchObject({
+      result: JSON.stringify({ kind: "rejected", reason: "The person declined this action." }),
+    });
+    await host.request("agent.send", { ...agent, runId: "r22", message: { text: "approve" }, options: {} });
+    await expect(host.request("run.wait", { runId: "r22" })).resolves.toMatchObject({ result: "unset" });
+    expect(host.events.filter((event) => event.ev === "run.toolApproval")).toHaveLength(1);
+  });
+
+  it("withdraws a tool approval Cursor abandons and rejects it", async () => {
+    const { host, agent } = await start();
+    const sending = host.request("agent.send", {
+      ...agent, runId: "r23", message: { text: "approve-abort" }, options: {},
+      observers: { toolApproval: true },
+    });
+    const asked = await host.next((event) => event.ev === "run.toolApproval");
+    const settled = await host.next((event) => event.ev === "run.toolApprovalSettled");
+    expect(settled).toMatchObject({ runId: "r23", approvalId: asked.approvalId });
+    await sending;
+    await expect(host.request("run.wait", { runId: "r23" })).resolves.toMatchObject({
+      result: JSON.stringify({ kind: "rejected", reason: "The person declined this action." }),
+    });
+  });
+
   it("carries rate-limit and blocked-server details across the boundary", async () => {
     const { host, agent } = await start();
     const limited = await host.request("agent.send", { ...agent, runId: "r8", message: { text: "rate-limit" }, options: {} })

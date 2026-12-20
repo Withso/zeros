@@ -69,9 +69,11 @@ describe("pinned harness capability contracts", () => {
     const initialize = await adapter.initialize();
     const domains = initialize.agentCapabilities?.domains;
 
-    expect("respondToPermission" in adapter).toBe(false);
+    // Auto-mode tool approvals (@cursor/sdk 1.6.1 onToolApproval) are answered
+    // on the shared permission channel; Cursor still asks no questions.
+    expect("respondToPermission" in adapter).toBe(true);
     expect("respondToQuestion" in adapter).toBe(false);
-    expect(domains?.interaction.permissionResponse.implementation).toBe(
+    expect(domains?.interaction.permissionResponse.implementation).not.toBe(
       "unavailable",
     );
     expect(domains?.interaction.questionResponse.implementation).toBe(

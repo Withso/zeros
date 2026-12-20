@@ -32,6 +32,13 @@ import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { cursorContextWindow, isCursorContextParameter } from "@zeros/protocol/model-context";
 import { isTurnContinuation } from "@zeros/protocol/turn-continuation";
 import {
+  cursorToolApprovalDecision,
+  cursorToolApprovalPermission,
+  type CursorToolApprovalDecision,
+} from "@zeros/protocol/cursor-tool-approval";
+import type { RequestPermissionResponse } from "@zeros/protocol/agent-events";
+import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
+import {
   CURSOR_MCP_SERVERS_BLOCKED,
   cursorBlockedMcpMessage,
   cursorBlockedMcpReason,
@@ -400,11 +407,16 @@ export interface CursorMcpElicitation {
 }
 export type CursorMcpElicitationAction = "accept" | "decline" | "cancel";
 
+/** SDK 1.6.1 `ToolApprovalRequest`, bounded by the host. Kinds may grow in
+ *  minor releases; unknown ones are rejected. */
+export type CursorToolApprovalRequest = Record<string, unknown>;
+
 /** The callback-shaped `local` send options. They cannot cross the host's JSON
  *  bridge, so the host client routes them as observer events. */
 export interface CursorLocalSendCallbacks {
   onConnectionStateChange?: (state: CursorConnectionState) => void;
   onMcpElicitation?: (request: CursorMcpElicitation) => Promise<{ action: CursorMcpElicitationAction } | undefined>;
+  onToolApproval?: (request: CursorToolApprovalRequest, context: { signal: AbortSignal }) => Promise<CursorToolApprovalDecision>;
 }
 
 export interface CursorTokenUsage {
@@ -1199,6 +1211,9 @@ interface Session {
    *  onMcpElicitation), keyed by server name. The Tools popover offers
    *  Authenticate; opening the link answers "accept" and Cursor retries. */
   mcpSignIns?: Map<string, { url: string; host: string; resolve: (action: CursorMcpElicitationAction) => void }>;
+  /** Permission cards for operations Auto-review would refuse (SDK 1.6.1
+   *  onToolApproval), keyed by permission id. */
+  pendingToolApprovals?: Map<string, (response?: RequestPermissionResponse) => void>;
   /** Inline MCP servers the Cursor team policy rejected in this chat, with
    *  the reason. Later runs leave them out, so Retry sends without them. */
   blockedMcpServers?: Map<string, string>;
@@ -1406,6 +1421,49 @@ export class CursorSdkAdapter implements AgentAdapter {
 
   private cancelMcpSignIns(session: Session): void {
     for (const signIn of [...(session.mcpSignIns?.values() ?? [])]) signIn.resolve("cancel");
+  }
+
+  /** onToolApproval for one Auto run. Without it Cursor refuses what
+   *  Auto-review blocks; with it each such operation asks once. */
+  private toolApprovalHandler(session: Session, owns: () => boolean, sessionId: string) {
+    return (request: CursorToolApprovalRequest, context: { signal: AbortSignal }): Promise<CursorToolApprovalDecision> => {
+      const permissionId = randomUUID();
+      const permission = owns() && !context.signal.aborted
+        ? cursorToolApprovalPermission(request, { sessionId, toolCallId: permissionId })
+        : undefined;
+      if (!permission) return Promise.resolve(cursorToolApprovalDecision(undefined));
+      const pending = (session.pendingToolApprovals ??= new Map());
+      return new Promise((resolve) => {
+        const finish = (response?: RequestPermissionResponse) => {
+          if (pending.get(permissionId) !== finish) return;
+          pending.delete(permissionId);
+          clearTimeout(timer);
+          context.signal.removeEventListener("abort", onAbort);
+          this.ctx.emit.onPermissionSettled?.(AGENT_ID, permissionId, sessionId);
+          resolve(cursorToolApprovalDecision(response));
+        };
+        const onAbort = () => finish();
+        const timer = setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS);
+        timer.unref?.();
+        pending.set(permissionId, finish);
+        context.signal.addEventListener("abort", onAbort, { once: true });
+        this.ctx.emit.onPermissionRequest(AGENT_ID, permissionId, permission);
+      });
+    };
+  }
+
+  private cancelToolApprovals(session: Session): void {
+    for (const finish of [...(session.pendingToolApprovals?.values() ?? [])]) finish();
+  }
+
+  respondToPermission(opts: { permissionId: string; response: RequestPermissionResponse }): boolean {
+    for (const session of this.sessions.values()) {
+      const finish = session.pendingToolApprovals?.get(opts.permissionId);
+      if (!finish) continue;
+      finish(opts.response);
+      return true;
+    }
+    return false;
   }
 
   /** MCP servers Cursor's own settings declare for a session that loads them.
@@ -2881,6 +2939,11 @@ export class CursorSdkAdapter implements AgentAdapter {
               });
             },
             onMcpElicitation: this.mcpElicitationHandler(session, ownsUpdates, opts.sessionId),
+            // Only where Auto-review is baked into the agent: with neither it
+            // nor a sandbox, Cursor would ask about every operation instead.
+            ...(this.ctx.personAnswersPermissions && session.appliedAutoReview
+              ? { onToolApproval: this.toolApprovalHandler(session, ownsUpdates, opts.sessionId) }
+              : {}),
           },
           ...(opts.onNativePromptStage ? { onNativePromptStage: (stage: NativePromptStage) => {
             if (!ownsUpdates()) return;
@@ -3031,6 +3094,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           this.finishPendingSteers(session);
         }
         this.cancelMcpSignIns(session);
+        this.cancelToolApprovals(session);
       }
 
       // Capture usage on every terminal path, including failures and Stop.
@@ -3498,6 +3562,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     // late native completion must never leave a retired row spinning.
     const compactionSettlement = session.compacting?.flush();
     session.disposing = true;
+    this.cancelToolApprovals(session);
     await compactionSettlement?.catch(() => {});
     try {
       await session.activeRun?.cancel();
