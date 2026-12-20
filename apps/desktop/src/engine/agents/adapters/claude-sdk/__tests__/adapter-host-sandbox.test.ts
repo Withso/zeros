@@ -72,6 +72,7 @@ async function session(host: boolean) {
   return { asked, stderr, state, options: () => internals.buildOptions(state), canUseTool: internals.canUseTool(state, false) };
 }
 
+const CHECKOUT = "^(EnterWorktree|ExitWorktree|Agent)$";
 const READS = "^(Read|Grep|Glob)$";
 const WRITES = "^(Write|Edit|MultiEdit|NotebookEdit)$";
 const hookOf = (options: Options, matcher = "^(Bash|PowerShell)$") => options.hooks?.PreToolUse?.find(hook => hook.matcher === matcher);
@@ -89,7 +90,8 @@ describe("Claude on a remote host", () => {
     expect(built.settings).not.toHaveProperty("pluginConfigs");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
-    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([READS, WRITES, "^(Bash|PowerShell)$"]);
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, "^(Bash|PowerShell)$"]);
+    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
     expect(checks.count).toBe(1);
     expect(claudeSdkOptionProblems(built)).toEqual([]);
     expect(claudeFlagSettingsProblems(built.settings as Record<string, unknown>)).toEqual([]);
@@ -118,7 +120,8 @@ describe("Claude on a remote host", () => {
     const { options, stderr } = await session(true);
     const built = options();
     expect(built.sandbox).toBeUndefined();
-    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([READS, WRITES]);
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES]);
+    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");
@@ -154,6 +157,31 @@ describe("Claude on a remote host", () => {
     }
   });
 
+  // Claude would run `git worktree add` itself, unsandboxed and unasked, or move the session into another checkout.
+  it("refuses a worktree or an isolated subagent, with or without the sandbox", async () => {
+    for (const available of [true, false]) {
+      status = available ? { available: true } : { available: false, reason: "no sandbox" };
+      const { options } = await session(true);
+      const hook = hookOf(options(), CHECKOUT)!.hooks[0]!;
+      const call = (tool: string, input: Record<string, unknown>) => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input,
+        tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+      const denied = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      const own = "a host session works only in its own checkout.";
+      expect(await call("EnterWorktree", { name: "x" })).toEqual(denied(`Claude can't use EnterWorktree on a host: ${own}`));
+      expect(await call("EnterWorktree", { path: path.join(profile, "workspaces", "b") })).toEqual(denied(`Claude can't use EnterWorktree on a host: ${own}`));
+      expect(await call("EnterWorktree", {})).toEqual(denied(`Claude can't use EnterWorktree on a host: ${own}`));
+      expect(await call("ExitWorktree", { action: "remove" })).toEqual(denied(`Claude can't use ExitWorktree on a host: ${own}`));
+      expect(await call("Agent", { prompt: "p", isolation: "worktree" })).toEqual(denied(`Claude can't start a subagent with worktree isolation on a host: ${own}`));
+      expect(await call("Agent", { prompt: "p", isolation: "remote" })).toEqual(denied(`Claude can't start a subagent with remote isolation on a host: ${own}`));
+      // A later value, or one that isn't a plain name, is refused too, without repeating it.
+      expect(await call("Agent", { prompt: "p", isolation: "sandbox-vm" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await call("Agent", { prompt: "p", isolation: { kind: "x" } })).toEqual(denied(`Claude can't start a subagent with that isolation on a host: ${own}`));
+      expect(await call("Agent", { prompt: "p", isolation: null })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await call("Agent", { prompt: "p" })).toEqual({});
+      expect(await call("Agent", { prompt: "p", isolation: undefined })).toEqual({});
+    }
+  });
+
   it("leaves Local sessions as they were", async () => {
     const { options } = await session(false);
     const built = options();
@@ -164,6 +192,7 @@ describe("Claude on a remote host", () => {
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
     expect((built.systemPrompt as { append?: string }).append ?? "").not.toContain("AGENTS-TEXT");
     expect(built.hooks?.PreToolUse).toBeUndefined();
+    expect(built).not.toHaveProperty("disallowedTools");
     expect(checks.count).toBe(0);
   });
 });

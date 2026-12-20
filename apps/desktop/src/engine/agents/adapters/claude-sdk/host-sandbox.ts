@@ -105,6 +105,29 @@ export function claudeHostWriteRefusal(toolName: string, input: Record<string, u
   return null;
 }
 
+/** Claude's tools a host session never offers, to the session or its subagents; the hook below refuses them too. */
+export const CLAUDE_HOST_DISALLOWED_TOOLS: readonly string[] = ["EnterWorktree", "ExitWorktree"];
+
+/** The `PreToolUse` matcher for Claude's tools that can take a session out of its checkout. */
+export const CLAUDE_CHECKOUT_TOOLS_MATCHER = "^(EnterWorktree|ExitWorktree|Agent)$";
+
+/**
+ * Why a host refuses a tool that would take a session out of its checkout, or
+ * null. Claude Code 2.1.341 runs `git worktree add` from its own process,
+ * outside the sandbox and without asking, for EnterWorktree with a name and
+ * for a subagent with worktree isolation: that writes the repository's Git
+ * data and a folder beside its main checkout, in the host's profile, and moves
+ * the session there. EnterWorktree with a path moves the session into another
+ * checkout, and remote isolation runs a subagent off the host.
+ */
+export function claudeHostCheckoutRefusal(toolName: string, input: Record<string, unknown>): string | null {
+  const reason = "a host session works only in its own checkout.";
+  if (toolName === "EnterWorktree" || toolName === "ExitWorktree") return `Claude can't use ${toolName} on a host: ${reason}`;
+  if (toolName !== "Agent" || input.isolation === undefined) return null;
+  const named = typeof input.isolation === "string" && /^[\w-]{1,32}$/.test(input.isolation) ? input.isolation : "that";
+  return `Claude can't start a subagent with ${named} isolation on a host: ${reason}`;
+}
+
 /** Claude's file tools that read the path they're given, and the field that names it. */
 const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Grep: "path", Glob: "path" };
 

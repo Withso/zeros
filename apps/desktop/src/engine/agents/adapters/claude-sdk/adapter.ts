@@ -181,7 +181,7 @@ import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-a
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import {
-  CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
   claudeHostSandboxStatus, claudeHostWriteRefusal,
   claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
 } from "./host-sandbox";
@@ -243,6 +243,16 @@ function claudeHostWriteHook(denied: () => readonly string[], cwd: string): NonN
     }],
   };
 }
+
+/** Refuses a tool that would take a host session out of its checkout; it runs for a subagent's calls too. */
+const claudeHostCheckoutHook: NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] = {
+  matcher: CLAUDE_CHECKOUT_TOOLS_MATCHER,
+  hooks: [async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const reason = claudeHostCheckoutRefusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
+    return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+  }],
+};
 
 /**
  * Names a read tool's path where it leads, so Claude's own deny rules, which
@@ -4678,7 +4688,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
       sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
-      hooks: [claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
+      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
     } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
@@ -4929,6 +4939,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // restricted actors and the host opt-out; it would also disable claude.ai
       // connector discovery, so ordinary chats never use it.
       settingSources,
+      ...(host ? { disallowedTools: [...CLAUDE_HOST_DISALLOWED_TOOLS] } : {}),
       ...(host?.sandbox ? { sandbox: host.sandbox } : {}),
       ...(nativeMcpPassthroughEnabled(undefined, state.executionBoundary)
         ? {}
