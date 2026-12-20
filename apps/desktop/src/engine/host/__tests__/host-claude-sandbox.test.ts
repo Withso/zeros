@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -96,9 +96,10 @@ beforeAll(async () => {
       if (Array.isArray(message.content))
         for (const block of message.content as Array<{ type: string; tool_use_id?: string; content?: unknown }>)
           if (block.type === "tool_result") results.set(block.tool_use_id!, JSON.stringify(block.content));
-    // Side requests, such as a title, get text and leave the script alone.
-    const next = body.tools?.length ? script.shift() : undefined;
-    next?.before?.();
+    // Side requests, such as a title, get text and leave the script alone; a step with no name ends an agent's turn.
+    const step = body.tools?.length ? script.shift() : undefined;
+    step?.before?.();
+    const next = step?.name ? step : undefined;
     const id = `toolu_${bodies.length}`;
     res.writeHead(200, { "content-type": "text/event-stream" });
     const event = (type: string, fields: object = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -125,6 +126,8 @@ afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
+/** Loads Claude's deferred tools by name, as the model must before it calls one. */
+const load = (names: string): Step => ({ name: "ToolSearch", input: { query: `select:${names}`, max_results: 10 } });
 const bash = (command: string, extra: Record<string, unknown> = {}): Step => ({ name: "Bash", input: { command, description: "probe", ...extra } });
 
 /** One host turn: each tool's result in order, and what the person was asked. */
@@ -220,6 +223,49 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
       for (const file of [link, runtime, path.join(checkout, "made.txt"), path.join(checkout, "dotted.txt"), path.join(profile, "dotted.txt")]) rmSync(file, { force: true });
     }
   }, 90_000);
+
+  it("won't let Claude, or its subagent, make a worktree or leave the checkout for another", async () => {
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    const state = () => [git("worktree", "list", "--porcelain"), git("branch", "--list", "worktree-*"),
+      existsSync(path.join(repo, ".claude", "worktrees")) ? readdirSync(path.join(repo, ".claude", "worktrees")) : []];
+    const before = state();
+    const other = path.join(profile, "workspaces", "b");
+    const subagent = { description: "probe", prompt: "probe", subagent_type: "general-purpose", run_in_background: false };
+    // The deferred tools each request offers, the session's first and then its subagent's.
+    const deferred: string[] = [];
+    const offered = () => {
+      const body = bodies.at(-1)!;
+      const from = body.indexOf("The following deferred tools");
+      deferred.push(from < 0 ? "" : body.slice(from, body.indexOf("</system-reminder>", from)));
+    };
+    const { outputs, asked } = await turn([
+      { ...load("EnterWorktree,ExitWorktree"), before: offered },
+      { name: "EnterWorktree", input: { name: "probe" } },
+      { name: "EnterWorktree", input: { path: other } },
+      { name: "ExitWorktree", input: { action: "keep" } },
+      { name: "Agent", input: { ...subagent, isolation: "worktree" } },
+      { name: "Agent", input: { ...subagent, isolation: "remote" } },
+      { name: "Agent", input: subagent },
+      { ...load("EnterWorktree"), before: offered },
+      { name: "EnterWorktree", input: { name: "from-subagent" } },
+      { name: "EnterWorktree", input: { path: other } },
+      { name: "Agent", input: { ...subagent, isolation: "worktree" } },
+      { name: "", input: {} },
+      bash("pwd"),
+    ]);
+    expect(state()).toEqual(before);
+    expect(asked).toEqual([]);
+    expect(deferred).toHaveLength(2);
+    for (const list of deferred) {
+      expect(list).toContain("Monitor");
+      expect(list).not.toContain("Worktree");
+    }
+    for (const [index, tool] of [[1, "EnterWorktree"], [2, "EnterWorktree"], [3, "ExitWorktree"], [7, "EnterWorktree"], [8, "EnterWorktree"]] as const)
+      expect(outputs[index]).toContain(`No such tool available: ${tool}`);
+    for (const [index, value] of [[4, "worktree"], [5, "remote"], [9, "worktree"]] as const)
+      expect(outputs[index]).toContain(`Claude can't start a subagent with ${value} isolation on a host: a host session works only in its own checkout.`);
+    expect((JSON.parse(outputs.at(-1)!) as string).startsWith(`${checkout}\n`)).toBe(true);
+  }, 120_000);
 
   it("hides a login made after the session started from the next command", async () => {
     const credentials = path.join(home, ".claude", ".credentials.json");
