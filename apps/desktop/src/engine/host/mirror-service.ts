@@ -1,0 +1,528 @@
+// `zeros mirror service`: keeps a Cloud mirror running across sign-ins and
+// reboots with the platform's service manager. Internal builds only. The
+// supervisor (`mirror service run`) starts `connect --cloud … --service
+// --stored-unlock` as a child, which opens the CLI login with its stored key
+// itself; the supervisor never handles a key. Stopping keeps the mirror's
+// registration, as `--service` runs do: only `zeros disconnect` ends it. A
+// service only resumes a folder a foreground `connect` already mirrors; it
+// never creates one, so a disk not mounted yet cannot become an empty
+// mirror on the disk underneath.
+import { type ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import { MIRROR_CONNECTED, STOP_ON_STDIN_CLOSE } from "../../cli-cloud";
+import { removeVaultKey, storedVaultKey, vaultRoot } from "../../cli-vault";
+import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
+import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
+import { mirrorServiceFolder, mirrorServicesRoot } from "./mirror-service-paths";
+import { canonicalHostPath } from "./profile";
+
+export { mirrorServiceFolder, mirrorServicesRoot };
+import { assertServiceSpec, type ServiceSpec } from "./service-definition";
+import { SERVICE_EXIT } from "./service-exit";
+import { installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps } from "./service-install";
+import { clearServiceMarker, readServiceMarker } from "./service-marker";
+import { runningSupervisor, runSupervisor, stopRunningSupervisor, type SupervisorRunDeps } from "./service-runner";
+import { createPrivateWindowsProfile } from "./windows-profile";
+
+export const MIRROR_SERVICE_USAGE = "Expected mirror service enable --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder>, " +
+  "or mirror service disable|start|stop|status --cloud <workspace-id> --folder <absolute-folder>.";
+export const MIRROR_SERVICE_PREFIX = "build.zeros.mirror.";
+const CONFIG_FILE = "service.json";
+/** Names the child that reported itself connected; `status` exits 0 only while that child runs. */
+export const MIRROR_READY_FILE = "ready";
+const LOCK_KIND = "zeros-mirror-service";
+/** Names the supervisor's current child, its start and how many it has started, for `status --serving`. */
+const MIRROR_CHILD_FILE = "child";
+/** `status` while the mirror is not connected: enabled but stopped, waiting, or still connecting. */
+export const MIRROR_NOT_CONNECTED = 3;
+/** How long one child must run without exiting for `status --serving` to count a mirror not yet connected as serving. */
+export const MIRROR_SERVING_MS = 30_000;
+/** What `status --serving` prints when it exits 0, which `zeros update` repeats. */
+export const MIRROR_SERVING = {
+  connected: "connected",
+  running: "running, not yet connected: the workspace may be stopped or offline",
+} as const;
+const SERVICES_LOCK = "services.lock";
+
+const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
+const serviceLabel = /^build\.zeros\.mirror\.[0-9a-f]{32}$/;
+const Config = z.strictObject({
+  version: z.literal(1),
+  /** Names this service's stop marker. */
+  id: z.uuid(),
+  workspaceId: z.uuid(),
+  folder: z.string().min(1).max(4096),
+  lease: z.string().regex(lease),
+  node: z.string().min(1).max(4096),
+  launcher: z.string().min(1).max(4096),
+});
+type Config = z.infer<typeof Config>;
+const Ready = z.strictObject({ token: z.string().min(1).max(128), pid: z.int().positive(), spawn: z.uuid() });
+const Child = Ready.extend({ started: z.int().nonnegative(), starts: z.int().positive() });
+type Child = z.infer<typeof Child>;
+
+export interface MirrorServiceDeps {
+  io?: { out(line: string): void; err(line: string): void };
+  install?: ServiceInstallDeps;
+  /** The CLI login's home; the user's home folder by default. */
+  home?: string;
+  /** Whether this login has a stored key; the CLI vault's answer by default. */
+  storedKey?: (home: string, vaultName: string) => boolean;
+  /** Forgets this login's stored key, as `zeros login unlock-key remove --without-phrase` does; whether one was removed. */
+  removeKey?: (home: string, vaultName: string) => Promise<boolean>;
+  node?: string;
+  launcher?: string;
+  tempRoots?: readonly string[];
+  wait?: (ms: number) => Promise<void>;
+  /** The clock `status --serving` measures a child's run with. */
+  now?: () => number;
+  run?: SupervisorRunDeps;
+}
+
+/** One service per workspace and folder, named from the folder as the mirror's own records name it. */
+export function mirrorServiceLabel(workspaceId: string, folder: string): string {
+  return MIRROR_SERVICE_PREFIX + createHash("sha256").update(JSON.stringify([workspaceId.toLowerCase(), folder])).digest("hex").slice(0, 32);
+}
+
+
+/**
+ * The folder as the mirror recorded it: `connect` names a folder by its
+ * real path, which also settles case on APFS and NTFS, links, `C:` against
+ * `c:` and a trailing separator. `null` while it does not exist, as on a
+ * disk not mounted yet.
+ */
+function realFolder(folder: string): string | null {
+  try { return realpathSync.native(folder); } catch { return null; }
+}
+
+function privateFolder(dir: string) {
+  if (lstatSync(dir, { throwIfNoEntry: false })) return;
+  if (process.platform === "win32") createPrivateWindowsProfile(dir);
+  else mkdirSync(dir, { mode: 0o700 });
+}
+
+export function mirrorServiceSpec(dir: string, label: string, config: Config): ServiceSpec {
+  return {
+    label, description: "Zeros Cloud mirror",
+    program: config.node,
+    // Only the label: the folder's name never has to survive a definition's quoting and expansion.
+    args: ["--no-global-search-paths", config.launcher, "mirror", "service", "run", "--label", label],
+    workingDirectory: dir, logDirectory: path.join(dir, "logs"),
+    // A mirror on a disk mounted after boot.
+    mounts: [config.folder],
+  };
+}
+
+/** The child the supervisor runs: the mirror itself, opening the login with its stored key and never prompting. */
+export function mirrorServiceChildArgs(config: Config): string[] {
+  return ["--no-global-search-paths", config.launcher, "connect", "--cloud", config.workspaceId, "--preview", config.lease,
+    "--folder", config.folder, "--service", STOP_ON_STDIN_CLOSE, "--stored-unlock"];
+}
+
+type Verb = "enable" | "disable" | "start" | "stop" | "status" | "run";
+type Command = { verb: Verb; detached: boolean; serving: boolean; preview?: string } &
+  ({ label: string; workspaceId?: undefined; folder?: undefined } | { label?: undefined; workspaceId: string; folder: string });
+
+function parse(args: readonly string[]): Command | null {
+  const [verb, ...rest] = args;
+  if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
+  const flags = new Map<string, string>();
+  let detached = false, serving = false;
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i]!;
+    if (flag === "--detached" && verb === "run" && !detached) detached = true;
+    // `zeros update`'s health check; not in the usage, like `run`.
+    else if (flag === "--serving" && verb === "status" && !serving) serving = true;
+    else if (["--cloud", "--folder", "--preview", "--label"].includes(flag) && !flags.has(flag) && rest[i + 1]) flags.set(flag, rest[++i]!);
+    else return null;
+  }
+  const preview = flags.get("--preview");
+  if (verb === "enable" ? !preview || !lease.test(preview) : preview !== undefined) return null;
+  const label = flags.get("--label"), cloud = flags.get("--cloud"), folder = flags.get("--folder");
+  // A service's own definition and the update name it by label; a person by workspace and folder.
+  if (label !== undefined) {
+    if (verb === "enable" || cloud !== undefined || folder !== undefined || !serviceLabel.test(label)) return null;
+    return { verb: verb as Verb, detached, serving, label };
+  }
+  if (verb === "run" || !cloud || !z.uuid().safeParse(cloud).success || !folder || !path.isAbsolute(folder)) return null;
+  return { verb: verb as Verb, detached, serving, preview, workspaceId: cloud.toLowerCase(), folder: path.resolve(folder) };
+}
+
+function readConfig(dir: string): Config | null {
+  let text: string | null;
+  try { text = readPrivateFile(dir, CONFIG_FILE, 16_384); } catch { return null; }
+  return text === null ? null : Config.parse(JSON.parse(text));
+}
+
+const sameFolder = (a: string, b: string) => process.platform === "darwin" || process.platform === "win32"
+  ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+/** This workspace and folder's service, also while the folder is missing and so cannot name itself. */
+function locate(home: string, workspaceId: string, folder: string) {
+  const real = realFolder(folder) ?? canonicalHostPath(folder);
+  const label = mirrorServiceLabel(workspaceId, real);
+  const dir = mirrorServiceFolder(home, label);
+  let config: Config | null = null;
+  try { config = readConfig(dir); } catch { /* reported as not enabled */ }
+  if (config) return { label, dir, config };
+  let names: string[] = [];
+  try { names = readdirSync(mirrorServicesRoot(home)); } catch { /* no services yet */ }
+  for (const name of names) {
+    if (!serviceLabel.test(name)) continue;
+    try {
+      const other = readConfig(mirrorServiceFolder(home, name));
+      if (other && other.workspaceId === workspaceId && (sameFolder(other.folder, real) || sameFolder(other.folder, folder)))
+        return { label: name, dir: mirrorServiceFolder(home, name), config: other };
+    } catch { /* not this one */ }
+  }
+  return { label, dir, config: null };
+}
+
+/** The metadata file's text, checked and read through one descriptor: never a link, a device or a large file. */
+function readMarker(file: string): string {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65_536) throw new Error("not a mirror's metadata");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Whether `folder` is this workspace's mirror for this CLI login: its
+ * metadata names the workspace and the login holds its sealed record,
+ * named as `connect` names it.
+ */
+function mirrorRecorded(vaultDir: string, vaultName: string, workspaceId: string, folder: string): boolean {
+  try {
+    const meta = path.join(folder, ".zeros-sync"), marker = path.join(meta, "root.json");
+    if (!lstatSync(meta).isDirectory()) return false;
+    const root = JSON.parse(readMarker(marker)) as { workspaceId?: unknown; accountId?: unknown };
+    if (typeof root.workspaceId !== "string" || typeof root.accountId !== "string" || root.workspaceId.toLowerCase() !== workspaceId) return false;
+    return [...new Set([root.workspaceId, workspaceId])].some(id => {
+      const key = createHash("sha256").update(JSON.stringify([root.accountId, id, folder])).digest("hex");
+      return lstatSync(path.join(vaultDir, `${vaultName}.mirror-${key}.sealed`), { throwIfNoEntry: false })?.isFile() === true;
+    });
+  } catch { return false; }
+}
+
+/** A path the platform's usual shell, sh or PowerShell, reads back unchanged. */
+function quoteArg(value: string, platform = process.platform) {
+  if (/^[\w./:\\-]+$/.test(value)) return value;
+  return `'${value.replaceAll("'", platform === "win32" ? "''" : "'\\''")}'`;
+}
+
+/** What a permanent stop means for a mirror and the command that comes next. */
+export function mirrorStopReason(code: number, config: Pick<Config, "workspaceId" | "folder" | "lease">): string {
+  const selector = `--cloud ${config.workspaceId} --folder ${quoteArg(config.folder)}`;
+  const start = `zeros mirror service start ${selector}`;
+  switch (code) {
+    case SERVICE_EXIT.usage:
+      return "The service's settings are not valid for this mirror. Run zeros mirror service enable again.";
+    case SERVICE_EXIT.needsSignIn:
+      return `The CLI login's session ended. Run zeros login --preview ${config.lease}, then ${start}`;
+    case SERVICE_EXIT.ended:
+      return `This mirror was disconnected, replaced or lost access to the workspace; remove its service with zeros mirror service disable ${selector}`;
+    case SERVICE_EXIT.unlockUnavailable:
+      return `The stored CLI login key cannot be used. Run zeros login unlock-key store --preview ${config.lease}, then ${start}`;
+    case SERVICE_EXIT.needsAttention:
+      return `The mirror is waiting for you: its folder or metadata changed, or the workspace cannot be mirrored. Resolve it, then ${start}`;
+    default:
+      return `The service stopped with exit code ${code}. To start it again: ${start}`;
+  }
+}
+
+function exists(file: string) {
+  try { return lstatSync(file).isFile(); } catch { return false; }
+}
+
+function alive(pid: number) {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+const insideTemp = (file: string, roots: readonly string[]) => roots.some(root => file === root || file.startsWith(root + path.sep));
+
+/** A folder this mirror can resume: present, with the metadata `connect` keeps in it. */
+function mirrorFolderReady(folder: string) {
+  try { return lstatSync(folder).isDirectory() && lstatSync(path.join(folder, ".zeros-sync")).isDirectory(); } catch { return false; }
+}
+
+/** Whether the running supervisor's current child reported itself connected, and that child. */
+function connected(dir: string) {
+  const supervisor = runningSupervisor(dir, LOCK_KIND);
+  if (!supervisor) return { supervisor, connected: false, child: null };
+  let child: Child | null = null;
+  try {
+    const found = Child.parse(JSON.parse(readPrivateFile(dir, MIRROR_CHILD_FILE, 512) ?? "null"));
+    if (found.token === supervisor.token && alive(found.pid)) child = found;
+  } catch { /* no child runs */ }
+  try {
+    const ready = Ready.parse(JSON.parse(readPrivateFile(dir, MIRROR_READY_FILE, 512) ?? "null"));
+    return { supervisor, child, connected: ready.token === supervisor.token && alive(ready.pid) && ready.spawn === child?.spawn };
+  } catch { return { supervisor, child, connected: false }; }
+}
+
+/**
+ * `zeros update`'s health check: whether the mirror serves again. It does
+ * once its current child reports itself connected, or once that same child
+ * has run for MIRROR_SERVING_MS without exiting, as it does while its
+ * workspace is stopped or offline. A child that exits in the window, with
+ * any code, fails it, so a crash loop never passes.
+ */
+async function serving(dir: string, now: () => number, wait: (ms: number) => Promise<void>): Promise<keyof typeof MIRROR_SERVING | string> {
+  const first = connected(dir);
+  if (!first.supervisor) return "The mirror service is not running.";
+  if (!first.child) return "The mirror service is starting its mirror.";
+  for (;;) {
+    const state = connected(dir);
+    const same = state.child?.spawn === first.child.spawn && state.child.starts === first.child.starts;
+    if (!same) return "The mirror restarted while it was checked.";
+    if (state.connected) return "connected";
+    if (now() - first.child.started >= MIRROR_SERVING_MS) return "running";
+    await wait(Math.min(1000, Math.max(1, first.child.started + MIRROR_SERVING_MS - now())));
+  }
+}
+
+/** The supervisor the service manager runs for one mirror, kept in `dir`. */
+export function runMirrorService(dir: string, deps: SupervisorRunDeps = {}): Promise<number> {
+  let token: string | undefined, current: { pid: number; spawn: string } | undefined, starts = 0;
+  const clearReady = () => { try { removePrivateFile(dir, MIRROR_READY_FILE); } catch { /* status then compares its token */ } };
+  const clearChild = () => { try { removePrivateFile(dir, MIRROR_CHILD_FILE); } catch { /* status then checks its process */ } };
+  const config = () => { try { return readConfig(dir); } catch { return null; } };
+  return runSupervisor({
+    dir, kind: LOCK_KIND, prefix: "mirror: ", tag: "zeros-mirror", what: "mirror", stdin: "pipe",
+    relaunch: ["mirror", "service", "run", "--label", path.basename(dir)],
+    // Never start into a missing folder: that is a disk not mounted yet, and the mirror would create a new one.
+    folderReady: () => {
+      const settings = config();
+      return !settings || mirrorFolderReady(settings.folder);
+    },
+    load() {
+      const settings = config();
+      return settings && { id: settings.id, node: settings.node, args: mirrorServiceChildArgs(settings), cwd: dir };
+    },
+    // Left by a run before a power loss or a killed supervisor; this one has not connected yet.
+    locked(held) {
+      token = held;
+      clearReady();
+      clearChild();
+    },
+    spawned(child: ChildProcess) {
+      starts++;
+      current = child.pid ? { pid: child.pid, spawn: randomUUID() } : undefined;
+      if (!current || !token) return clearChild();
+      try {
+        writePrivateFile(dir, MIRROR_CHILD_FILE, JSON.stringify({ token, ...current, started: Date.now(), starts }), { exclusive: false });
+      } catch { clearChild(); }
+    },
+    // With STOP_ON_STDIN_CLOSE the child stops in order when its stdin ends, keeping its registration, on every
+    // platform; nothing is ever written to it. It is killed after the drain time. A supervisor that dies closes the
+    // pipe too, so its child never outlives it. launchd and systemd stops also reach the child as SIGTERM.
+    drain: child => { child.stdin?.end(); },
+    line: text => {
+      // Connected at least once since this spawn. TODO: clear it on MIRROR_INTERRUPTED and set it again on
+      // MIRROR_RESUMED once cli-cloud.ts exports them.
+      if (text !== MIRROR_CONNECTED || !token || !current) return;
+      try { writePrivateFile(dir, MIRROR_READY_FILE, JSON.stringify({ token, ...current }), { exclusive: false }); } catch { /* not connected */ }
+    },
+    ended: () => {
+      current = undefined;
+      clearReady();
+      clearChild();
+    },
+    stopped: code => {
+      const settings = config();
+      return settings ? mirrorStopReason(code, settings) : undefined;
+    },
+  }, deps);
+}
+
+/** One enable or disable of any service under this home at a time, so the shared login key is never orphaned or lost. */
+async function withServicesLock<T>(root: string, wait: (ms: number) => Promise<void>, work: () => Promise<T> | T): Promise<T> {
+  privateFolder(root);
+  for (let waited = 0; ; waited += 250) {
+    let release: (() => void) | undefined;
+    try {
+      release = acquireExclusiveLock({
+        file: path.join(root, SERVICES_LOCK), record: { kind: "zeros-services" },
+        classify: ({ owner }) => owner?.kind === "zeros-services" && !ownerAlive(owner) ? "stale" : "live",
+      });
+    } catch (error) {
+      if (!(error instanceof LockBusyError) || waited >= 10_000) {
+        throw error instanceof LockBusyError ? new Error("Another service is being enabled or disabled. Retry in a moment.") : error;
+      }
+      await wait(250);
+      continue;
+    }
+    try { return await work(); } finally { release(); }
+  }
+}
+
+/** The other services of this home that start with this login's stored key, of any kind. */
+function otherServicesOf(root: string, label: string, preview: string) {
+  let names: string[] = [];
+  try { names = readdirSync(root); } catch { return 0; }
+  return names.filter(name => {
+    if (name === label || !/^build\.zeros\.[a-z]+\.[0-9a-f-]{32,36}$/.test(name)) return false;
+    try { return (JSON.parse(readPrivateFile(path.join(root, name), CONFIG_FILE, 16_384) ?? "null") as { lease?: unknown })?.lease === preview; } catch { return false; }
+  }).length;
+}
+
+export async function manageMirrorService(args: readonly string[], deps: MirrorServiceDeps = {}): Promise<number> {
+  const out = deps.io?.out ?? console.log, err = deps.io?.err ?? console.error;
+  const command = parse(args);
+  if (!command) {
+    err(MIRROR_SERVICE_USAGE);
+    return SERVICE_EXIT.usage;
+  }
+  const home = deps.home ?? homedir();
+  const wait = deps.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const platform = deps.install?.platform ?? process.platform;
+  const servicesRoot = mirrorServicesRoot(home);
+  if (command.verb === "run") return runMirrorService(mirrorServiceFolder(home, command.label!), { ...deps.run, detached: command.detached });
+  try {
+    if (command.verb === "enable") {
+      const { workspaceId, preview } = command as Command & { workspaceId: string; preview: string };
+      const node = deps.node ?? process.execPath, launcher = deps.launcher ?? path.resolve(process.argv[1] ?? "");
+      const temps = deps.tempRoots ?? [realpathSync.native(tmpdir())];
+      if (!path.isAbsolute(launcher) || !exists(node) || !exists(launcher) || insideTemp(node, temps) || insideTemp(launcher, temps)) {
+        err("Install zeros outside a temporary folder before enabling the service, so it still exists after a restart.");
+        return 1;
+      }
+      const vault = vaultRoot(home);
+      if (path.join(vault.root, "services") !== servicesRoot) throw new Error("Mirror service unavailable.");
+      const vaultName = preview.replace("/", "-");
+      const folder = realFolder(command.folder!);
+      const connectFirst = `Connect it once first: zeros connect --cloud ${workspaceId} --preview ${preview} --folder ${quoteArg(command.folder!)}`;
+      if (!folder || !mirrorRecorded(vault.root, vaultName, workspaceId, folder)) {
+        err(`${command.folder} is not a Cloud mirror of this workspace for this CLI login. ${connectFirst}`);
+        return 1;
+      }
+      if (insideTemp(folder, temps)) {
+        err("Choose a mirror folder outside the temporary folder, so it still exists after a restart.");
+        return 1;
+      }
+      const hasKey = () => (deps.storedKey ?? ((h, name) => storedVaultKey(h, name) !== null))(home, vaultName);
+      if (!hasKey()) {
+        err(`Store the CLI login key first: zeros login unlock-key store --preview ${preview}`);
+        return 1;
+      }
+      const label = mirrorServiceLabel(workspaceId, folder), dir = mirrorServiceFolder(home, label);
+      if (runningSupervisor(dir, LOCK_KIND)) {
+        err("This mirror service is running. Stop it first, then rerun this command.");
+        return 1;
+      }
+      const config = await withServicesLock(servicesRoot, wait, () => {
+        // A disable that just removed the key it found unused must not leave this service without one.
+        if (!hasKey()) return null;
+        privateFolder(dir);
+        const previous = readConfig(dir);
+        const next = Config.parse({ version: 1, id: previous?.id ?? randomUUID(), workspaceId, folder, lease: preview, node, launcher });
+        assertServiceSpec(mirrorServiceSpec(dir, label, next));
+        vault.check();
+        writePrivateFile(dir, CONFIG_FILE, JSON.stringify(next), { exclusive: false });
+        clearServiceMarker(dir);
+        return next;
+      });
+      if (!config) {
+        err(`Store the CLI login key first: zeros login unlock-key store --preview ${preview}`);
+        return 1;
+      }
+      installService(mirrorServiceSpec(dir, label, config), deps.install);
+      out("Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.");
+      if (platform === "win32") out("At each sign-in a console window opens for a moment while the service starts in the background.");
+      if (platform === "linux") {
+        out(lingering(deps.install)
+          ? "Lingering is on, so it also starts at boot before you sign in."
+          : "It starts when you sign in. To start it at boot, run: sudo loginctl enable-linger <your user>");
+      }
+      return 0;
+    }
+    const found = command.label !== undefined
+      ? { label: command.label, dir: mirrorServiceFolder(home, command.label), config: readConfig(mirrorServiceFolder(home, command.label)) }
+      : locate(home, command.workspaceId, command.folder);
+    const { label, dir, config } = found;
+    if (!config) {
+      if (command.verb === "status") {
+        out("No mirror service is enabled for this workspace and folder.");
+        return MIRROR_NOT_CONNECTED;
+      }
+      err("No mirror service is enabled for this workspace and folder. Run mirror service enable first.");
+      return 1;
+    }
+    const stop = () => stopRunningSupervisor(dir, LOCK_KIND, { wait: deps.wait, what: "mirror service" });
+    if (command.verb === "start") {
+      clearServiceMarker(dir);
+      if (runningSupervisor(dir, LOCK_KIND)) {
+        out("Mirror service is already running.");
+        return 0;
+      }
+      startService(label, deps.install);
+      out("Mirror service started.");
+      return 0;
+    }
+    if (command.verb === "stop") {
+      out(await stop() ? "Mirror service stopped. The mirror stays registered; it starts again when you next sign in, or with mirror service start."
+        : "The mirror service is not running.");
+      return 0;
+    }
+    if (command.verb === "status" && command.serving) {
+      const result = await serving(dir, deps.now ?? Date.now, wait);
+      if (result === "connected" || result === "running") {
+        out(MIRROR_SERVING[result]);
+        return 0;
+      }
+      out(result);
+      return MIRROR_NOT_CONNECTED;
+    }
+    if (command.verb === "status") {
+      const state = serviceState(label, deps.install);
+      const now = connected(dir);
+      out(`Mirror service: ${state.installed ? "enabled" : "not loaded"}, ` +
+        `${now.supervisor ? `running (supervisor process ${now.supervisor.pid})` : "not running"}, ${now.connected ? "connected" : "not connected"}.`);
+      if (!mirrorFolderReady(config.folder))
+        out(`The mirror folder ${config.folder} is not available. If its disk is not mounted yet, the service waits for it.`);
+      const marker = readServiceMarker(dir, config.id);
+      if (marker) out(`Stopped at ${marker.at}: ${mirrorStopReason(marker.code, config)}`);
+      for (const file of [config.node, config.launcher]) {
+        if (!exists(file)) out(`The service runs ${file}, which no longer exists. Run zeros mirror service enable again.`);
+      }
+      return now.connected ? 0 : MIRROR_NOT_CONNECTED;
+    }
+    // disable: remove the definition, stop in order, then the settings and, if nothing else uses it, the login's key.
+    vaultRoot(home);
+    uninstallService(label, deps.install);
+    await stop();
+    const others = await withServicesLock(servicesRoot, wait, async () => {
+      removePrivateFile(dir, CONFIG_FILE);
+      removePrivateFile(dir, MIRROR_READY_FILE);
+      removePrivateFile(dir, MIRROR_CHILD_FILE);
+      clearServiceMarker(dir);
+      const remaining = otherServicesOf(servicesRoot, label, config.lease);
+      if (remaining) return remaining;
+      const vaultName = config.lease.replace("/", "-");
+      try {
+        const removed = await (deps.removeKey ?? (async (h, name) => (await removeVaultKey(h, name, null)).removed))(home, vaultName);
+        if (removed) out("Removed the stored CLI login key, since no other service uses it. " +
+          `Store it again with zeros login unlock-key store --preview ${config.lease} if something else needs it.`);
+      } catch (error) {
+        err(`The stored CLI login key was not removed${error instanceof Error && error.message ? ": " + error.message : "."} ` +
+          `Remove it with zeros login unlock-key remove --preview ${config.lease} --without-phrase`);
+      }
+      return 0;
+    });
+    if (others) out(`Kept the stored CLI login key: ${others === 1 ? "another service uses" : `${others} other services use`} it.`);
+    out("Mirror service disabled. The mirror stays registered and its folder is kept. " +
+      `To end it: zeros disconnect --cloud ${config.workspaceId} --preview ${config.lease}`);
+    return 0;
+  } catch (error) {
+    err(error instanceof Error && error.message ? error.message : "Mirror service unavailable.");
+    return 1;
+  }
+}

@@ -152,3 +152,52 @@ describe("updating with host services", () => {
     expect(released).toBe(true);
   });
 });
+
+describe("updating with Cloud mirror services", () => {
+  const label = "build.zeros.mirror." + "a".repeat(32), other = "build.zeros.mirror." + "b".repeat(32);
+  const mirrorUnit = (name: string) =>
+    `[Service]\nExecStart="/usr/bin/node" "--no-global-search-paths" "${root}/zeros.cjs" "mirror" "service" "run" "--label" "${name}"\n`;
+  function mirrors(says: Record<string, string>) {
+    const files: Record<string, string> = {
+      [`/home/u/.config/systemd/user/${label}.service`]: mirrorUnit(label),
+      [`/home/u/.config/systemd/user/${other}.service`]: mirrorUnit(other),
+    };
+    const running = new Set([label, other]), calls: string[] = [], log: string[] = [];
+    const deps: ServiceUpdateDeps = {
+      inventory: { platform: "linux", home: "/home/u", readDir: () => Object.keys(files).map(f => f.split("/").pop()!), readFile: f => files[f]! },
+      readDir: () => [], healthMs: 0, pause: () => {}, log: line => log.push(line),
+      cli: args => {
+        calls.push(args.join(" "));
+        const name = args[4]!;
+        if (args.at(-1) === "--serving") return says[name] ? { status: 0, output: says[name] + "\n" } : { status: 3, output: "The mirror restarted while it was checked.\n" };
+        if (args[2] === "status") return { status: 3, output: running.has(name) ? "Mirror service: enabled, running (supervisor process 9), not connected." : "Mirror service: enabled, not running, not connected." };
+        if (args[2] === "stop") running.delete(name);
+        if (args[2] === "start") running.add(name);
+        return { status: 0, output: "" };
+      },
+    };
+    let version = 1;
+    const publish = () => ({ version: ++version, reject: () => { calls.push("reject " + version); version--; } });
+    return { deps, calls, log, publish };
+  }
+
+  it("restarts them by label and says which signal showed each serves again", () => {
+    const m = mirrors({ [label]: "connected", [other]: "running, not yet connected: the workspace may be stopped or offline" });
+    expect(serviceAwareUpdate(root, m.publish, m.deps)).toBe(2);
+    expect(m.calls).toContain(`mirror service status --label ${label} --serving`);
+    expect(m.calls).toContain(`mirror service start --label ${other}`);
+    expect(m.log.slice(-2)).toEqual([
+      `Started the Cloud mirror service for ${label} on version 2: connected.`,
+      `Started the Cloud mirror service for ${other} on version 2: running, not yet connected: the workspace may be stopped or offline.`]);
+  });
+
+  it("rolls back when a mirror keeps restarting", () => {
+    const m = mirrors({ [label]: "connected" });
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(
+      `Version 2 did not serve for the Cloud mirror service for ${other}, so it was removed`);
+    expect(m.calls).toContain("reject 2");
+    const report = m.log.find(line => line.startsWith(`The Cloud mirror service for ${other} did not serve within 0 s; mirror service said:\n`));
+    expect(report).toContain("  The mirror restarted while it was checked.\n");
+    expect(report).toContain("running (supervisor process 9), not connected.");
+  });
+});

@@ -33,7 +33,7 @@ The installer verifies the platform, architecture, issuer, inventory, file sizes
 Zeros services that run from this installation (`zeros host service` today) are handled by `update` itself; it finds them by their label prefix and the launcher their definition runs:
 1. It stops the running ones, supervisor and host. Each supervisor exits normally, so no service manager restarts it.
 2. It publishes the new version, then starts those services again. Services that were stopped stay stopped.
-3. A service counts as serving once its host runs and `zeros host status` answers, within 120 seconds. Relay need not be reachable.
+3. A service counts as serving within 120 seconds: a host once it runs and `zeros host status` answers (Relay need not be reachable); a Cloud mirror once its current mirror prints `Cloud mirror connected.`, or once the same mirror has run 30 seconds without exiting, as it does while its workspace is stopped or offline. Any exit in that window fails it. The update says which signal passed for each mirror.
 4. If one does not serve, `update` stops them again and records the version in `rejected-build`. It then removes that version, the one this run published, under the run lock. The services start on the previous version and must serve there too; then the command exits 1.
 5. Migrations only go forward. A profile where the failed version left a pre-migration copy (`<name>.db.pre-migration-v<N>-<time>.bak` in its data folder) is not started on the previous version. That service, and any that does not serve on the previous version, stays stopped, and `update` exits 8. The message names the copy and the command that starts the service; restore the copy while the service is stopped, or update to a version that serves.
 

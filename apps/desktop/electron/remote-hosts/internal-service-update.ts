@@ -3,7 +3,9 @@
 // stopped first and started again afterwards, on the new version.
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { mirrorServiceFolder } from "../../src/engine/host/mirror-service-paths";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "../../src/engine/host/service-inventory";
 
@@ -50,10 +52,16 @@ interface ServiceKind {
   noun: string;
   serves: (selector: readonly string[]) => string[];
   data: (selector: readonly string[]) => string;
+  /** The check prints which signal passed, and the success line repeats it. */
+  says?: true;
 }
 const KINDS: readonly ServiceKind[] = [
   { prefix: "build.zeros.host.", scope: ["host"], flags: ["--profile"], noun: "host service",
     serves: selector => ["host", "status", ...selector], data: selector => hostProfileLayout(selector[1]!).dataDir },
+  // Serving: connected, or one child running for 30 s while its workspace is stopped or offline.
+  { prefix: "build.zeros.mirror.", scope: ["mirror"], flags: ["--label"], noun: "Cloud mirror service",
+    serves: selector => ["mirror", "service", "status", ...selector, "--serving"],
+    data: selector => mirrorServiceFolder(homedir(), selector[1]!), says: true },
 ];
 
 const REPORT_LINES = 12;
@@ -68,6 +76,7 @@ interface Target {
   command: (verb: string) => string[];
   serves: string[];
   data: string;
+  says?: true;
 }
 
 /** The services that run from this installation's launcher, of every kind. */
@@ -78,7 +87,8 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
     if (!target || target.launcher !== launcher) return [];
     const { selector } = target;
     return [{ name: `${kind.noun} for ${selector.filter((_, i) => i % 2).join(" ")}`,
-      command: (verb: string) => [...kind.scope, "service", verb, ...selector], serves: kind.serves(selector), data: kind.data(selector) }];
+      command: (verb: string) => [...kind.scope, "service", verb, ...selector], serves: kind.serves(selector), data: kind.data(selector),
+      ...(kind.says ? { says: kind.says } : {}) }];
   }));
 }
 /**
@@ -140,10 +150,16 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
     start(stopped);
     throw error;
   }
+  /** What each serving check printed, for the success line of a kind that says which signal passed. */
+  const signals = new Map<Target, string>();
   const serving = (target: Target) => {
     for (const deadline = Date.now() + (deps.healthMs ?? 120_000); ;) {
       const check = cli(target.serves);
-      if (check.status === 0) return true;
+      if (check.status === 0) {
+        const said = check.output.trim().split(/\r?\n/).at(-1)?.slice(0, 200);
+        if (target.says && said) signals.set(target, said);
+        return true;
+      }
       if (Date.now() >= deadline) {
         report(target, `did not serve within ${Math.round((deps.healthMs ?? 120_000) / 1000)} s; ${target.serves.slice(0, 2).join(" ")} said`,
           check.output + "\n" + run(target, "status").output);
@@ -159,7 +175,10 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   };
   const failed = restart(stopped);
   if (!failed.length) {
-    for (const target of stopped) log(`Started the ${target.name} on version ${published.version}.`);
+    for (const target of stopped) {
+      const said = signals.get(target);
+      log(`Started the ${target.name} on version ${published.version}${said ? ": " + said : ""}.`);
+    }
     return published.version;
   }
   // Every restarted service stops before the version under it is removed.
