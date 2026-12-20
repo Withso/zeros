@@ -1,0 +1,144 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { openCopySource, verifyWorkspaceCopy, type CopyEndpoint } from "../copy-verification";
+
+function fixture() {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "verified copy ")));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const operationId = randomUUID();
+  function endpoint(placement: "local" | "remote"): CopyEndpoint {
+    return {
+      operationId, placement, accountId: "actor", owner: "organization", ownerId: "team", projectId: "project", workspaceId: randomUUID(),
+      machineId: randomUUID(), accessRevision: "grant1", workspaceRevision: "initial",
+      historyDigest: "a".repeat(64), allowCrossOwner: false, canArchive: true,
+      repositories: ["one", "two"].map(id => {
+        const root = join(dir, placement, id);
+        mkdirSync(root, { recursive: true });
+        execFileSync("git", ["init", "-q"], { cwd: root });
+        return { root, id, gitHead: null };
+      }),
+    };
+  }
+  const source = endpoint("local");
+  const target = endpoint("remote");
+  const put = (where: CopyEndpoint, index: number, name: string, data: string | Buffer) =>
+    writeFileSync(join(where.repositories[index]!.root, name), data);
+  for (const where of [source, target]) {
+    put(where, 0, "draft.txt", "new");
+    put(where, 1, "asset.bin", Buffer.from([255, 0, 33]));
+  }
+  const archive = vi.fn(async () => {});
+  const move = { archiveIfCurrent: archive, withExclusiveAccess: async (_id: string, body: () => Promise<void>) => body() };
+  return { source, target, put, operationId, archive, move };
+}
+
+it("serves only inventoried bytes and verifies independent workspaces across every repository", async () => {
+  const { source, target, put, archive, move } = fixture();
+  put(source, 0, ".env", "private");
+  const opened = await openCopySource(source.machineId, () => source);
+  expect(await opened.read("two", "asset.bin")).toEqual(Buffer.from([255, 0, 33]));
+  expect(JSON.stringify(opened.summary)).not.toContain(source.repositories[0]!.root);
+  expect(opened.summary.omissions).toBeGreaterThan(0);
+  await expect(opened.read("one", ".env")).rejects.toThrow();
+  await expect(opened.read("two", "../one/draft.txt")).rejects.toThrow();
+  await expect(opened.read("one", "asset.bin")).rejects.toThrow();
+  const receipt = await verifyWorkspaceCopy(opened, target.machineId, () => target, move);
+  expect(receipt.archiveAvailable).toBe(false);
+  await expect(receipt.confirmArchive(receipt.confirmation)).rejects.toThrow();
+  expect(archive).not.toHaveBeenCalled();
+  put(source, 0, "draft.txt", "different");
+  await expect(opened.read("one", "draft.txt")).rejects.toThrow();
+  await expect(verifyWorkspaceCopy(opened, target.machineId, () => target)).rejects.toThrow();
+});
+
+it("requires a new identity, complete contents and matching history before offering archive", async () => {
+  const { source, target, put } = fixture();
+  const opened = await openCopySource(source.machineId, () => source);
+  const check = (changes: Partial<CopyEndpoint>) => verifyWorkspaceCopy(opened, target.machineId, () => ({ ...target, ...changes }));
+  for (const change of [{ workspaceId: source.workspaceId }, { operationId: randomUUID() }, { accountId: "other" },
+    { ownerId: "another-team" }, { repositories: target.repositories.slice(0, 1) }, { historyDigest: null }])
+    await expect(check(change)).rejects.toThrow();
+  put(target, 1, "asset.bin", Buffer.from([0, 0, 33]));
+  await expect(check({})).rejects.toThrow();
+});
+
+it.each(["files", "ownership", "permission", "history", "destination"])("withholds Move when %s changes after verification", async what => {
+  const { source, target, put, archive, move } = fixture();
+  const opened = await openCopySource(source.machineId, () => source);
+  const receipt = await verifyWorkspaceCopy(opened, target.machineId, () => target, move);
+  expect(receipt.archiveAvailable).toBe(true);
+  if (what === "files") put(source, 0, "draft.txt", "late change");
+  if (what === "ownership") source.ownerId = "other";
+  if (what === "permission") source.canArchive = false;
+  if (what === "history") source.historyDigest = "b".repeat(64);
+  if (what === "destination") put(target, 1, "new.txt", "changed");
+  await expect(receipt.confirmArchive(receipt.confirmation)).rejects.toThrow();
+  expect(archive).not.toHaveBeenCalled();
+});
+
+it("uses one confirmation and never retries an archive whose outcome is unknown", async () => {
+  const { source, target, operationId, archive, move } = fixture();
+  const receipt = await verifyWorkspaceCopy(await openCopySource(source.machineId, () => source), target.machineId, () => target, move);
+  archive.mockRejectedValueOnce(new Error("lost acknowledgement"));
+  await expect(receipt.confirmArchive("other")).rejects.toThrow();
+  expect(archive).not.toHaveBeenCalled();
+  await expect(receipt.confirmArchive(receipt.confirmation)).rejects.toThrow();
+  await expect(receipt.confirmArchive(receipt.confirmation)).rejects.toThrow();
+  expect(archive).toHaveBeenCalledTimes(1);
+  expect(archive).toHaveBeenCalledWith(expect.objectContaining({ operationId, workspaceId: source.workspaceId,
+    expectedWorkspaceRevision: source.workspaceRevision, expectedAccessRevision: source.accessRevision }));
+});
+
+it("requires a machine-local binding and an explicit grant from both owners", async () => {
+  const { source, target, move } = fixture();
+  await expect(openCopySource(target.machineId, () => source)).rejects.toThrow();
+  source.allowCrossOwner = true;
+  const opened = await openCopySource(source.machineId, () => source);
+  target.owner = "personal";
+  await expect(verifyWorkspaceCopy(opened, source.machineId, () => target)).rejects.toThrow();
+  await expect(verifyWorkspaceCopy(opened, target.machineId, () => target)).rejects.toThrow();
+  target.allowCrossOwner = true;
+  expect((await verifyWorkspaceCopy(opened, target.machineId, () => target, move)).archiveAvailable).toBe(true);
+});
+
+it("does not revive an export after an observed permission loss or trust an edited summary", async () => {
+  const { source } = fixture();
+  let allowed = true;
+  const opened = await openCopySource(source.machineId, () => allowed ? source : undefined);
+  opened.summary.repositories[0]!.files[0]!.path = ".git/config";
+  await expect(opened.read("one", ".git/config")).rejects.toThrow();
+  allowed = false;
+  await expect(opened.read("one", "draft.txt")).rejects.toThrow();
+  allowed = true;
+  await expect(opened.read("one", "draft.txt")).rejects.toThrow();
+});
+
+it("does not mistake matching working bytes for preservation of a staged edit", async () => {
+  const { source, target, put, move } = fixture();
+  const root = source.repositories[0]!.root;
+  put(source, 0, "draft.txt", "staged-only");
+  execFileSync("git", ["add", "draft.txt"], { cwd: root });
+  put(source, 0, "draft.txt", "new");
+  const opened = await openCopySource(source.machineId, () => source);
+  const receipt = await verifyWorkspaceCopy(opened, target.machineId, () => target, move);
+  expect(receipt.archiveAvailable).toBe(false);
+});
+
+it("rejects aliases of a physical repository even under a second device registration", async () => {
+  const { source, target } = fixture();
+  target.repositories[0]!.root = source.repositories[0]!.root;
+  const opened = await openCopySource(source.machineId, () => source);
+  await expect(verifyWorkspaceCopy(opened, target.machineId, () => target)).rejects.toThrow();
+});
+
+it("only offers Copy when the endpoints cannot lock both workspace revisions", async () => {
+  const { source, target } = fixture();
+  const opened = await openCopySource(source.machineId, () => source);
+  const receipt = await verifyWorkspaceCopy(opened, target.machineId, () => target);
+  expect(receipt.archiveAvailable).toBe(false);
+  await expect(receipt.confirmArchive(receipt.confirmation)).rejects.toThrow();
+});
