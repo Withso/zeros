@@ -87,7 +87,7 @@ async function attach(legacy = false) {
   const published = await bounded(Promise.race([proc.ready, proc.exit]), "attachment deadline");
   check(published?.token, "attachment exited early");
   const port = env.ZEROS_ENGINE_BASE_PORT;
-  const health = await (await fetch("http://127.0.0.1:" + port + "/health", { signal: AbortSignal.timeout(3000) })).json();
+  const health = await (await fetch("http://127.0.0.1:" + port + "/health", { signal: globalThis.AbortSignal.timeout(3000) })).json();
   check(health.status === "ok" && (legacy || health.instance === published.instance), "wrong health identity");
   const socket = new WebSocket("ws://127.0.0.1:" + port + "/ws?token=" + encodeURIComponent(published.token));
   sockets.add(socket);

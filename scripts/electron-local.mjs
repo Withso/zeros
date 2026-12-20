@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { portFree } from "./dev-ports.mjs";
 import { groupAlive, signalGroup } from "./electron-local-process-group.mjs";
@@ -288,9 +289,7 @@ export function runOwnedProcess(
         } catch (error) {
           void stop(error);
         }
-        recent = (recent + chunk.toString())
-          .replace(/\x1b\[[0-9;]*m/g, "")
-          .slice(-4096);
+        recent = stripVTControlCharacters(recent + chunk.toString()).slice(-4096);
         if (!startupArmed) return;
         viteReady ||= /\[vite\]\s+VITE v[^\n]*\bready in\b/.test(recent);
         const readyPort = recent.match(
