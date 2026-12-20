@@ -30,7 +30,8 @@ import { createPrivateWindowsProfile } from "./windows-profile";
 const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
 const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !path.includes("\0"));
 const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
-const start = request.extend({
+/** What the private parent starts a Relay host with, over the inherited channel. */
+export const installedRelayStart = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
   terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
@@ -51,7 +52,7 @@ const command = z.discriminatedUnion("action", [
   }),
 ]);
 
-function checkRoot({ root, mode }: z.infer<typeof start>) {
+function checkRoot({ root, mode }: z.infer<typeof installedRelayStart>) {
   if (canonicalHostPath(root) !== root) throw new Error();
   const layout = hostProfileLayout(root);
   assertHostProfileIsolated(layout);
@@ -83,7 +84,7 @@ async function runChild() {
     process.once("disconnect", disconnect);
     process.once("message", received);
   });
-  const options = start.parse(input);
+  const options = installedRelayStart.parse(input);
   const { unlock } = options;
   const link = new RelayChildLink(process);
   try { return await serve(options, link); }
@@ -99,7 +100,7 @@ async function runChild() {
   }
 }
 
-async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
+async function serve(options: z.infer<typeof installedRelayStart>, link: RelayChildLink) {
   const { id, root, mode, unlock, environment, token, roomId, roomKey } = options;
   // Safeguard 3: a session turn that repeats one of these, or a provider login, is stopped.
   const sessions = hostSessions();

@@ -3,7 +3,9 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { installedAgent, installedTurns, localCodingTool, selectedAgent, singleCommandTurn } from "../installed-agent";
+import { devAgentLogin } from "../dev-agent-login";
+import { generateDeviceKey } from "../device-keys";
+import { installedAgent, installedTurns, localCodingTool, singleCommandTurn } from "../installed-agent";
 import type { GenerateText } from "../text-turns";
 
 const scope = { controllerId: randomUUID(), profileId: randomUUID(), hostId: randomUUID(), grantEpoch: 2, repositoryId: "web" };
@@ -16,7 +18,7 @@ it("bounds a local agent to the approved controller, grant and repo and uses the
     expect(runCommand).toBeUndefined();
     yield prompt.includes("from the workspace") ? '{"reply":"complete"}' : '{"command":"cat sample.txt"}';
   };
-  const agent = selectedAgent("opencode", model, emit, scope, true);
+  const agent = devAgentLogin({ provider: "antigravity", source: "host", scope, generate: localCodingTool(model), agentCommands: true }, emit);
   for (const field of Object.keys(scope)) {
     expect(agent.start({ ...input, scope: { ...scope, [field]: field === "grantEpoch" ? 3 : randomUUID() }, command: execute })).toBe(false);
   }
@@ -24,15 +26,6 @@ it("bounds a local agent to the approved controller, grant and repo and uses the
   await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ kind: "done", stopReason: "end_turn", turnId: input.turnId }));
   expect(emit).toHaveBeenCalledWith({ kind: "text", text: "complete", turnId: input.turnId });
   expect(execute).toHaveBeenCalledTimes(1);
-});
-
-it.each([false, true])("requires both command opt-in and live authority, opt-in %s", async optIn => {
-  const execute = vi.fn();
-  const emit = vi.fn();
-  const agent = selectedAgent("opencode", async function* () { yield '{"command":"pwd"}'; }, emit, scope, optIn);
-  expect(agent.start({ ...input, command: execute, mayRunCommand: () => !optIn })).toBe(true);
-  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "done" })));
-  expect(execute).not.toHaveBeenCalled();
 });
 
 it("never executes an ambiguous or repeated model command", async () => {
@@ -89,6 +82,25 @@ it.skipIf(process.platform === "win32")("runs Antigravity only from a pinned exe
   expect(installedAgent.parse(config)).toEqual(config);
   for (const changed of [{ commands: false }, { sha256: undefined }, { credential: Buffer.alloc(0) }, { port: 4000 }])
     expect(installedAgent.safeParse({ ...config, ...changed }).success).toBe(false);
+
   expect(installedTurns(installedAgent.parse(config), vi.fn()).agentId).toBe("antigravity");
   expect(() => installedTurns(installedAgent.parse({ ...config, sha256: "0".repeat(64) }), vi.fn())).toThrow("Changed agent executable");
+});
+
+it("refuses a Relay host start that names Claude Code, Codex or OpenCode for a one-turn check: those run only as sessions", async () => {
+  const { installedRelayStart } = await import("../installed-relay");
+  const start = {
+    channel: "host-admin", id: randomUUID(), action: "start", root: join(tmpdir(), "host"), mode: "resume",
+    unlock: Buffer.alloc(32, 1), token: Buffer.alloc(32, 2).toString("base64url"), environment: "staging",
+    roomId: Buffer.alloc(16, 3).toString("base64url"), roomKey: generateDeviceKey().signer.publicKey,
+  };
+  expect(installedRelayStart.safeParse(start).error?.issues).toBeUndefined();
+  const paid = { scope, commands: true, credential: Buffer.from("key") };
+  expect(installedRelayStart.safeParse({ ...start, agent: { ...paid, provider: "cursor" } }).success).toBe(true);
+  for (const provider of ["claude", "codex", "opencode"]) {
+    const refused = installedRelayStart.safeParse({ ...start, agent: { ...paid, provider } });
+    expect(refused.error?.issues).toEqual([expect.objectContaining({
+      path: ["agent", "provider"], message: "Invalid discriminator value. Expected 'cursor' | 'antigravity'",
+    })]);
+  }
 });

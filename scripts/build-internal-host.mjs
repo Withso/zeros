@@ -49,13 +49,6 @@ if (claude) {
   if (process.platform === "win32") throw Error("Agent commands require an isolated shell.");
   const sdk = createRequire(require.resolve("@anthropic-ai/claude-agent-sdk"));
   assets[internalHostRuntimeFile("claude")] = readFileSync(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`));
-  const result = await build({
-    entryPoints: ["apps/desktop/src/engine/host/dev-claude.ts"],
-    platform: "node", format: "cjs", target: "node24", bundle: true, write: false, minify: true,
-    define: { "import.meta.url": "entryUrl" },
-    banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
-  });
-  assets["claude.cjs"] = result.outputFiles[0].contents;
 }
 const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
 if (cursor) {
