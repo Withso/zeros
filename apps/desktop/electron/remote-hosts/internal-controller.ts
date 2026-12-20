@@ -13,7 +13,7 @@ export function internalController(userData: string, account: string, sealing: D
   const store = new PairedHostStore(profile.hosts);
   const keys = sealedPairingKeys(profile, sealing);
   return new RemoteHostController({
-    profile, store, keys,
+    account, profile, store, keys,
     notices: new UncertainSendStore(profile.uncertain, sealing),
     relay: new DevControllerRelay({ ...target, enabled: true, keys, store, sealing }),
     open: ssh => openSshCarrier(ssh, { sessionDirectory: profile.sshRuns }),
