@@ -108,6 +108,31 @@ describe("engine startup readiness", () => {
     } finally { seedGithubCredential(null); }
   });
 
+  it("requires confirmation of a pending encrypted write before full shutdown", async () => {
+    const engine = fixture();
+    const writes: string[] = [];
+    Object.assign(engine, {
+      independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0,
+      mcpHost: { reset: vi.fn(), accept: () => false },
+      vaultConfirmation: new McpVaultConfirmation(line => engine.writeHostControl(line)),
+    });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const endpoint = engine.desktopEndpoint();
+    engine.ensureMcpVault().setHeader("test", { name: "test", value: "rotation" });
+    try {
+      await expect(endpoint.prepareShutdown()).rejects.toThrow();
+      const controller = endpoint.attach((line: string) => writes.push(line), {});
+      try {
+        const draining = endpoint.prepareShutdown();
+        await vi.waitFor(() => expect(writes.some(line => JSON.parse(line).requestId)).toBe(true));
+        const { requestId } = JSON.parse(writes.at(-1)!);
+        controller.accept(JSON.stringify({ type: "host.mcpVaultPersisted", requestId, ok: true }));
+        await draining;
+      } finally { controller.detach(); }
+      await expect(endpoint.prepareShutdown()).resolves.toBeUndefined();
+    } finally { clearTimeout(engine.vaultPersistTimer); }
+  });
+
   it("resends a vault rotation interrupted by detach before trusting the next seed", async () => {
     const engine = fixture();
     const writes: string[] = [];

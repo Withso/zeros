@@ -19,12 +19,13 @@ async function fixture() {
     profile: "a".repeat(64), root: "b".repeat(64), schema: 56, protocol: 22,
   };
   const shutdown = vi.fn();
+  const prepareShutdown = vi.fn();
   const detach = vi.fn();
   const accept = vi.fn();
   const attach = vi.fn(() => ({ detach, accept }));
-  const server = await listenForDesktop(endpoint, owner, { port: 24293, instance: "instance", attach, shutdown });
+  const server = await listenForDesktop(endpoint, owner, { port: 24293, instance: "instance", attach, shutdown, prepareShutdown });
   cleanup.push(server.close);
-  return { endpoint, shutdown, attach, accept, detach };
+  return { endpoint, shutdown, prepareShutdown, attach, accept, detach };
 }
 
 describe.skipIf(process.platform === "win32")("private engine admission", () => {
@@ -40,6 +41,23 @@ describe.skipIf(process.platform === "win32")("private engine admission", () => 
     const { endpoint, shutdown } = await fixture();
     shutdown.mockImplementationOnce(() => { throw new Error("could not seal"); });
     await expect(connectProfile(endpoint, "stop")).rejects.toThrow();
+  });
+
+  it("keeps the persistence channel open through shutdown and postpones if the flush fails", async () => {
+    const { endpoint, shutdown, prepareShutdown, accept, detach } = await fixture();
+    const controller = await connectProfile(endpoint, "attach");
+    cleanup.push(controller.close);
+    prepareShutdown.mockRejectedValueOnce(new Error("write refused"));
+    await expect(connectProfile(endpoint, "stop")).rejects.toThrow();
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
+    shutdown.mockImplementationOnce(() => new Promise<void>(resolve => {
+      accept.mockImplementationOnce(() => resolve());
+      controller.send("final acknowledgement");
+    }));
+    const done = await connectProfile(endpoint, "stop");
+    done.close();
+    expect(accept).toHaveBeenCalledWith("final acknowledgement");
   });
 
   it.each(["profile", "root", "bootId", "schema", "protocol", "key"] as const)("refuses a different %s before attaching", async field => {

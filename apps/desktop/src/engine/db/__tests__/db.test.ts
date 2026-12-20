@@ -1075,6 +1075,17 @@ describe("Zeros DB (unified engine store)", () => {
         .prepare("SELECT msg_id, ord, payload FROM chat_messages WHERE chat_id = ? ORDER BY ord")
         .all(chatId) as { msg_id: string; ord: number; payload: string }[];
 
+    it("retains buffered rows when a shutdown flush fails so it can be retried", () => {
+      setZerosDbPathForTesting(tmpDbFile());
+      const db = openZerosDb();
+      db.exec("CREATE TRIGGER full_disk BEFORE INSERT ON chat_messages BEGIN SELECT RAISE(ABORT, 'write refused'); END");
+      queueStreamingChatMessages("final", [text("a1", "keep me")]);
+      try { expect(() => flushStreamingChatMessages()).toThrow("write refused"); }
+      finally { db.exec("DROP TRIGGER full_disk"); }
+      flushStreamingChatMessages();
+      expect(rawRows("final").map(row => row.msg_id)).toEqual(["a1"]);
+    });
+
     it("writes one row version per flush however many chunks streamed, and reads see the newest", () => {
       setZerosDbPathForTesting(tmpDbFile());
       upsertChatMessagesBulk("c1", [text("u1", "go", "user")]);

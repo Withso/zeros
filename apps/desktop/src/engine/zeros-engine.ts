@@ -921,6 +921,7 @@ export class ZerosEngine {
   private localToken: string;
   private readonly independent: boolean;
   private desktopWrite?: (line: string) => void;
+  private desktopAdmission?: AbortController;
   private transports: Transport[] = [];
   private readonly router: MessageRouter;
   private workspace!: WorkspaceService;
@@ -2595,7 +2596,7 @@ export class ZerosEngine {
     if (this.vaultPersistTimer || this.vaultTransactionCount) return;
     this.vaultPersistTimer = setTimeout(() => {
       this.vaultPersistTimer = null;
-      this.flushVaultPersist();
+      void this.flushVaultPersist().catch(() => {});
     }, 250);
   }
 
@@ -2604,17 +2605,29 @@ export class ZerosEngine {
    *  never logs and the relay never sees, so the plaintext token blob stays off
    *  stdout/main.log AND off the renderer. No-op when there's no control fd (a
    *  standalone / CLI engine has no safeStorage host to persist to). */
-  private flushVaultPersist(): void {
+  private async flushVaultPersist(): Promise<void> {
     if (!this.mcpVault || this.vaultTransactionCount) return;
     if (this.independent) {
       const revision = this.pendingVaultRevision;
-      if (revision === undefined || !this.desktopWrite) return;
-      void this.vaultConfirmation.persist(this.mcpVault.snapshot()).then(() => {
-        if (this.pendingVaultRevision === revision) this.pendingVaultRevision = undefined;
-      }, () => { /* retain the working copy for the next attachment */ });
+      if (revision === undefined) return;
+      await this.vaultConfirmation.persist(this.mcpVault.snapshot());
+      if (this.pendingVaultRevision === revision) this.pendingVaultRevision = undefined;
       return;
     }
     this.publishPrivateHostControl(vaultControlLine(this.mcpVault.snapshot()));
+  }
+
+  private async checkpointProfile(): Promise<void> {
+    flushStreamingChatMessages();
+    if (this.vaultTransactionCount) throw new Error("An encrypted save is in progress.");
+    if (this.pendingVaultRevision === undefined) return;
+    if (this.vaultPersistTimer) {
+      clearTimeout(this.vaultPersistTimer);
+      this.vaultPersistTimer = null;
+    }
+    await this.flushVaultPersist();
+    if (this.pendingVaultRevision !== undefined || this.vaultTransactionCount)
+      throw new Error("The latest encrypted save has not been confirmed.");
   }
 
   private publishLocalAuthorityToHost(): void {
@@ -2630,6 +2643,7 @@ export class ZerosEngine {
     return {
       port: this.actualPort,
       instance: this.local.instanceNonce,
+      prepareShutdown: () => this.checkpointProfile(),
       attach: (write: (line: string) => void, access: DesktopAccess): DesktopController => {
         if (!this.running || this.desktopWrite) throw new Error("Desktop already attached.");
         const port = access.vitePort ?? 5193;
@@ -2641,10 +2655,12 @@ export class ZerosEngine {
         setDesignCaptureConfig(resolveDesignCaptureConfig({
           url: access.captureUrl, token: access.captureToken, renderer: access.renderer, recorder: access.recorder,
         }) ?? undefined);
+        this.desktopAdmission = new AbortController();
         this.desktopWrite = write;
         const detach = () => {
           if (this.desktopWrite !== write) return;
           this.desktopWrite = undefined;
+          this.desktopAdmission?.abort();
           this.localToken = randomBytes(32).toString("hex");
           this.local.replaceDesktopAuthority(this.localToken, []);
           replaceBrowserHost();
@@ -2660,7 +2676,9 @@ export class ZerosEngine {
         catch (error) { detach(); throw error; }
         return {
           accept: line => {
-            if (this.desktopWrite === write && this.running) this.handleHostControlLine(line);
+            if (this.desktopWrite !== write) return;
+            if (this.running) this.handleHostControlLine(line);
+            else this.vaultConfirmation.accept(JSON.parse(line));
           },
           detach,
         };
@@ -3328,6 +3346,10 @@ export class ZerosEngine {
       return;
     }
     this.running = false;
+    if (this.independent) {
+      this.desktopAdmission?.abort();
+      this.local.replaceDesktopAuthority(randomBytes(32).toString("hex"), []);
+    }
     this.dismissPendingLocalPlans("dismissed when Zeros quit");
     const maintenance = this.startupMaintenance;
     this.startupMaintenance = undefined;
@@ -3373,7 +3395,7 @@ export class ZerosEngine {
     await settle(() => this.scopedMcpGateways.stop());
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
-    this.vaultConfirmation.close();
+    if (!this.independent) this.vaultConfirmation.close();
     await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
     await settle(() => this.organizationMcp.reset());
@@ -3430,6 +3452,10 @@ export class ZerosEngine {
     await settle(() => closeGitCredentialBroker());
     for (const transport of this.transports) {
       await settle(() => transport.stop());
+    }
+    if (this.independent) {
+      await settle(() => this.checkpointProfile());
+      this.vaultConfirmation.close();
     }
     await settle(() => this.removePortFile());
     await settle(() => this.clearBusy());
@@ -4955,6 +4981,15 @@ export class ZerosEngine {
           (requestId ? ` reqId=${requestId.slice(0, 8)}…` : ""),
       );
     }
+    // Capture the desktop before any await. Only pending admissions belong
+    // to this lease. Existing Local turns and terminals have their own lifetime.
+    const desktop = this.desktopAdmission?.signal;
+    const bindCurrent = (id: string | undefined, token: number | null) =>
+      !desktop?.aborted && this.conversationBindIsCurrent(id, token);
+    const admissionForBind = (id: string | undefined, token: number | null) => {
+      const bind = this.conversationAdmissionSignal(id, token);
+      return desktop && bind ? AbortSignal.any([desktop, bind]) : desktop ?? bind;
+    };
     let bindToFinish: {
       conversationId: string | undefined;
       token: number | null;
@@ -5044,7 +5079,7 @@ export class ZerosEngine {
           const bindToken = this.beginConversationBind(msg.chatId);
           bindToFinish = { conversationId: msg.chatId, token: bindToken };
           await this.waitForConversationClose(msg.chatId);
-          if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+          if (!bindCurrent(msg.chatId, bindToken)) {
             throw this.staleConversationBindFailure("newSession");
           }
           const spawnOpts = await this.agentSpawnOpts(
@@ -5052,21 +5087,21 @@ export class ZerosEngine {
             client,
             "newSession",
           );
-          if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+          if (!bindCurrent(msg.chatId, bindToken)) {
             throw this.staleConversationBindFailure("newSession");
           }
           const lifecycleWorkspaceId = this.workspaceIdForProcess(
             spawnOpts.workspaceId,
             spawnOpts.cwd,
           );
-          const admissionSignal = this.conversationAdmissionSignal(
+          const admissionSignal = admissionForBind(
             msg.chatId,
             bindToken,
           );
           const admissionOpened = !admissionSignal?.aborted;
           if (
             !admissionOpened ||
-            !this.conversationBindIsCurrent(msg.chatId, bindToken)
+            !bindCurrent(msg.chatId, bindToken)
           ) {
             throw this.staleConversationBindFailure("newSession");
           }
@@ -5084,7 +5119,7 @@ export class ZerosEngine {
             // before the workspace-scoped session itself is created.
             this.assertAgentWorkspaceProcessStartAllowed(lifecycleWorkspaceId);
             sessionAdmissionSignal.throwIfAborted();
-            if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+            if (!bindCurrent(msg.chatId, bindToken)) {
               throw this.staleConversationBindFailure("newSession");
             }
             let session: NewSessionResponse;
@@ -5097,7 +5132,7 @@ export class ZerosEngine {
                 cliBinary: spawnOpts.cliBinary,
                 admissionSignal: sessionAdmissionSignal,
                 onExecutionCreated: (executionId) => {
-                  if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+                  if (!bindCurrent(msg.chatId, bindToken)) {
                     throw this.staleConversationBindFailure("newSession");
                   }
                   this.assertAgentSessionProcessStartAllowed(
@@ -5122,7 +5157,7 @@ export class ZerosEngine {
               throw err;
             }
             const executionId = session.executionId;
-            if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+            if (!bindCurrent(msg.chatId, bindToken)) {
               this.clearAgentExecutionRoute(executionId);
               await this.agents
                 .endSession(msg.agentId, executionId)
@@ -5212,7 +5247,7 @@ export class ZerosEngine {
             session.executionId,
             lifecycleWorkspaceId,
           );
-          if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+          if (!bindCurrent(msg.chatId, bindToken)) {
             const executionId = session.executionId;
             const stillRegistered =
               this.sessionAgent.get(executionId) === msg.agentId;
@@ -6549,7 +6584,7 @@ export class ZerosEngine {
             this.waitForConversationClose(msg.destinationChatId),
           ]);
           if (
-            !this.conversationBindIsCurrent(msg.destinationChatId, bindToken)
+            !bindCurrent(msg.destinationChatId, bindToken)
           ) {
             throw this.staleConversationBindFailure("forkSession");
           }
@@ -6682,7 +6717,7 @@ export class ZerosEngine {
             client,
             "forkSession",
           );
-          const forkAdmissionSignal = this.conversationAdmissionSignal(
+          const forkAdmissionSignal = admissionForBind(
             msg.destinationChatId,
             bindToken,
           );
@@ -6692,7 +6727,7 @@ export class ZerosEngine {
             );
           if (
             !forkAdmissionOpened ||
-            !this.conversationBindIsCurrent(msg.destinationChatId, bindToken)
+            !bindCurrent(msg.destinationChatId, bindToken)
           ) {
             throw this.staleConversationBindFailure("forkSession");
           }
@@ -6710,14 +6745,14 @@ export class ZerosEngine {
               env: forkSpawnOpts.env,
               workspaceId: forkSpawnOpts.workspaceId,
               cliBinary: forkSpawnOpts.cliBinary,
-              admissionSignal: this.conversationAdmissionSignal(
+              admissionSignal: admissionForBind(
                 msg.destinationChatId,
                 bindToken,
               ),
             }),
           );
           if (
-            !this.conversationBindIsCurrent(msg.destinationChatId, bindToken)
+            !bindCurrent(msg.destinationChatId, bindToken)
           ) {
             throw this.staleConversationBindFailure("forkSession");
           }
@@ -6766,7 +6801,7 @@ export class ZerosEngine {
           const bindToken = this.beginConversationBind(msg.chatId);
           bindToFinish = { conversationId: msg.chatId, token: bindToken };
           await this.waitForConversationClose(msg.chatId);
-          if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+          if (!bindCurrent(msg.chatId, bindToken)) {
             throw this.staleConversationBindFailure("loadSession");
           }
           // A renderer persists only the provider binding. On reload it
@@ -6981,7 +7016,7 @@ export class ZerosEngine {
             client,
             "loadSession",
           );
-          if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+          if (!bindCurrent(msg.chatId, bindToken)) {
             throw this.staleConversationBindFailure("loadSession");
           }
           const currentPersistedChat = msg.chatId ? getChat(msg.chatId) : null;
@@ -7011,7 +7046,7 @@ export class ZerosEngine {
             loadOpts.workspaceId,
             loadOpts.cwd,
           );
-          const loadAdmissionSignal = this.conversationAdmissionSignal(
+          const loadAdmissionSignal = admissionForBind(
             msg.chatId,
             bindToken,
           );
@@ -7021,7 +7056,7 @@ export class ZerosEngine {
             );
           if (
             !loadAdmissionOpened ||
-            !this.conversationBindIsCurrent(msg.chatId, bindToken)
+            !bindCurrent(msg.chatId, bindToken)
           ) {
             throw this.staleConversationBindFailure("loadSession");
           }
@@ -7112,7 +7147,7 @@ export class ZerosEngine {
                     admissionSignal: sessionAdmissionSignal,
                     onExecutionCreated: (executionId) => {
                       if (
-                        !this.conversationBindIsCurrent(msg.chatId, bindToken)
+                        !bindCurrent(msg.chatId, bindToken)
                       ) {
                         throw this.staleConversationBindFailure("loadSession");
                       }
@@ -7170,7 +7205,7 @@ export class ZerosEngine {
                 if (
                   err instanceof AgentFailureError &&
                   err.failure.kind === "session-expired" &&
-                  this.conversationBindIsCurrent(msg.chatId, bindToken) &&
+                  bindCurrent(msg.chatId, bindToken) &&
                   msg.chatId
                 ) {
                   const cleared = clearChatProviderIdentity(
@@ -7229,7 +7264,7 @@ export class ZerosEngine {
                 "The agent gateway returned a different execution than it published.",
             });
           }
-          if (!this.conversationBindIsCurrent(msg.chatId, bindToken)) {
+          if (!bindCurrent(msg.chatId, bindToken)) {
             this.clearAgentExecutionRoute(executionId);
             await this.agents
               .endSession(msg.agentId, executionId)
@@ -7320,13 +7355,13 @@ export class ZerosEngine {
         bindToFinish &&
         this.designTransitionInterruptedProcessStart(err)
       ) {
-        const signal = this.conversationAdmissionSignal(
+        const signal = admissionForBind(
           retryableBind.conversationId,
           bindToFinish.token,
         );
         const gateOpened =
           await this.waitForGlobalDesignTerritoryTransition(signal);
-        const bindStillCurrent = this.conversationBindIsCurrent(
+        const bindStillCurrent = bindCurrent(
           retryableBind.conversationId,
           bindToFinish.token,
         );
@@ -10460,7 +10495,7 @@ export class ZerosEngine {
       if (this.independent && (this.pendingVaultRevision !== undefined || this.vaultTransactionCount)) {
         // The last desktop may have left before confirming its encrypted write.
         // Only an acknowledgement for this exact revision makes its seed authoritative.
-        if (!this.vaultPersistTimer) this.flushVaultPersist();
+        if (!this.vaultPersistTimer) void this.flushVaultPersist().catch(() => {});
         this.markMcpVaultSeeded();
         return;
       }

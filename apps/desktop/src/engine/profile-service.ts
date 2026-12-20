@@ -30,6 +30,7 @@ interface ProfileRuntime {
   port: number;
   instance: string;
   attach(write: (line: string) => void, access: DesktopAccess): DesktopController;
+  prepareShutdown?(): Promise<void>;
   shutdown(): void | Promise<void>;
   finished?(clean: boolean): void;
 }
@@ -55,13 +56,14 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
   let controller: Socket | null = null;
   let retire: (() => void) | undefined;
   let stopping = false;
+  let draining = false;
   const serve = async (socket: Socket) => {
     const admitted = deadline(socket);
     const channel = await openProfileChannel(socket, endpoint.key, "owner");
     const request = hello.parse(JSON.parse(await channel.receive()));
     verify(endpoint, request);
     ownership.verify();
-    if (stopping || socket.destroyed || ownership.bootId !== endpoint.bootId) return;
+    if (stopping || draining || socket.destroyed || ownership.bootId !== endpoint.bootId) return;
     if (request.method === "attach" && controller) return;
     admitted();
     const ready = () => channel.send(JSON.stringify({ ...address(endpoint), port: runtime.port, instance: runtime.instance }));
@@ -139,14 +141,27 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
   }
 
   async function shutdown(caller?: Socket, confirm?: () => void) {
-    if (stopping) return;
-    const closed = close(caller);
+    if (stopping || draining) return;
+    draining = true;
+    try {
+      await runtime.prepareShutdown?.();
+    } catch {
+      // Keep the writer and its private channel available for a retry.
+      draining = false;
+      caller?.destroy();
+      return;
+    }
     let clean = false;
     try {
       await runtime.shutdown();
       clean = true;
+    } catch {
+      caller?.destroy();
+    }
+    const closed = close(caller);
+    try {
       // Never acknowledge a failed flush, failed close or timeout.
-      if (caller && confirm && !caller.destroyed) {
+      if (clean && caller && confirm && !caller.destroyed) {
         confirm();
         caller.end();
       }

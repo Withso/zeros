@@ -220,8 +220,8 @@ export function flushStreamingChatMessages(chatId?: string): void {
   for (const id of chats) {
     const rows = streamingRows.get(id);
     if (!rows) continue;
-    streamingRows.delete(id);
     writeChatMessages(id, [...rows.values()], true);
+    streamingRows.delete(id);
   }
   if (streamingRows.size === 0 && streamingTimer) {
     clearTimeout(streamingTimer);
