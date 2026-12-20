@@ -22,7 +22,7 @@ import { sanitizeProbedPath } from "../env/launcher-env";
 import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
-import { discoverHostCliLogin } from "./host-cli-login";
+import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
 import { windowsProviderEnvironment } from "./windows-provider-env";
@@ -150,7 +150,7 @@ async function digest(filename: string) {
 
 function signInStatus(provider: Provider, home: string, searchPath: string, homes: Record<string, string>) {
   return async (_: Provider, executable: string, version: string | null): Promise<RemoteAgentSignIn> => {
-    if (provider === "cursor") return "unverified";
+    if (provider === "cursor") return cursorSdkLoginStatus(home);
     const path = probePath(searchPath);
     if (provider === "claude" || provider === "codex") return (await discoverHostCliLogin({ provider, executable, home, path, homes })).status;
     if (!version) return "unverified";
@@ -194,6 +194,8 @@ export class HostAgentInventory {
   /** The PATH the last check searched, which a sign-in runs with. */
   private searched = "";
   private readonly lastSignIn = new Map<Provider, { outcome: RemoteAgentSignInOutcome; at: number }>();
+  /** The packaged Cursor SDK entry as last hashed, by its file's identity. */
+  private cursorPin: { path: string; identity: string; sha256: string } | null = null;
   private inflight: Promise<RemoteAgentsList> | null = null;
   private readonly now: () => number;
 
@@ -335,14 +337,17 @@ export class HostAgentInventory {
     const platformRefused = (provider === "antigravity" && platform === "win32") ||
       (provider === "cursor" && runtime?.source === "packaged" && !options.cursorSandbox);
 
+    // The packaged Cursor SDK entry runs under the host's own Node: it is pinned alone, with no version of its own.
+    const cursorSha256 = provider === "cursor" && runtime ? await this.packagedDigest(runtime.path) : null;
     if (usable(observed)) this.runtimes.set(provider, {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
     });
+    else if (cursorSha256) this.runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
     else this.runtimes.delete(provider);
 
-    const present = provider === "cursor" ? !!runtime : usable(observed);
+    const present = provider === "cursor" ? !!cursorSha256 : usable(observed);
     const startable = present && !platformRefused && supported(version);
     const signIn: RemoteAgentSignIn = !present ? "unavailable" : !startable ? "unverified"
       : await (options.signIn ?? signInStatus(provider, options.home, searchPath, this.homes()))(provider, usable(observed) ? observed.launch.executable : runtime!.path, version)
@@ -358,7 +363,7 @@ export class HostAgentInventory {
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
     if (!allowed) unavailable.push("not-allowed");
-    if (settings !== null && usable(observed) && !changed && !refused && !platformRefused && supported(version) && allowed) this.signable.add(provider);
+    if (settings !== null && (usable(observed) || !!cursorSha256) && !changed && !refused && !platformRefused && supported(version) && allowed) this.signable.add(provider);
     else this.signable.delete(provider);
     const actsWithoutAsking = provider === "cursor" ? policy.cursorActsWithoutAsking === true : undefined;
     if (actsWithoutAsking === false) unavailable.push("needs-opt-in");
@@ -374,6 +379,18 @@ export class HostAgentInventory {
       ...(repinnedAt !== undefined ? { repinnedAt } : {}),
       ...(lastSignIn ? { lastSignIn } : {}),
     };
+  }
+
+  /** The packaged Cursor SDK entry's SHA-256, hashed again only when its file changed; null when it can't be read now. */
+  private async packagedDigest(filename: string): Promise<string | null> {
+    const identity = await identityOf(filename).catch(() => null);
+    if (identity === null) return null;
+    const pinned = this.cursorPin;
+    if (pinned && pinned.path === filename && pinned.identity === identity) return pinned.sha256;
+    const sha256 = await digest(filename).catch(() => null);
+    if (!sha256 || await identityOf(filename).catch(() => null) !== identity) return null;
+    this.cursorPin = { path: filename, identity, sha256 };
+    return sha256;
   }
 
   /**

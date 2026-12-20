@@ -379,8 +379,24 @@ describe("host adapter", () => {
       const again = request("AGENT_SIGN_IN_LINK", destination, start);
       expect(await host.adapter.operate(me, again.input, start), String(answer)).toMatchObject({ ok: false, reason: "failed", error: { code } });
     }
+    // Cursor's link has no code: its challenge and id are the secret, kept out of the ledger the same way.
+    const challenge = "Q".repeat(43), id = "0b6f3a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    const cursorLink = { provider: "cursor", url: `https://cursor.com/loginDeepControl?challenge=${challenge}&uuid=${id}&mode=login&redirectTarget=sdk` } as const;
+    signInLinkState.mockReturnValue({ state: "waiting", expiresAt: NOW + 600_000, link: cursorLink } as never);
+    const cursor = request("AGENT_SIGN_IN_LINK", destination, { provider: "cursor" });
+    expect(await host.adapter.operate(me, cursor.input, { provider: "cursor" })).toEqual({ ok: true, result: { signInId, expiresAt: NOW + 600_000 } });
+    expect(signInLink.mock.calls.at(-1)![3]).toBe("cursor");
+    expect(await readState()).toEqual({ ok: true, result: { state: "waiting", expiresAt: NOW + 600_000, link: cursorLink } });
+    const recorded = JSON.stringify(host.ledger.get(cursor.input.operationId));
+    expect(recorded).toContain(signInId);
+    for (const secret of [challenge, id]) expect(recorded).not.toContain(secret);
+    // Only Cursor's own address, with exactly its own parameters.
+    for (const url of [cursorLink.url.replace("cursor.com", "example.invalid"), `${cursorLink.url}&next=elsewhere`]) {
+      signInLinkState.mockReturnValueOnce({ state: "waiting", expiresAt: NOW, link: { provider: "cursor", url } } as never);
+      expect(await readState(), url).toMatchObject({ ok: false, reason: "failed" });
+    }
     // Only the providers whose login gives a link.
-    for (const provider of ["claude", "opencode", "cursor", "fixture"]) {
+    for (const provider of ["claude", "opencode", "fixture"]) {
       const bad = { provider };
       const { input } = request("AGENT_SIGN_IN_LINK", destination, bad);
       expect(await host.adapter.operate(me, input, bad)).toEqual({ ok: false, reason: "invalid-params" });

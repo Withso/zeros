@@ -1,4 +1,4 @@
-import type { RemoteAgentSignInLink, RemoteAgentSignInOutcome } from "@zeros/protocol/remote-agents";
+import { RemoteAgentSignInLinkSchema, type RemoteAgentSignInLink, type RemoteAgentSignInOutcome } from "@zeros/protocol/remote-agents";
 import { JsonRpcStdioClient } from "../agents/adapters/shared/jsonrpc";
 import { spawnStdioAgent } from "../agents/adapters/shared/stdio-process";
 import type { HostSignInTarget } from "./agent-inventory";
@@ -133,7 +133,119 @@ export function codexDeviceCode(options: { issuer?: string; requestTimeoutMs?: n
   };
 }
 
+/** The address Cursor's login gives. Only tests point it at a synthetic one. */
+const CURSOR_WEBSITE = "https://cursor.com";
+/** The first line a login prints, the link; past this much without it, it isn't one. */
+const CURSOR_LINE_LIMIT = 4096;
+
+/**
+ * Runs the Cursor SDK's own login in a Node child given the SDK entry: it
+ * prints the link as one JSON line and nothing else (never the key it saves),
+ * and gives up when its stdin ends. The SDK saves the login where a session's
+ * SDK reads it, `auth.json` under the sign-in environment's HOME.
+ */
+const CURSOR_LOGIN_SCRIPT = String.raw`"use strict";
+const { Cursor } = require(process.argv[1]);
+const stop = new AbortController();
+process.stdin.on("end", () => stop.abort()).on("error", () => stop.abort()).resume();
+Cursor.auth.login({ openBrowser: false, signal: stop.signal, apiKeyName: "Zeros host",
+  onLoginUrl: url => { process.stdout.write(JSON.stringify({ url }) + "\n"); } })
+  .then(() => process.exit(0), () => process.exit(1));`;
+
+/**
+ * The canonical Cursor link from what its login printed: its own address,
+ * with exactly its challenge, id, mode and target. Null for anything else.
+ */
+function cursorLink(line: string, website: string): RemoteAgentSignInLink | null {
+  let printed: URL;
+  try {
+    const value = (JSON.parse(line) as { url?: unknown } | null)?.url;
+    if (typeof value !== "string") return null;
+    printed = new URL(value);
+  } catch {
+    return null;
+  }
+  const params = [...printed.searchParams.keys()];
+  if (printed.origin !== new URL(website).origin || printed.pathname !== "/loginDeepControl" || printed.hash
+    || params.join("&") !== "challenge&uuid&mode&redirectTarget") return null;
+  const query = params.map(name => `${name}=${printed.searchParams.get(name)}`).join("&");
+  const found = RemoteAgentSignInLinkSchema.safeParse({ provider: "cursor", url: `${CURSOR_WEBSITE}/loginDeepControl?${query}` });
+  return found.success ? found.data : null;
+}
+
+/**
+ * Cursor: its SDK's browser login, as `Cursor.auth.login` runs it with no
+ * browser here. It gives one link and no code; whoever opens that link and
+ * signs in signs this host in, so the link is the secret and is kept only in
+ * memory, as a code is. The login polls until the person finishes, then mints
+ * an expiring key into the SDK's own store, and the host's check reads that
+ * store. It runs under the host's own Node, with the pinned SDK entry checked
+ * again first; `website` and `backend` exist for tests against synthetic ones.
+ */
+export function cursorSdkLogin(options: { website?: string; backend?: string } = {}): LinkDriver {
+  const website = options.website ?? CURSOR_WEBSITE;
+  return start => {
+    const { runtime } = start.target;
+    start.verify(runtime);
+    const env = {
+      ...start.env,
+      ...(options.website ? { CURSOR_WEBSITE_URL: options.website } : {}),
+      ...(options.backend ? { CURSOR_BACKEND_URL: options.backend } : {}),
+    };
+    const proc = spawnStdioAgent({
+      command: process.execPath, args: ["--no-global-search-paths", "-e", CURSOR_LOGIN_SCRIPT, runtime.executable],
+      cwd: start.directory, env, logTag: "host-sign-in",
+    });
+    // What it writes to stderr is drained, never read: the SDK prints the link there when it can't show it otherwise.
+    proc.child.stderr?.resume();
+    // Its stdin is ended only to give the login up, perhaps after it exited.
+    proc.child.stdin?.on("error", () => {});
+    let stopping = false;
+    let settleStopped!: () => void;
+    const stopped = new Promise<void>(resolve => { settleStopped = resolve; });
+    const link = new Promise<RemoteAgentSignInLink | null>((resolve, reject) => {
+      let buffer = "";
+      let read = true;
+      proc.child.stdout?.setEncoding("utf8");
+      proc.child.stdout?.on("data", (chunk: string) => {
+        if (!read) return;
+        buffer += chunk;
+        const end = buffer.indexOf("\n");
+        if (end < 0 && buffer.length <= CURSOR_LINE_LIMIT) return;
+        read = false;
+        const found = end >= 0 && end <= CURSOR_LINE_LIMIT ? cursorLink(buffer.slice(0, end), website) : null;
+        buffer = "";
+        if (found) resolve(found);
+        else reject(new Error("unexpected-login"));
+      });
+      void proc.exited.then(() => resolve(null));
+    });
+    // A link that isn't Cursor's own ends the login.
+    link.catch(() => { stopping = true; settleStopped(); });
+    const ended = (async () => {
+      try {
+        await Promise.race([proc.exited, stopped]);
+      } finally {
+        // Ending its stdin gives the login up; the process goes either way.
+        proc.child.stdin?.end();
+        await Promise.race([proc.exited, new Promise(resolve => setTimeout(resolve, 1_000).unref?.())]);
+        await proc.stop();
+      }
+      return { failure: null };
+    })();
+    return {
+      link: link.then(found => stopping ? null : found, () => null),
+      ended,
+      stop: () => {
+        stopping = true;
+        settleStopped();
+      },
+    };
+  };
+}
+
 /** How each provider gives a link, one entry per provider. */
 export const HOST_LINK_SIGN_INS: Readonly<Record<HostLinkSignInProvider, LinkDriver>> = Object.freeze({
   codex: codexDeviceCode(),
+  cursor: cursorSdkLogin(),
 });

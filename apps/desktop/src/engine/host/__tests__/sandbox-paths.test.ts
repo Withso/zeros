@@ -16,7 +16,7 @@ function home() {
     mkdirSync(path.join(dir, folder), { recursive: true });
   for (const file of ["id_ed25519", "id_ed25519.pub", "known_hosts", "known_hosts.old", "config", "authorized_keys"])
     writeFileSync(path.join(dir, ".ssh", file), "");
-  touch(dir, ".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".local/share/opencode/opencode.db", ".aws/credentials",
+  touch(dir, ".codex/auth.json", ".cursor/sdk/auth.json", ".claude/.credentials.json", ".claude.json", ".local/share/opencode/opencode.db", ".aws/credentials",
     ".azure/x", ".config/gcloud/x", ".gnupg/x", ".vault-token", ".terraformrc", ".terraform.d/credentials.tfrc.json",
     ".git-credentials", ".netrc");
   const profile = path.join(root, "profile");
@@ -40,11 +40,12 @@ describe("hostSandboxDenied", () => {
       profile, inHome(".zeros-host"), inHome(".zeros-cli-dev"), inHome(".zeros-local"),
       inHome(".local/share/zeros-local-a"), inHome(".local/share/zeros"), inHome(".cache/zeros"),
       inHome(".codex/auth.json"), inHome(".claude/.credentials.json"), inHome(".claude.json"), inHome(".local/share/opencode/opencode.db"),
-      inHome(".aws"), inHome(".azure"), inHome(".config/gcloud"), inHome(".gnupg"), inHome(".vault-token"), inHome(".terraformrc"),
+      inHome(".cursor/sdk/auth.json"), inHome(".aws"), inHome(".azure"), inHome(".config/gcloud"), inHome(".gnupg"), inHome(".vault-token"), inHome(".terraformrc"),
       inHome(".terraform.d/credentials.tfrc.json"), inHome(".config/gh"), inHome(".git-credentials"), inHome(".netrc"),
       inHome(".ssh/id_ed25519"), inHome(".ssh/config"), inHome(".ssh/authorized_keys"),
     ]));
-    for (const kept of [inHome("zeros"), inHome(".local/share/other"), inHome(".ssh"), inHome(".ssh/id_ed25519.pub"),
+    // Cursor's own folders beside its saved login stay visible.
+    for (const kept of [inHome(".cursor"), inHome(".cursor/sdk"), inHome("zeros"), inHome(".local/share/other"), inHome(".ssh"), inHome(".ssh/id_ed25519.pub"),
       inHome(".ssh/known_hosts"), inHome(".ssh/known_hosts.old"), dir])
       expect(denied).not.toContain(kept);
   });

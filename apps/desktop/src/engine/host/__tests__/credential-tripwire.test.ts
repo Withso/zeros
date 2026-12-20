@@ -207,6 +207,11 @@ describe("the host's credential sources", () => {
     const data = path.join(home, ".local", "share", "opencode");
     await mkdir(data, { recursive: true });
     await writeFile(path.join(data, "auth.json"), JSON.stringify({ anthropic: { type: "api", key: legacy } }));
+    const cursor = token();
+    await mkdir(path.join(home, ".cursor", "sdk"), { recursive: true });
+    // Only its key counts: the address and account beside it are not secrets.
+    await writeFile(path.join(home, ".cursor", "sdk", "auth.json"),
+      JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: cursor, email: "person@example.com", createdAtMs: 1 }));
     const dbFile = path.join(data, "opencode.db");
     const db = new BetterSqlite3(dbFile);
     db.pragma("journal_mode = WAL");
@@ -223,6 +228,7 @@ describe("the host's credential sources", () => {
     expect(read["Codex auth.json"]).toEqual([codex]);
     expect(read["OpenCode credential database"]).toEqual(expect.arrayContaining([openCodeKey, openCodeRefresh]));
     expect(read["OpenCode auth.json"]).toEqual([legacy]);
+    expect(read["Cursor SDK auth.json"]).toEqual([cursor]);
     expect((await readdir(data)).sort()).toEqual(before);
     // The private copy it read, and anything SQLite made beside it, are gone.
     expect(await readdir(scratch)).toEqual([]);

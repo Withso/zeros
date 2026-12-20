@@ -171,6 +171,13 @@ describe("a controller's session capabilities", () => {
     expect(await session.read("agents.signIn", destination, { signInId })).toEqual({ ok: true, result: { state: "waiting", expiresAt: 5, link } });
     expect(await session.operate("AGENT_SIGN_IN_CANCEL", destination, { signInId })).toMatchObject({ ok: true, result: { cancelled: true } });
     expect(calls).toEqual(["link", "state", "cancel"]);
+    // Cursor's login gives its own address alone, with no code.
+    const cursor = { provider: "cursor", url: `https://cursor.com/loginDeepControl?challenge=${"Q".repeat(43)}&uuid=0b6f3a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b&mode=login&redirectTarget=sdk` };
+    Object.assign(h.port, { signInLinkState: () => { calls.push("state"); return { state: "waiting", expiresAt: 5, link: cursor }; } });
+    expect(await session.operate("AGENT_SIGN_IN_LINK", destination, { provider: "cursor" })).toMatchObject({ ok: true, result: { signInId, expiresAt: 5 } });
+    expect(await session.read("agents.signIn", destination, { signInId })).toEqual({ ok: true, result: { state: "waiting", expiresAt: 5, link: cursor } });
+    expect(calls).toEqual(["link", "state", "cancel", "link", "state"]);
+    calls.length = 3;
     // Only a provider whose login gives a link, checked before anything is sent.
     expect(await session.operate("AGENT_SIGN_IN_LINK", destination, { provider: "claude" })).toEqual({ ok: false, reason: "invalid-params" });
     expect(calls).toHaveLength(3);

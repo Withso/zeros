@@ -230,6 +230,8 @@ export function providerCredentialSources(
     : env.OPENCODE_DB ? (isAbsolute(env.OPENCODE_DB) ? env.OPENCODE_DB : resolve(openCodeData, env.OPENCODE_DB))
     : join(openCodeData, "opencode.db");
   const legacy = join(openCodeData, "auth.json");
+  // Where `Cursor.auth.login` saves the key it mints (SDK 1.5.6, on every platform), and the only file it writes.
+  const cursorAuth = join(home, ".cursor", "sdk", "auth.json");
   return [
     { name: "Claude credentials file", watch: [join(claudeDir, ".credentials.json")],
       read: () => jsonFileSecrets(join(claudeDir, ".credentials.json"), secretNamed) },
@@ -238,6 +240,7 @@ export function providerCredentialSources(
     { name: "Codex auth.json", watch: [codexAuth], read: () => jsonFileSecrets(codexAuth, secretNamed) },
     ...(openCodeDb ? [{ name: "OpenCode credential database", watch: [openCodeDb, `${openCodeDb}-wal`], read: (scratch: string) => openCodeDatabaseSecrets(openCodeDb, open, scratch) }] : []),
     { name: "OpenCode auth.json", watch: [legacy], read: () => jsonFileSecrets(legacy, openCodeSecret) },
+    { name: "Cursor SDK auth.json", watch: [cursorAuth], read: () => jsonFileSecrets(cursorAuth, key => key === "apiKey") },
   ];
 }
 

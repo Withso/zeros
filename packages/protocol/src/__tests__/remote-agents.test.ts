@@ -116,7 +116,7 @@ describe('agents.list', () => {
 describe('link sign-ins', () => {
   const link = { provider: 'codex', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234' };
   it("carries only each provider's own address and a code of its shape", () => {
-    expect(RemoteAgentLinkProviderSchema.options).toEqual(['codex']);
+    expect(RemoteAgentLinkProviderSchema.options).toEqual(['codex', 'cursor']);
     expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link }).success).toBe(true);
     for (const bad of [
       { ...link, url: 'https://auth.openai.com/codex/device?next=https://example.invalid' },
@@ -125,6 +125,24 @@ describe('link sign-ins', () => {
       { ...link, code: 'abcd-1234' },
       { ...link, code: 'AB' },
       { ...link, extra: true },
+    ]) expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link: bad }).success, JSON.stringify(bad)).toBe(false);
+  });
+
+  it("carries Cursor's own login address, whose challenge and id are its secret, and no code", () => {
+    const url = `https://cursor.com/loginDeepControl?challenge=${'A'.repeat(42)}_&uuid=0000000a-0000-4000-8000-00000000000b&mode=login&redirectTarget=sdk`;
+    const cursor = { provider: 'cursor', url };
+    expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link: cursor }).success).toBe(true);
+    for (const bad of [
+      { ...cursor, url: url.replace('https://', 'http://') },
+      { ...cursor, url: url.replace('cursor.com', 'cursor.com.example.invalid') },
+      { ...cursor, url: url.replace('loginDeepControl', 'login') },
+      { ...cursor, url: url.replace('A_', 'A') },
+      { ...cursor, url: url.replace('0000000a', '0000000A') },
+      { ...cursor, url: url.replace('&mode=login', '') },
+      { ...cursor, url: `${url}&next=https://example.invalid` },
+      { ...cursor, url: url.replace('redirectTarget=sdk', 'redirectTarget=cli') },
+      { ...cursor, code: 'ABCD-1234' },
+      { ...cursor, provider: 'codex' },
     ]) expect(RemoteAgentSignInStateSchema.safeParse({ state: 'waiting', expiresAt: 1, link: bad }).success, JSON.stringify(bad)).toBe(false);
   });
 
