@@ -346,6 +346,19 @@ Repeat `--file` for up to eight distinct, non-sensitive paths. The CLI checks ev
 
 The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. While running it renews the CLI login, renews each editor connection in place before its sign-in token ends in a shared workspace (reconnecting quietly if the relay ends a connection that lasted at least 30 seconds at that time), and retries a disconnection, sleep, a lapsed login, a rate limit or an unavailable service after 1, 3, 10 and 30 seconds, then every minute, or after the Retry-After Zeros sends (at most five minutes). A stopped workspace is checked every minute. The next pass then reconnects both editors and continues from the confirmed checkpoints. It stops on divergence, a missing file, a worker error, an archived workspace or a change of owner or organization. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
 
+### Link files on the server
+
+Where a Dev preview offers file links, Zeros copies files between two of your own personal Cloud workspaces itself, so nothing needs to keep running on this computer:
+
+```sh
+zeros link create --from <source-id> --to <destination-id> docs/plan.md notes.md --preview <slot>/<lease>
+zeros link list --preview <slot>/<lease>
+zeros link status|pause|resume|remove <link-id> --preview <slot>/<lease>
+zeros link paths <link-id> --add <path> --remove <path> --preview <slot>/<lease>
+```
+
+A link copies up to 100 text files of up to 2 MB each, one way, about once a minute while both workspaces run. It never wakes either one. For a workspace of several repositories, name the repository by its folder with `--from-repository` or `--to-repository`. The first copy only creates missing files. A destination file that differs, or that changes later, stops the link with its path. So does a missing, binary or oversized source, or a link, folder or special file at either end. Fix the cause and run `zeros link resume`. Deleting a source file is never copied, and removing a link keeps the files already copied.
+
 ## Installed-host integration checks
 
 Run these on disposable profiles. The Relay check uses local workerd, a signed build of the actual CLI, an inherited control channel and an in-memory test key sealer. It opens no controller or admin socket. It pairs, creates and edits a workspace, verifies restart and revokes the device.

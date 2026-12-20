@@ -1,6 +1,7 @@
 import { runCliAccount } from "./cli-account";
 import { runCloudCli } from "./cli-cloud";
 import { runMachineCli } from "./cli-device";
+import { runFileLinkCli } from "./cli-file-link";
 import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
@@ -22,6 +23,7 @@ async function main(args: string[]) {
   }
   if (action === "agents") return agentCli(options);
   if (action === "mirror" && options[0] === "service") return manageMirrorService(options.slice(1));
+  if (action === "link") return runFileLinkCli(options);
   if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
   if (action === "machine" || (action === "connect" && (/^zc-/i.test(options[0] ?? "") || options[0] === "--preview"))) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
@@ -33,7 +35,8 @@ async function main(args: string[]) {
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
     "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.\n" +
-    "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.");
+    "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.\n" +
+    "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>.");
   return action === "--help" ? 0 : 2;
 }
 
