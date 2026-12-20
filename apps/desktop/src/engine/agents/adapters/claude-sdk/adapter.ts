@@ -180,7 +180,11 @@ import type { PreparedBoundary } from "../../containment/types";
 import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-authority";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
-import { claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeHostSandboxStatus, claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus } from "./host-sandbox";
+import {
+  CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  claudeHostSandboxStatus, claudeHostWriteRefusal,
+  claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
+} from "./host-sandbox";
 
 /** Which CLI tier we last logged, so the breadcrumb lands once per engine boot
  *  (and again if the tier ever changes mid-run) instead of once per turn. */
@@ -223,6 +227,41 @@ const claudeOutsideSandboxHook: NonNullable<NonNullable<Options["hooks"]>["PreTo
       ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Runs outside the sandbox." } }
       : {}],
 };
+
+/**
+ * Refuses a file write into the host's own folders outside the checkout. A
+ * hook runs before Claude's rules, so an allow rule for the chat or in the
+ * account's settings can't let one through.
+ */
+function claudeHostWriteHook(denied: () => readonly string[], cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    matcher: CLAUDE_WRITE_TOOLS_MATCHER,
+    hooks: [async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const reason = claudeHostWriteRefusal(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, denied(), cwd);
+      return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+    }],
+  };
+}
+
+/**
+ * Names a read tool's path where it leads, so Claude's own deny rules, which
+ * it checks again on the rewritten input, see the real path; refuses one the
+ * host can't follow.
+ */
+function claudeHostReadHook(cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    matcher: CLAUDE_READ_TOOLS_MATCHER,
+    hooks: [async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const read = claudeHostReadPath(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd);
+      if (!read) return {};
+      return "refusal" in read
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: read.refusal } }
+        : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: read.input } };
+    }],
+  };
+}
 
 type ClaudeOAuthTokenProvider = (options: {
   readonly forceRefresh: true;
@@ -4634,10 +4673,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // via applyFlagSettings — buildFlagSettings is the shared derivation.
     const settings = this.buildFlagSettings(state);
     const settingSources = claudeSettingSources(state.executionBoundary, Boolean(this.ctx.hostSandboxDenied));
-    const host = this.ctx.hostSandboxDenied ? {
+    const denied = this.ctx.hostSandboxDenied;
+    const host = denied ? {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
-      sandbox: state.hostSandbox?.available ? claudeHostSandbox(this.ctx.hostSandboxDenied(), state.cwd) : undefined,
+      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
+      hooks: [claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
     } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
@@ -4820,8 +4861,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // remains untouched. A loop wake clears its now-fired timer before the
       // new turn starts.
       hooks: {
-        ...(host?.sandbox ? { PreToolUse: [claudeOutsideSandboxHook] } : {}),
-        ...(fullAccessQuestions ? { PreToolUse: [...(host?.sandbox ? [claudeOutsideSandboxHook] : []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
+        ...(host ? { PreToolUse: host.hooks } : {}),
+        ...(fullAccessQuestions ? { PreToolUse: [...(host?.hooks ?? []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
           hooks: [async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};
             const payload = input.tool_input;

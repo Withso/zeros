@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostSandbox, claudeRunsOutsideSandbox, claudeSandboxStatusFromJson,
+  INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox, claudeHostWriteRefusal, claudeRunsOutsideSandbox,
+  claudeSandboxStatusFromJson,
 } from "../host-sandbox";
 
 /** A local path as Claude Code's permission rules name it. */
@@ -123,6 +124,100 @@ describe("a host session's checkout instructions", () => {
     expect(append).toContain("(AGENTS.md is longer than 64 KB; the rest was left out.)");
     expect(append).not.toContain("\uFFFD");
     expect(append).not.toContain("and more");
+  });
+});
+
+describe("a host's refusal of Claude's file writes into its own folders", () => {
+  const windows = process.platform === "win32";
+  const refusal = (tool: string, file: string, field = "file_path") => claudeHostWriteRefusal(tool, { [field]: file }, [profile], checkout);
+  const host = (tool: string) => `Claude can't use ${tool} there: that folder belongs to the host.`;
+
+  it("refuses a new file or folder anywhere in the profile outside the checkout, through any file tool", () => {
+    for (const file of [path.join(profile, "new-file"), path.join(profile, "workspaces", "c", "f"), path.join(profile, "runtime", "admin", "token"),
+      path.join(profile, "workspaces", "b", "f"), path.join(checkout, "..", "c", "f")]) {
+      for (const tool of ["Write", "Edit", "MultiEdit"]) expect(refusal(tool, file)).toBe(host(tool));
+      expect(refusal("NotebookEdit", file, "notebook_path")).toBe(host("NotebookEdit"));
+    }
+  });
+
+  it("refuses one reached through a junction or link in the checkout", () => {
+    symlinkSync(profile, path.join(checkout, "j"), "junction");
+    expect(refusal("Write", path.join(checkout, "j", "new-file"))).toBe(host("Write"));
+    expect(refusal("Write", path.join(checkout, "j", "workspaces", "c", "f"))).toBe(host("Write"));
+    // A link to a folder that doesn't exist yet would make it in the profile.
+    symlinkSync(path.join(profile, "later"), path.join(checkout, "dangling"), "junction");
+    expect(refusal("Write", path.join(checkout, "dangling", "f"))).toBe(host("Write"));
+  });
+
+  it.runIf(windows)("refuses Windows' other spellings of the profile", () => {
+    const long = realpathSync.native(profile);
+    for (const at of [long.toUpperCase(), long.toLowerCase(), long.replace(/\\/g, "/"), `\\\\?\\${long}`])
+      expect(refusal("Write", `${at}\\new-file`)).toBe(host("Write"));
+    // Not a drive path once resolved, such as an admin share: the host can't place it, so it refuses.
+    expect(refusal("Write", long.replace(/^([A-Za-z]):/, (_, drive: string) => `\\\\localhost\\${drive}$`) + "\\new-file")).not.toBeNull();
+  });
+
+  it.runIf(process.platform === "darwin")("refuses macOS's other case of the profile", () => {
+    expect(refusal("Write", path.join(profile.toUpperCase(), "new-file"))).toBe(host("Write"));
+  });
+
+  it("allows the checkout, other folders and other tools, and refuses a path it can't follow", () => {
+    expect(refusal("Write", path.join(checkout, "src", "new.ts"))).toBeNull();
+    expect(refusal("Edit", path.join(checkout, "README.md"))).toBeNull();
+    expect(refusal("Write", path.join(root, "elsewhere", "f"))).toBeNull();
+    expect(refusal("Read", path.join(profile, "unlock-key"))).toBeNull();
+    expect(refusal("Write", "relative.txt")).toBeNull();
+    expect(claudeHostWriteRefusal("Write", {}, [profile], checkout)).toBe(host("Write"));
+    if (windows) return;
+    symlinkSync("loop", path.join(checkout, "loop"));
+    expect(refusal("Write", path.join(checkout, "loop", "f"))).toBe(host("Write"));
+  });
+});
+
+describe("a host's spelling of the paths Claude's file tools read", () => {
+  const unreadable = (tool: string) => ({ refusal: `Claude can't use ${tool} there: the host couldn't tell where that path leads.` });
+
+  it("names a path through a link by where it leads, so Claude's own rules see the real path", () => {
+    symlinkSync(profile, path.join(checkout, "to-profile"), "junction");
+    const real = realpathSync.native(profile);
+    expect(claudeHostReadPath("Read", { file_path: path.join(checkout, "to-profile", "unlock-key"), offset: 2 }, checkout))
+      .toEqual({ input: { file_path: path.join(real, "unlock-key"), offset: 2 } });
+    expect(claudeHostReadPath("Grep", { pattern: "x", path: path.join(checkout, "to-profile") }, checkout))
+      .toEqual({ input: { pattern: "x", path: real } });
+    // Not there yet: its nearest existing folder is followed.
+    expect(claudeHostReadPath("Glob", { pattern: "*", path: path.join(checkout, "to-profile", "later", "x") }, checkout))
+      .toEqual({ input: { pattern: "*", path: path.join(real, "later", "x") } });
+  });
+
+  it("leaves a path that already names where it leads, or none, and other tools alone", () => {
+    const real = realpathSync.native(checkout);
+    expect(claudeHostReadPath("Read", { file_path: path.join(real, "README.md") }, checkout)).toBeNull();
+    expect(claudeHostReadPath("Grep", { pattern: "x" }, checkout)).toBeNull();
+    expect(claudeHostReadPath("Bash", { command: "cat x" }, checkout)).toBeNull();
+    expect(claudeHostReadPath("Write", { file_path: path.join(checkout, "to-nowhere") }, checkout)).toBeNull();
+  });
+
+  it("refuses a path it can't follow", () => {
+    expect(claudeHostReadPath("Read", { file_path: 7 }, checkout)).toEqual(unreadable("Read"));
+    symlinkSync(path.join(root, "missing"), path.join(checkout, "dangling"), "junction");
+    expect(claudeHostReadPath("Grep", { pattern: "x", path: path.join(checkout, "dangling", "f") }, checkout)).toEqual(unreadable("Grep"));
+    if (process.platform === "win32") return;
+    symlinkSync("loop", path.join(checkout, "loop"));
+    expect(claudeHostReadPath("Read", { file_path: path.join(checkout, "loop") }, checkout)).toEqual(unreadable("Read"));
+  });
+
+  // Claude Code 2.1.341 matches its deny rules against the spelling given, and Windows has a second, 8.3, name for most folders.
+  it.runIf(process.platform === "win32")("names a Windows 8.3 short name, of a file or a folder above it, by its long name", () => {
+    const short = (at: string) => spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${at}") do @echo %~sI"`],
+      { encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();
+    const long = realpathSync.native(path.join(profile, "unlock-key"));
+    for (const spelled of [short(long), `${short(path.dirname(long))}\\unlock-key`, long.toUpperCase()]) {
+      if (spelled === long) continue;
+      expect(claudeHostReadPath("Read", { file_path: spelled }, checkout)).toEqual({ input: { file_path: long } });
+    }
+    const folder = realpathSync.native(profile);
+    for (const tool of ["Grep", "Glob"])
+      if (short(folder) !== folder) expect(claudeHostReadPath(tool, { pattern: "x", path: short(folder) }, checkout)).toEqual({ input: { pattern: "x", path: folder } });
   });
 });
 
