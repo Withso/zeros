@@ -1,13 +1,15 @@
+import { createHash } from "node:crypto";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import { devAgentLogin } from "../../host/dev-agent-login";
 // Disposable offline engine for the native host journey. Only the inherited
 // control channel can approve a comparison code. No provider login is used.
 import { RealHostEnginePort } from "../../host/engine-port";
+import type { HostAgentInventory } from "../../host/agent-inventory";
 import { HostTerminals } from "../../host/terminals";
 import { macWorkspaceShell, macWorkspaceCommand } from "../../host/mac-workspace-shell";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "../../host/linux-workspace-shell";
 import { protectedHostKeys } from "../../host/protected-host";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
@@ -16,8 +18,30 @@ import { createPrivateWindowsProfile } from "../../host/windows-profile";
 import { RelayChildLink } from "../relay-child";
 import { RelayIngress } from "../relay-ingress";
 
-type Setup = { modelPort?: number; macShell?: boolean; agentOwner?: RemotePrincipal; bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
-async function start({ modelPort, macShell, agentOwner, bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
+/**
+ * A Claude Code session against a synthetic loopback model: the runtime to
+ * pin, the model's origin, the account home, and the agent process supervisor
+ * a host package ships beside its engine.
+ */
+type Claude = { cli: string; model: string; home: string; supervisor: string };
+type Setup = { claude?: Claude; macShell?: boolean; agentOwner?: RemotePrincipal; bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
+
+/** The host's own sessions, as a package composes them, with only the pinned Claude Code to run and a model that needs no login. */
+async function claudeSessions({ cli, model, home, supervisor }: Claude) {
+  Object.assign(process.env, { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), ANTHROPIC_BASE_URL: model,
+    ANTHROPIC_API_KEY: "offline", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+  // Loaded only for this check: the gateway is the bulk of a session-running host.
+  const { hostSessions } = await import("../../host/agent-gateway");
+  const { HostCredentialTripwire } = await import("../../host/credential-sources");
+  const runtime = { provider: "claude", source: "installed", executable: cli, version: null,
+    sha256: createHash("sha256").update(readFileSync(cli)).digest("hex") } as const;
+  const agents = { list: async () => ({ agents: [], checkedAt: Date.now() }),
+    runtime: (provider: string) => provider === "claude" ? runtime : undefined } as unknown as HostAgentInventory;
+  // No login to read: the model is synthetic.
+  return { agents, sessions: hostSessions(new HostCredentialTripwire([], {}, () => {}), supervisor) };
+}
+
+async function start({ claude, macShell, agentOwner, bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
   const root = join(folder, "host");
   const repo = join(folder, "web");
   if (mode === "provision") {
@@ -39,35 +63,24 @@ async function start({ modelPort, macShell, agentOwner, bwrap, mode, unlock, fol
   let ingress!: RelayIngress;
   const backend = macShell ? { shell: macWorkspaceShell(), command: macWorkspaceCommand() }
     : bwrap ? { shell: linuxWorkspaceShell(bwrap), command: linuxWorkspaceCommand(bwrap) } : undefined;
-  const generate = modelPort && agentOwner
-    ? (await import("../../host/dev-claude")).devClaudeText({ loopbackPort: modelPort })
-    : undefined;
+  const claudeHost = claude && agentOwner ? await claudeSessions(claude) : undefined;
   const service = await serveHost(hostServeSteps({
     createPort: backend ? (repos, emit) => {
-      // Only the harness can supply this approval and select a local model.
-      // The inference proof allows a single read of its synthetic file.
+      const terminals = new HostTerminals(backend.shell);
+      if (claudeHost) {
+        const { agents, sessions } = claudeHost;
+        return new RealHostEnginePort(repos, emit, Date.now, undefined, terminals, undefined, undefined, agents, sessions);
+      }
+      // Only the harness can supply this approval. The tool check runs one command through the isolated backend.
       const agent = agentOwner && devAgentLogin({
-        provider: generate ? "claude" : "opencode", source: "host", scope: { ...agentOwner, repositoryId: "web" }, agentCommands: true,
-        generate: async function* ({ runCommand, prompt, signal }) {
+        provider: "cursor", source: "host", scope: { ...agentOwner, repositoryId: "web" }, agentCommands: true,
+        generate: async function* ({ runCommand }) {
           if (!runCommand) throw new Error("tool unavailable");
-          if (generate) {
-            let attempted = false;
-            yield* generate({ prompt, signal, runCommand: async script => {
-              if (attempted || script.trim() !== "cat README.md") throw new Error("Unexpected command");
-              attempted = true;
-              const result = await runCommand("cat README.md");
-              if (result.exitCode !== 0) throw new Error("Read failed");
-              process.send!({ toolCalls: 1 });
-              return result;
-            } });
-            return;
-          }
           const result = await runCommand("echo tool-check >> README.md && tail -1 README.md");
           yield result.output;
         },
       }, emit);
-      return new RealHostEnginePort(repos, emit, Date.now, agent, new HostTerminals(backend.shell),
-        agent && backend.command);
+      return new RealHostEnginePort(repos, emit, Date.now, agent, terminals, agent && backend.command);
     } : undefined,
     root, diagnostic: diagnostic => process.send!({ diagnostic }),
     deviceAdmission: (_, db) => {

@@ -11,11 +11,10 @@ Use an unprivileged account with user namespaces, a trusted Bubblewrap executabl
 ```sh
 ZEROS_TEST_BWRAP=/usr/bin/bwrap ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git \
   apps/desktop/src/engine/host/__tests__/terminal.test.ts \
-  apps/desktop/src/engine/host/__tests__/claude-command.test.ts \
   apps/desktop/electron/remote-hosts/__tests__/child-workspace.test.ts
 ```
 
-Check for zero skips. Only the test harness reads these switches. With the executable unset, the controller exercises the denied path instead. The SDK test uses a synthetic loopback API, no login and no external model request.
+Check for zero skips. Only the test harness reads these switches. With the executable unset, the controller exercises the denied path instead. With `ZEROS_TEST_CLAUDE_SDK=1` the child-workspace test also runs a Claude Code session on the host against a synthetic loopback API, with no login and no external model request.
 
 ## macOS
 
@@ -50,9 +49,9 @@ try {
 
 Expect two passes and one non-Windows case skipped. The helper creates a temporary AppContainer, grants access to the disposable checkout, protects the Git link and uses a job object for shutdown. Check that no helper, test worktree or temporary container remains. This covers the terminal and engine port. Windows agent tools and a cross-machine terminal are separate checks.
 
-## Optional local model on Linux or macOS
+## Claude Code session on Linux or macOS
 
-For a real inference check, start a trusted local llama.cpp server on loopback with an Anthropic-compatible Messages endpoint and tool calling enabled. Use Qwen3-4B with its chat template and thinking disabled. Set `ZEROS_TEST_LOCAL_MODEL_PORT` to the numeric port on the child-workspace test alongside the platform switch. The host starts the Claude Agent SDK with a disposable home and a placeholder credential. The model must call the approved workspace tool once and return the random text from README.md after a restart. Without the port the child uses a deterministic tool exercise.
+Add `ZEROS_TEST_CLAUDE_SDK=1` to the child-workspace test alongside the platform switch. After the restart, a chat runs the pinned Claude Code as a host session, under the agent process supervisor and with a disposable home, against a synthetic loopback Messages endpoint. The endpoint asks for one edit of README.md. The controller sees the permission prompt through Relay, allows it, and reads the edit back once the turn ends. Without the switch the child runs a deterministic tool exercise instead.
 
 ## Access
 

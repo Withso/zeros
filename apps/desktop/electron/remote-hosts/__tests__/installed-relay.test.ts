@@ -27,12 +27,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
   const terminal = process.env.ZEROS_INSTALLED_TERMINAL === "1";
   const binary = (path: string) => ({ executable: realpathSync.native(path), sha256: createHash("sha256").update(readFileSync(path)).digest("hex") });
   const bubblewrap = process.env.ZEROS_TEST_BWRAP ? binary(process.env.ZEROS_TEST_BWRAP) : undefined;
-  const local = process.env.ZEROS_TEST_OPENCODE;
-  const port = Number(process.env.ZEROS_TEST_LOCAL_MODEL_PORT);
-  if (local && (!terminal || !port)) throw new Error("Local coding test needs a terminal and loopback inference");
   let consent: Awaited<ReturnType<typeof grantCloudText>> | undefined;
   const verified: boolean[] = [];
-  let agent: Record<string, unknown> | undefined;
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "win-shell-"));
   const root = join(dir, "private");
   const pkg = join(dir, "portable");
@@ -103,7 +99,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         return reply;
       };
       if (consent) forwardCloudText(child, consent);
-      const result = await admin("start", { mode, unlock, token, root, terminal, agent, cloud: consent?.grant, bubblewrap, publishing, environment: "staging", roomId, roomKey: roomKey.publicKey });
+      const result = await admin("start", { mode, unlock, token, root, terminal, cloud: consent?.grant, bubblewrap, publishing, environment: "staging", roomId, roomKey: roomKey.publicKey });
       unlock.fill(0);
       const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
         staging: { origin, signer }, signal: stop.signal };
@@ -138,8 +134,6 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     client.shutdown();
     await cleanup!();
     cleanup = undefined;
-    if (local) agent = { ...binary(local), provider: "opencode", port, commands: true,
-      scope: { hostId, profileId: paired.host.profileId, controllerId: approval.controllerId, grantEpoch: approval.grantEpoch, repositoryId: "web" } };
     if (process.platform === "linux") {
       upstream = await startGitFixture(dir);
       publishing = {
@@ -266,20 +260,6 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       await expect.poll(async () => (await restored.session.read("PTY_LIST", dest, { terminalId })).result,
         { timeout: 15000 }).toMatchObject({ output: expect.stringContaining("from peer") });
       expect(await restored.session.operate("PTY_RESIZE", dest, { terminalId, cols: 120, rows: 30 })).toMatchObject({ ok: true });
-    }
-    if (local) {
-      const chatId = randomUUID();
-      expect(await restored.session.operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({
-        ok: true, result: { chat: { agentId: "opencode" } },
-      });
-      const prompt = 'Edit sample.txt with exactly one command. First return {"command":"printf fixed > sample.txt"}. ' +
-        'After a successful command return {"reply":"done"}. Do not include any other text.';
-      expect(await restored.session.operate("AGENT_PROMPT", dest, { prompt, chatId })).toMatchObject({ ok: true });
-      await expect.poll(() => events.filter(kind => kind === "done").length, { timeout: 95000 }).toBe(1);
-      expect(await restored.session.read("checkout.read", dest, { path: "sample.txt" })).toMatchObject({ result: { text: "fixed" } });
-      expect(await restored.session.read("messages.window", dest, { chatId })).toMatchObject({ result: { entries: [
-        { kind: "user" }, { kind: "text", text: "done" }, { kind: "done", stopReason: "end_turn" },
-      ] } });
     }
     if (consent) {
       const chatId = randomUUID();

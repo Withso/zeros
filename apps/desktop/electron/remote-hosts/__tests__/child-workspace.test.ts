@@ -4,9 +4,12 @@ import { build } from "esbuild";
 import { startInstalledHost } from "../host-install";
 import { releaseFixture } from "./installation-fixtures";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
@@ -20,6 +23,47 @@ import { DevControllerRelay } from "../controller-relay";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { hostLaunchKeys } from "../host-launch-keys";
 import { fixtureSealing, testController } from "./controller-fixtures";
+import { resolveClaudeCli } from "../../../src/engine/agents/adapters/claude-sdk/binary-resolver";
+
+type ClaudeEdit = { path: string; old_string: string; new_string: string };
+
+/**
+ * A synthetic Anthropic endpoint on loopback: each request that offers tools
+ * gets the next scripted edit, in the session's own working directory, and
+ * anything else a short reply. No login and no external model request.
+ */
+async function claudeModel(folder: string) {
+  const cli = resolveClaudeCli().path;
+  if (!cli) throw new Error("The pinned Claude Code runtime is not installed.");
+  const home = join(folder, "claude-home");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const edits: ClaudeEdit[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    if (!req.url?.startsWith("/v1/messages")) return void res.writeHead(404).end();
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { tools?: unknown[] };
+    // Claude Code names the session's folder in its system prompt.
+    const cwd = /Primary working directory: ([^\s"\\]+)/.exec(JSON.stringify(body))?.[1];
+    const next = body.tools?.length && cwd ? edits.shift() : undefined;
+    const input = next && { file_path: join(cwd!, next.path), old_string: next.old_string, new_string: next.new_string };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const event = (type: string, fields: object = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+    event("message_start", { message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model: "claude-haiku-4-5",
+      content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+    event("content_block_start", { index: 0, content_block: input ? { type: "tool_use", id: `toolu_${randomUUID()}`, name: "Edit", input: {} } : { type: "text", text: "" } });
+    event("content_block_delta", { index: 0, delta: input ? { type: "input_json_delta", partial_json: JSON.stringify(input) } : { type: "text_delta", text: "done" } });
+    event("content_block_stop", { index: 0 });
+    event("message_delta", { delta: { stop_reason: input ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
+    event("message_stop");
+    res.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const model = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const supervisor = fileURLToPath(new URL("../../../src/engine/agents/containment/host-process-supervisor.mjs", import.meta.url));
+  return { setup: { cli, model, home, supervisor }, edits, close: () => { server.close(); server.closeAllConnections(); } };
+}
 
 it("pairs, edits and resumes a workspace on an offline child without a local listener", async () => {
   const hostKey = generateDeviceKey().signer;
@@ -41,10 +85,11 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const bwrap = process.platform === "linux" ? process.env.ZEROS_TEST_BWRAP : undefined;
   const macShell = process.platform === "darwin" && process.env.ZEROS_TEST_MAC_SHELL === "1";
   const shellEnabled = !!bwrap || macShell;
-  const inference = process.env.ZEROS_TEST_LOCAL_MODEL_PORT;
-  const modelPort = inference === undefined ? undefined : Number(inference);
-  if (modelPort !== undefined && (!shellEnabled || !Number.isInteger(modelPort) || modelPort < 1024 || modelPort > 65535))
-    throw new Error("A local model test requires a loopback port and an isolated shell");
+  // Opt-in: after the restart, a chat runs the pinned Claude Code as a host session against a synthetic loopback model.
+  const claudeRun = process.env.ZEROS_TEST_CLAUDE_SDK === "1";
+  if (claudeRun && !shellEnabled) throw new Error("A Claude session test requires an isolated shell");
+  const claude = claudeRun ? await claudeModel(folder) : undefined;
+  if (claude) onTestFinished(() => claude.close());
   const reports: Record<string, unknown> = {};
   let finish: (() => Promise<void>) | undefined;
   onTestFinished(async () => {
@@ -56,6 +101,8 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const bundleHost = await build({
     entryPoints: [join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts")],
     bundle: true, platform: "node", format: "cjs", target: "node22", write: false,
+    // As the host package builds its engine: the Cursor SDK isn't bundled, nor jsonc-parser's UMD entry.
+    external: ["bun:sqlite", "@cursor/sdk"], alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
     define: { "import.meta.url": "entryUrl" },
     banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
     plugins: [{ name: "host-modules", setup(builder) {
@@ -73,7 +120,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
       child.on("message", message => {
         if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
       });
-      child.send({ modelPort, agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode },
+      child.send({ claude: agentOwner && claude?.setup, agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode },
         () => unlock.fill(0));
     };
     const host = await startInstalledHost({ ...installer, root: join(folder, "runtime"), environment: "staging",
@@ -145,7 +192,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const file = await resumed.read("checkout.read", dest, { path: "README.md" });
   expect(file).toMatchObject({ ok: true, result: { path: "README.md", text: expect.stringContaining("Zeros fixture") } });
   const { digest } = file.result as { digest: string };
-  const save = { path: "README.md", text: modelPort ? randomUUID().slice(0, 8) + "\n" : "Edited from the controller.\n", expectedDigest: digest };
+  const save = { path: "README.md", text: "Edited from the controller.\n", expectedDigest: digest };
   expect(await resumed.operate("checkout.write", dest, save)).toMatchObject({ ok: true });
   expect(await resumed.operate("checkout.write", dest, { ...save, text: "stale" })).toMatchObject({ ok: false });
   expect(await resumed.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
@@ -278,23 +325,31 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   restarted.send({ action: "verify" });
   await expect.poll(() => reports.receipts).toBe(shellEnabled ? 22 : 18);
   expect(reports.completions).toBe(1);
-  if (shellEnabled) {
+  if (claude) {
+    // The edit Claude asks for reaches the controller through Relay; once allowed, Claude makes it and ends its turn.
+    const claudeChat = randomUUID();
+    expect(await restored.operate("chats.upsert", dest, { chat: { chatId: claudeChat, agentId: "claude" } })).toMatchObject({ ok: true });
+    claude.edits.push({ path: save.path, old_string: save.text.trim(), new_string: "Edited by Claude on the host." });
+    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: claudeChat, prompt: "Change README.md." })).toMatchObject({ ok: true });
+    await expect.poll(() => events.some(e => e.kind === "permission" && e.chatId === claudeChat), { timeout: 60_000 }).toBe(true);
+    const asked = events.find(e => e.kind === "permission" && e.chatId === claudeChat);
+    if (!asked || asked.kind !== "permission") throw new Error("missing permission");
+    expect(asked.title).toContain("README.md");
+    const { kind, turnId, requestId, resolverEpoch } = asked;
+    expect((await restored.answer({ destination: { hostId, workspaceId }, kind, turnId, requestId, resolverEpoch },
+      { decision: "allow" })).ok).toBe(true);
+    await expect.poll(() => events.find(e => e.kind === "done" && e.chatId === claudeChat), { timeout: 60_000 })
+      .toMatchObject({ stopReason: "end_turn" });
+    expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: "Edited by Claude on the host.\n" } });
+  } else if (shellEnabled) {
     const toolChat = randomUUID();
     expect(await restored.operate("chats.upsert", dest, { chat: { chatId: toolChat } })).toMatchObject({ ok: true });
-    const prompt = modelPort
-      ? "Call mcp__workspace__run exactly once with command `cat README.md`. The tool returns JSON with output and exitCode. Reply with only the exact eight characters in output, omitting the newline. /no_think"
-      : "Exercise the tool";
-    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt })).toMatchObject({ ok: true });
+    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt: "Exercise the tool" })).toMatchObject({ ok: true });
     await expect.poll(() => events.some(e => e.kind === "done" && e.chatId === toolChat && e.stopReason === "end_turn"),
-      { timeout: modelPort ? 95_000 : 8000 }).toBe(true);
+      { timeout: 8000 }).toBe(true);
     const reply = events.map(e => e.kind === "text" && e.chatId === toolChat ? e.text : "").join("");
-    if (modelPort) {
-      expect(reports.toolCalls).toBe(1);
-      expect(reply.includes(save.text.trim())).toBe(true);
-    } else {
-      expect(reply).toBe("tool-check\n");
-      expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
-    }
+    expect(reply).toBe("tool-check\n");
+    expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
   }
   expect(await restored.operate("checkout.create", dest, extra)).toMatchObject({ ok: true });
   expect(await restored.operate("git.stage", dest, { paths: [extra.path] })).toMatchObject({ ok: true });

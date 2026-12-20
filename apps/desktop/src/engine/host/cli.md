@@ -340,8 +340,6 @@ ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
 
 The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
 
-For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.
-
 ### Remote Git checks
 
 The Linux installed Relay test uses a disposable smart HTTP server on loopback. The host stays offline for Git transfers unless its parent explicitly configures publication for the paired controller, profile, grant epoch, repository, workspace and binding generation. The parent selects the target, either that loopback fixture or an exact GitHub project with a host-held token. The controller cannot configure a remote, choose a branch or force a push.
@@ -356,14 +354,12 @@ The host permits one SDK send per provisioned instance, with Auto, transport ret
 
 ### Internal Claude and Codex checks
 
-Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The private parent selects the provider, repository, device and grant epoch. The credential comes from the host account and travels only over the inherited startup channel. Never send credentials in a prompt, command argument or controller frame.
+Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The host's Claude Code and Codex sessions run it as the packaged runtime, with the host account's own login, as described in [Host diagnostics and provider sign-in](#host-diagnostics-and-provider-sign-in). A paid turn is an ordinary session turn on a disposable checkout. Live calls require owner approval.
 
-Each provider permits one turn and one isolated workspace command per launch, with no fallback to a different model. The device must have Read, Run agent, Edit and Terminal. Use only disposable checkouts. The Claude SDK uses Haiku with a 0.20 USD budget setting. The Codex app server uses gpt-5.4-mini with a read-only sandbox and no native shell or image tools. Its API has no enforced per-turn dollar limit. Live calls require owner approval.
-
-These Linux and macOS checks use the real packaged binaries with synthetic local responses. They use no provider login.
+This Linux and macOS check runs the pinned Claude Code as a session on a child host, against a synthetic local model. It uses no provider login. The controller allows the one edit the model asks for, through Relay, and reads it back. On macOS use `ZEROS_TEST_MAC_SHELL=1` in place of `ZEROS_TEST_BWRAP`.
 
 ```sh
-ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_CODEX_CLI=1 pnpm test:git installed-agent.test.ts installed-codex.test.ts claude-command.test.ts
+ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_BWRAP=/usr/bin/bwrap pnpm test:git child-workspace.test.ts
 ```
 
 `ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git host-claude-plan.test.ts` runs a host chat's plan through the pinned Claude Code in the same way. The test approves the plan and denies the edit that follows it. It checks that Claude itself returns to Default, that the edit still asks, and that the checkout stays unchanged.
