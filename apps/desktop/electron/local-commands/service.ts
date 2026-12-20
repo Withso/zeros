@@ -30,6 +30,12 @@ export interface LocalCommandServiceDeps {
   sleep?(ms: number): Promise<void>;
   /** One `[local-commands]` line per state change: closed codes and id prefixes only. */
   log?(line: string): void;
+  /** The control plane's clock as this device estimates it (a paired machine's CLI login measures it); deadlines are
+   * read on it. Absent: this computer's clock, as the Mac app has always used. */
+  now?(): number;
+  /** A paired machine's executor: a request recovered after a restart reports `mayHaveRun` (its journal said running)
+   * with its interruption. A Mac never sends it. */
+  reportsMayHaveRun?: boolean;
 }
 
 /** A full device cap (429 local_commands_limited) frees only when a person signs out elsewhere: 1 min, doubling to 30 min, ±25%. */
@@ -41,7 +47,6 @@ const codeOf = (error: unknown) => error instanceof DeviceControlError ? (error.
 const authFailure = (code: string) => code === "unauthorized" || code === "session_revoked";
 const idPrefix = (id: string) => id.slice(0, 8);
 
-const expired = (notice: LocalCommandPendingNotice) => Date.now() >= Date.parse(notice.approvalDeadline);
 interface Pending { view: LocalCommandApprovalView; notice: LocalCommandPendingNotice; timer: ReturnType<typeof setTimeout> }
 
 /** One Mac's side of local commands for the signed-in account: registration,
@@ -74,6 +79,8 @@ export class LocalCommandService {
 
   constructor(private readonly deps: LocalCommandServiceDeps) {}
 
+  private now(): number { return this.deps.now ? this.deps.now() : Date.now(); }
+  private expired(notice: LocalCommandPendingNotice): boolean { return this.now() >= Date.parse(notice.approvalDeadline); }
   private sleep(ms: number) { return this.deps.sleep ? this.deps.sleep(ms) : new Promise<void>(resolve => setTimeout(resolve, ms)); }
   private log(line: string): void { (this.deps.log ?? (text => console.info(`[local-commands] ${text}`)))(line); }
 
@@ -129,7 +136,7 @@ export class LocalCommandService {
     if (!pending) return;
     this.withdraw(requestId);
     // The clock decides, not the timer: timers run late after the Mac sleeps.
-    if (expired(pending.notice)) { this.log(`request decided id=${idPrefix(requestId)} decision=late`); return; }
+    if (this.expired(pending.notice)) { this.log(`request decided id=${idPrefix(requestId)} decision=late`); return; }
     this.log(`request decided id=${idPrefix(requestId)} decision=${decision}`);
     if (decision === "always" && this.accountId) this.deps.settings.setAlwaysAllow(this.accountId, true);
     // Queued, not awaited: the command may run for minutes.
@@ -331,13 +338,13 @@ export class LocalCommandService {
     await this.deps.control.received(device, notice.requestId).catch(() => {});
     this.log(`request received id=${idPrefix(notice.requestId)} default_target=${notice.isDefaultTarget ? "yes" : "no"}`);
     // Past its deadline: never offered or run; the server's terminal notice settles the journal.
-    if (expired(notice)) return;
+    if (this.expired(notice)) return;
     if (this.deps.settings.alwaysAllow(accountId) && notice.isDefaultTarget) {
       this.log(`request decided id=${idPrefix(notice.requestId)} decision=always_allow`);
       await this.execute(notice, "approve"); return;
     }
     const view = this.view(notice);
-    const timer = setTimeout(() => this.withdraw(notice.requestId), Math.max(0, Date.parse(notice.approvalDeadline) - Date.now()));
+    const timer = setTimeout(() => this.withdraw(notice.requestId), Math.max(0, Date.parse(notice.approvalDeadline) - this.now()));
     timer.unref?.();
     this.pending.set(notice.requestId, { view, notice, timer });
     this.publish(); this.deps.notify(view);
@@ -376,7 +383,7 @@ export class LocalCommandService {
       this.log(`request claimed id=${idPrefix(notice.requestId)}`);
       await journal.mark(notice.requestId, "running");
       started = Date.now();
-      const runFor = claimed.runDeadline ? Math.min(notice.input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs, Math.max(1, Date.parse(claimed.runDeadline) - Date.now()))
+      const runFor = claimed.runDeadline ? Math.min(notice.input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs, Math.max(1, Date.parse(claimed.runDeadline) - this.now()))
         : notice.input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs;
       // Stopped before it began: the process is never started.
       if (controller.signal.aborted) result = { outcome: "cancelled" };
@@ -411,8 +418,8 @@ export class LocalCommandService {
   private async recover(): Promise<void> {
     const device = this.device, journal = this.journal;
     if (!device || !journal) return;
-    for (const { requestId } of journal.recover()) {
-      await this.report(device, requestId, { outcome: "interrupted" });
+    for (const { requestId, state } of journal.recover()) {
+      await this.report(device, requestId, { outcome: "interrupted", ...(this.deps.reportsMayHaveRun ? { mayHaveRun: state === "running" } : {}) });
       await journal.finish(requestId, "interrupted");
     }
   }
