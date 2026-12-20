@@ -2,6 +2,42 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0317_cloud_v2_prompt_cancel_cause.sql": {
+    "prompt-fence-cancel-cause": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.state = 'deleted' THEN
+    DELETE FROM public.cloud_v2_prompt_chats WHERE workspace_id = NEW.id;
+  ELSIF NEW.access_epoch <> OLD.access_epoch OR NEW.state = 'deleting' THEN
+    UPDATE public.cloud_v2_prompt_outbox
+      SET state = 'cancelled', cancel_requested = true, payload = NULL, payload_bytes = 0,
+          terminal_at = clock_timestamp(), updated_at = clock_timestamp(),
+          start_failed = NEW.state = 'failed' OR OLD.state = 'failed' OR (NEW.state = 'stopping'
+            AND coalesce(NEW.error_code IN ('execution_first_boot_failed','activation_boot_failed','activation_timeout'), false))
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  ELSIF NEW.state = 'stopping' AND OLD.state <> 'failed' THEN
+    -- Existing explicit workspace Stop also fences sends accepted before it. Only recovery and the auto-heal move a
+    -- failed workspace to stopping, never a person's Stop: what was sent before, during a Stop that failed included,
+    -- keeps its wake.
+    -- A later send may request one wake after this stop finishes.
+    UPDATE public.cloud_v2_prompt_chats c SET epoch = epoch + 1
+      WHERE workspace_id = NEW.id AND EXISTS (SELECT 1 FROM public.cloud_v2_prompt_outbox p
+        WHERE p.workspace_id = c.workspace_id AND p.chat_id = c.chat_id AND p.state IN ('queued','inboxed','dispatching','accepted'));
+    UPDATE public.cloud_v2_prompt_outbox
+      SET cancel_requested = true, wake_after_stop = false,
+          state = CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
+          terminal_at = CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
+          cancel_cause = CASE WHEN cancel_requested THEN cancel_cause
+            ELSE nullif(current_setting('app.prompt_cancel_cause', true), '') END,
+          updated_at = clock_timestamp()
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  END IF;
+  PERFORM pg_notify('zeros_cloud_v2_prompts', NEW.id::text);
+  RETURN NEW;
+END;
+$$;`],
+  },
   "0308_cloud_v2_team_change_parts.sql": {
     "team-change-parts": [`CREATE OR REPLACE FUNCTION notify_cloud_v2_team_rows() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -180,11 +216,53 @@ BEGIN
 END;
 $$;`],
   },
+  "0313_cloud_v2_session_revoke_login_revision.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION cloud_v2_session_revoked_logins() FROM PUBLIC;"],
+  },
   "0306_cloud_v2_app_access_session_notices.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_app_access_session() FROM PUBLIC;"],
   },
   "0304_cloud_v2_execution_due_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
+  },
+  "0338_cloud_v2_bot_home.sql": {
+    "bot-mirror": [`CREATE OR REPLACE FUNCTION cloud_v2_first_repository_inserted() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, branch, base_branch, base_commit, setup_status)
+  SELECT id, 0, repository, branch, base_branch, base_commit, setup_status FROM inserted_workspaces
+  WHERE (bot_parent @> '{"projectless":true}') IS NOT TRUE
+  ON CONFLICT (workspace_id, position) DO NOTHING;
+  RETURN NULL;
+END $$;`, `CREATE OR REPLACE FUNCTION cloud_v2_first_repository() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.bot_parent @> '{"projectless":true}' THEN RETURN NULL; END IF;
+  INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, branch, base_branch, base_commit, setup_status)
+  VALUES (NEW.id, 0, NEW.repository, NEW.branch, NEW.base_branch, NEW.base_commit, NEW.setup_status)
+  ON CONFLICT (workspace_id, position) DO UPDATE SET repository = EXCLUDED.repository, branch = EXCLUDED.branch,
+    base_branch = EXCLUDED.base_branch, base_commit = EXCLUDED.base_commit, setup_status = EXCLUDED.setup_status;
+  RETURN NULL;
+END $$;`],
+    "bot-home": [`ALTER TABLE cloud_v2_bots
+  ALTER COLUMN project_id DROP NOT NULL,
+  DROP CONSTRAINT cloud_v2_bots_repositories_check,
+  ADD CONSTRAINT cloud_v2_bot_scope CHECK (
+    jsonb_typeof(repositories)='array' AND
+    ((project_id IS NULL AND repositories='[]'::jsonb)
+      OR (project_id IS NOT NULL AND jsonb_array_length(repositories) BETWEEN 1 AND 10))
+  ) NOT VALID;`],
+  },
+  "0335_cloud_v2_bot_turns.sql": {
+    "bot-worker-session": [`CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER DELETE OR UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('w', 'id', 'id', 'worker_token_hash', 'worker_boot_id', 'state',
+    'execution_mode', 'access_epoch', 'login_revision', 'org_id', 'creator_user_id', 'archived_at', 'execution_transition_id',
+    'bot_parent');`],
+  },
+  "0331_mcp_tool_loosening_keeps_turns.sql": {
+    "mcp-loosening-fence": [`CREATE OR REPLACE TRIGGER execution_mcp_definition_fence AFTER UPDATE ON organization_extensions
+  FOR EACH ROW WHEN (NOT mcp_update_only_loosens_tools(OLD, NEW))
+  EXECUTE FUNCTION fence_cloud_execution_authority();`],
   },
   "0299_cloud_fence_before_rewrites.sql": {
     "fence-before-rewrites": [

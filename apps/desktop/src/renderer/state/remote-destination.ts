@@ -1,0 +1,16 @@
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+
+/** A row that names a remote host anywhere in its identity belongs to that
+ * host. Renderer caches, boot restore and the Local engine mirror must never
+ * hold it, including when the value is malformed. */
+export function isRemoteChatRow(row: {
+  id?: unknown;
+  folder?: unknown;
+  sourceChatId?: unknown;
+  parentChatId?: unknown;
+  rootChatId?: unknown;
+}): boolean {
+  return [row.id, row.folder, row.sourceChatId, row.parentChatId, row.rootChatId].some(isRemoteDestinationValue);
+}
+
+export { isRemoteDestinationValue };

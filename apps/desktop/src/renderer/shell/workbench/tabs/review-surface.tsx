@@ -22,6 +22,7 @@ import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useWorkspaceDispatch } from "@/renderer/state/store";
 import { useGitRefreshKey } from "../../use-git-refresh-key";
 import { useWorkspaceAgentWorking } from "../../pr/use-agent-working";
+import { useRepositoryPrompts } from "../../pr/repository-prompts";
 import { type WorkbenchTab } from "../tab-model";
 import { parseRemote, remoteWebUrl } from "../../pr/github-url";
 import { resolveReviewProvider } from "../../pr/review-provider";
@@ -67,6 +68,7 @@ export const ReviewSurface = React.memo(function ReviewSurface({
   const refreshKey = useGitRefreshKey(workspace?.path, changesTarget, active);
   // Parks the header's Merge / Mark-as-ready writes while a turn is in flight.
   const agentWorking = useWorkspaceAgentWorking(workspace);
+  const fixInstructions = useRepositoryPrompts(workspace, active).fix_errors;
   const discovery = useWorkspacePrDiscoveryState(workspacePrDiscoveryKey(workspace));
   // Cloud v2 observes PR metadata through its workspace row; it has no gh.*
   // bridge operations. This source describes Local discovery only.
@@ -120,6 +122,7 @@ export const ReviewSurface = React.memo(function ReviewSurface({
         // Live polling runs only while this is the visible workbench tab.
         active={active}
         agentWorking={agentWorking}
+        fixInstructions={fixInstructions}
         gitStatus={
           <PrStatusIsland
             key={workspace.id}

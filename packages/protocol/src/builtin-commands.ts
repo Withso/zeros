@@ -1,6 +1,6 @@
 // The curated floor fills discovery gaps before or during a session; list only supported commands so the picker does not send phantom prompts.
 
-import type { AvailableCommand } from "./agent-events";
+import type { AvailableCommand, AvailableSubagent } from "./agent-events";
 
 const BUILTIN_COMMANDS: Record<string, AvailableCommand[]> = {
   // Claude's SDK supplies commands, skills and plugins once a session is live.
@@ -121,6 +121,8 @@ export function composerCommandsFor(
   discovered: readonly AvailableCommand[] = [],
 ): AvailableCommand[] {
   const builtins = getBuiltinCommands(agentId);
+  if (agentId === "claude" || agentId === "codex" || agentId === "cursor")
+    builtins.push({ name: "visualize", kind: "skill", description: "Build interactive charts, diagrams and reports" });
   // Retired native commands are absent from the curated floor. Provider and
   // project discovery can still supply a user-owned skill with the same name.
   const curated = new Map(builtins.map((c) => [c.name, c]));
@@ -139,6 +141,46 @@ export function composerCommandsFor(
   });
 }
 
+
+/** Claude's SDK lists commands and skills together; the skill names from init
+ * or reloadSkills tell them apart. Aliases are dropped for the canonical name. */
+export function claudeAvailableCommands(
+  commands: readonly unknown[],
+  skillNames?: ReadonlySet<string>,
+): AvailableCommand[] {
+  const out: AvailableCommand[] = [];
+  for (const entry of commands) {
+    const c = entry as { name?: unknown; description?: unknown; argumentHint?: unknown } | null;
+    if (!c || typeof c.name !== "string" || !c.name) continue;
+    const cmd: AvailableCommand = {
+      name: c.name,
+      description: typeof c.description === "string" ? c.description : "",
+      kind: skillNames?.has(c.name) ? "skill" : "command",
+    };
+    const hint = typeof c.argumentHint === "string" ? c.argumentHint.trim() : "";
+    if (hint) cmd.input = { hint };
+    out.push(cmd);
+  }
+  return out;
+}
+
+/** Claude's SDK lists the agents a session can delegate to, the repository's
+ * own included, for the composer's @ menu. */
+export function claudeAvailableSubagents(agents: readonly unknown[]): AvailableSubagent[] {
+  const out: AvailableSubagent[] = [];
+  const seen = new Set<string>();
+  for (const entry of agents) {
+    const a = entry as { name?: unknown; description?: unknown; model?: unknown } | null;
+    if (!a || typeof a.name !== "string" || !a.name.trim() || seen.has(a.name)) continue;
+    seen.add(a.name);
+    out.push({
+      name: a.name,
+      description: typeof a.description === "string" ? a.description : "",
+      ...(typeof a.model === "string" && a.model ? { model: a.model } : {}),
+    });
+  }
+  return out;
+}
 
 export type SlashCommandKind = "inline" | "terminal" | "text";
 
@@ -182,6 +224,14 @@ export function slashCommandKind(
   if (CLAUDE_INLINE_ACTIONS.has(name)) return "inline";
   if (CLAUDE_TERMINAL_COMMANDS.has(name)) return "terminal";
   return "text";
+}
+
+/** A mis-pick must not clear or compact the chat, so the picker inserts these and Enter runs the bare command. */
+const CONFIRM_BY_SEND = new Set<string>(["clear", "compact"]);
+
+/** Whether picking this command from the slash menu runs it at once. */
+export function slashCommandRunsOnPick(name: string): boolean {
+  return !CONFIRM_BY_SEND.has(name);
 }
 
 /** Do not consume slash prompts with arguments or attachments as inline actions. */

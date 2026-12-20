@@ -28,3 +28,31 @@ export function scheduleComposerFocus(editor: HTMLElement, owns: () => boolean, 
   });
   return () => { cancelled = true; stopWaiting(); };
 }
+
+const focusRequestListeners = new Set<() => void>();
+
+/** Ask the active chat's composer to take the keyboard, such as when the side panel that held it hides.
+ *  The usual handoff rules still apply: an open dialog or a real input elsewhere keeps focus. */
+export function requestComposerFocus(): void {
+  for (const listener of [...focusRequestListeners]) listener();
+}
+
+/** Composer-side subscription: each request hands focus to `editor` while `owns()` holds. Returns a
+ *  cancel that also stops a pending handoff. */
+export function listenForComposerFocusRequests(
+  editor: HTMLElement,
+  owns: () => boolean,
+  focus: () => void,
+): () => void {
+  let cancelPending = () => {};
+  const listener = () => {
+    if (!owns()) return;
+    cancelPending();
+    cancelPending = scheduleComposerFocus(editor, owns, focus);
+  };
+  focusRequestListeners.add(listener);
+  return () => {
+    focusRequestListeners.delete(listener);
+    cancelPending();
+  };
+}

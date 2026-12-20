@@ -222,7 +222,7 @@ database("cloud GitHub composition", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ workspace: {
       repository: "former/project", github: { repositoryId: "42", branch: "topic", baseBranch: "main" },
-      capabilities: { githubPullRequests: 1 },
+      capabilities: { githubPullRequests: 1, githubDeleteBranch: 1, githubAutoMerge: 1 },
     } });
     expect(await services.metadata.context(workspace.id, userId)).toMatchObject({
       repositoryId: "42", repositoryBound: false,
@@ -251,6 +251,8 @@ database("cloud GitHub composition", () => {
       const document = (await response.json()).workspace;
       expect(document).not.toHaveProperty("github");
       expect(document.capabilities).not.toHaveProperty("githubPullRequests");
+      expect(document.capabilities).not.toHaveProperty("githubDeleteBranch");
+      expect(document.capabilities).not.toHaveProperty("githubAutoMerge");
     }
     expect(await services.metadata.context(unverified.workspace.id, userId)).toMatchObject({
       repositoryId: null, repositoryBound: false,
@@ -440,6 +442,46 @@ database("cloud GitHub composition", () => {
     });
     await expect(services.workspaceToken(workspace, "user", "git", undefined, 2 * 60 * 60_000))
       .rejects.toMatchObject({ status: 503, code: "github_refresh_pending" });
+  });
+
+  // Run 13: a source verification read the App pair, then another workspace's held-credential renewal claimed it during
+  // the verification's GitHub probe. Its github_refresh_pending was saved as the repository's verification failure, and
+  // its one-minute backoff refused every workspace of that person on that repository after the renewal had finished.
+  it("serves sibling workspaces' held credentials after a source verification raced the App pair's renewal", async () => {
+    const scope = { organizationId, userId };
+    await services.connections.store.save(scope, await services.connections.store.fingerprint(scope), { id: "12", login: "contributor" },
+      { method: "github-app", accessToken: "synthetic-app-renewing", refreshToken: "synthetic-app-refresh",
+        expiresAt: Date.now() + 8 * 3_600_000, refreshExpiresAt: Date.now() + 180 * 86_400_000 });
+    const first = await fixture(), sibling = await fixture();
+    const [a, b] = [await workspaces.get(first.workspace.id, userId), await workspaces.get(sibling.workspace.id, userId)];
+    await services.authorizeSource(a);
+    // Both workspaces' requests now need a new verification of the shared repository.
+    expect((await pool.query("UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-interval '10 minutes 1 second' WHERE org_id=$1 RETURNING repository_id",
+      [organizationId])).rowCount).toBe(1);
+    let raced = false;
+    fetcher.mockImplementation(async (value, init) => {
+      // The verification's last GitHub read: a renewal claims the pair now and finishes a moment later.
+      if (!raced && new URL(String(value)).pathname.endsWith("/branches")) {
+        raced = true;
+        await pool.query(`UPDATE cloud_github_credentials SET refresh_lease=gen_random_uuid(),
+          refresh_lease_until=clock_timestamp()+interval '45 seconds' WHERE owner_user_id=$1 AND method='github-app'`, [userId]);
+        setTimeout(() => void pool.query("UPDATE cloud_github_credentials SET refresh_lease=NULL,refresh_lease_until=NULL WHERE owner_user_id=$1 AND method='github-app'",
+          [userId]), 300);
+      }
+      return defaultFetch(value, init);
+    });
+    const hold = 2 * 60 * 60_000;
+    expect((await services.workspaceToken(a, "user", "git", undefined, hold)).token).toBe("synthetic-app-renewing");
+    expect(raced).toBe(true);
+    const verification = await pool.query("SELECT failure_code,retry_at FROM cloud_github_source_verifications WHERE org_id=$1", [organizationId]);
+    expect(verification.rows).toEqual([{ failure_code: null, retry_at: null }]);
+    // The sibling's request right after is served from that verification: no backoff, no second verification.
+    fetcher.mockClear();
+    const costs: { transactions: number; githubCalls: number }[] = [];
+    const granted = await observeTransactionTiming(() => services.workspaceToken(b, "user", "git", undefined, hold),
+      summary => costs.push({ transactions: summary.transactions, githubCalls: fetcher.mock.calls.length }));
+    expect(granted.token).toBe("synthetic-app-renewing");
+    expect(costs, JSON.stringify(costs)).toEqual([{ transactions: 2, githubCalls: 2 }]);
   });
 
   it.each(["membership", "connection", "checkout", "source", "denial", "expired observation"] as const)(

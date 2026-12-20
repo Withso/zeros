@@ -8,6 +8,7 @@ import { sourceToolNameSites, toolNameSources, unknownClaudeToolNames } from "..
 const otherTitles: Record<string, Readonly<Record<string, string>>> = {
   "renderers/event-meta.ts": {
     "Chrome setup": "Zeros' displayed title for OfferChromeSetup.",
+    "Updating plan": "Zeros' displayed title for TodoWrite.",
     "Searching for": "Zeros' displayed search prefix.",
     Search: "Cursor's search title.",
   },

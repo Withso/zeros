@@ -97,25 +97,34 @@ export const SETTINGS_GROUP_RADIUS = "rounded-lg";
 export function SettingsGroup({
   title,
   description,
+  action,
   children,
   className,
   "aria-label": ariaLabel,
 }: {
   title?: React.ReactNode;
   description?: React.ReactNode;
+  /** Beside the title, as in SettingsSection. */
+  action?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
   "aria-label"?: string;
 }) {
   const heading = useSectionTitle(title);
+  const text = (heading || description) && (
+    <div className="flex min-w-0 flex-col gap-0.5 px-0.5">
+      {heading}
+      {description && <p className={cn(HINT_CLS, "m-0")}>{description}</p>}
+    </div>
+  );
   return (
     <section aria-label={ariaLabel} className={cn("flex flex-col gap-2", className)}>
-      {(heading || description) && (
-        <div className="flex flex-col gap-0.5 px-0.5">
-          {heading}
-          {description && <p className={cn(HINT_CLS, "m-0")}>{description}</p>}
+      {action ? (
+        <div className="flex items-start justify-between gap-4">
+          {text || <span />}
+          <div className="shrink-0">{action}</div>
         </div>
-      )}
+      ) : text}
       <SettingsList>{children}</SettingsList>
     </section>
   );

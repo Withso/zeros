@@ -39,6 +39,8 @@ import {
   getSessionUserForMain,
 } from "./auth-session";
 import { pushGithubCredentialToEngine } from "../../sidecar";
+import { GithubSettingsUnreadableError, resetGithubSettings } from "../../github-settings-store";
+import { emitEvent } from "../events";
 import {
   clearGithubAppRejection,
   isGithubAppRejected,
@@ -493,6 +495,10 @@ export function withNativeErrors(handler: CommandHandler): CommandHandler {
       if (error instanceof GithubAppFlowError) {
         throw new NativeCommandError(error.message, error.reason);
       }
+      // Settings → Git & GitHub shows this as its own row with Reset.
+      if (error instanceof GithubSettingsUnreadableError) {
+        throw new NativeCommandError("Can’t read your GitHub settings", GITHUB_SETTINGS_UNREADABLE);
+      }
       if (isGitError(error)) {
         throw new NativeCommandError(
           error.remediation
@@ -505,6 +511,21 @@ export function withNativeErrors(handler: CommandHandler): CommandHandler {
     }
   };
 }
+
+/** The renderer matches this code to offer Reset. */
+const GITHUB_SETTINGS_UNREADABLE = "github_settings_unreadable";
+
+/** D67: start damaged GitHub settings fresh; the person chooses the connection again. */
+export const ghSettingsReset: CommandHandler = async (args) => {
+  assertAccount(args.userId);
+  const result = resetGithubSettings();
+  if (result === "reset") {
+    methodSelectionRevision += 1;
+    await pushGithubCredentialToEngine();
+    emitEvent("github-credential-store-changed", {});
+  }
+  return { result };
+};
 
 /** Settings uses OAuth first. A confirmed empty installation inventory can
  * open the repository picker explicitly. Older callers keep their default. */

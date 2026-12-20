@@ -113,5 +113,60 @@ describe("sync grant refusals", () => {
     expect(refused(409, "worker_update_required")).toBe("update_required");
     expect(refused(409, "cloud_workspace_not_running")).toBe("paused");
     expect(syncGrantRefusal(new Error("network")).kind).toBe("unavailable");
+    // sync-repositories-v1: a workspace of several repositories, and a repository that moved or left.
+    expect(refused(409, "sync_unsupported")).toBe("several");
+    expect(refused(409, "sync_repository_changed")).toBe("repository_changed");
   });
+
+  it("settles a folder of one repository only on a control plane without the list or sync_repositories_single", async () => {
+    const { listedRepositories } = await import("../workspace-sync/connection");
+    const { DeviceControlError } = await import("../local-commands/control");
+    const listed = (error: unknown) => listedRepositories(async () => { throw error; });
+    await expect(listed(new DeviceControlError(404, "not_found"))).resolves.toBeNull();
+    await expect(listed(new DeviceControlError(409, "sync_repositories_single"))).resolves.toBeNull();
+    // Anything else passes or ends sync as the grant's refusal would; none of them names a layout.
+    await expect(listed(new DeviceControlError(503, "unavailable"))).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(listed(new DeviceControlError(429, "rate_limited"))).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(listed(new DeviceControlError(409, "conflict"))).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(listed(new DeviceControlError(401, "unauthorized"))).rejects.toMatchObject({ kind: "signed_out" });
+    await expect(listed(new DeviceControlError(403, "mac_not_connected"))).rejects.toMatchObject({ kind: "not_connected" });
+    await expect(listed(new DeviceControlError(403, "member_access_revoked"))).rejects.toMatchObject({ kind: "access_revoked" });
+    await expect(listed(new TypeError("fetch failed"))).rejects.toMatchObject({ kind: "unavailable" });
+    // A workspace hidden from this person right now is not one of one repository.
+    await expect(listed(new DeviceControlError(404, "sync_workspace_unavailable"))).rejects.toMatchObject({ kind: "access_revoked" });
+    await expect(listed(new DeviceControlError(404, "unavailable"))).rejects.toMatchObject({ kind: "access_revoked" });
+    const repositories = [{ position: 0, repository: "example/web", repositoryId: "41", folder: "web" }];
+    await expect(listedRepositories(async () => ({ repositories }))).resolves.toEqual(repositories);
+  });
+});
+
+it("cancels a pending dial without waiting for the handshake deadline", async () => {
+  const signal = new AbortController();
+  const pending = new EventEmitter();
+  const terminate = vi.fn();
+  const dial = vi.fn(() => Object.assign(pending, { readyState: 0, send: vi.fn(), close: vi.fn(), terminate }));
+  const options = { grant: async () => grant(1), dial, signal: signal.signal };
+  const opening = DirectSyncConnection.connect(options, { hint() {}, closed() {} });
+  await vi.waitFor(() => expect(dial).toHaveBeenCalledOnce());
+  signal.abort();
+  const stopped = terminate.mock.calls.length;
+  pending.emit("error", new Error("test cleanup"));
+  await expect(opening).rejects.toThrow();
+  expect(stopped).toBe(1);
+});
+
+it("preserves a rejected upgrade's HTTP status when no error event follows", async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = new EventEmitter();
+    const terminate = vi.fn();
+    const dial = () => Object.assign(pending, { readyState: 0, send: vi.fn(), close: vi.fn(), terminate });
+    const opening = DirectSyncConnection.connect({ grant: async () => grant(1), dial }, { hint() {}, closed() {} });
+    const refusal = expect(opening).rejects.toMatchObject({ kind: "unavailable", detail: "dial_403" });
+    await vi.advanceTimersByTimeAsync(0);
+    pending.emit("unexpected-response", {}, { statusCode: 403 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await refusal;
+    expect(terminate).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
 });

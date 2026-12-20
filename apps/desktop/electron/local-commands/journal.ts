@@ -4,9 +4,10 @@ import { join } from "node:path";
 import type { LocalCommandOutcome } from "@zeros/protocol/local-commands";
 
 type State = "prompted" | "approved" | "running" | "done";
-interface Entry { state: State; at: number; outcome?: LocalCommandOutcome }
+/** `challenge`: a paired machine's own random value for the request (an approver signs it); the Mac never writes one. */
+interface Entry { state: State; at: number; outcome?: LocalCommandOutcome; challenge?: string }
 const KEEP_MS = 7 * 24 * 3600_000, MAX_ENTRIES = 500;
-const ACCOUNT = /^[A-Za-z0-9_-]{1,128}$/, REQUEST = /^[A-Za-z0-9_.:-]{1,256}$/;
+const ACCOUNT = /^[A-Za-z0-9_-]{1,128}$/, REQUEST = /^[A-Za-z0-9_.:-]{1,256}$/, CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const ORDER: Record<State, number> = { prompted: 0, approved: 1, running: 2, done: 3 };
 
 /** This Mac's record of every local command request it has seen, per signed-in
@@ -28,7 +29,8 @@ export class LocalCommandJournal {
       const value = JSON.parse(raw) as { version?: unknown; entries?: Record<string, Entry> };
       if (value.version !== 1 || !value.entries || typeof value.entries !== "object") throw new Error("The local command journal is unreadable.");
       for (const [id, entry] of Object.entries(value.entries)) {
-        if (!REQUEST.test(id) || !(entry?.state in ORDER) || !Number.isFinite(entry.at)) throw new Error("The local command journal is unreadable.");
+        if (!REQUEST.test(id) || !(entry?.state in ORDER) || !Number.isFinite(entry.at)
+          || (entry.challenge !== undefined && !CHALLENGE.test(entry.challenge))) throw new Error("The local command journal is unreadable.");
         entries.set(id, entry);
       }
     }
@@ -38,12 +40,18 @@ export class LocalCommandJournal {
   get size(): number { return this.entries.size; }
   state(requestId: string): State | undefined { return this.entries.get(requestId)?.state; }
   outcome(requestId: string): LocalCommandOutcome | undefined { return this.entries.get(requestId)?.outcome; }
+  /** The challenge journaled with a request that is still `prompted`; none once it moved on. */
+  challenge(requestId: string): string | undefined {
+    const entry = this.entries.get(requestId);
+    return entry?.state === "prompted" ? entry.challenge : undefined;
+  }
 
-  /** First sight of a request on this Mac. False when it was ever seen before. */
-  async begin(requestId: string): Promise<boolean> {
-    if (!REQUEST.test(requestId)) throw new Error("Invalid local command request id.");
+  /** First sight of a request on this Mac. False when it was ever seen before. `challenge` (a paired machine's) is durable
+   * with it, so a statement signed before a restart still names it after. */
+  async begin(requestId: string, challenge?: string): Promise<boolean> {
+    if (!REQUEST.test(requestId) || (challenge !== undefined && !CHALLENGE.test(challenge))) throw new Error("Invalid local command request id.");
     if (this.entries.has(requestId)) return false;
-    this.entries.set(requestId, { state: "prompted", at: this.now() });
+    this.entries.set(requestId, { state: "prompted", at: this.now(), ...(challenge === undefined ? {} : { challenge }) });
     await this.save();
     return true;
   }
@@ -63,9 +71,11 @@ export class LocalCommandJournal {
     await this.save();
   }
 
-  /** Requests a previous run of the app approved or started without finishing. */
-  recover(): Array<{ requestId: string; outcome: "interrupted" }> {
-    return [...this.entries].filter(([, entry]) => entry.state === "approved" || entry.state === "running").map(([requestId]) => ({ requestId, outcome: "interrupted" as const }));
+  /** Requests a previous run of the app approved or started without finishing. `state` says how far each got: `running`
+   * was marked before the spawn, so it may have run; `approved` never spawned. */
+  recover(): Array<{ requestId: string; outcome: "interrupted"; state: "approved" | "running" }> {
+    return [...this.entries].flatMap(([requestId, entry]) => entry.state === "approved" || entry.state === "running"
+      ? [{ requestId, outcome: "interrupted" as const, state: entry.state }] : []);
   }
 
   private async save(): Promise<void> {
@@ -80,8 +90,11 @@ export class LocalCommandJournal {
       const file = await open(temporary, "wx", 0o600);
       try { await file.writeFile(JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) })); await file.sync(); } finally { await file.close(); }
       await rename(temporary, this.path);
-      const directory = await open(join(this.path, ".."), "r");
-      try { await directory.sync(); } finally { await directory.close(); }
+      // Windows cannot open a folder to flush it; NTFS records the rename in its own journal.
+      if (process.platform !== "win32") {
+        const directory = await open(join(this.path, ".."), "r");
+        try { await directory.sync(); } finally { await directory.close(); }
+      }
     } finally { await rm(temporary, { force: true }); }
   }
 }

@@ -103,3 +103,24 @@ describe("cloud request choke point", () => {
     } finally { f.client.dispose(); }
   });
 });
+
+it("never forwards Design source operations to the ordinary cloud bridge", async () => {
+  const open = vi.fn();
+  const f = setup({ open });
+  try {
+    const request = { type: "WORKSPACE_REQUEST", op: "design.source.write", params: { cwd: cloudWorkspaceKey(a), source: "private" } } as never;
+    await expect(f.client.request(request)).rejects.toThrow(/direct workspace/);
+    await expect(f.client.requestConnected(request)).rejects.toThrow(/direct workspace/);
+    const unscoped = { type: "WORKSPACE_REQUEST", op: "design.source.read", params: { workspaceId: a.workspaceId } } as never;
+    await expect(f.client.request(unscoped)).rejects.toThrow(/direct workspace/);
+    for (const op of ["design.preview.catalog", "design.preview.render", "design.layers.read", "design.layers.apply"]) {
+      const message = { type: "WORKSPACE_REQUEST", op, params: { cwd: cloudWorkspaceKey(a) } } as never;
+      await expect(f.client.request(message)).rejects.toThrow(/direct workspace/);
+      await expect(f.client.requestConnected(message)).rejects.toThrow(/direct workspace/);
+      expect(() => f.client.send(message)).toThrow(/direct workspace/);
+    }
+    expect(() => f.client.send(request)).toThrow(/direct workspace/);
+    expect(open).not.toHaveBeenCalled();
+    expect(direct.route).not.toHaveBeenCalled();
+  } finally { f.client.dispose(); }
+});

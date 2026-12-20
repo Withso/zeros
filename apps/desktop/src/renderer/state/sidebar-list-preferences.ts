@@ -379,6 +379,21 @@ export function forgetSidebarRepositoryFilter(
   });
 }
 
+/** The device owner's repository filter and placements become `owner`'s,
+ * each unless it has its own. */
+export function adoptLocalSidebarOwnerPreferences(owner: string): void {
+  if (owner === "local" || !validId(owner)) return;
+  const current = getSidebarListPreferences();
+  const adopt = <T,>(byOwner: Record<string, T>): Record<string, T> =>
+    Object.hasOwn(byOwner, "local") && !Object.hasOwn(byOwner, owner)
+      ? Object.fromEntries([...Object.entries(byOwner), [owner, byOwner.local]].slice(-MAX_OWNERS))
+      : byOwner;
+  const repositoryIdsByOwner = adopt(current.repositoryIdsByOwner);
+  const hiddenPlacementsByOwner = adopt(current.hiddenPlacementsByOwner);
+  if (repositoryIdsByOwner === current.repositoryIdsByOwner && hiddenPlacementsByOwner === current.hiddenPlacementsByOwner) return;
+  write({ ...current, repositoryIdsByOwner, hiddenPlacementsByOwner });
+}
+
 /** Membership confirmation can prune this account's removed organizations;
  * other accounts and device Local preferences are independent. */
 export function pruneSidebarOwnerPreferences(

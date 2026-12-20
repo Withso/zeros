@@ -138,10 +138,23 @@ export function controlPlaneBaseUrl(): string {
   return url.origin;
 }
 
+/** The signed-in account's `/v1/me` identity and its database-backed staff role (null when it has none). */
+export interface WorkOSDesktopAccount {
+  accountId: string;
+  staffRole: string | null;
+}
+
 export async function resolveWorkOSDesktopAccountId(
   accessToken: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<string> {
+  return (await resolveWorkOSDesktopAccount(accessToken, fetchImpl)).accountId;
+}
+
+export async function resolveWorkOSDesktopAccount(
+  accessToken: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<WorkOSDesktopAccount> {
   const url = `${controlPlaneBaseUrl()}/v1/me`;
   mainCloudRequestCensus.route("account_me");
   const response = await fetchImpl(url, {
@@ -182,5 +195,7 @@ export async function resolveWorkOSDesktopAccountId(
   if (!UUID_RE.test(accountId)) {
     throw new Error("The Zeros account response omitted its identifier");
   }
-  return accountId;
+  const user = (body as { user: Record<string, unknown> }).user;
+  const staffRole = typeof user.staffRole === "string" ? user.staffRole : null;
+  return { accountId, staffRole };
 }

@@ -36,6 +36,23 @@ const MIGRATION_LOCK_KEYS = [0x5a45524f, 0x4d494752] as const;
 // Only messages authored by this runner may reach deployment logs. Driver
 // errors can include row values, SQL parameters or credential-bearing URLs.
 class MigrationDiagnosticError extends Error {}
+/** A failure that carries a fixed instruction for whoever runs the migration (MIGRATION_OPERATOR_INSTRUCTIONS). */
+export class MigrationOperatorError extends MigrationDiagnosticError {}
+
+// The one way a migration's own refusal reaches the operator: fixed text, keyed by file and the SQLSTATE that
+// migration raises for it. The database's message and hint are never printed, whatever they say.
+const POSITION_INDEX = "CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)";
+const MIGRATION_OPERATOR_INSTRUCTIONS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["0318_cloud_v2_message_positions.sql", new Map([
+    ["55000", "cloud_v2_messages is too large to index inside a migration, or cloud_v2_messages_position is invalid or "
+      + "defined differently. Build it first without blocking writes, dropping a different or invalid one with "
+      + `DROP INDEX CONCURRENTLY cloud_v2_messages_position: ${POSITION_INDEX}; then run the migration again.`],
+    ["55P03", "cloud_v2_messages_position was not checked and built within 4 s, or was cancelled, most likely while waiting "
+      + "for another transaction's lock on cloud_v2_messages. Find and end long-running transactions on that table "
+      + "(pg_stat_activity, pg_locks), then run the migration again. Only if it still runs out of time on a large table, "
+      + `build the index first: ${POSITION_INDEX}.`],
+  ])],
+]);
 
 function safeSqlState(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error
@@ -207,6 +224,9 @@ const RENAMED_MIGRATION_ALIASES: Readonly<Record<string, readonly string[]>> = {
   // A database that already applied them under the 0302 name records this row instead of re-running them.
   "0304_cloud_v2_execution_due_hints.sql": [
     "0302_cloud_v2_execution_due_hints.sql",
+  ],
+  "0333_cloud_v2_session_records.sql": [
+    "0331_cloud_v2_session_records.sql",
   ],
 };
 
@@ -736,6 +756,12 @@ async function prepareMigrationLedger(
     assertKnownLedger(migrations, applied.keys());
 
     for (const migration of migrations) {
+      if (migration.file === "0333_cloud_v2_session_records.sql") {
+        const alias = recordedAlias(migration, applied);
+        if (alias && applied.get(alias) !== migration.checksum) {
+          throw new MigrationDiagnosticError(`Migration ${alias} checksum mismatch.`);
+        }
+      }
       if (!applied.has(migration.file)) continue;
       const recorded = applied.get(migration.file);
       if (recorded === null) {
@@ -772,6 +798,15 @@ function recordedAlias(
   );
 }
 
+async function recordsPhase(client: pg.PoolClient, migration: Migration): Promise<boolean> {
+  if (migration.phase === "legacy") return false;
+  const supported = await client.query<{ phase_supported: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.schema_migrations'::regclass AND attname = 'phase' AND NOT attisdropped) AS phase_supported",
+  );
+  if (typeof supported.rows[0]?.phase_supported !== "boolean") throw new MigrationDiagnosticError("Could not inspect migration phase ledger support.");
+  return supported.rows[0].phase_supported;
+}
+
 async function recordRenamedMigration(
   client: pg.PoolClient,
   migration: Migration,
@@ -779,13 +814,14 @@ async function recordRenamedMigration(
 ): Promise<void> {
   await client.query("BEGIN");
   try {
+    const recordPhase = await recordsPhase(client, migration);
     await client.query(
-      `INSERT INTO schema_migrations (name, applied_at, checksum)
-       SELECT $1, applied_at, $2
+      `INSERT INTO schema_migrations (name, applied_at, checksum${recordPhase ? ", phase" : ""})
+       SELECT $1, applied_at, $2${recordPhase ? ", $4" : ""}
        FROM schema_migrations
        WHERE name = $3
        ON CONFLICT (name) DO NOTHING`,
-      [migration.file, migration.checksum, legacyFile],
+      [migration.file, migration.checksum, legacyFile, ...(recordPhase ? [migration.phase] : [])],
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -889,14 +925,7 @@ async function applyMigration(
   await client.query("BEGIN");
   try {
     await client.query(migration.sql);
-    let recordPhase = false;
-    if (migration.phase !== "legacy") {
-      const supported = await client.query<{ phase_supported: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.schema_migrations'::regclass AND attname = 'phase' AND NOT attisdropped) AS phase_supported",
-      );
-      if (typeof supported.rows[0]?.phase_supported !== "boolean") throw new MigrationDiagnosticError("Could not inspect migration phase ledger support.");
-      recordPhase = supported.rows[0].phase_supported;
-    }
+    const recordPhase = await recordsPhase(client, migration);
     await client.query(
       !recordPhase
         ? "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)"
@@ -908,9 +937,10 @@ async function applyMigration(
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
-    throw new MigrationDiagnosticError(
-      `Migration ${migration.file} failed${safeSqlState(error)}.`,
-    );
+    const failed = `Migration ${migration.file} failed${safeSqlState(error)}.`;
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    const instruction = typeof code === "string" ? MIGRATION_OPERATOR_INSTRUCTIONS.get(migration.file)?.get(code) : undefined;
+    throw instruction ? new MigrationOperatorError(`${failed} ${instruction}`) : new MigrationDiagnosticError(failed);
   }
 }
 

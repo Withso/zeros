@@ -1,4 +1,4 @@
-import { codexModeration, codexModerationHeld, moderationNotice, codexTerminalAdvice, type CodexModeration } from "@zeros/protocol/codex-chat";
+import { codexModeration, codexModerationHeld, moderationNotice, codexTerminalAdvice, codexNoticeCode, type CodexModeration } from "@zeros/protocol/codex-chat";
 import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 // Ported from apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts
@@ -180,8 +180,11 @@ export class CodexEventMapper {
     nativeToolCallId: string | undefined,
     title: string,
     rawInput: unknown,
+    /** An MCP elicitation's row keeps Local's `mcp-elicitation:` id, which the card reads (D47). */
+    id?: string,
   ): string | undefined {
     if (!nativeToolCallId) return undefined;
+    if (id && !this.toolCallIds.has(nativeToolCallId)) this.toolCallIds.set(nativeToolCallId, id);
     const toolCallId = this.ensureToolCallId(nativeToolCallId);
     this.emitToolCallUpsert(toolCallId, {
       nativeToolCallId,
@@ -1763,7 +1766,7 @@ export class CodexEventMapper {
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
         failureKind: category,
-        ...(codexTerminalAdvice(code) ? { code } : {}),
+        ...(codexNoticeCode(code) ? { code } : {}),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
           : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,

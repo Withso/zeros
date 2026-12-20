@@ -97,6 +97,29 @@ describe("tool presentation contract", () => {
     expect(html).toContain('aria-label="Agent Inspect the repository"');
   });
 
+  it("offers an Agent in its own tab once a child session or child transcript exists", () => {
+    const openChild = vi.fn();
+    const agent = tool({ title: "Agent", toolKind: "subagent", rawInput: { description: "Review the diff" } });
+    const child = tool({ id: "child", toolCallId: "child-call", title: "Read", toolKind: "read", parentToolId: "call" });
+    const render = (message: AgentToolMessage, children: AgentToolMessage[], inTab = false) =>
+      renderToStaticMarkup(createElement(SubagentCard, { inTab, message, ctx: {
+        ...ctx, openChild, subagentChildren: new Map(children.length ? [["call", children]] : []),
+      } }));
+    // Cloud records carry no native child session, only the child's rows.
+    expect(render(agent, [child])).toContain('aria-label="Open in tab"');
+    expect(render({ ...agent, childSessionId: "native-child" }, [])).toContain('aria-label="Open in tab"');
+    expect(render(agent, [])).not.toContain("Open in tab");
+    expect(render(agent, [child], true)).not.toContain("Open in tab");
+    expect(renderToStaticMarkup(createElement(SubagentCard, { ctx, message: agent }))).not.toContain("Open in tab");
+  });
+
+  it("folds an open Agent from its line, except in its own tab", () => {
+    const agent = tool({ title: "Agent", toolKind: "subagent", rawInput: { description: "Review the diff" } });
+    const html = renderToStaticMarkup(createElement(SubagentCard, { inTab: true, ctx, message: agent }));
+    expect(html).toContain("data-agent-children");
+    expect(html).not.toContain("data-agent-rail");
+  });
+
   it("presents Chrome setup with its reason and no result bookkeeping", () => {
     const value = tool({ title: "Chrome setup", toolKind: "other", rawInput: { reason: "Test checkout in your browser" }, rawOutput: {} });
     expect(metaForEvent(value)).toMatchObject({ Icon: ChromeIcon, label: "Chrome setup", target: "Test checkout in your browser", expandable: false });
@@ -484,6 +507,18 @@ describe("tool presentation contract", () => {
       expect(html).not.toContain("without an explanation");
     },
   );
+
+  it("names the exit code of a failed command that printed nothing", () => {
+    const html = row(tool({
+      status: "failed",
+      rawInput: { command: "test -f nope" },
+      rawOutput: { exitCode: 1, output: "" },
+    }));
+    expect(html).toContain("Exited with code 1. No output.");
+    expect(html).not.toContain("without an explanation");
+    expect(row(tool({ status: "failed", rawInput: { command: "x" }, rawOutput: { exitCode: null, output: "" } })))
+      .toContain("The tool failed without an explanation.");
+  });
 
   it("does not render a successful read's native metadata envelope as source code", () => {
     const value = tool({

@@ -81,6 +81,9 @@ struct AuthorizationAttempt {
 public enum AuthFailure: Error, Equatable {
     case upgradeRequired(String?)
     case callback, providerDenied, missingCallback, clientDisabled, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
+    /// The provider answered a refresh and turned it down for a reason other than a used refresh token. Unlike
+    /// `unavailable`, it is an answer, so it never counts as being offline.
+    case refused
 
     var isUpgrade: Bool {
         if case .upgradeRequired = self { return true }
@@ -93,6 +96,8 @@ struct TokenReply: Decodable {
     let access_token: String
     let refresh_token: String
     let user: User
+    /// How the person signed in ("GoogleOAuth", "Password"…). A refresh may leave it out.
+    let authentication_method: String?
 
     struct Hints: Decodable {
         let sub: String
@@ -196,6 +201,7 @@ struct NativeAuthNetwork: Sendable {
         guard http.statusCode == 200, http.mimeType == "text/event-stream" else { throw AuthFailure.unavailable }
         var stream = SecurityEventParser(cursor: request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int64.init))
         var line = [UInt8]()
+        var announced = false
         for try await byte in bytes {
             #if DEBUG
             count += 1
@@ -207,6 +213,10 @@ struct NativeAuthNetwork: Sendable {
                 stream.consume(String(decoding: line, as: UTF8.self))
                 if stream.end.cursor != previous, let cursor = stream.end.cursor {
                     await observer.consumed(cursor, stream.end.gap)
+                }
+                if stream.end.ready && !announced {
+                    announced = true
+                    await observer.offered(stream.end.accountStream)
                 }
                 if stream.end.authorityHint { break }
                 line.removeAll(keepingCapacity: true)
@@ -222,12 +232,15 @@ struct NativeAuthNetwork: Sendable {
 struct SecurityEventEnd: Sendable {
     var cursor: Int64?
     var ready = false
+    /// The account stream this server offers in `ready`, when it is a Zeros TLS socket.
+    var accountStream: URL?
     var authorityHint = false
     var gap = false
 }
 
 struct EventObserver: Sendable {
     var consumed: @Sendable (Int64, Bool) async -> Void
+    var offered: @Sendable (URL?) async -> Void = { _ in }
     #if DEBUG
     var diagnostics: RequestDiagnostics
     #endif
@@ -238,17 +251,19 @@ struct SecurityEventParser {
     private var event = ""
     private var id: Int64?
     private var readyCursor: Int64?
+    private var readyStream: String?
 
     init(cursor: Int64? = nil) { end.cursor = cursor }
 
     mutating func consume(_ line: String) {
         if line.isEmpty {
-            defer { event = ""; id = nil; readyCursor = nil }
+            defer { event = ""; id = nil; readyCursor = nil; readyStream = nil }
             end.gap = false
             if let id, let cursor = end.cursor, id <= cursor { return }
             if let id { end.cursor = id }
             if event == "ready" {
                 end.ready = true
+                end.accountStream = AccountStreamContract.offered(readyStream)
                 if let readyCursor {
                     if let held = end.cursor, readyCursor != held { end.gap = true }
                     end.cursor = readyCursor
@@ -264,6 +279,7 @@ struct SecurityEventParser {
         case "data" where event == "ready":
             let body = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any]
             if let next = body?["cursor"] as? Int64, next >= 0 { readyCursor = next }
+            readyStream = body?["accountStreamUrl"] as? String
         case "id":
             if let next = Int64(value), next >= 0 { id = next }
         default: break
@@ -330,8 +346,13 @@ struct NativeAuthWire: Sendable {
             } catch {
                 try Task.checkCancellation()
                 let http = error as? AuthHTTPError
-                guard attempt < limit, http?.isTransient ?? (error is URLError),
-                      (error as? URLError)?.code != .cancelled else { throw AuthFailure.unavailable }
+                // A reply that wasn't HTTP at all is as unknown as no reply.
+                let transient = http?.isTransient ?? (error is URLError || error as? AuthFailure == .unavailable)
+                guard attempt < limit, transient, (error as? URLError)?.code != .cancelled else {
+                    // Only a provider out of reach, or one answering for now, leaves the sign-in unknown. Any other
+                    // answer turned the refresh down.
+                    throw transient || error is URLError ? AuthFailure.unavailable : AuthFailure.refused
+                }
                 let delay = http?.retryAfter ?? Double(attempt)
                 // Do not truncate a long Retry-After and retry earlier than the provider allows.
                 guard delay <= 600 else { throw AuthFailure.unavailable }

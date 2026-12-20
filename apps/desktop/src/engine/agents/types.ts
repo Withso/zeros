@@ -94,6 +94,7 @@ export type AgentFailureStage =
   | "prompt"
   | "cancel"
   | "stopBackgroundTask"
+  | "readBackgroundTaskOutput"
   | "setMode";
 
 export interface AgentFailure {
@@ -263,6 +264,13 @@ export interface McpRemoteServerRegistration<T extends "http" | "sse"> {
    * Local, computer, browser and simulator use) skip the provider's per-call
    * approval. Never set from user or repository configuration. */
   defaultToolsApproval?: "approve";
+  /** Served by a Zeros per-server gateway route, which also serves a
+   * schema dialect (`?schema=re2`) for agents that need one. Never set from
+   * user or repository configuration. */
+  zerosRoute?: true;
+  /** The server's own registration, kept for a provider that cannot take an
+   * HTTP server: it launches this directly instead, and says why. */
+  direct?: McpServerRegistration;
 }
 
 // ── Gateway construction shape (drop-in with AgentSessionManager) ──
@@ -279,6 +287,10 @@ export interface AgentGatewayOptions {
   sessionToolFactory?: import("./session-tools").AgentSessionToolFactory;
   /** See AgentAdapterContext.personAnswersPermissions. */
   personAnswersPermissions?: boolean;
+  /** Set only by a remote host running sessions for a controller; absent for Local. */
+  hostPolicy?: import("./host-policy").AgentHostPolicy;
+  /** See AgentAdapterContext.cursorHost. */
+  cursorHost?: import("./adapters/cursor-sdk/host/host-client").CursorHostFiles;
 }
 
 // ── AgentAdapter — the per-CLI contract ──────────────────
@@ -305,6 +317,13 @@ export interface AgentAdapterContext {
    * time out. Providers may then ask about calls their own safety check could
    * not judge. Hosts that answer prompts automatically leave this unset. */
   personAnswersPermissions?: boolean;
+  /** Set only for a remote host's sessions: what the provider's own sandbox
+   * must hide from its commands (AgentHostPolicy.sandboxDenied). Absent for
+   * Local, whose sessions keep each provider's ordinary sandbox modes. */
+  hostSandboxDenied?: () => readonly string[];
+  /** The files a Cursor session host runs, named by a remote host's package;
+   * unset, Cursor finds them as Local does. */
+  cursorHost?: import("./adapters/cursor-sdk/host/host-client").CursorHostFiles;
 }
 
 export type AgentRole = "code";
@@ -384,6 +403,8 @@ export interface AgentBrowserCapabilityPort {
 
 export interface AgentBackgroundWorkCapabilityPort {
   stopTask?(opts: { sessionId: string; taskId: string }): Promise<void>;
+  /** Read-only tail of one background task's output. */
+  readTaskOutput?(opts: { sessionId: string; taskId: string }): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   /** Work owned by the current native process and whether this send reuses it. */
   promptAdmission?(opts: { sessionId: string; browserEnabled: boolean }): "reuse" | "restart" | undefined;
 }
@@ -703,6 +724,12 @@ export interface AgentAdapter {
     sessionId: string;
     taskId: string;
   }): Promise<void>;
+
+  /** Read the end of one background task's output without a turn. Optional. */
+  readBackgroundTaskOutput?(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
 
   /** Offer input to a running turn without cancelling it. A native receipt
    * establishes delivered/queued/interrupted; local enqueue alone is not an

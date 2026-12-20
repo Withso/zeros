@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, SendQueue } from "../send-queue";
 import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
@@ -18,6 +18,9 @@ import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { remoteGuardGlobals } from "./remote-guard-harness";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import type { ChatThread } from "../../../state/store";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
 const journalModule = await import("../local-queue-journal").catch(() => undefined);
@@ -44,6 +47,8 @@ const names = new Set([
   "resumeQueue",
   "markQueuedDelivery",
   "prioritizeQueued",
+  "syncQueuedOrder",
+  "reorderQueued",
   "cancel",
   "steerQueued",
   "drainNextQueued",
@@ -221,6 +226,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     cancelStalledAdmission: vi.fn(),
     evictUnretainedTranscripts: vi.fn(),
     toast: { error: vi.fn() },
+    backgroundChatToast: (_chatId: string, options: object) => options,
     queueMicrotask,
     activeProviderTurnId: () => "A",
     hasPromptAttachmentReferences: (payload: { bubbleAttachments?: unknown[] }) => !!payload.bubbleAttachments?.length,
@@ -231,6 +237,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
       message: object,
     ) => [...list.filter((m) => m.id !== id), message],
   };
+  Object.assign(context, remoteGuardGlobals(context));
   vm.runInNewContext(code, context);
   context.steerQueuedRef.current = context.actions.steerQueued;
   const finish = async () => {
@@ -1083,6 +1090,56 @@ describe("ARCH receipt-owned optimistic steering", () => {
   });
 });
 
+describe("reordering queued follow-ups", () => {
+  it("moves an entry before another or to the end, and reports no-ops", () => {
+    const queue = new SendQueue<{ bubbleId: string }>();
+    queue.set("chat", ["B", "C", "D"].map(bubbleId => ({ bubbleId })));
+    const order = () => queue.get("chat")!.map(entry => entry.bubbleId);
+    expect(queue.move("chat", "D", "B")).toBe(true);
+    expect(order()).toEqual(["D", "B", "C"]);
+    expect(queue.move("chat", "D", null)).toBe(true);
+    expect(order()).toEqual(["B", "C", "D"]);
+    expect(queue.move("chat", "B", "C")).toBe(false);
+    expect(queue.move("chat", "B", "missing")).toBe(false);
+    expect(queue.move("chat", "missing", null)).toBe(false);
+    expect(order()).toEqual(["B", "C", "D"]);
+  });
+
+  it("sends in the order the user set and keeps the card rows in that order", async () => {
+    const h = setup("claude", "streaming");
+    expect(h.actions.reorderQueued("chat", "D", "B")).toBe(true);
+    expect(h.queue.get("chat")!.map(entry => entry.bubbleId)).toEqual(["D", "B", "C"]);
+    expect(h.store.sessions.chat.messages.map((message: { id: string }) => message.id)).toEqual(["D", "B", "C"]);
+    await h.finish();
+    expect(h.sent.map(args => args[1])).toEqual(["D"]);
+  });
+
+  it("never moves a row that is being delivered", () => {
+    const h = setup("claude", "streaming");
+    h.queue.claim("chat", "C");
+    expect(h.actions.reorderQueued("chat", "C", "B")).toBe(false);
+    h.queue.release("chat", "C");
+    h.queue.get("chat")![2]!.steerRequest = { attemptId: "attempt" };
+    expect(h.actions.reorderQueued("chat", "D", "B")).toBe(false);
+    expect(h.queue.get("chat")!.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
+  });
+
+  it("keeps the new order across a Local restart", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup("claude", "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    before.actions.reorderQueued("chat", "D", "B");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.text)).toEqual(["D", "B", "C"]));
+    const after = setup("claude", "ready", journal);
+    after.queue.delete("chat");
+    after.store.sessions.chat.transcriptState = "resident";
+    after.store.sessions.chat.messages = [];
+    await after.actions.restoreLocalQueue("chat");
+    expect(after.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["D", "B", "C"]);
+  });
+});
+
 describe("Local queued follow-ups across a restart", () => {
   const restart = (journal: LocalQueueJournal) => {
     const h = setup("claude", "ready", journal);
@@ -1331,6 +1388,13 @@ describe("queue pause reasons", () => {
     if (action === "drain") h.actions.drainNextQueued("chat");
     else await h.actions.steerQueued("chat", "B");
     await vi.waitFor(() => expect(reason(h)).toBe("send-failed"));
+    // The message is still queued: the toast's Retry is its Send now.
+    const [title, options] = h.context.toast.error.mock.calls.at(-1)!;
+    expect(title).toBe("Queued message wasn't sent");
+    expect(options.action.label).toBe("Retry");
+    const steer = vi.spyOn(h.context.steerQueuedRef, "current");
+    options.action.onClick();
+    expect(steer).toHaveBeenCalledExactlyOnceWith("chat", "B", true);
   });
 
   it("says the send failed when the agent refuses a first steering attempt", async () => {
@@ -1371,5 +1435,81 @@ describe("queue pause reasons", () => {
     expect(patch).not.toHaveBeenCalled();
     h.actions.pauseQueue("chat", "send-failed");
     expect(patch).toHaveBeenCalledExactlyOnceWith("chat", { queuePaused: true, queuePauseReason: "send-failed" });
+  });
+});
+
+describe("remote conversations never use the Local queue or journal", () => {
+  const REMOTE = "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555";
+  const row = (patch: Partial<ChatThread>): ChatThread => ({ id: "chat", folder: "/repo", agentId: "claude", agentName: "Claude",
+    model: null, effort: "medium", permissionMode: "auto", title: "Fixture chat", createdAt: 1, updatedAt: 1, ...patch });
+  // Session ownership (an ordinary execution id behind a remote cwd) and
+  // stored chat ownership (the row names a remote host) are both remote.
+  const owners: Array<[string, (h: ReturnType<typeof setup>) => void]> = [
+    ["a remote session cwd", h => { h.store.sessions.chat.cwd = REMOTE; }],
+    ["a remote stored folder", () => { useWorkspaceStore.setState({ chats: [row({ folder: REMOTE })] }); }],
+    ["a remote stored parent", () => { useWorkspaceStore.setState({ chats: [row({ parentChatId: `${REMOTE}/parent` })] }); }],
+  ];
+  const originalChats = useWorkspaceStore.getState().chats;
+  // The workspace store schedules draft persistence on a renderer timer.
+  beforeEach(() => { vi.stubGlobal("window", globalThis); });
+  afterEach(() => { useWorkspaceStore.setState({ chats: originalChats }); vi.unstubAllGlobals(); });
+  const spyJournal = () => {
+    const journal = createMemoryLocalQueueJournal();
+    return Object.assign(journal, { write: vi.fn(journal.write.bind(journal)), read: vi.fn(journal.read.bind(journal)) });
+  };
+
+  it.each(owners)("refuses an AGENT_PROMPT send for %s before queueing, journaling or the optimistic bubble", async (_label, own) => {
+    const journal = spyJournal(), h = setup("claude", "ready", journal), notify = vi.fn();
+    h.context.notifyRemoteUnavailable = notify;
+    h.context.localQueueReadRef.current.add("chat");
+    own(h);
+    const messages = h.store.sessions.chat.messages, queued = h.queue.get("chat");
+    await expect(h.actions.sendPrompt("chat", "Remote prompt")).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await Promise.resolve();
+    expect(notify).toHaveBeenCalledExactlyOnceWith("chat");
+    expect(h.sent).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.context.bridge.send).not.toHaveBeenCalled();
+    expect(h.queue.get("chat")).toBe(queued);
+    expect(h.store.sessions.chat.messages).toBe(messages);
+    expect(h.store.setPendingLocalTurn).not.toHaveBeenCalled();
+    expect(journal.write).not.toHaveBeenCalled();
+  });
+
+  it.each(owners)("never reads or writes the Local journal for %s", async (_label, own) => {
+    const journal = spyJournal(), h = setup("claude", "ready", journal);
+    own(h);
+    h.context.localQueueReadRef.current.add("chat");
+    h.actions.saveLocalQueue("chat");
+    h.context.localQueueReadRef.current.delete("chat");
+    h.store.sessions.chat.transcriptState = "resident";
+    await h.actions.restoreLocalQueue("chat");
+    h.actions.discardLocalQueue("chat");
+    await Promise.resolve();
+    expect(journal.write).not.toHaveBeenCalled();
+    expect(journal.read).not.toHaveBeenCalled();
+  });
+
+  it.each(owners)("neither steers nor flushes queued content for %s", async (_label, own) => {
+    const h = setup("claude", "ready"), notify = vi.fn();
+    h.context.notifyRemoteUnavailable = notify;
+    own(h);
+    expect(await h.actions.steerQueued("chat", "B", true)).toBe(false);
+    h.actions.drainNextQueued("chat");
+    await Promise.resolve();
+    expect(h.sent).toEqual([]);
+    expect(h.dispatches).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.context.bridge.send).not.toHaveBeenCalled();
+    expect(h.queue.isSending("chat", "B")).toBe(false);
+    expect(notify).toHaveBeenCalledWith("chat");
+  });
+
+  it("still journals the same queue for a Local session (control)", async () => {
+    const journal = spyJournal(), h = setup("claude", "ready", journal);
+    h.context.localQueueReadRef.current.add("chat");
+    useWorkspaceStore.setState({ chats: [row({})] });
+    h.actions.saveLocalQueue("chat");
+    await vi.waitFor(() => expect(journal.write).toHaveBeenCalledOnce());
   });
 });

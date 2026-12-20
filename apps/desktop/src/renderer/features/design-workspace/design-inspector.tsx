@@ -51,12 +51,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cn } from "../../shared/ui/cn";
 import {
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
+  IconButton,
   Input,
   Label,
   ScrollArea,
@@ -67,7 +62,6 @@ import {
   SelectValue,
   Tabs,
   TabsContent,
-  TabsList,
   TabsTrigger,
   Tooltip,
   toast,
@@ -84,8 +78,6 @@ import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
   designAutoLayoutFlow,
-  designAutoLayoutUpdates,
-  designInferredAutoLayoutFlow,
   designFrameRootFixedStyles,
   designHugFrameSize,
   designSizingMode,
@@ -95,8 +87,8 @@ import {
 } from "./design-auto-layout-values";
 import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
-import { DesignPagePicker } from "./design-page-picker";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
+import { useDesignFramePlayback } from "./state/design-frame-playback";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
 import {
@@ -116,7 +108,7 @@ import {
 } from "./design-token-picker";
 import { DesignFieldOverlays, readDesignCardField } from "./design-style-card";
 import { designInputResetsOnAltBackspace, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
-import { designComputedValueBrief, designControlBoundValueBrief, designForcedValueBrief } from "./design-agent-brief";
+import { designComputedValueBrief, designControlBoundValueBrief, designCreateComponentBrief, designForcedValueBrief } from "./design-agent-brief";
 import { DesignStyledByLine } from "./design-styled-by";
 import { DesignHeldStateNote, DesignStateVariantNote, useDesignHeldReadOnly } from "./design-state-picker";
 import { designDeclaredVariants, showDesignComponentVariant, useDesignComponentVariantStore, useDesignShownComponentState } from "./state/design-component-variants";
@@ -175,8 +167,10 @@ import {
   type DesignLayoutAction,
   type DesignLayoutFieldOptions,
 } from "./design-layout-values";
-import { blockingDesignLintReason, frameBlockingDesignLintErrors } from "./design-lint-summary";
+import { DesignFrameLintBadge } from "./design-frame-lint-badge";
+import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesignLintErrors } from "./design-lint-summary";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
@@ -226,6 +220,7 @@ import {
   captureDesignRuntimeScreenshot,
   clearDesignNodeStylePreviewTransient,
   previewDesignNodeGeometry,
+  selectDesignNode,
   selectDesignTargets,
   setDesignNodeVisibility,
   settleDesignHistorySelection,
@@ -248,9 +243,6 @@ import {
   updateDesignNodeStylesCached,
   moveDesignComponentCached, hasPendingDesignEdits } from "./state/design-workspace-cache";
 import {
-  DEFAULT_DESIGN_WORKSPACE_VIEW,
-  DESIGN_MAX_ZOOM,
-  DESIGN_MIN_ZOOM,
   designWorkspaceView,
   captureDesignPageOwner,
   isCurrentDesignPageOwner,
@@ -266,9 +258,9 @@ import {
   paintDesignInspectorPreviewDetails,
   paintedDesignFrameGeometry,
 } from "./design-workspace-overlays";
-import { type DesignCanvasZoomActions, type DesignInspectorProps } from "./design-workspace-types";
+import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -329,11 +321,6 @@ interface InspectorEditFieldProps {
   /** The token types this field takes; null offers no picker. */
   tokenAccepts?: readonly DesignTokenType[] | null;
   onDetachToken?: () => void;
-  motion?: {
-    modeActive: boolean;
-    trackActive: boolean;
-    onAddKeyframe: () => void;
-  };
   onPreview?: (value: string) => Promise<unknown> | void;
   onCancelPreview?: () => Promise<unknown> | void;
   onCommit: (value: string) => Promise<unknown>;
@@ -432,130 +419,6 @@ function focusInspectorCanvasViewport(from: Element): void {
   inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
 
-/** Shift+0/1/2 are handled on the canvas, not by this menu. */
-function DesignZoomMenu({
-  zoom,
-  disabled,
-  historyOwner,
-  zoomActionsRef,
-}: {
-  zoom: number;
-  disabled: boolean;
-  historyOwner: string | undefined;
-  zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
-}) {
-  const percentage = Math.round(zoom * 100);
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(String(percentage));
-  const inputRef = useRef<HTMLInputElement>(null);
-  // As in Figma, the menu opens with its percentage selected for typing; the
-  // menu focuses itself on mount, so the field takes focus a frame later.
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => inputRef.current?.select());
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
-  const commitDraft = () => {
-    const match = /^(\d+(?:[.,]\d*)?|[.,]\d+)\s*%?$/.exec(draft.trim());
-    const value = match ? Number(match[1]!.replace(",", ".")) : NaN;
-    if (Number.isFinite(value) && value > 0) zoomActionsRef.current?.zoomTo(value / 100);
-    setOpen(false);
-  };
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next) => {
-        if (next) setDraft(String(percentage));
-        setOpen(next);
-      }}
-    >
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          className="text-fg2 h-7 min-w-12 px-2 text-xs tabular-nums"
-          disabled={disabled}
-          aria-label={`Canvas zoom ${percentage}%`}
-        >
-          {percentage}%
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        data-design-history-owner={historyOwner}
-        align="end"
-        className="w-48"
-      >
-        <div className="p-1">
-          <Input
-            ref={inputRef}
-            size="compact"
-            aria-label="Zoom percentage"
-            inputMode="decimal"
-            className="text-xs tabular-nums"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              // The menu's typeahead and arrow keys must not take the field's keys.
-              if (event.key !== "Escape") event.stopPropagation();
-              if (event.key === "Enter") {
-                event.preventDefault();
-                commitDraft();
-              } else if (
-                event.key === "ArrowDown" &&
-                !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
-              ) {
-                event.preventDefault();
-                event.currentTarget
-                  .closest('[role="menu"]')
-                  ?.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled])')
-                  ?.focus();
-              }
-            }}
-          />
-        </div>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          disabled={zoom >= DESIGN_MAX_ZOOM}
-          aria-label="Zoom in"
-          onSelect={() => zoomActionsRef.current?.zoomIn()}
-        >
-          <span>Zoom in</span>
-          <DropdownMenuShortcut>+</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={zoom <= DESIGN_MIN_ZOOM}
-          aria-label="Zoom out"
-          onSelect={() => zoomActionsRef.current?.zoomOut()}
-        >
-          <span>Zoom out</span>
-          <DropdownMenuShortcut>−</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem aria-label="Zoom to fit" onSelect={() => zoomActionsRef.current?.zoomToFit()}>
-          <span>Zoom to fit</span>
-          <DropdownMenuShortcut>⇧1</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem aria-label="Zoom to selection" onSelect={() => zoomActionsRef.current?.zoomToSelection()}>
-          <span>Zoom to selection</span>
-          <DropdownMenuShortcut>⇧2</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {DESIGN_ZOOM_MENU_STEPS.map((step) => (
-          <DropdownMenuItem
-            key={step}
-            aria-label={`Zoom to ${step * 100}%`}
-            onSelect={() => zoomActionsRef.current?.zoomTo(step)}
-          >
-            <span>Zoom to {step * 100}%</span>
-            {step === 1 ? <DropdownMenuShortcut>⇧0</DropdownMenuShortcut> : null}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;
-
 export function InspectorEditField({
   numericValue,
   icon,
@@ -576,7 +439,6 @@ export function InspectorEditField({
   token,
   tokenAccepts = null,
   onDetachToken,
-  motion,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -886,7 +748,7 @@ export function InspectorEditField({
         setPresentedDraft(baseline);
       if (!previewDirtyRef.current)
         void Promise.resolve(cancelPreviewRef.current?.()).catch(() => {});
-      toast.error(`Couldn't update ${label.toLowerCase()}`, {
+      toast.error(`Couldn’t update ${label.toLowerCase()}`, {
         description: errorMessage(fieldError),
       });
     }
@@ -925,7 +787,6 @@ export function InspectorEditField({
     Boolean(token) && !typingOverToken && !focused && draft === String(value);
   const showUnit =
     !compact && !tokenShown && Boolean(presentation.unit) && unitOptions.length > 0;
-  const motionPersistent = Boolean(motion?.trackActive);
 
   return (
     <div
@@ -943,8 +804,6 @@ export function InspectorEditField({
         data-design-theme-mark={origin.themed ? "" : undefined}
         aria-readonly={origin.lock ? true : undefined}
         data-design-layout-field={compact ? "" : undefined}
-        data-design-motion-field={motion ? "" : undefined}
-        data-design-motion-tracked={motionPersistent ? "" : undefined}
         className="zd-field zd-inspector-field relative overflow-hidden"
       >
         <button
@@ -1260,7 +1119,6 @@ export function InspectorEditField({
           <span
             className="zd-field-token-detach"
             data-design-token-action={token.missing ? "always" : "hover"}
-            data-design-token-motion={motion ? "" : undefined}
           >
           <DesignTokenDetachButton
             disabled={disabled}
@@ -1272,13 +1130,13 @@ export function InspectorEditField({
               // The token's resolved value, written as a plain value; an
               // empty reading would remove the declaration instead.
               if (!String(value).trim()) {
-                toast.error("Couldn't detach the token", {
+                toast.error("Couldn’t detach the token", {
                   description: "The layer has not reported its value yet.",
                 });
                 return;
               }
               void onCommit(String(value)).catch((fieldError) =>
-                toast.error(`Couldn't update ${label.toLowerCase()}`, {
+                toast.error(`Couldn’t update ${label.toLowerCase()}`, {
                   description: errorMessage(fieldError),
                 }),
               );
@@ -1341,42 +1199,6 @@ export function InspectorEditField({
             </SelectContent>
           </Select>
         ) : null}
-        {motion ? (
-          <div
-            className={cn(
-              "zd-field-motion absolute inset-y-0 right-0 flex items-center",
-              motionPersistent && "zd-field-motion-active",
-            )}
-          >
-            <Tooltip
-              label={motion.trackActive ? "Add keyframe" : "Animate"}
-            >
-              <button
-                type="button"
-                disabled={disabled}
-                className="zd-field-keyframe"
-                aria-label={
-                  motion.trackActive
-                    ? `Add ${label} keyframe at the playhead`
-                    : `Animate ${label}`
-                }
-                onPointerDown={(event) => event.stopPropagation()}
-                onBlur={(event) => {
-                  if (fieldRef.current?.contains(event.relatedTarget)) return;
-                  void commit();
-                }}
-                onClick={motion.onAddKeyframe}
-              >
-                <Diamond
-                  className={cn(
-                    "size-3",
-                    motion.trackActive && "fill-current",
-                  )}
-                />
-              </button>
-            </Tooltip>
-          </div>
-        ) : null}
       </div>
     </div>
   );
@@ -1402,7 +1224,7 @@ function InspectorFrameGeometryField({
   return <InspectorEditField {...field} value={shown} />;
 }
 
-const InspectorStyleField = React.memo(function InspectorStyleField({
+export const InspectorStyleField = React.memo(function InspectorStyleField({
   workspaceId,
   frame,
   nodeId,
@@ -1421,9 +1243,6 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
   onPreviewStyles,
   onCancelPreview,
   onCommitStyles,
-  motionModeActive,
-  motionTrackActive,
-  onAddMotionKeyframe,
   onDetachToken,
   selection,
   active,
@@ -1447,20 +1266,17 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
   revalidating?: boolean;
   active: boolean;
   applied: boolean;
-  onPreviewStyles: (
+  onPreviewStyles?: (
     styles: Record<string, string | null>,
     perNode?: (nodeId: string) => Record<string, string | null>,
   ) => void | Promise<void>;
-  onCancelPreview: () => void | Promise<void>;
+  onCancelPreview?: () => void | Promise<void>;
   onCommitStyles: (
     styles: Record<string, string | null>,
     perNode?: (nodeId: string) => Record<string, string | null>,
     intent?: "reset" | "token" | "detach",
     options?: DesignGestureCommit,
   ) => Promise<void>;
-  motionModeActive: boolean;
-  motionTrackActive: boolean;
-  onAddMotionKeyframe: (property: string, value: string) => void;
   /** Writes each selected layer's own resolved value over its token. */
   onDetachToken?: (properties: readonly string[]) => void;
 }) {
@@ -1596,16 +1412,16 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
         stepping: (on) => {
           steppingRef.current = on;
         },
-        preview: (styles, perNode) => void Promise.resolve(onPreviewStyles(styles, perNode)).catch(() => {}),
+        preview: (styles, perNode) => void Promise.resolve(onPreviewStyles?.(styles, perNode)).catch(() => {}),
         previewLayout: (action) => void Promise.resolve(onPreviewLayoutAction?.(action)).catch(() => {}),
-        cancel: () => void Promise.resolve(onCancelPreview()).catch(() => {}),
+        cancel: () => void Promise.resolve(onCancelPreview?.()).catch(() => {}),
         commit: (styles, perNode) =>
           void onCommitStyles(styles, perNode, undefined, { gesture: true }).catch((error) =>
-            toast.error(`Couldn't update ${label.toLowerCase()}`, { description: errorMessage(error) }),
+            toast.error(`Couldn’t update ${label.toLowerCase()}`, { description: errorMessage(error) }),
           ),
         commitLayout: (action) =>
           void Promise.resolve(onLayoutAction?.(action, { gesture: true })).catch((error) =>
-            toast.error(`Couldn't update ${label.toLowerCase()}`, { description: errorMessage(error) }),
+            toast.error(`Couldn’t update ${label.toLowerCase()}`, { description: errorMessage(error) }),
           ),
       })
     : undefined;
@@ -1640,21 +1456,11 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
       disabled={disabled || options?.disabled}
       revalidating={revalidating && !options?.disabled}
       applied={applied}
-      motion={
-        motionModeActive
-          ? {
-              modeActive: true,
-              trackActive: motionTrackActive,
-              onAddKeyframe: () =>
-                onAddMotionKeyframe(property, displayedValue || computedValue),
-            }
-          : undefined
-      }
       onPreview={(next) => {
         steppingRef.current = false;
         return options?.geometry && onPreviewLayoutAction
           ? onPreviewLayoutAction(layoutAction(next))
-          : onPreviewStyles(styleUpdate(next));
+          : onPreviewStyles?.(styleUpdate(next));
       }}
       onCancelPreview={onCancelPreview}
       onCommit={(next) => {
@@ -1815,8 +1621,8 @@ const NO_BOUND_STYLES: Readonly<Record<string, readonly string[]>> = Object.free
 const SHARED_HEIGHT = <span key="size:y" data-design-size-axis-shared="y" hidden />;
 /** What the inspector edits for a selection. A control is the only way to
  * change a component from outside, so an instance shows its size and Controls,
- * a part or slot its instance's Controls, and a main Controls and Style with
- * no CSS tab; plain layers keep Style and CSS. */
+ * a part or slot its instance's Controls, and a main Controls and Design with
+ * no Code tab; plain layers keep Design and Code. */
 export type DesignInspectorSelectionKind =
   | "ordinary"
   | "main-root"
@@ -1943,7 +1749,7 @@ export function rememberDesignInspectorSelectionTab(
   if (similarKey !== exactKey) rememberDesignInspectorTab(preferences, similarKey, value);
 }
 
-export function designInspectorPanelState(activeTab: DesignInspectorTab, tab: DesignInspectorTab) {
+export function designInspectorPanelState(activeTab: DesignInspectorTab | null, tab: DesignInspectorTab) {
   const active = activeTab === tab;
   return { active, inert: !active, ariaHidden: !active };
 }
@@ -1955,7 +1761,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   workspaceId,
   pages,
   activePageId,
-  pageFrames,
   folder,
   frame,
   frameSelected,
@@ -1967,20 +1772,24 @@ export const DesignInspector = React.memo(function DesignInspector({
   active,
   canvasBackground,
   onCanvasBackgroundChange,
-  motionTimelineOpen,
-  motionProperties,
-  onOpenMotionTimeline,
   zoomActionsRef,
   onAskAgent,
   panelVisible = true,
+  layersShown = false,
+  onLayersShownChange,
   selectionSettlingRef,
 }: DesignInspectorProps) {
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
+  const playback = useDesignFramePlayback(workspaceId);
   const tokenCatalog = useDesignFrameTokenCatalog(workspaceId, frame?.file);
   // Cloud workspaces have no Design preview; the control stays visible and inert.
   const previewAllowed = !isCloudWorkspace(workspaceId);
   const previewDirectoryId = useDesignWorkspaceUiStore(state =>
     workspaceId ? state.byWorkspace[workspaceId]?.directoryId : undefined,
+  );
+  // The whole selection, across frames: Create component is for one target.
+  const selectedTargetCount = useDesignWorkspaceUiStore(state =>
+    workspaceId ? state.byWorkspace[workspaceId]?.selectedTargets?.length ?? 0 : 0,
   );
   const pendingHistoryByOwnerRef = useRef(new Map<string, number>());
   const previewOwner = useMemo(() => ({
@@ -2066,15 +1875,13 @@ export const DesignInspector = React.memo(function DesignInspector({
     () => frameBlockingDesignLintErrors(lint?.violations ?? [], frame?.file),
     [lint, frame?.file],
   );
+  const frameFindings = useMemo(
+    () => (frame && designLintFindingsByFrame(lint?.violations ?? []).get(frame.file)) || [],
+    [lint, frame],
+  );
   const firstBlockingReason = errors[0]
     ? blockingDesignLintReason(errors[0])
     : null;
-  const zoom = useDesignWorkspaceUiStore((state) =>
-    workspaceId
-      ? (state.byWorkspace[workspaceId]?.zoom ??
-        DEFAULT_DESIGN_WORKSPACE_VIEW.zoom)
-      : DEFAULT_DESIGN_WORKSPACE_VIEW.zoom,
-  );
   const [frameAction, setFrameAction] = useState<"export" | null>(null);
   const [exportScale, setExportScale] = useState(1);
   // A slot takes layers, not styles: its frame is the main's.
@@ -2170,13 +1977,13 @@ export const DesignInspector = React.memo(function DesignInspector({
           void restoreDesignPageHistorySelection(workspaceId, owner, result, direction, (itemId, page) => {
             setDesignCanvasItemSelection(designCanvasItemOwner(workspaceId, owner.directoryId, page.id), itemId);
           }).catch((selectionError: unknown) => {
-            toast.error("Couldn't save the restored frame selection", {
+            toast.error("Couldn’t save the restored frame selection", {
               description: errorMessage(selectionError),
             });
           });
         })
         .catch((historyError: unknown) => {
-          toast.error(`Couldn't ${direction} the design edit`, {
+          toast.error(`Couldn’t ${direction} the design edit`, {
             description: errorMessage(historyError),
           });
         })
@@ -2228,7 +2035,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     void queueInspectorAction(() => saveDesigns(workspaceId))
       .then(() => toast.dismiss(`design-save:${workspaceId}`))
       .catch((saveError: unknown) => {
-        toast.error("Couldn't save design draft", {
+        toast.error("Couldn’t save design draft", {
           description: errorMessage(saveError),
           id: `design-save:${workspaceId}`,
           duration: Infinity,
@@ -2276,7 +2083,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           !designShiftAConvertsInPlace([context.elementDetails]))) return;
         event.preventDefault();
         void layoutShortcutRef.current({ type: "auto-layout", flow: "column", infer: true }).catch((error: unknown) =>
-          toast.error("Couldn't add auto layout", { description: errorMessage(error) }));
+          toast.error("Couldn’t add auto layout", { description: errorMessage(error) }));
         return;
       }
       dispatchDesignWorkspaceShortcut(event, editableTarget, {
@@ -2324,7 +2131,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           : frame.title,
       );
     } catch (exportError) {
-      toast.error("Couldn't export the design", {
+      toast.error("Couldn’t export the design", {
         description: errorMessage(exportError),
       });
     } finally {
@@ -3032,7 +2839,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         return details ? readDesignComputedStyle(details.styles, property) : undefined;
       });
       if (updates.length === 0) {
-        toast.error("Couldn't detach the token", {
+        toast.error("Couldn’t detach the token", {
           description: "The selected layers have not reported their values yet.",
         });
         return;
@@ -3043,7 +2850,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         (nodeId) => byNode.get(nodeId) ?? {},
         "detach",
       ).catch((error) =>
-        toast.error("Couldn't detach the token", { description: errorMessage(error) }),
+        toast.error("Couldn’t detach the token", { description: errorMessage(error) }),
       );
     },
     [commitSelectedStyles],
@@ -3060,7 +2867,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         ...companion,
         ...Object.fromEntries(properties.map((property) => [property, next])),
       }, undefined, "token").catch((error) =>
-        toast.error("Couldn't use the token", { description: errorMessage(error) }),
+        toast.error("Couldn’t use the token", { description: errorMessage(error) }),
       );
     },
     [commitSelectedStyles],
@@ -3082,7 +2889,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       // The canvas shows it at once, as a typed commit does, before the save.
       void previewSelectedStyles(styles, perNode).catch(() => {});
       void commitSelectedStyles(styles, perNode, "reset").catch((error) =>
-        toast.error("Couldn't reset the value", { description: errorMessage(error) }),
+        toast.error("Couldn’t reset the value", { description: errorMessage(error) }),
       );
     },
     [commitSelectedStyles, previewSelectedStyles],
@@ -3298,12 +3105,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           // lay out, exactly as they are.
           if (action.type === "auto-layout" && action.infer &&
             (liveChildren.length === 0 || details.some((node) => designAutoLayoutFlow(node) !== "none"))) return null;
-          updates =
-            action.type === "auto-layout"
-              ? designAutoLayoutUpdates(details, liveChildren,
-                  action.infer ? designInferredAutoLayoutFlow(liveChildren) : action.flow,
-                  { drawnSpacing: action.infer === true })
-              : designLayoutChildUpdates(details, liveChildren, action);
+          updates = designContainerUpdates(details, liveChildren, action);
         } else if (action.type === "sizing" && action.mode === "relative") {
           // A percentage resolves against the parent, so each layer reads its
           // own parent's padding.
@@ -3769,9 +3571,6 @@ export const DesignInspector = React.memo(function DesignInspector({
         disabled={styleEditsDisabled || !styleActive}
         revalidating={!elementDetails && !editsDisabled && styleActive}
         applied={applied}
-        motionModeActive={motionTimelineOpen}
-        motionTrackActive={motionProperties.includes(property)}
-        onAddMotionKeyframe={onOpenMotionTimeline}
         onPreviewStyles={previewSelectedStyles}
         onCancelPreview={clearSelectedStylePreview}
         onCommitStyles={commitSelectedStyles}
@@ -3897,10 +3696,12 @@ export const DesignInspector = React.memo(function DesignInspector({
     : designInspectorTabForSelection(tabPreferencesRef.current, inspectorTabKey, similarTabKey);
   const inspectorTabs = designInspectorTabs(selectionKind);
   const activeTab = designInspectorActiveTab(selectionKind, storedTab) ?? "style";
+  // Under the Layers tab no inspector panel is shown, so none of them edits.
+  const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
   // live while whichever panel holds them is shown.
-  const styleActive = selectionKind === "instance" ? activeTab === "options" : inspectorTabs.includes("style") && activeTab === "style";
-  const cssActive = activeTab === "css";
+  const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
+  const cssActive = shownTab === "css";
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1
@@ -3926,7 +3727,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     // A part's layer on the main has the id the part was made from.
     const nodeId = part ? part.replace(/#.*$/, "") : null;
     void selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, ...(nodeId ? { nodeId } : {}) }] })
-      .catch((error) => toast.error("Couldn't open the main component", { description: errorMessage(error) }));
+      .catch((error) => toast.error("Couldn’t open the main component", { description: errorMessage(error) }));
   };
   // A components/ file is not on the canvas; moving it there makes it a main
   // frame like any other, which Edit main then opens.
@@ -3936,7 +3737,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     if (component.frame) return openMain(component.file, part);
     void moveDesignComponentCached(workspaceId, instanceHost.component, activePageId ?? undefined)
       .then((moved) => openMain(moved.frame.file, part, moved.frame.pageId))
-      .catch((error) => toast.error("Couldn't move the main to the canvas", { description: errorMessage(error) }));
+      .catch((error) => toast.error("Couldn’t move the main to the canvas", { description: errorMessage(error) }));
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
@@ -3965,28 +3766,54 @@ export const DesignInspector = React.memo(function DesignInspector({
       nodeId: elementDetails.oid,
       visible: true,
     }).catch((error) => {
-      toast.error("Couldn't show the layer", { description: errorMessage(error) });
+      toast.error("Couldn’t show the layer", { description: errorMessage(error) });
     });
   };
-  const zoomMenu = (
-    <DesignZoomMenu
-      zoom={zoom}
-      disabled={!active || !workspaceId}
-      historyOwner={workspaceId ?? undefined}
-      zoomActionsRef={zoomActionsRef}
-    />
+  // Q3: a frame plays from here, not from its label. While it plays the
+  // canvas has no selection, so the header names the playing frame with Stop.
+  const playing = playback?.playing ?? null;
+  const playableFrame = playback && !playing && frame && frameSelected && !selectedNodeId &&
+    styleNodeIds.length <= 1 && frame.kind !== "text" ? frame : null;
+  // S4: the header offers Create component for a frame or a layer that is not
+  // a component yet. Zeros cannot make one itself, so it asks the agent.
+  // The selection's kind, not the header's derived flags, which wait on the
+  // panel being active and visible.
+  const componentCandidate = onAskAgent && workspaceId && frame && !playing && (frameSelected || selectedNodeId) &&
+    styleNodeIds.length <= 1 && selectedTargetCount <= 1 && selectionKind === "ordinary" && frame.kind !== "text" &&
+    !frameComponentPresentation && !frame.component && !missingComponent
+    ? {
+        directory: designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? "",
+        file: frame.file,
+        title: frame.title,
+        ...(selectedNodeId && !frameSelected
+          ? { layer: { id: selectedNodeId, name: selectionTitle ?? (namedDetails ? selectionName : "the selected layer") } }
+          : {}),
+      }
+    : null;
+  const playbackButton = (file: string, label: string, stop: boolean) => (
+    <DesignPlaybackButton file={file} label={label} stop={stop} disabled={playback?.disabled} toggle={file => playback?.toggle(file)} />
   );
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
-      <div
-        data-design-inspector-header=""
-        data-design-selection-type={selectionName}
-        data-design-component-of={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}
-        className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3"
-      >
-        {selectionName === "Page" && workspaceId && pages?.length ? (
-          <DesignPagePicker workspaceId={workspaceId} directoryId={previewDirectoryId} pages={pages}
-            activePageId={activePageId} frames={pageFrames ?? []} active={active} />
+      <DesignSelectionHeader type={selectionName}
+        component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
+        {playing ? (
+          <>
+            <FrameIcon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+            <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">
+              {playing.title}
+            </span>
+            <span data-design-frame-playing-status="" className="text-fg3 shrink-0 text-3xxs leading-4">Playing</span>
+            {playbackButton(playing.file, `Stop ${playing.title}`, true)}
+          </>
+        ) : selectionName === "Page" && pages?.length ? (
+          // The page is picked in the top bar; the header only names it.
+          <>
+            <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+            <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">
+              {(pages.find((page) => page.id === activePageId) ?? pages[0]).title}
+            </span>
+          </>
         ) : <>
           {componentHeader || optionsTarget?.kind === "main" || missingComponent
             ? componentHeader
@@ -4045,9 +3872,34 @@ export const DesignInspector = React.memo(function DesignInspector({
           ) : hiddenBy === "ancestor" ? (
             <span data-design-hidden="ancestor" className="text-fg3 shrink-0 text-3xxs leading-4">In a hidden layer</span>
           ) : null}
+          {playableFrame ? playbackButton(playableFrame.file, `Play ${playableFrame.title}`, false) : null}
+          {componentCandidate ? (
+            <Tooltip label="Create component">
+              <IconButton
+                size="compact"
+                data-design-create-component=""
+                label={`Create component from ${componentCandidate.layer?.name ?? componentCandidate.title}`}
+                disabled={!active}
+                onClick={() => onAskAgent?.(designCreateComponentBrief(componentCandidate))}
+              >
+                <ComponentGlyph />
+              </IconButton>
+            </Tooltip>
+          ) : null}
         </>}
-        {inspectorTabs.length > 1 ? null : zoomMenu}
-      </div>
+      </DesignSelectionHeader>
+      {/* The frame's findings: one quiet row, not a chip beside the name. */}
+      {!playing && frame && workspaceId && folder ? (
+        <DesignFrameLintBadge
+          title={frame.title}
+          violations={frameFindings}
+          onSelectLayer={(nodeId) => {
+            void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
+              toast.error("Couldn’t select that design layer", { description: errorMessage(selectionError) });
+            });
+          }}
+        />
+      ) : null}
       {missingComponent ? (
         <MessageRow
           tone="error"
@@ -4150,9 +4002,6 @@ export const DesignInspector = React.memo(function DesignInspector({
                   onPreviewStyles={previewSelectedStyles}
                   onCancelStylePreview={clearSelectedStylePreview}
                   onCommitStyles={commitSelectedStyles}
-                  motionTimelineOpen={motionTimelineOpen}
-                  motionProperties={motionProperties}
-                  onOpenMotionTimeline={onOpenMotionTimeline}
                 />
                 </DesignColorRevalidatingContext.Provider>
               </DesignFieldOverlays>
@@ -4162,7 +4011,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </DesignStyleOriginLabelContext.Provider>
     );
   };
-  const optionsPanel = designInspectorPanelState(activeTab, "options");
+  const optionsPanel = designInspectorPanelState(shownTab, "options");
   // An instance's root size a control drives shows that control in Size.
   const boundSizeControl = (controls: readonly string[], axis: "x" | "y") => controls.length && optionsFrame && controlsTarget?.kind === "instance" && workspaceId ? (
     <React.Suspense key={axis} fallback={null}>
@@ -4186,8 +4035,8 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? { x: boundSizeControl(instanceAxes.width, "x"), y: instanceAxes.heightShared ? SHARED_HEIGHT : boundSizeControl(instanceAxes.height, "y") }
     : undefined;
   const instanceSizeControls = instanceBoundSize ? [...(instanceRootSize?.width ?? []), ...(instanceRootSize?.height ?? [])] : [];
-  const stylePanel = designInspectorPanelState(activeTab, "style");
-  const cssPanel = designInspectorPanelState(activeTab, "css");
+  const stylePanel = designInspectorPanelState(shownTab, "style");
+  const cssPanel = designInspectorPanelState(shownTab, "css");
   // A main's own layers: what its controls drive, statically and as the
   // runtime reported for this layer.
   const mainBoundStyles = workspaceId && frame && styleContext && frameComponentPresentation?.kind === "main" && mainComponent
@@ -4251,7 +4100,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   if (mainBoundSize) for (const name of [...mainSizeControls.width, ...mainSizeControls.height]) inPlaceRef.current.add(name);
 
   // Width, placement, and the popover boundary belong to the floating panel
-  // that stacks this inspector below Layers.
+  // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <aside
       ref={inspectorRef}
@@ -4259,25 +4108,49 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-inspector=""
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
+      data-design-inspector-view={layersShown ? "layers" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <Tabs value={activeTab} onValueChange={(value) => selectInspectorTab(value as DesignInspectorTab)} className="flex min-h-0 flex-1 flex-col">
-        {inspectorSelectionHeader}
-        {/* One panel needs no tab bar: the zoom then sits in the header row. */}
-        {inspectorTabs.length > 1 ? (
-          <PanelHeader data-design-style-panel-header="" size="window">
-            <TabsList aria-label="Inspector" className="h-7">
-              {inspectorTabs.includes("options") ? <TabsTrigger value="options">Controls</TabsTrigger> : null}
-              <TabsTrigger value="style">Style</TabsTrigger>
-              {inspectorTabs.includes("css") ? (
-                <TabsTrigger value="css" disabled={!styleContext && !cssActive}>CSS</TabsTrigger>
-              ) : null}
-            </TabsList>
-            <div className="ml-auto flex items-center gap-0.5">{zoomMenu}</div>
-          </PanelHeader>
+      <Tabs
+        value={shownTab ?? "layers"}
+        onValueChange={(value) => {
+          if (value === "layers") {
+            onLayersShownChange?.(true);
+            return;
+          }
+          onLayersShownChange?.(false);
+          selectInspectorTab(value as DesignInspectorTab);
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {/* S4: the selection's header first, then the tabs. Under Layers the
+            tree starts right under the tabs, with no header above them. */}
+        {layersShown ? null : inspectorSelectionHeader}
+        {/* With Layers offered the strip always shows: it is the way back to
+            Layers for a selection with no tabs of its own. */}
+        {onLayersShownChange || inspectorTabs.length > 1 ? (
+          <DesignInspectorTabs
+            workspaceId={workspaceId}
+            options={inspectorTabs.includes("options")}
+            styleTab={inspectorTabs.includes("style")}
+            layers={!!onLayersShownChange}
+            layersShown={layersShown}
+          >
+            {inspectorTabs.includes("css") ? !styleContext && !cssActive ? (
+              // A disabled tab says why; the span takes the hover the
+              // disabled button does not.
+              <Tooltip label="No CSS to show for this selection">
+                <span data-design-code-tab-reason="" className="inline-flex">
+                  <TabsTrigger value="css" disabled className="disabled:pointer-events-none">Code</TabsTrigger>
+                </span>
+              </Tooltip>
+            ) : (
+              <TabsTrigger value="css">Code</TabsTrigger>
+            ) : null}
+          </DesignInspectorTabs>
         ) : null}
         {/* A shown state changes what Options and Style both display. */}
-        {shownState && frame && workspaceId ? (
+        {shownState && frame && workspaceId && !layersShown ? (
           <DesignStateVariantNote state={shownState} onBack={() => showDesignComponentVariant(workspaceId, frame.file, null)} />
         ) : null}
         {workspaceId && frame && inspectorTabs.includes("options") ? (
@@ -4354,12 +4227,13 @@ export const DesignInspector = React.memo(function DesignInspector({
             ) : null}
 
             {styleTargetNodeId && errors.length > 0 ? (
-              <Tooltip label={`${firstBlockingReason}: ${errors[0]?.message}`}>
-                <section className="bg-red-bg text-red-on-bg flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5">
+              <Tooltip label={`${errors[0]?.message} · ${firstBlockingReason}`}>
+                <section data-design-lint-blocking="" className="bg-red-bg text-red-on-bg flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5">
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span className="text-3xxs min-w-0 flex-1 truncate leading-4">
-                    {firstBlockingReason}
+                    {errors[0]?.message.replace(/\.$/, "")}
                   </span>
+                  <span className="text-3xxs shrink-0 leading-4 opacity-70">· Line {errors[0]?.line}</span>
                 </section>
               </Tooltip>
             ) : null}
@@ -4459,12 +4333,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           data-design-style-panel-css-mode="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           {styleContext && elementDetails ? (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div data-design-base-css-context="" className="border-border1 text-fg2 flex shrink-0 items-center gap-2 border-b px-3 py-2 text-3xxs leading-4">
-                <div className="min-w-0 flex-1">
-                  <div className="text-fg1 font-medium">Base CSS</div>
-                  <div className="truncate">{cssTargetLabel}</div>
-                </div>
-              </div>
+              <DesignBaseCssContext label={cssTargetLabel} />
               <DesignComputedCssEditor
                 key={`${styleOwner.key}:css`}
                 details={elementDetails}

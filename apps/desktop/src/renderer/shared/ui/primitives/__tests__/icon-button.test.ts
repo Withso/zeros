@@ -147,4 +147,27 @@ describe("IconButton semantics", () => {
     // is silently renamed to the wrapper's default label.
     expectTypeOf<IconButtonProps["aria-label"]>().toEqualTypeOf<undefined>();
   });
+
+describe("IconButton accent tone", () => {
+  it("draws accent words and the accent hover on an accent row", () => {
+    const set = classes(render({ tone: "accent" }));
+    for (const cls of ["text-accent-on-bg", "hover:bg-accent-bg-hover", "hover:text-accent-on-bg"]) {
+      expect(set, cls).toContain(cls);
+    }
+    expect(set).not.toContain("text-fg2");
+    expect(set).not.toContain("hover:bg-selected-bg");
+  });
+
+  it("fills a pressed tool with the accent button on an accent row", () => {
+    const set = classes(render({ tone: "accent", "aria-pressed": true }));
+    for (const cls of [
+      "aria-pressed:bg-accent-button-bg",
+      "aria-pressed:text-accent-fg",
+      "aria-pressed:hover:bg-accent-button-hover",
+    ]) {
+      expect(set, cls).toContain(cls);
+    }
+    expect(set).not.toContain("aria-pressed:bg-selected-bg");
+  });
+});
 });

@@ -10,6 +10,7 @@ import type { CloudV2AgentLogins } from "./agent-logins.js";
 import type { CloudV2Workspace } from "./store.js";
 import type { ProxyTokenWorkspace } from "./authority-revision-cache.js";
 import { isCloudV2Token } from "./tokens.js";
+import { credentialVerified } from "./credential-admission.js";
 import { OpenAiModelAvailability } from "./model-availability.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 
@@ -64,7 +65,8 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
 
   app.all(`${CLOUD_V2_PROXY_PREFIX}/:provider/*`, async c => {
     let workspaceId: string | undefined;
-    const response = await reply(c, id => { workspaceId = id; });
+    // Both token kinds identify their workspace only once verified, before any upstream call.
+    const response = await reply(c, id => { workspaceId = id; credentialVerified(c); });
     return logProxyReply(logger, workspaceId, response);
   });
 

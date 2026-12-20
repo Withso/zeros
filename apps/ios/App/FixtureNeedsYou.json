@@ -1,0 +1,20 @@
+[
+  {
+    "msgId": "ask-1",
+    "kind": "text",
+    "payload": "{\"role\": \"user\", \"text\": \"Make the parity tests pass, then clean up the old runner.\"}",
+    "createdAt": 1700000200000
+  },
+  {
+    "msgId": "ask-2",
+    "kind": "text",
+    "payload": "{\"role\": \"agent\", \"text\": \"Two tests fail on the new runner. Before I change them I need one answer and one approval.\"}",
+    "createdAt": 1700000214000
+  },
+  {
+    "msgId": "ask-3",
+    "kind": "question",
+    "payload": "{\"questions\": [{\"id\": \"runner\", \"prompt\": \"Which runner should the parity tests use?\"}]}",
+    "createdAt": 1700000220000
+  }
+]

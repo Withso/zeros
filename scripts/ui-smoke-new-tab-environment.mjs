@@ -353,6 +353,38 @@ export async function runNewTabEnvironmentSmoke({ page, check }) {
   expect(setup.tabs.filter((tab) => tab.terminalId === "setup")).toHaveLength(
     1,
   );
+  await page.evaluate(() => window.__zerosTerminalSmoke.addBuildAction());
+  const closeEnvironment = async () => {
+    await page.keyboard.press("Escape");
+    await expect(submenu).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  };
+  await plus.click();
+  await environment.hover();
+  await expect(submenu.getByRole("menuitem")).toHaveText(["Setup", "Test", "Build"]);
+  await closeEnvironment();
+  const sessions = page.getByRole("tablist", { name: "Terminal sessions" });
+  await sessions.getByRole("tab", { name: "Build", exact: true }).hover();
+  await sessions.getByRole("button", { name: "Run Build", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__zerosTerminalSmoke.pendingRun()))
+    .toBe(true);
+  await page.evaluate(() => window.__zerosTerminalSmoke.finishRun("build"));
+  await plus.click();
+  await environment.hover();
+  await expect(submenu.getByRole("menuitem")).toHaveText(["Setup", "Build", "Test"]);
+  await closeEnvironment();
+  await page.getByRole("button", { name: "Workspace A", exact: true }).click();
+  await plus.click();
+  await environment.hover();
+  await expect(submenu.getByRole("menuitem")).toHaveText(["Setup", "Test", "Build"]);
+  await closeEnvironment();
+  await page.getByRole("button", { name: "Workspace B", exact: true }).click();
+  check(
+    "Environment lists the workspace's last run script first and keeps other workspaces' order",
+    true,
+  );
   await plus.click();
   await search.fill("Test");
   await expect(testResult).toBeVisible();

@@ -77,10 +77,12 @@ export type LoadScenario = { name: string; requests: LoadRequest[]; background: 
   /** Each background statement no request or named operation owns: its shape and the first application frame. */
   unattributed?: string[] };
 const UNATTRIBUTED_DETAIL = 50;
-/** The first frame in this package outside the probe itself and its dependencies. */
+/** The first frame in this package outside the probe itself, the pool wrapper (db.ts, database-wire-census.ts) and
+ * its dependencies. */
 function applicationFrame(stack = ""): string {
   const frame = stack.split("\n").slice(1).map(line => line.trim())
-    .find(line => line.includes("/apps/control-plane/src/") && !line.includes("/test-support/load-budget.ts") && !line.includes("node_modules"));
+    .find(line => line.includes("/apps/control-plane/src/") && !line.includes("/test-support/load-budget.ts") && !line.includes("node_modules")
+      && !/\/apps\/control-plane\/src\/(?:db|database-wire-census)\.ts:/.test(line));
   return frame?.replace(/^at (async )?/, "").replace(/\(?\/.*\/apps\/control-plane\/src\//, "").replace(/\)$/, "") ?? "unknown";
 }
 const emptySql = (): SqlCost => ({ queries: 0, statements: 0, transactions: 0, commits: 0, rollbacks: 0, failures: 0, inFlight: 0, injectedDelayMs: 0,

@@ -71,6 +71,15 @@ export function rememberOrganizationDestination(
   write(entries);
 }
 
+/** `from`'s remembered destination becomes `to`'s, unless it has its own. */
+export function adoptOrganizationDestination(from: string, to: string): void {
+  const entries = read();
+  const row = entries.get(from);
+  if (!row || entries.has(to) || !validDestination(to, row)) return;
+  entries.set(to, row);
+  write(entries);
+}
+
 export function pruneOrganizationDestinations(
   removed: (destination: OrganizationDestination, organizationId: string) => boolean,
 ): void {

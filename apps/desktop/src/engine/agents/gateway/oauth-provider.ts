@@ -47,6 +47,13 @@ export interface BackendCredentials {
    *  proxies (name + secret value). Held here (engine-only) so the value never
    *  touches settings.toml, the renderer, or any agent's command line. */
   header?: { name: string; value: string };
+  /** Values for URL query parameters the server's URL names with the `${zeros.secret}` marker, by decoded parameter
+   *  name, each as written in the URL (still percent-encoded). Applied only when the gateway connects, so the URL
+   *  in settings and zeros.db never holds them. */
+  query?: Record<string, string>;
+  /** A saved sign-in stopped working (the provider refused its renewal or the
+   *  client): "Sign-in expired" rather than never signed in (Cust-MCP-Signin #3). */
+  signInExpired?: true;
 }
 
 /** In-memory credential store keyed by canonical resource URI. The engine owns
@@ -91,6 +98,7 @@ export class OAuthVault {
       if (entry.oauthConfig !== undefined || clientId || scope || (mode && mode !== "auto")) {
         delete entry.tokens;
         delete entry.client;
+        delete entry.signInExpired;
         this.advance(resourceUri);
       }
       entry.oauthConfig = config;
@@ -108,18 +116,22 @@ export class OAuthVault {
     else delete entry.oauthSecret;
     delete entry.tokens;
     delete entry.client;
+    delete entry.signInExpired;
     this.advance(resourceUri);
     this.onChange?.();
   }
   invalidateOAuth(resourceUri: string, scope: "all" | "client" | "tokens" | "verifier"): void {
     const entry = this.creds.get(resourceUri);
     if (!entry) return;
+    if ((scope === "all" || scope === "tokens") && entry.tokens) entry.signInExpired = true;
     if (scope === "all" || scope === "tokens") delete entry.tokens;
     if (scope === "all" || scope === "client") delete entry.client;
     this.onChange?.();
   }
   setTokens(resourceUri: string, tokens: OAuthTokens): void {
-    this.entry(resourceUri).tokens = tokens;
+    const entry = this.entry(resourceUri);
+    entry.tokens = tokens;
+    delete entry.signInExpired;
     this.onChange?.();
   }
   getClient(resourceUri: string): OAuthClientInformationFull | undefined {
@@ -142,6 +154,12 @@ export class OAuthVault {
   }
   hasTokens(resourceUri: string): boolean {
     return !!this.getTokens(resourceUri);
+  }
+  /** While the server asks to sign in: whether a sign-in saved here stopped
+   *  working (tokens it no longer accepts, or ones the SDK dropped). */
+  signInExpired(resourceUri: string): boolean {
+    const entry = this.creds.get(resourceUri);
+    return !!entry?.signInExpired || !!entry?.tokens;
   }
   getHeader(resourceUri: string): { name: string; value: string } | undefined {
     return this.creds.get(resourceUri)?.header;
@@ -281,6 +299,11 @@ export class ZerosOAuthProvider implements OAuthClientProvider {
     }
     const stored = this.deps.vault.getClient(this.vaultKey);
     if (stored) {
+      // Zeros' published identity: the SDK saves only the metadata URL as the
+      // client id, with no redirect_uris. That URL names the exact callback,
+      // so it is current only while it equals today's; a moved port changes it.
+      const metadataUrl = this.clientMetadataUrl;
+      if (metadataUrl && stored.client_id === metadataUrl) return stored;
       // A DCR client is bound to the redirect URI registered with the
       // authorization server. Reusing it after a channel's callback port moves
       // makes the next sign-in fail with redirect_uri mismatch. Invalidate only

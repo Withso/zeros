@@ -59,6 +59,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "shadow", "on"]).default("off"),
   ),
+  /** MCP resolve v2 (mcp/store.ts): a member's own server and an organization server of the same name both run.
+   * Cloud turns follow this alone; a desktop also has to ask with both-run-v1. Default off. */
+  MCP_BOTH_RUN: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   /** zeros_security_event wakes only the streams of the person or organization it names (0301). Default off. */
   SECURITY_EVENT_SCOPED_WAKES: z.preprocess(
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
@@ -272,6 +278,8 @@ export type Config = {
   signInCache?: "off" | "shadow" | "on";
   /** AUTH_SESSION_VERDICTS (session-verdicts.ts). Default off. */
   sessionVerdicts?: "off" | "shadow" | "on";
+  /** MCP_BOTH_RUN (mcp/store.ts). */
+  mcpBothRun?: boolean;
   /** SECURITY_EVENT_SCOPED_WAKES (security-events.ts, local-commands/signals.ts, team-sharing/signals.ts). */
   securityEventScopedWakes?: boolean;
   /** AUTH_EVENTS_PUSH: the security broker proves its LISTEN session (deliveryProof), and an idle /v1/auth/events
@@ -378,10 +386,16 @@ export type CloudV2Config = {
   /** direct-reads-v1: hello records read-capable boots, and POST /workspaces/:id/read/grant mints a Mac's read grant.
    * CLOUD_V2_DIRECT_READS_ENABLED=true; default off. */
   directReads?: boolean;
-  /** direct-grant-life-v1: hello records boots that keep a socket for its grant's `life`, and a terminal or read grant
+  /** Enable creator-only Design grants, preview discovery and Chromium provisioning on new images. Default off. */
+  directDesign?: boolean;
+  /** direct-grant-life-v1: hello records boots that keep a socket for its grant's `life`, and a terminal, read or Design grant
    * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED=true;
    * default off. */
   directGrantLife?: boolean;
+  /** sync-repositories-v1: hello records boots that check a sync grant's repository, GET /workspaces/:id/sync/repositories
+   * lists a workspace's repositories, and a sync grant request that names one gets a grant for it.
+   * CLOUD_V2_SYNC_REPOSITORIES_ENABLED=true; default off. */
+  syncRepositories?: boolean;
   /** An environment-reload long poll that runs out with no wake, under a healthy LISTEN session, answers with no second
    * read. CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED=true; default off. */
   environmentReloadQuiet?: boolean;
@@ -413,6 +427,9 @@ export type CloudV2Config = {
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED=true; default off: a running workspace whose worker went silent with a message
    * waiting or a turn begun is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
   silentWorkerStop?: boolean;
+  /** CLOUD_V2_WORKER_WATCHDOG_ENABLED=true; default off: runtime installs add a root timer that restarts a worker whose
+   * heartbeat stopped advancing (cloud/runtime.ts WORKER_WATCHDOG_SERVICE); off removes it on each VM's next install. */
+  workerWatchdog?: boolean;
   /** Creates return before their GitHub checks, which the lifecycle runs
    * before any VM exists. CLOUD_V2_ASYNC_CREATE_ENABLED=false keeps every
    * create synchronous; unset means enabled. */
@@ -423,6 +440,7 @@ export type CloudV2Config = {
    * repository gets a stopped machine cloned and set up from it, and creates
    * fork that machine, falling back to the direct clone when none is ready. */
   readyCopies?: boolean;
+  botsEnabled?: boolean;
   /** Before a ready copy is promoted, read its checkouts back through one throwaway fork of its archive,
    * CLOUD_V2_READY_COPY_VERIFY_FORK=true. Default off. */
   readyCopyVerifyFork?: boolean;
@@ -487,6 +505,14 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_HELD_HEARTBEAT: with devicePresenceLease, an opted-in desktop whose stream the lease holds is told to
    * heartbeat every 30 minutes instead of 5. Default off. */
   deviceHeldHeartbeat?: boolean;
+  /** CLOUD_V2_DEVICE_PAIRING: paired machines (cloud/local-commands/machines.ts), in Dev previews only. Default off. */
+  devicePairing?: boolean;
+  /** CLOUD_V2_DEVICE_COMMANDS: with devicePairing, a local command may name a paired machine (`device`), whose own key
+   * claims it (cloud/local-commands/requests.ts). Dev previews only. Default off. */
+  deviceCommands?: boolean;
+  /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links), in Dev
+   * previews only. Default off: no routes, no runner and no query. */
+  fileLinks?: boolean;
   /** CLOUD_V2_RELAY_CLIENT_LEASE: a relay app client's runtime admission is held by this process's lease
    * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. Default off. */
   relayClientLease?: boolean;
@@ -557,10 +583,14 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
+  const directDesign = env.CLOUD_V2_DIRECT_DESIGN_ENABLED?.trim().toLowerCase();
+  if (directDesign && !["true", "false"].includes(directDesign)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_DESIGN_ENABLED must be true or false");
   const directReads = env.CLOUD_V2_DIRECT_READS_ENABLED?.trim().toLowerCase();
   if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
   const directGrantLife = env.CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED?.trim().toLowerCase();
   if (directGrantLife && !["true", "false"].includes(directGrantLife)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED must be true or false");
+  const syncRepositories = env.CLOUD_V2_SYNC_REPOSITORIES_ENABLED?.trim().toLowerCase();
+  if (syncRepositories && !["true", "false"].includes(syncRepositories)) throw new Error("Invalid environment: CLOUD_V2_SYNC_REPOSITORIES_ENABLED must be true or false");
   const environmentReloadQuiet = env.CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED?.trim().toLowerCase();
   if (environmentReloadQuiet && !["true", "false"].includes(environmentReloadQuiet)) throw new Error("Invalid environment: CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED must be true or false");
   const directGithub = env.CLOUD_V2_DIRECT_GITHUB_ENABLED?.trim().toLowerCase();
@@ -584,8 +614,13 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const silentWorkerStop = env.CLOUD_V2_SILENT_WORKER_STOP_ENABLED?.trim().toLowerCase();
   if (silentWorkerStop && !["true", "false"].includes(silentWorkerStop))
     throw new Error("Invalid environment: CLOUD_V2_SILENT_WORKER_STOP_ENABLED must be true or false");
+  const workerWatchdog = env.CLOUD_V2_WORKER_WATCHDOG_ENABLED?.trim().toLowerCase();
+  if (workerWatchdog && !["true", "false"].includes(workerWatchdog))
+    throw new Error("Invalid environment: CLOUD_V2_WORKER_WATCHDOG_ENABLED must be true or false");
   const asyncCreate = env.CLOUD_V2_ASYNC_CREATE_ENABLED?.trim().toLowerCase();
   if (asyncCreate && !["true", "false"].includes(asyncCreate)) throw new Error("Invalid environment: CLOUD_V2_ASYNC_CREATE_ENABLED must be true or false");
+  const bots = env.CLOUD_V2_BOTS_ENABLED?.trim().toLowerCase();
+  if (bots && !["true", "false"].includes(bots)) throw new Error("Invalid environment: CLOUD_V2_BOTS_ENABLED must be true or false");
   const readyCopies = env.CLOUD_V2_READY_COPIES_ENABLED?.trim().toLowerCase();
   if (readyCopies && !["true", "false"].includes(readyCopies)) throw new Error("Invalid environment: CLOUD_V2_READY_COPIES_ENABLED must be true or false");
   const readyCopyVerifyFork = env.CLOUD_V2_READY_COPY_VERIFY_FORK?.trim().toLowerCase();
@@ -637,6 +672,12 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceTopicHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOPIC_HEARTBEAT must be off or on");
   const deviceHeldHeartbeat = env.CLOUD_V2_DEVICE_HELD_HEARTBEAT?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceHeldHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_HELD_HEARTBEAT must be off or on");
+  const devicePairing = env.CLOUD_V2_DEVICE_PAIRING?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(devicePairing)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PAIRING must be off or on");
+  const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
+  const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(relayClientLease)) throw new Error("Invalid environment: CLOUD_V2_RELAY_CLIENT_LEASE must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
@@ -700,8 +741,10 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceTopicHeartbeat: deviceTopicHeartbeat === "on",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
+    directDesign: directDesign === "true",
     directReads: directReads === "true",
     directGrantLife: directGrantLife === "true",
+    syncRepositories: syncRepositories === "true",
     environmentReloadQuiet: environmentReloadQuiet === "true",
     directGithub: directGithub === "true",
     historyCadence: historyCadence === "conductor" ? "conductor" : "default",
@@ -713,7 +756,10 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     failedHeal: failedHeal !== "false",
     wakeBreaker: wakeBreaker !== "false",
     silentWorkerStop: silentWorkerStop === "true",
+    workerWatchdog: workerWatchdog === "true",
     readyCopies: readyCopies === "true",
+    // Leased Dev previews support projectless parents only. They must keep ready copies and shared bases off.
+    botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
     personalCloud: personalCloud === "true",
@@ -733,6 +779,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceTokenHandoff: deviceTokenHandoff === "on",
     deviceSyncHints: deviceSyncHints === "on",
     deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
+    devicePairing: devicePairing === "on",
+    deviceCommands: deviceCommands === "on",
+    fileLinks: fileLinks === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     runtimeLiveUpdates: runtimeLiveUpdates === "on",
@@ -1444,6 +1493,7 @@ export function loadConfig(
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
     signInCache: e.AUTH_SIGN_IN_CACHE,
     sessionVerdicts: e.AUTH_SESSION_VERDICTS,
+    mcpBothRun: e.MCP_BOTH_RUN === "on",
     securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
     authEventsPush: e.AUTH_EVENTS_PUSH === "on",
     authEventsResume: e.AUTH_EVENTS_RESUME === "on",

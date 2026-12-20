@@ -21,6 +21,8 @@ import { CloudExecutionMaintenance } from "./maintenance.js";
 import { CloudExecutionSync } from "./sync.js";
 import { executionContextAuthority, matchesExecutionSignature, type VersionedExecutionAuthority } from "./signatures.js";
 import { openExecution, sealExecution } from "./envelope.js";
+import { mcpEditableServers } from "../../mcp/editable.js";
+import { withMcpAccountNames } from "../../mcp/accounts.js";
 import type { ExecutionAuthorizationCache } from "./authorization-cache.js";
 import { EXECUTION_MINIMUM_LIFETIME_MS, assertExecutionLifetime, withExecutionLifetimeRetry } from "./lifetime.js";
 import { backgroundTurnCurrentSql, backgroundTurnHasForegroundSql, reusableBackgroundPromptSql, revokeStaleBackgroundTurns } from "./background-turn.js";
@@ -40,6 +42,8 @@ export type ExecutionContext = { id: string; workspace_id: string; org_id: strin
   provider_session_id: string | null; access_epoch: string; stop_generation: string; worker_boot_id: string; worker_token_hash: Buffer;
   authority: VersionedExecutionAuthority & { signature: string }; source_fingerprint: string | null; agent: CloudV2Agent | null; selection: ExecutionSelection | null;
   state: "active" | "revoked" | "retired"; reason: CloudV2ContextReason | null; expires_at: Date; material: unknown; bootstrap_material_issued: boolean | null;
+  /** D86 (0315): the turn's account per MCP server; null for a turn sealed before. */
+  mcp_accounts?: Record<string, string> | null;
   retirement_id: string | null; retirement_hash: Buffer | null; environment_version_id: string | null; mcp_fingerprint: string | null; intent_id: string | null;
   sender_device_id: string | null; sender_registration_id: string | null; sender_binding_generation: string | null;
   sender_ended_at?: Date | null };
@@ -52,7 +56,10 @@ export const continuationPrincipal = (row: ExecutionContext) => senderEnded(row)
 const senderAccessEnded = () => new HttpError(403, "github_cloud_access_denied", "The person who sent this message no longer has access");
 export type PromptExecutionAdmission = ExecutionAdmission & { agent: CloudV2Agent; selection: ExecutionSelection | null; parentContextId?: string };
 type Config = Extract<CloudV2ControlFrame, { t: "config" }>;
-type Material = { gitIdentity: Config["gitIdentity"]; environment?: CloudWorkspaceEnvironment; mcpServers?: RuntimeMcpServer[] };
+/** `mcpAccounts`: the account each of `mcpServers` signs in with, by server ID; a server absent from it uses the Default
+ * account. Kept with the turn in its own column (mcp_accounts), never in the sealed material a replica re-issues as the
+ * lease, and never sent to the worker: the turn keeps these accounts (D86). */
+type Material = { gitIdentity: Config["gitIdentity"]; environment?: CloudWorkspaceEnvironment; mcpServers?: RuntimeMcpServer[]; mcpAccounts?: Record<string, string> };
 export type ExecutionDeps = {
   authority: CloudExecutionAuthority; logins: CloudExecutionLogins; keys: CloudAgentCredentialKeys; apiUrl: string; proxyBase: string;
   material(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, transaction?: Tx): Promise<Material>;
@@ -60,7 +67,12 @@ export type ExecutionDeps = {
     proxy: () => Promise<{ token: string; expiresAt: number }>): Promise<Config["agents"]>;
   /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. */
   githubToken?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, purpose: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
-  mcpAuthorization?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, id: string, force: boolean): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
+  /** `startedWith`: the IDs of the servers the turn's material delivered. `account`: the account the turn started with for
+   * this server, null for the Default; undefined for a turn sealed before accounts were (it uses the current account). */
+  mcpAuthorization?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, id: string, force: boolean,
+    startedWith: ReadonlySet<string>, account?: string | null): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
+  /** Always allow (mcp-always-allow-v1): McpStore.allowTool as the context's person. */
+  mcpAlwaysAllow?(context: ExecutionContext, id: string, input: { tool: string; readOnly?: boolean }): Promise<{ revision: number }>;
 };
 type PromptRow = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   state: CloudV2PromptState; cancel_requested: boolean; payload: CloudV2Prompt | null; delivery_id: string; dispatch_id: string | null;
@@ -160,10 +172,27 @@ export class CloudExecutionContexts {
   async mcpAuthorization(identity: ExecutionWorker, contextId: string | undefined, id: string, force: boolean) {
     const { context, check } = await this.authorizedContext(identity, contextId, ["turn"]);
     if (senderEnded(context)) throw new HttpError(403, "mcp_access_denied", "The person who sent this message no longer has access");
-    const material = context.material ? openExecution(context.material, envelopeBinding(context), this.deps.keys) as { mcpServers?: RuntimeMcpServer[] } : null;
+    const material = context.material ? openExecution(context.material, envelopeBinding(context), this.deps.keys) as Pick<Material, "mcpServers"> : null;
     if (!material?.mcpServers?.some(server => server.id === id) || !this.deps.mcpAuthorization) throw actorChanged();
-    try { const result = await this.deps.mcpAuthorization(context, check, id, force); await check(); return result; }
+    const startedWith = new Set(material.mcpServers.map(server => server.id));
+    const accounts = context.mcp_accounts;
+    const account = accounts ? Object.hasOwn(accounts, id) ? accounts[id]! : null : undefined;
+    try { const result = await this.deps.mcpAuthorization(context, check, id, force, startedWith, account); await check(); return result; }
     catch (error) { await check(); throw error; }
+  }
+
+  /** Always allow from a turn's Ask card (mcp-always-allow-v1): one tool of one of the turn's servers to Allow, as the
+   * turn's person, who must still be able to change that server's rules (McpStore.allowTool checks, as the
+   * organization route does). Only a turn's own servers, and never after its sender's access ended. */
+  async mcpAlwaysAllow(identity: ExecutionWorker, contextId: string | undefined, id: string, input: { tool: string; readOnly?: boolean }) {
+    const { context, check } = await this.authorizedContext(identity, contextId, ["turn"]);
+    if (senderEnded(context)) throw new HttpError(403, "mcp_access_denied", "The person who sent this message no longer has access");
+    const material = context.material ? openExecution(context.material, envelopeBinding(context), this.deps.keys) as Pick<Material, "mcpServers"> : null;
+    if (!material?.mcpServers?.some(server => server.id === id) || !this.deps.mcpAlwaysAllow) throw actorChanged();
+    await check();
+    // The save loosens one rule and so ends no running turn (0331); its answer is the server's new revision.
+    const { revision } = await this.deps.mcpAlwaysAllow(context, id, input);
+    return { revision };
   }
 
   /** Without a transaction, the check is one read-only transaction (statements-2): the token, the admission snapshot, the
@@ -233,12 +262,14 @@ export class CloudExecutionContexts {
     }
   }
 
-  /** `checkedAt` (performance.now()) is when the last check this call made started; proxy.ts covers its window from it. */
-  async proxyAccess(token: string) {
+  /** `checkedAt` (performance.now()) is when the last check this call made started; proxy.ts covers its window from it.
+   * `verified` runs once the token itself is verified, before any login read or renewal. */
+  async proxyAccess(token: string, verified?: (workspaceId: string) => void) {
     let checkedAt = performance.now();
     const first = await this.tokenContext("proxy", { token });
     let { context } = first;
     if (context.kind !== "turn" || context.agent !== "codex" || !context.selection) throw actorChanged();
+    verified?.(context.workspace_id);
     const selected = () => this.deps.logins.select(context.org_id, context.user_id!, "codex", context.selection!);
     const check = async () => {
       const started = performance.now(), current = await this.cachedTokenContext("proxy", { token });
@@ -683,20 +714,32 @@ export class CloudExecutionContexts {
         // first, not as that trigger's raw error (statements-1 review 2).
         if (!selected && !current.material && current.selection) await this.deps.logins.assertPayer(tx, current.org_id, current.selection);
         let value: Record<string, unknown>;
+        // The accounts the turn's servers sign in with: those sealed with its material, or those it is sealed with now.
+        const accounts = current.material ? current.mcp_accounts : material?.mcpAccounts;
         if (current.material) value = openExecution(current.material, envelopeBinding(current), this.deps.keys) as Record<string, unknown>;
         else {
           const agents = await this.deps.agentConfig({ [current.agent!]: (login ?? selected)!.material }, this.deps.proxyBase,
             async () => ({ token: await this.token(tx, current, "proxy"), expiresAt: current.expires_at.getTime() }));
           const apiAllowed = workspace.api_access && (await tx.query<{ allowed: boolean }>(`SELECT coalesce((SELECT workspace_api_access
             FROM cloud_api_access_settings WHERE org_id=$1 AND user_id=$2),true) AS allowed`, [current.org_id, current.user_id])).rows[0]!.allowed;
-          value = { contextId: current.id, userId: current.user_id, generation: current.generation, ...material, agents,
+          const { mcpAccounts, ...leased } = material ?? ({} as Partial<Material>);
+          value = { contextId: current.id, userId: current.user_id, generation: current.generation, ...leased, agents,
             ...(apiAllowed ? { api: { url: this.deps.apiUrl, token: await this.token(tx, current, "api") } } : {}) };
-          await tx.query("UPDATE cloud_v2_execution_contexts SET material=$2 WHERE id=$1", [current.id, sealExecution(value, envelopeBinding(current), this.deps.keys)]);
+          await tx.query("UPDATE cloud_v2_execution_contexts SET material=$2,mcp_accounts=$3 WHERE id=$1",
+            [current.id, sealExecution(value, envelopeBinding(current), this.deps.keys), mcpAccounts ? JSON.stringify(mcpAccounts) : null]);
         }
+        // mcp-always-allow-v1: the servers whose rules the turn's person may change, as they are now. Lease only, never
+        // the sealed material; the worker route drops it for a worker that does not read it.
+        const servers = (value.mcpServers as RuntimeMcpServer[] | undefined) ?? [];
+        const editable = await mcpEditableServers(tx, current.org_id, current.user_id!, servers.map(server => server.id));
+        // Each server's account name, for the Ask card (mcp-tool-account-v1), as it is now. Added to the lease only, never
+        // to the sealed material, which a replica without the field re-issues; the worker route drops it for older workers.
+        const named = await withMcpAccountNames(tx, current.user_id!, value.mcpServers as RuntimeMcpServer[] | undefined, accounts);
         current = await this.issueLease(tx, current, proof, true);
         await dispatch(tx, current);
         assertExecutionLifetime(current.expires_at.getTime());
-        return CloudV2TurnLeaseSchema.parse({ ...value, expiresAt: current.expires_at.getTime() });
+        return CloudV2TurnLeaseSchema.parse({ ...value, ...(named ? { mcpServers: named } : {}), ...(editable.length ? { mcpEditable: editable } : {}),
+          expiresAt: current.expires_at.getTime() });
         } catch (error) {
           // Same precedence as before: an access or context refusal wins over whatever the writes refused with
           // (a 503 from a login read included).

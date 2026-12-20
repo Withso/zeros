@@ -79,3 +79,26 @@ describe("planBrowserOpen", () => {
     ).toBeNull();
   });
 });
+
+describe("planBrowserOpen in a cloud workspace", () => {
+  const cloudScope =
+    "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+  it("neither creates nor brings forward a Browser tab (⇧⌘B, palette, links)", () => {
+    expect(planBrowserOpen([filesTab()], "files-home", undefined, cloudScope)).toBeNull();
+    const saved = createBrowserTab({ url: "https://example.com/" });
+    expect(planBrowserOpen([filesTab(), saved], "files-home", undefined, cloudScope)).toBeNull();
+    expect(
+      planBrowserOpen([filesTab()], "files-home", { url: "http://localhost:3000/" }, cloudScope),
+    ).toBeNull();
+  });
+
+  it("keeps Local workspaces opening a Browser tab", () => {
+    expect(planBrowserOpen([filesTab()], "files-home", undefined, "/Users/me/app")?.type).toBe(
+      "ADD_WORKBENCH_TAB",
+    );
+    expect(planBrowserOpen([filesTab()], "files-home", undefined, "__ambient__")?.type).toBe(
+      "ADD_WORKBENCH_TAB",
+    );
+  });
+});

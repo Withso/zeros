@@ -29,6 +29,7 @@ const text = (value, thread = threadId, turn = turnId) => {
   notify("item/agentMessage/delta", { threadId: thread, turnId: turn, itemId: "answer", delta: value });
 };
 
+const threadSettings = [];
 input.on("line", async (line) => {
   const frame = JSON.parse(line);
   if (!frame.method) {
@@ -112,9 +113,14 @@ input.on("line", async (line) => {
       turnId = `review-${++nextTurn}`;
       reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
-      text(JSON.stringify({ config: process.argv.find(arg => arg.startsWith("review_model=")), target: params.target }));
+      text(JSON.stringify({ config: process.argv.find(arg => arg.startsWith("review_model=")), target: params.target,
+        ...(threadSettings.length ? { settings: threadSettings } : {}) }));
       complete(); return;
     }
+    case "thread/settings/update":
+      threadSettings.push(params);
+      reply(frame.id, {});
+      return;
     case "turn/start": {
       // turn/start overrides persist on the native thread. Local clears them
       // through the complete default collaboration settings on the next turn.
@@ -211,6 +217,12 @@ input.on("line", async (line) => {
         text("waiting");
         text(JSON.stringify(await response)); complete(); return;
       }
+      if (mode === "elicitation-roundtrip") {
+        const response = ask("mcpServer/elicitation/request", { threadId, turnId, serverName: "Figma", message: "Figma needs a file to open", mode: "form",
+          requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } }, "request-elicitation");
+        text("waiting");
+        text(JSON.stringify(await response)); complete(); return;
+      }
       if (mode === "approval-roundtrip") {
         const response = ask("item/commandExecution/requestApproval", { threadId, turnId, itemId: "native-approval", command: "git status" });
         text("waiting"); text(JSON.stringify(await response)); complete(); return;
@@ -262,6 +274,22 @@ input.on("line", async (line) => {
       } else {
         text(mode === "model" ? params.model : "hello");
       }
+      complete();
+      return;
+    }
+    case "thread/compact/start": {
+      // Codex runs compaction as its own turn and names it only in notifications.
+      if (params.threadId !== threadId) {
+        output({ id: frame.id, error: { code: -32602, message: "Unknown thread" } });
+        return;
+      }
+      turnId = `compact-${++nextTurn}`;
+      reply(frame.id, {});
+      notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
+      notify("item/started", { threadId, turnId, item: { type: "contextCompaction", id: "compaction" } });
+      if (mode === "hold-compaction") return;
+      notify("item/completed", { threadId, turnId, item: { type: "contextCompaction", id: "compaction" } });
+      notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: { totalTokens: 900 }, last: { totalTokens: 120 }, modelContextWindow: 1000 } });
       complete();
       return;
     }

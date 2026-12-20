@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { ChatThread } from "../../../state/store";
 import type { SessionsActions } from "../sessions-context";
 import type { ComposerAttachment } from "../composer-attachments";
-import { retryAgentTurn } from "../retry-agent-turn";
+import { compactAndRetryAgentTurn, retryAgentTurn } from "../retry-agent-turn";
 import { BLANK } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
 
@@ -401,5 +401,95 @@ describe("explicit failed-turn recovery", () => {
       h.dependencies,
     );
     expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+});
+
+describe("compact and retry after a full context", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const compaction = (status: "in_progress" | "completed" | "failed", rawOutput?: unknown): AgentMessage => ({
+    id: "compact-1", kind: "tool", toolCallId: "compact-1", toolKind: "compaction", title: "Compacting", status,
+    createdAt: 3, ...(rawOutput ? { rawOutput } : {}),
+  } as unknown as AgentMessage);
+
+  function compactHarness(initial: Partial<AgentSessionState> = {}) {
+    const h = harness({ sessionId: "native", messages: [prompt, output], ...initial });
+    const compactContext = vi.fn();
+    const dependencies = { ...h.dependencies, sessions: { ...h.dependencies.sessions, compactContext } as unknown as SessionsActions };
+    const run = () => compactAndRetryAgentTurn({ chatId: source.id, prompt, events: [output] }, dependencies);
+    return { ...h, compactContext, run };
+  }
+
+  it("compacts, waits for the row and an idle chat, then resends the same turn", async () => {
+    vi.useFakeTimers();
+    const h = compactHarness();
+    const done = h.run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.compactContext).toHaveBeenCalledExactlyOnceWith(source.id);
+    h.update({ messages: [prompt, output, compaction("in_progress")] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    h.update({ messages: [prompt, output, compaction("completed")] });
+    h.sessions.getCloseActivity.mockReturnValue({ running: true, queuedCount: 0 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 0 });
+    await vi.advanceTimersByTimeAsync(250);
+    await done;
+    expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
+    expect(h.sessions.sendPrompt.mock.calls[0]).toEqual(expect.arrayContaining([source.id, "Continue"]));
+    expect(String((h.sessions.sendPrompt.mock.calls[0] as unknown[])[1])).toContain(prompt.retryText);
+  });
+
+  it("ignores an earlier compaction row and sends nothing when this one fails", async () => {
+    vi.useFakeTimers();
+    const earlier = { ...compaction("completed"), id: "compact-0" } as AgentMessage;
+    const h = compactHarness({ messages: [prompt, output, earlier] });
+    const done = h.run();
+    const failure = expect(done).rejects.toThrow("Not enough messages to compact.");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+    h.update({ messages: [prompt, output, earlier, compaction("failed", { error: "Not enough messages to compact." })] });
+    await vi.advanceTimersByTimeAsync(250);
+    await failure;
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("reports a compaction that never starts", async () => {
+    vi.useFakeTimers();
+    const h = compactHarness();
+    const failure = expect(h.run()).rejects.toThrow("Compaction didn't start");
+    await vi.advanceTimersByTimeAsync(60_250);
+    await failure;
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("abandons quietly when Stop ends the compaction", async () => {
+    vi.useFakeTimers();
+    const h = compactHarness();
+    const done = h.run();
+    await vi.advanceTimersByTimeAsync(250);
+    h.cancel();
+    h.update({ messages: [prompt, output, compaction("completed")] });
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(done).resolves.toBeUndefined();
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("wakes and resumes a cloud chat before compacting it", async () => {
+    vi.useFakeTimers();
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const h = compactHarness({ cwd: folder, sessionId: null });
+    h.chats.set(source.id, { ...source, folder });
+    h.sessions.ensureSession.mockImplementation(async () => { h.update({ sessionId: "native" }); });
+    const done = h.run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.sessions.prepareForSend).toHaveBeenCalledWith(source.id, { id: expect.any(String) });
+    expect(h.sessions.ensureSession).toHaveBeenCalledWith(source.id, "codex", expect.objectContaining({ cwd: folder }));
+    expect(h.compactContext).toHaveBeenCalledOnce();
+    h.update({ messages: [prompt, output, compaction("completed")] });
+    await vi.advanceTimersByTimeAsync(250);
+    await done;
+    expect(h.sessions.recoverCloudPrompt).toHaveBeenCalledWith(source.id, prompt.id);
+    expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
   });
 });

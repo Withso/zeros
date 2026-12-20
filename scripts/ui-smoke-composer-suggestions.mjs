@@ -75,6 +75,10 @@ export async function runCreateReferenceSafetySmoke({ page, check, harnessBase }
   await expect(card.locator("[data-mention-pill]")).toBeVisible();
   check("Create mention clicks are inert without submission, navigation or source reads; removal stays undoable", true);
 
+  await editor.fill("/hel");
+  await expect(page.getByRole("option").filter({ hasText: /Say hello/ })).toBeVisible();
+  check("Create lists the chosen repository's custom commands in /", true);
+
   await editor.fill("Please use /review-agent");
   const commands = page.locator('[data-composer-suggestions="/"]');
   await expect(commands).toHaveAttribute("data-side", "bottom");
@@ -325,16 +329,67 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
   check("Workspace menus stay inside narrow windows and remain readable in both themes", true);
   await runLateSkillSourceSmoke({ page, check, harnessBase });
   await runStoppedCloudSkillsSmoke({ page, check, harnessBase });
+  await runConfirmedSlashCommandSmoke({ page, check, harnessBase });
+}
+
+async function runConfirmedSlashCommandSmoke({ page, check, harnessBase }) {
   await page.goto(`${harnessBase}/harness-composer-editor.html?suggestions`);
   await page.waitForFunction(() => window.__composerHarness?.editor);
-  await page.evaluate(() => window.__setComposerAgent("cursor"));
-  await page.locator(".composer-pm").fill("/comp");
-  await page.getByRole("option").filter({ hasText: "Summarize the conversation to free up context" }).click();
-  const compactActions = await page.evaluate(() => window.__composerActionCalls
-    .filter(action => action === "compact-action" || action === "submit"));
-  expect(compactActions).toEqual(["compact-action"]);
-  await expect(page.locator(".composer-pm")).toHaveText("");
-  check("Cursor /compact uses the existing inline command action without submitting a prompt", true);
+  const editor = page.locator(".composer-pm");
+  const menu = page.locator('[data-composer-suggestions="/"]');
+  const actions = () => page.evaluate(() => window.__composerActionCalls
+    .filter(action => action.endsWith("-action") || action === "submit"));
+  const reset = () => page.evaluate(() => { window.__composerActionCalls.length = 0; });
+  const cases = [
+    { agent: "claude", query: "/cle", name: "clear", pick: option => option.click() },
+    { agent: "claude", query: "/comp", name: "compact", pick: () => editor.press("Enter") },
+    { agent: "codex", query: "/comp", name: "compact", pick: () => editor.press("Tab") },
+    { agent: "cursor", query: "/comp", name: "compact", pick: option => option.click() },
+  ];
+  for (const { agent, query, name, pick } of cases) {
+    // A provider switch dismisses the menu after React commits; let it settle first.
+    await page.evaluate(next => new Promise(done => {
+      window.__setComposerAgent(next);
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    }), agent);
+    await reset();
+    await editor.fill(query);
+    const option = menu.getByRole("option").filter({ has: page.getByText(name, { exact: true }) });
+    await expect(option).toBeVisible();
+    await pick(option);
+    await expect(menu).toHaveCount(0);
+    await expect(editor).toHaveText(`/${name} `);
+    expect(await actions(), `${agent} /${name} pick`).toEqual([]);
+    await editor.press("Enter");
+    await expect(editor).toHaveText("");
+    expect(await actions(), `${agent} /${name} send`).toEqual([`${name}-action`]);
+  }
+  check("Picking /clear or /compact inserts the command, and Enter runs it without sending a prompt (Claude, Codex, Cursor)", true);
+
+  await page.evaluate(() => window.__setComposerAgent("claude"));
+  for (const name of ["clear", "compact"]) {
+    await reset();
+    await editor.fill("");
+    await editor.pressSequentially(`/${name}`);
+    await expect(menu).toBeVisible();
+    await editor.press("Enter");
+    await expect(editor).toHaveText("");
+    expect(await actions(), `typed /${name}`).toEqual([`${name}-action`]);
+    await reset();
+    await editor.fill(`/${name}`);
+    await editor.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await editor.press("Enter");
+    expect(await actions(), `typed /${name} without the menu`).toEqual([`${name}-action`]);
+  }
+  check("Typing /clear or /compact and pressing Enter still runs it at once", true);
+
+  await reset();
+  await editor.fill("/pla");
+  await menu.getByRole("option").filter({ hasText: /Toggle Plan mode/ }).click();
+  expect(await actions()).toEqual(["plan-action"]);
+  await expect(editor).toHaveText("");
+  check("Picking /plan still toggles at once", true);
 }
 
 export async function runLateSkillSourceSmoke({ page, check, harnessBase }) {

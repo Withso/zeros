@@ -13,6 +13,6 @@ sets, whatever the selector's specificity.
 attribute or class that the CSS reads, never a utility class. Assert the
 variant's computed value in a smoke.
 
-**Encoded in.** The `data-motion-active` rule in `design-workspace-ui.css`,
-the animated-diamond check in `ui-smoke-design-workspace`, and eval case
-`unlayered-recipe-beats-utilities`, fixed by `pr:839`.
+**Encoded in.** Eval case `unlayered-recipe-beats-utilities`, fixed by
+`pr:839`. Its CSS rule and smoke check went with the Motion editor's removal;
+the next recipe variant that needs a colour should add its own smoke check.

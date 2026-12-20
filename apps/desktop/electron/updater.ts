@@ -1,4 +1,5 @@
 import { resumeAfterAbortedQuit, runQuitSteps } from "./quit-barrier";
+import { resumeQuitConfirm, skipQuitConfirm } from "./quit-confirm";
 // electron-updater consumes ZIPs and channel metadata; DMGs are for initial installs.
 
 import { app, net, powerMonitor } from "electron";
@@ -534,6 +535,7 @@ function applyAndRelaunch(): void {
     }, INSTALL_WAIT_MS);
     started.timer.unref?.();
     try {
+      skipQuitConfirm();
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
       abortInstall(err instanceof Error ? err.message : String(err));
@@ -561,6 +563,7 @@ function abortInstall(message: string): void {
   console.warn("[updater] install failed:", message);
   // What paused for this quit (a sign-in refresh) resumes.
   resumeAfterAbortedQuit();
+  resumeQuitConfirm();
   publish({ kind: "error", message });
 }
 
@@ -813,6 +816,7 @@ export const processRelaunch: CommandHandler = () => {
     return;
   }
   app.relaunch();
+  skipQuitConfirm();
   // app.exit bypasses before-quit, orphaning the engine. A clean quit is still
   // immediate here: the sidecar shutdown only signals its process tree and does
   // not await it.

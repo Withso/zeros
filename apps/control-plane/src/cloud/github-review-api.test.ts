@@ -179,7 +179,8 @@ describe("cloud published review", () => {
         {
           path: "src/file.ts",
           context: "updated",
-          comments: [{ author: { login: "review-bot", kind: "bot" } }],
+          // Never edited: GitHub reports no lastEditedAt.
+          comments: [{ author: { login: "review-bot", kind: "bot" }, editedAt: null }],
         },
       ],
     });

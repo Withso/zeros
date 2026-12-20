@@ -49,7 +49,7 @@ import { ProviderConnectionDialog } from "./provider-connection-dialog";
 import { BedrockConnectionFields } from "./bedrock-connection-fields";
 import { CloudAgentConnection, CloudProviderConnections } from "./cloud-provider-connections";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import {
   connectionLabel,
   connectionMethod,
@@ -62,6 +62,7 @@ import { readScopedSettingsSelection, writeScopedSettingsSelection } from "./set
 import { TerminalAgentsSection } from "./terminal-agents-section";
 import { useExperimentalFeature } from "./experimental-features";
 import { ProviderInformation } from "./provider-information";
+import { InstalledVersion } from "./installed-version";
 import { OpenCodeProviderSettings } from "./opencode-provider-settings";
 import { SubscriptionConnectionPanel } from "./subscription-connection-panel";
 import {
@@ -879,13 +880,15 @@ function NativeProviderCard({
       {supportsApiKey && vendor && (
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-4">
-            <div className="text-fg1 flex items-center gap-3 text-sm font-medium">
+            <div className="text-fg1 flex min-w-0 items-center gap-3 text-sm font-medium">
               <AgentIcon
                 agentId={agent.id}
                 iconUrl={undefined}
                 className="size-5"
               />
-              {agent.name}
+              <span className="shrink-0">{agent.name}</span>
+              <InstalledVersion version={agent.installedVersion}
+                path={executableInert ? null : prefs.binaryPath} />
             </div>
             <Button
               variant="secondary"

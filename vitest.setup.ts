@@ -34,6 +34,19 @@ if (typeof g.navigator === "undefined") {
   g.navigator = { userAgent: "node", platform: "", maxTouchPoints: 0 };
 }
 
+// macOS gives each user a long TMPDIR (/var/folders/xx/…/T/, 49 bytes), which
+// leaves too little of the 104-byte Unix socket path limit for the remote host
+// suites' sockets under their temp profiles: they fail with "path is too long
+// for a Unix socket" on a Mac while passing on Linux. Use /tmp there instead.
+if (process.platform === "darwin" && os.tmpdir().length > 20) {
+  process.env.TMPDIR = "/tmp";
+}
+
+// Fedora, RHEL and usergroups setups start shells with umask 002, which makes
+// every folder a test creates group-writable. Tests that need group write set
+// it explicitly, so the suites behave the same whatever shell started them.
+if (process.platform !== "win32") process.umask(0o022);
+
 // Give each test file its own Zeros app-data directory.
 //
 // Without ZEROS_DATA_DIR, zerosDataDir() is the machine-wide app-data directory

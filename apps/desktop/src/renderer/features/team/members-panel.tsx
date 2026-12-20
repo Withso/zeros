@@ -54,8 +54,16 @@ import { getOrganizationStoreGeneration, refreshTeams, useActiveTeam } from "./t
 import { MAX_INVITES_PER_BATCH, parseInviteEmails } from "./invite-emails";
 import { ROLE_LABELS, errorMessage } from "./team-panel";
 import { membershipAccessNote } from "./members-access-note";
+import { organizationInvitationsOpen } from "./organization-summary";
 
-export function MembersPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+export function MembersPanel({
+  surfaceActive = true,
+  settingsPage = false,
+}: {
+  surfaceActive?: boolean;
+  /** Under its Settings page heading: no repeated title, no join box. */
+  settingsPage?: boolean;
+}) {
   const { me, error, reload } = useTeamReadRecovery(surfaceActive);
   const activeTeam = useActiveTeam();
 
@@ -97,11 +105,12 @@ export function MembersPanel({ surfaceActive = true }: { surfaceActive?: boolean
         team={activeTeam}
         surfaceActive={surfaceActive}
         myUserId={me.user.id}
+        titled={!settingsPage}
         refreshMe={async () => {
           await reload();
         }}
       />
-      <JoinTeamSection />
+      {!settingsPage && <JoinTeamSection />}
     </div>
   );
 }
@@ -111,8 +120,10 @@ function MembersBody({
   myUserId,
   refreshMe,
   surfaceActive = true,
+  titled = true,
 }: {
   team: TeamSummary;
+  titled?: boolean;
   myUserId: string;
   /** Refetch the top-level `me` so `team.role` updates after a change that
    *  affects the current user (self-demote/leave) — otherwise the panel
@@ -122,6 +133,7 @@ function MembersBody({
 }) {
   const iAmAdmin = team.role === "admin" || team.role === "owner";
   const iAmOwner = team.role === "owner";
+  const invitationsOpen = organizationInvitationsOpen(team);
   const memberCache = useMemo(() => new KeyedAsyncCache<TeamMember[]>(2), []);
   const invitationCache = useMemo(() => new KeyedAsyncCache<TeamInvitation[]>(2), []);
   const readKey = JSON.stringify([getOrganizationStoreGeneration(), team.id]);
@@ -156,10 +168,12 @@ function MembersBody({
   return (
     <>
       <SettingsSection
-        title="Members"
-        description="Invited teammates get an email with a join link. A single invite's link is also copied for you to share directly."
+        title={titled ? "Members" : undefined}
+        description={invitationsOpen
+          ? "Invited teammates get an email with a join link. A single invite's link is also copied for you to share directly."
+          : "Inviting people to this organization comes with team plans."}
       >
-        {iAmAdmin && <InviteComposer teamId={team.id} onInvited={reload} />}
+        {iAmAdmin && invitationsOpen && <InviteComposer teamId={team.id} onInvited={reload} />}
         {membershipAccessNote(team) && <p className="text-fg2 text-xs" data-membership-access="">{membershipAccessNote(team)}</p>}
         {(memberRead.error || invitationRead.error) && (
           <div className="flex items-center gap-2 text-xs text-fg2" role="status">
@@ -177,6 +191,8 @@ function MembersBody({
                 member={m}
                 teamId={team.id}
                 isSelf={m.id === myUserId}
+                // Your own default organization keeps you as its owner (server 409).
+                fixed={m.id === myUserId && team.isDefault === true}
                 iAmAdmin={iAmAdmin}
                 iAmOwner={iAmOwner}
                 onChanged={m.id === myUserId ? reloadAfterSelfChange : reload}
@@ -373,6 +389,7 @@ function MemberRow({
   member,
   teamId,
   isSelf,
+  fixed = false,
   iAmAdmin,
   iAmOwner,
   onChanged,
@@ -380,6 +397,7 @@ function MemberRow({
   member: TeamMember;
   teamId: string;
   isSelf: boolean;
+  fixed?: boolean;
   iAmAdmin: boolean;
   iAmOwner: boolean;
   onChanged: () => Promise<void>;
@@ -389,9 +407,9 @@ function MemberRow({
   const initial = (name[0] ?? "?").toUpperCase();
   // Owner rows (and granting owner) are owner-only territory; the server
   // enforces the same rule — the UI just doesn't offer doomed controls.
-  const canEditRole = iAmAdmin && (member.role !== "owner" || iAmOwner);
-  const canRemove =
-    (iAmAdmin && (member.role !== "owner" || iAmOwner)) || isSelf;
+  const canEditRole = !fixed && iAmAdmin && (member.role !== "owner" || iAmOwner);
+  const canRemove = !fixed &&
+    ((iAmAdmin && (member.role !== "owner" || iAmOwner)) || isSelf);
 
   const setRole = async (role: TeamRole) => {
     setBusy(true);

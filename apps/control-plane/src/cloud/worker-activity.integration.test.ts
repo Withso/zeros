@@ -151,6 +151,83 @@ suite("worker activity report", () => {
       }
     });
 
+    it("keeps an older workspace's kept servers while a turn waits for a person, even on reports without the set (D94)", async () => {
+      await live();
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      await f.dispatch(f.prompt("one", { chatId: "a" }));
+      // As in an older one-per-person workspace whose configuration left out a server a running turn keeps (D87).
+      await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='legacy' WHERE id=$1", [f.workspace.id]);
+      const server = crypto.randomUUID();
+      const keep = () => pool.query(`INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered,kept) VALUES($1,'{}',ARRAY[$2::uuid])
+        ON CONFLICT (workspace_id) DO UPDATE SET kept=EXCLUDED.kept`, [f.workspace.id, server]);
+      const kept = async () => (await pool.query("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1", [f.workspace.id])).rows[0].kept;
+      const report = async (body: Record<string, unknown>) => expect((await f.worker("activity", body, { features: LIVE })).status).toBe(200);
+      await keep();
+      await report({ idle: true, waiting: { seq: 1, chats: ["a"] } });
+      expect(await kept()).toEqual([server]);
+      // The pulse and repeats carry no set: the one recorded on this boot's turns still says it waits.
+      await report({ idle: true });
+      expect(await kept()).toEqual([server]);
+      // Answered and finished: an empty set ends the exemption at once.
+      await report({ idle: true, waiting: { seq: 2, chats: [] } });
+      expect(await kept()).toEqual([]);
+      await keep();
+      await report({ idle: true });
+      expect(await kept()).toEqual([]);
+    });
+
+    it("clears an older workspace's kept servers on the relay's idle report too, with the same waiting guard (D87, D94)", async () => {
+      await live();
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      await f.dispatch(f.prompt(undefined, { chatId: "a" }));
+      await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='legacy' WHERE id=$1", [f.workspace.id]);
+      const server = crypto.randomUUID();
+      const keep = () => pool.query(`INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered,kept) VALUES($1,'{}',ARRAY[$2::uuid])
+        ON CONFLICT (workspace_id) DO UPDATE SET kept=EXCLUDED.kept`, [f.workspace.id, server]);
+      const kept = async () => (await pool.query("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1", [f.workspace.id])).rows[0].kept;
+      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
+      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
+      /** Statements the report sends that read the workspace or its servers (a background drain of this workspace's
+       * execution invalidations may run meanwhile; it touches neither). */
+      const statements = async (run: () => Promise<unknown>) => {
+        const query = vi.spyOn(pg.Client.prototype, "query");
+        try {
+          expect(await run()).not.toBeNull();
+          return query.mock.calls.filter(([text]) => /cloud_v2_workspace(s|_mcp_servers)\b/.test(typeof text === "string" ? text : String((text as { text?: unknown })?.text))).length;
+        } finally { query.mockRestore(); }
+      };
+      await keep();
+      // A turn waits for a person: neither the report naming it nor a later pulse without the set drops the server.
+      expect(await statements(() => f.cp.store.relayActivity(binding, true, { seq: 1, chats: ["a"] }))).toBe(1);
+      expect(await kept()).toEqual([server]);
+      expect(await statements(() => f.cp.store.relayActivity(binding, true))).toBe(1);
+      expect(await kept()).toEqual([server]);
+      // A busy report never clears, and another boot's report changes nothing.
+      expect(await f.cp.store.relayActivity(binding, false)).not.toBeNull();
+      expect(await f.cp.store.relayActivity({ ...binding, bootId: crypto.randomUUID() }, true, { seq: 2, chats: [] })).toBeNull();
+      expect(await kept()).toEqual([server]);
+      // Answered and finished: an empty set clears at once, in the same one statement.
+      expect(await statements(() => f.cp.store.relayActivity(binding, true, { seq: 2, chats: [] }))).toBe(1);
+      expect(await kept()).toEqual([]);
+      // Nothing waits any more: the pulse clears a server kept since.
+      await keep();
+      expect(await statements(() => f.cp.store.relayActivity(binding, true))).toBe(1);
+      expect(await kept()).toEqual([]);
+    });
+
+    it("leaves a shared workspace's servers to its per-turn resolve on the relay's idle report", async () => {
+      await live();
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      const { execution_mode: mode } = (await pool.query("SELECT execution_mode FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0];
+      expect(mode).toBe("active");
+      const server = crypto.randomUUID();
+      await pool.query("INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered,kept) VALUES($1,'{}',ARRAY[$2::uuid])", [f.workspace.id, server]);
+      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
+      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
+      expect(await f.cp.store.relayActivity(binding, true)).not.toBeNull();
+      expect((await pool.query("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1", [f.workspace.id])).rows[0].kept).toEqual([server]);
+    });
+
     it("folds the set into the relay's idle report, still one statement, and checks the same boot proof", async () => {
       await live();
       await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);

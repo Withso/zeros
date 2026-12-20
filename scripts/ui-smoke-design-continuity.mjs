@@ -29,7 +29,7 @@ await mkdir(output, { recursive: true });
 const wants = name => !values.only || values.only.split(",").some(pattern => name.includes(pattern));
 const sourceIdentity = async () => {
   const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-    "apps/desktop/src", "packages/protocol/src", "packages/design-core/src", "packages/design-web/src",
+    "apps/desktop/src", "packages/protocol/src", "packages/design-core/src", "packages/design-web/src", "packages/design-runtime/src",
     "styles", "vite.config.ts", "package.json", "pnpm-lock.yaml"], { encoding: "utf8" }).split("\0").filter(Boolean).sort();
   const source = createHash("sha256");
   for (const file of files) source.update(file).update("\0").update(await readFile(file)).update("\0");

@@ -1,0 +1,318 @@
+import type Database from "better-sqlite3";
+import { execFileSync } from "node:child_process";
+import { lstatSync, readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import path from "node:path";
+import { localWindowsPath } from "./windows-profile";
+import { withImmediate } from "./host-db";
+import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
+import { canonicalHostPath, within } from "./profile";
+
+// Version 2 stores absolute paths starting with "/". Encode a local drive
+// like the pathname of a file URL (/C:/repo). POSIX paths remain byte-for-byte.
+function storedPath(value: string): string {
+  if (process.platform !== "win32") return value;
+  if (!localWindowsPath(value)) throw new HostRepositoryError("Expected a local Windows drive path.");
+  return "/" + value.replaceAll("\\", "/");
+}
+
+function nativePath(value: string): string {
+  if (process.platform !== "win32") return value;
+  const native = value.slice(1).replaceAll("/", "\\");
+  if (storedPath(native) !== value) throw new HostRepositoryError("Invalid recorded Windows path.");
+  return native;
+}
+
+export class HostRepositoryError extends Error {
+  readonly code = "HOST_REPOSITORY_REFUSED";
+}
+
+/**
+ * The approved folder is still at its path, but this host can't show it is
+ * the checkout that was approved (on macOS: a row approved before volume
+ * UUIDs were recorded, read after a reboot). Another volume can hold the
+ * same path and inode, so the id is never carried over: the host's owner
+ * retires it and approves the folder under a new id, with new grants.
+ */
+export class RepositoryNeedsReapprovalError extends HostRepositoryError {}
+
+/**
+ * approved: usable now. needs-reapproval: see RepositoryNeedsReapprovalError.
+ * unavailable: approved, but its folder can't be shown to be the approved
+ * checkout right now (moved, replaced, unreadable). retired: never again.
+ */
+export type RepositoryState = "approved" | "needs-reapproval" | "unavailable" | "retired";
+
+type RepositoryRow = {
+  repository_id: string;
+  root: string;
+  git_dir: string;
+  git_dev: string;
+  git_ino: string;
+  volume_uuid: string | null;
+  git_birth: string | null;
+  approved_at: number;
+  retired_at: number | null;
+};
+
+type Checkout = { root: string; gitDir: string; gitDev: string; gitIno: string; stat: BigIntStats };
+
+/**
+ * Repositories the host's administrator approved for remote work. Only this
+ * store turns a controller's repository id into a path on the host; nothing a
+ * controller sends can add, change or point at an entry. An id names one
+ * checkout for good: creation receipts identify their repository only by this
+ * id, so a replaced checkout is approved under a new id and the old id is
+ * retired, never reassigned.
+ */
+export class HostRepositories {
+  constructor(
+    private readonly db: Database.Database,
+    private readonly protect: { profileRoot: string; desktopRoots: readonly string[] },
+    private readonly now: () => number = Date.now,
+    private readonly identity: IdentityPlatform = systemIdentityPlatform,
+  ) {}
+
+  /** The host profile these approvals belong to. */
+  get profileRoot(): string { return this.protect.profileRoot; }
+
+  /** Host administration only. Stores the checkout's real path and Git directory identity. */
+  approve(repositoryId: string, root: string): string {
+    if (typeof repositoryId !== "string" || repositoryId.length < 1 || repositoryId.length > 256)
+      throw new HostRepositoryError("A repository id must be 1 to 256 characters.");
+    const checkout = this.verifiedCheckout(root);
+    const persistent = this.persistentOf(checkout);
+    if (!sameFolder(checkout.gitDir, checkout.stat)) throw new HostRepositoryError(`${root} changed while it was being checked.`);
+    try {
+      withImmediate(this.db, () => {
+        this.db.prepare(`
+          INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, volume_uuid, git_birth, approved_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(repositoryId, storedPath(checkout.root), storedPath(checkout.gitDir), checkout.gitDev, checkout.gitIno,
+          persistent?.volumeUuid ?? null, persistent?.birthtimeNs ?? null, this.now());
+      });
+    } catch (error) {
+      if (error instanceof Error && /cannot be replaced|UNIQUE constraint failed/.test(error.message))
+        throw new HostRepositoryError("That repository id was already used, or that folder is already approved.");
+      throw error;
+    }
+    return checkout.root;
+  }
+
+  /** Host administration only. The id is never usable again. */
+  retire(repositoryId: string): boolean {
+    return withImmediate(this.db, () =>
+      this.db.prepare("UPDATE host_repositories SET retired_at = ? WHERE repository_id = ? AND retired_at IS NULL")
+        .run(this.now(), repositoryId).changes > 0);
+  }
+
+  /** The approved folder, re-verified against its recorded checkout on every
+   * use, or null when the id is unknown or retired. */
+  root(repositoryId: string): string | null {
+    const row = this.row(repositoryId);
+    if (!row || row.retired_at !== null) return null;
+    return this.verified(row);
+  }
+
+  /**
+   * Offline host administration only: the recorded folder, verified exactly as
+   * `root` verifies it, even after the id was retired. Lets the owner prove and
+   * remove a retired workspace's checkout. Never a grant for remote use.
+   */
+  administeredRoot(repositoryId: string): string | null {
+    const row = this.row(repositoryId);
+    return row ? this.verified(row) : null;
+  }
+
+  private verified(row: RepositoryRow): string {
+    let current: Checkout;
+    try {
+      current = this.verifiedCheckout(row.root);
+    } catch (error) {
+      if (error instanceof HostRepositoryError && / is a partial clone;/.test(error.message))
+        throw new HostRepositoryError("The approved repository is now a partial clone; a host works offline and needs every object locally.");
+      throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
+    }
+    if (current.root !== row.root || current.gitDir !== row.git_dir || current.gitIno !== row.git_ino)
+      throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
+    if (this.matches(row, current.stat) !== "same") {
+      // Same folder, Git directory and inode, but a device number from another boot and no volume UUID to prove it.
+      if (current.gitDev !== row.git_dev && !row.volume_uuid && this.identity.platform === "darwin")
+        throw new RepositoryNeedsReapprovalError("This repository needs reapproval: the Mac restarted since it was approved, and the folder can't be shown to be the same checkout. Retire it, approve the folder again under a new id, and grant it again.");
+      throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
+    }
+    if (!row.volume_uuid) this.recordPersistentIdentity(row, current);
+    // Verification ran other programs (Git, and on macOS the volume lookup): the Git directory
+    // checked is still the one at the path, or nothing is accepted.
+    if (!sameFolder(current.gitDir, current.stat))
+      throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
+    return current.root;
+  }
+
+  /**
+   * The recorded folder, while the id is unretired and the folder and its Git
+   * directory are still the ones recorded, checked without running Git. For
+   * the final check before a write; `root` is the full verification.
+   */
+  recordedRoot(repositoryId: string): string | null {
+    const row = this.row(repositoryId);
+    if (!row || row.retired_at !== null) return null;
+    try {
+      if (realpathSync(row.root) !== row.root || realpathSync(path.join(row.root, ".git")) !== row.git_dir) return null;
+      return this.matches(row, statSync(row.git_dir, { bigint: true })) === "same" ? row.root : null;
+    } catch {
+      return null;
+    }
+  }
+
+  state(repositoryId: string): RepositoryState | null {
+    const row = this.row(repositoryId);
+    if (!row) return null;
+    if (row.retired_at !== null) return "retired";
+    try {
+      this.root(repositoryId);
+      return "approved";
+    } catch (error) {
+      return error instanceof RepositoryNeedsReapprovalError ? "needs-reapproval" : "unavailable";
+    }
+  }
+
+  private matches(row: RepositoryRow, stat: BigIntStats) {
+    const persistent: PersistentFolderIdentity | null = row.volume_uuid ? { volumeUuid: row.volume_uuid, birthtimeNs: row.git_birth ?? "0" } : null;
+    return matchRecordedFolder({ dev: row.git_dev, ino: row.git_ino, persistent }, row.git_dir, stat, this.identity);
+  }
+
+  private persistentOf(checkout: Checkout): PersistentFolderIdentity | null {
+    try {
+      return persistentIdentityOf(checkout.gitDir, checkout.stat, this.identity);
+    } catch (error) {
+      throw new HostRepositoryError(`${checkout.root} could not be approved: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * A row approved before volume UUIDs were recorded acquires one only here,
+   * once its original device and inode check has just passed (same boot). If
+   * the volume can't be read now, the row stays as it is and is tried again.
+   */
+  private recordPersistentIdentity(row: RepositoryRow, current: Checkout): void {
+    if (this.identity.platform !== "darwin") return;
+    let persistent: PersistentFolderIdentity | null;
+    try {
+      persistent = persistentIdentityOf(current.gitDir, current.stat, this.identity);
+    } catch {
+      return;
+    }
+    if (!persistent) return;
+    withImmediate(this.db, () => {
+      this.db.prepare(`
+        UPDATE host_repositories SET volume_uuid = ?, git_birth = ?
+        WHERE repository_id = ? AND retired_at IS NULL AND volume_uuid IS NULL AND git_dev = ? AND git_ino = ?
+      `).run(persistent.volumeUuid, persistent.birthtimeNs, row.repository_id, current.gitDev, current.gitIno);
+    });
+  }
+
+  /** Whether the id is approved, unretired and still names its recorded checkout. */
+  isActive(repositoryId: string): boolean {
+    try {
+      return this.root(repositoryId) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  list(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> {
+    return (this.db.prepare("SELECT * FROM host_repositories ORDER BY repository_id").all() as RepositoryRow[])
+      .map(row => ({
+        repositoryId: row.repository_id, root: nativePath(row.root), retired: row.retired_at !== null,
+        state: row.retired_at !== null ? "retired" : this.state(row.repository_id) ?? "unavailable",
+      }));
+  }
+
+  private row(repositoryId: string): RepositoryRow | undefined {
+    const row = this.db.prepare("SELECT * FROM host_repositories WHERE repository_id = ?").get(repositoryId) as RepositoryRow | undefined;
+    return row && { ...row, root: nativePath(row.root), git_dir: nativePath(row.git_dir) };
+  }
+
+  /** A main checkout (its .git is a folder), outside the host profile and every desktop root. */
+  private verifiedCheckout(root: string): Checkout {
+    if (typeof root !== "string" || (process.platform === "win32" && !localWindowsPath(root)) || !path.isAbsolute(root) || root.includes("\0"))
+      throw new HostRepositoryError("A repository folder must be an absolute path.");
+    let real: string;
+    let gitDir: string;
+    let gitDev: string;
+    let gitIno: string;
+    let stat: BigIntStats;
+    try {
+      real = process.platform === "win32" ? realpathSync.native(root) : realpathSync(root);
+      if (!lstatSync(real).isDirectory()) throw new HostRepositoryError(`${root} is not a folder.`);
+      const dotGit = lstatSync(path.join(real, ".git"), { throwIfNoEntry: false });
+      if (!dotGit?.isDirectory())
+        throw new HostRepositoryError(`${root} is not the main checkout of a Git repository.`);
+      gitDir = realpathSync(path.join(real, ".git"));
+      if (isPartialClone(gitDir))
+        throw new HostRepositoryError(`${root} is a partial clone; a host works offline and needs every object locally.`);
+      stat = statSync(gitDir, { bigint: true });
+      gitDev = stat.dev.toString();
+      gitIno = stat.ino.toString();
+    } catch (error) {
+      if (error instanceof HostRepositoryError) throw error;
+      throw new HostRepositoryError(`${root} could not be checked (${(error as Error).message}).`);
+    }
+    const profile = canonicalHostPath(this.protect.profileRoot);
+    if (within(real, profile) || within(profile, real))
+      throw new HostRepositoryError(`${root} overlaps the host profile.`);
+    for (const desktop of this.protect.desktopRoots) {
+      if (within(real, path.resolve(desktop)) || within(real, canonicalHostPath(desktop)))
+        throw new HostRepositoryError(`${root} is inside a desktop profile (${desktop}).`);
+    }
+    return { root: real, gitDir, gitDev, gitIno, stat };
+  }
+}
+
+/**
+ * A partial (promisor) clone can lack objects a checkout needs, and Git would
+ * fetch them on demand. A host is offline, so such a repository is refused
+ * outright: its config marks it (extensions.partialClone, remote.*.promisor)
+ * or its packs do (*.promisor). The config is read with Git itself, from that
+ * one file, with no personal or system configuration.
+ */
+function isPartialClone(gitDir: string): boolean {
+  let marked = "";
+  try {
+    marked = execFileSync("git", [
+      "config", "--file", path.join(gitDir, "config"), "--includes", "--get-regexp",
+      "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
+    ], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5_000,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: gitDir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+  } catch (error) {
+    // Exit 1: no matching key. Anything else is not proof the repository is whole.
+    if ((error as { status?: number }).status !== 1) throw error;
+  }
+  for (const line of marked.split("\n")) {
+    const [key, value = ""] = line.trim().split(/\s+/, 2);
+    if (!key) continue;
+    if (key.toLowerCase() === "extensions.partialclone") return true;
+    if (key.toLowerCase().endsWith(".promisor") && !["false", "no", "off", "0"].includes(value.toLowerCase())) return true;
+  }
+  const packs = path.join(gitDir, "objects", "pack");
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(packs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return entries.some(name => name.endsWith(".promisor"));
+}
+
+function sameFolder(at: string, seen: BigIntStats): boolean {
+  try {
+    const now = lstatSync(at, { bigint: true });
+    return now.dev === seen.dev && now.ino === seen.ino;
+  } catch {
+    return false;
+  }
+}

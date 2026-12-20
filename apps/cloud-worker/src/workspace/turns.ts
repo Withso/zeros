@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { authoredPathsFromMessages, commitShasFromMessages } from "@zeros/protocol/turn-attribution";
 import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "@zeros/protocol/turns";
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
@@ -139,6 +140,13 @@ export class TurnService {
         await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], paths);
       }
       await git(["-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", "."]);
+      // Untracked .context files are agents' working files: leave them out as an ignore rule would.
+      const captured = (await git(["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`])).split("\0").filter(Boolean);
+      if (captured.length) {
+        const tracked = new Set((await this.git(repository, ["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`])).split("\0"));
+        const untracked = captured.filter(path => !tracked.has(path));
+        if (untracked.length) await git(["update-index", "--force-remove", "-z", "--stdin"], `${untracked.join("\0")}\0`);
+      }
       const tree = (await git(["write-tree"])).trim();
       if (reference) await git(["update-ref", "--no-deref", reference, tree]);
       return tree;
@@ -167,7 +175,7 @@ export class TurnService {
       startedAt: entry.startedAt, endedAt: null, status: "running", stopReason: null, preSnapshot, postSnapshot: null, files: [] });
   }
 
-  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">, backgroundPaths?: ReadonlySet<string>, inferPaths = false): Promise<AgentTextMessage | undefined> {
+  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage" | "run">, backgroundPaths?: ReadonlySet<string>, inferPaths = false): Promise<AgentTextMessage | undefined> {
     // A background completion can overlap the first terminal capture. Read the
     // record only after its prior capture commits, so a refresh cannot restore
     // running status or replace a newer comparison with an older tree.
@@ -180,7 +188,7 @@ export class TurnService {
     return next;
   }
 
-  private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage"> | undefined, backgroundPaths: ReadonlySet<string> | undefined, inferPaths: boolean): Promise<AgentTextMessage | undefined> {
+  private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage" | "run"> | undefined, backgroundPaths: ReadonlySet<string> | undefined, inferPaths: boolean): Promise<AgentTextMessage | undefined> {
     const turn = this.store.storedTurn(chatId, turnId);
     if (!turn) return;
     const messages = this.store.messagesForTurn(chatId, turnId);
@@ -403,7 +411,7 @@ export class TurnService {
   }
 
   /** `bare`: paths relative to each repository, for one repository's own view. */
-  private async patch(pre: string, post: string, paths: string[], fullContext = false, bare = false): Promise<string> {
+  private async patch(pre: string, post: string, paths: string[], fullContext = false, bare = false, ignoreWhitespace = false): Promise<string> {
     // Both sides of a move must be in `paths` for Git to pair them.
     if (!paths.length) return "";
     let patch = "";
@@ -413,7 +421,7 @@ export class TurnService {
       // Its paths in the project folder: a/<folder>/… and b/<folder>/….
       const prefixes = repository.folder && !bare ? [`--src-prefix=a/${repository.folder}/`, `--dst-prefix=b/${repository.folder}/`] : [];
       patch += await this.git(repository, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...prefixes,
-        fullContext ? "-U2147483647" : "-U3", from, to, "--", ...inside.map(path => `:(literal)${path}`)], { maxBuffer: MAX_PATCH_BYTES });
+        fullContext ? "-U2147483647" : "-U3", ...(ignoreWhitespace ? ["--ignore-all-space"] : []), from, to, "--", ...inside.map(path => `:(literal)${path}`)], { maxBuffer: MAX_PATCH_BYTES });
     }
     return patch;
   }
@@ -502,7 +510,7 @@ export class TurnService {
     let patch = "", bytes = 0;
     try {
       for (const group of groups.values()) {
-        const part = await this.patch(group.pre, group.post, group.paths, params.fullContext === true, within !== undefined);
+        const part = await this.patch(group.pre, group.post, group.paths, params.fullContext === true, within !== undefined, params.ignoreWhitespace === true);
         bytes += Buffer.byteLength(part);
         if (bytes > MAX_PATCH_BYTES) throw new WorkspaceError("GIT_OUTPUT_TOO_LARGE", "This result is too large. Select a file to view its changes.");
         patch += part;

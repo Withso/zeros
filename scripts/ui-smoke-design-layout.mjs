@@ -1,4 +1,4 @@
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 // Layout-specific browser checks use the real inspector, runtime, and mutation
 // lane. The fixture is reset by the caller before the broader workspace smoke.
 export async function runDesignLayoutSmoke({ page, waitFor, check }) {
@@ -14,13 +14,14 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   await page
     .locator('[data-design-frame="home.html"] [data-design-frame-label]')
     .click();
+  await showPropertiesTab(page);
   check(
     "a canvas auto layout frame exposes child alignment",
     (await layout
       .getByRole("group", { name: "Align children", exact: true })
       .count()) === 1,
   );
-  await layers.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-heading"]'));
   await layout.getByRole("button", { name: "More layout actions" }).click();
   const childActions = await page
     .getByRole("menuitem", { name: /^Align children / })
@@ -49,8 +50,8 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     element.style.cssText =
       "position:absolute;left:40.4px;top:30.2px;width:100.4px;height:60.2px;margin:0;padding:0;border:0;box-sizing:border-box;font-size:12px;transform:translate(5px, 8px) rotate(10deg)";
   });
-  await layers.locator('[data-design-layer-id="home-copy"]').click();
-  await layers.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-copy"]'));
+  await editLayer(page, layers.locator('[data-design-layer-id="home-heading"]'));
   // The fixture above changes the DOM directly; publish its explicit runtime
   // readback rather than depending on the production mutation debounce.
   await page.evaluate(async () => {
@@ -263,7 +264,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
       "layout-center",
     ),
   );
-  await layers.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-hero"]'));
   await layout.getByText("Clip content", { exact: true }).click();
   check(
     "Clip content clips both axes",
@@ -319,7 +320,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
       "layout-none-visible",
     ),
   );
-  await layers.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-heading"]'));
   const copy = runtime.locator('[data-oid="home-copy"]');
   const headingRotation = await heading.evaluate(
     (element) => parseFloat(element.style.rotate) || 0,
@@ -333,7 +334,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
       button.click();
       button.click();
     });
-  await layers.locator('[data-design-layer-id="home-copy"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-copy"]'));
   check(
     "queued relative actions stay with their original selection",
     await waitFor(
@@ -348,9 +349,11 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
       "layout-selection-race",
     ),
   );
+  await openLayersDrawer(page);
   await layers
     .locator('[data-design-layer-id="home-heading"]')
     .click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   await position.getByRole("button", { name: "Rotate 90° clockwise" }).click();
   check(
     "multi-selection rotates each layer from its own angle",
@@ -369,7 +372,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   );
   const header = page.locator("[data-design-inspector-header]");
   const groupHeader = await header.innerText();
-  await layers.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-heading"]'));
   // The Style panel follows a new selection a frame after its outline.
   if (!(await waitFor(async () => (await header.innerText()) !== groupHeader, "layout-single-selection-panel")))
     throw new Error("Style panel did not follow the single selection within the wait bound");
@@ -459,7 +462,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     );
     await openLayersDrawer(page);
     await heading.waitFor();
-    await layers.locator('[data-design-layer-id="home-heading"]').click();
+    await editLayer(page, layers.locator('[data-design-layer-id="home-heading"]'));
     for (const [label, value] of [
       ["W", "400"],
       ["H", "120"],

@@ -17,6 +17,7 @@ afterEach(() => {
   for (const root of roots.splice(0))
     fs.rmSync(root, { recursive: true, force: true });
 });
+let lastEngine: { turnRun(chatId: string, response?: { effectiveModel?: string; apiDurationMs?: number }): unknown } | null = null;
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-usage-"));
   roots.push(root);
@@ -42,6 +43,7 @@ function setup() {
   );
   engine.sessionChat.set("execution", "chat");
   engine.sessionAgent.set("execution", "claude");
+  lastEngine = engine as unknown as typeof lastEngine;
   return (update: SessionNotification["update"]) =>
     engine.agents.events.onSessionUpdate("claude", {
       sessionId: "execution",
@@ -94,5 +96,13 @@ describe("engine turn usage persistence", () => {
     });
     emit({ ...update, turnId: "codex-turn" });
     expect(getTurn("chat", "codex-turn")?.usage).toBeNull();
+  });
+
+  it("records the model the adapter reported, else the chat's, with the chat's effort and the API time", () => {
+    setup();
+    expect(lastEngine!.turnRun("chat", { effectiveModel: "claude-sonnet-5-5", apiDurationMs: 4200 }))
+      .toEqual({ model: "claude-sonnet-5-5", effort: "high", apiDurationMs: 4200 });
+    expect(lastEngine!.turnRun("chat")).toEqual({ model: "claude-opus-5", effort: "high" });
+    expect(lastEngine!.turnRun("missing-chat")).toBeNull();
   });
 });

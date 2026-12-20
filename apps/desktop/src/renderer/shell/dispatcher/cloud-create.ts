@@ -2,7 +2,8 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../state/use-cached-read";
 import { getActiveCloudOrganizationIdSnapshot, useActiveOrganization } from "../../features/team/team-store";
-import { cloudOrganizationFor } from "../../features/team/personal-cloud";
+import { cloudOrganizationFor } from "../../features/team/cloud-owner";
+import { isDeviceOrganizationEntry } from "../../features/team/personal-organization";
 import { AuthContext } from "../../features/auth/auth-context";
 import { canCreateWorkspaceIn, cloudCreateSeatReason } from "../../features/team/organization-capabilities";
 import { cloudWorkspaceCapability } from "../../platform/cloud-capability";
@@ -17,6 +18,8 @@ import type { CloudComputerRepository } from "../../features/settings/cloud-comp
 import { useGithubLevels } from "../../features/settings/cloud-github-levels";
 import { warmCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { useCloudProjectSelection } from "./cloud-project-selection";
+import { useCloudBranchPrefix } from "../../features/settings/use-cloud-branch-prefix";
+import { cloudProjectDeniedRepository, noRepositoryAccessReason, recordCloudProjectAccess, useCloudProjectAccessVersion } from "./cloud-project-access";
 
 /** Create's branch control for a project works on its first repository, as it did on a repository. */
 export function projectFirstRepository(project: CloudProject): CloudComputerRepository {
@@ -38,8 +41,8 @@ export function useCloudCreateAvailability(active: boolean) {
   const canCreateCloud = canCreateWorkspaceIn(selected, "cloud");
   const readCloud = active && canCreateCloud;
   const capability = useCachedRead(capabilityCache, readCloud ? "desktop" : null, cloudWorkspaceCapability, { maxAgeMs: Infinity });
-  // Personal's cloud needs an account: signed out, say so (the tray offers sign-in).
-  const signedOut = useContext(AuthContext)?.status === "unauthenticated" && !!selected?.isPersonal;
+  // Cloud needs an account: signed out (only the device entry), say so (the tray offers sign-in).
+  const signedOut = useContext(AuthContext)?.status === "unauthenticated" && isDeviceOrganizationEntry(selected);
   const reason = !canCreateCloud ? signedOut ? SIGN_IN_FOR_CLOUD : cloudCreateSeatReason(cloudOrganizationFor(selected)) ?? "Select an organization with Cloud access."
     : !capability.data?.enabled ? capability.loading ? "Checking Cloud availability…" : "Cloud workspaces are not enabled in this desktop build."
     : null;
@@ -85,6 +88,7 @@ export function useCloudCreate(
   const computerMode = placement
     ? placement === "cloud"
     : Boolean(availability.cloudOrganization || getActiveCloudOrganizationIdSnapshot() !== null);
+  const branchPrefix = useCloudBranchPrefix(active && computerMode);
   const selection = useComputerRepositorySelection(computer.key ?? null, computer.repositories, active, preferredRepositoryId, selectionIntent);
   // Projects (the control plane lists them): Create picks a project; one repository works exactly as a repository did.
   const identity = computer.key ? JSON.parse(computer.key) as [string, string] : null;
@@ -114,8 +118,13 @@ export function useCloudCreate(
   const computerBase = computerSource?.owner === sourceOwner ? computerSource?.base ?? null : null;
   // cloudCreateRequest sends a pull request's base unless a project of several repositories.
   const source = cloudSourceBaseBranch(computerBase, { target: !project || project.repositories.length === 1 });
+  // Projects: the last intent check's named denial, until a later check passes. Unknown shows nothing.
+  useCloudProjectAccessVersion();
+  const organizationId = availability.organization?.id ?? null;
+  const deniedRepository = projectsMode ? cloudProjectDeniedRepository(organizationId, project?.id) : null;
   const reason = availability.reason ?? computer.reason ??
-    (!computerRepository ? projectsMode ? NO_PROJECT_REASON : ADD_CLOUD_REPOSITORY_REASON : source.reason);
+    (!computerRepository ? projectsMode ? NO_PROJECT_REASON : ADD_CLOUD_REPOSITORY_REASON
+      : source.reason ?? (deniedRepository ? noRepositoryAccessReason(deniedRepository) : null));
   // Intent to create: the server checks GitHub access to this repository now,
   // so the create request reuses that check instead of waiting on GitHub.
   const warmAccess = (target: Pick<CloudComputerRepository, "owner" | "name"> | null) => {
@@ -127,7 +136,15 @@ export function useCloudCreate(
   const warmProject = (projectId: string) => {
     const organizationId = availability.organization?.id;
     if (active && organizationId && availability.reason === null && computer.reason === null)
-      warmCloudCreateAccess(organizationId, `project/${projectId}`, Date.now(), async () => { await warmCloudProject(organizationId, projectId); });
+      warmCloudCreateAccess(organizationId, `project/${projectId}`, Date.now(), async () => {
+        try {
+          await warmCloudProject(organizationId, projectId);
+          recordCloudProjectAccess(organizationId, projectId, { ok: true });
+        } catch (error) {
+          recordCloudProjectAccess(organizationId, projectId, { error });
+          throw error;
+        }
+      });
   };
   return {
     /** Projects: the list (null without projects), the chosen project, and its other repositories' branches. */
@@ -143,6 +160,8 @@ export function useCloudCreate(
     selectProject: projectSelection.select,
     rememberedProjectId: projectSelection.rememberedId,
     warmProject,
+    /** The repository a project's last access check could not read, if any. */
+    deniedRepositoryFor: (projectId: string) => projectsMode ? cloudProjectDeniedRepository(organizationId, projectId) : null,
     githubLevels: levels,
     reason,
     checking: availability.checking || computer.checking,
@@ -152,6 +171,7 @@ export function useCloudCreate(
     repository,
     baseBranch: source.baseBranch,
     targetBranch: source.targetBranch,
+    branchPrefix,
     computerMode,
     computerOwner: computer.key,
     computerRepository,

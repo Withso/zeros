@@ -56,6 +56,29 @@ describe("preview-free cloud UI", () => {
     );
     expect(local).toContain('aria-label="Open Dev server in Browser"');
   });
+  it.each([["Local", "/repo"], ["Cloud", folder]])("shows a busy Stopping… control from the click until the run ends (%s)", async (_label, folderKey) => {
+    const { RunSessionButtons } = await import("../../terminal/run-session-buttons");
+    const { TooltipProvider } = await import("../../../shared/ui/primitives");
+    const { setRunPending, clearRunPending } = await import("../../terminal/run-pending-store");
+    const { runSessionId } = await import("../../../platform/workspace-run-identity");
+    // The Stop button's own markup, from its opening tag to its close.
+    const render = () => /<button[^>]*aria-label="Stop Dev server"[^>]*>.*?<\/button>/.exec(
+      renderToStaticMarkup(createElement(TooltipProvider, null, createElement(RunSessionButtons, {
+        title: "Dev server", folderKey, runActionId: "dev", showLabels: true, onStop: () => {}, onOpenPreview: () => {},
+      }))))![0];
+    const idle = render();
+    expect(idle).toContain(">Stop</span>");
+    expect(idle).not.toMatch(/ disabled=""| aria-busy=/);
+    setRunPending(runSessionId(folderKey, "dev"), "stopping");
+    try {
+      const stop = render();
+      expect(stop).toContain(">Stopping…</span>");
+      expect(stop).toContain('disabled=""');
+      expect(stop).toContain('aria-busy="true"');
+    } finally {
+      clearRunPending(runSessionId(folderKey, "dev"));
+    }
+  });
   it("does not restore a VM-local run URL as an unconfigured cloud iframe", async () => {
     vi.stubEnv("VITE_CLOUD_WORKSPACE_PREVIEW_HOST_SUFFIXES", "");
     const { BrowserTab } = await import("../tabs/browser-tab");
@@ -63,7 +86,9 @@ describe("preview-free cloud UI", () => {
     const markup = renderToStaticMarkup(
       createElement(BrowserTab, { tab, active: true, scope: folder }),
     );
-    expect(markup).toContain("Cloud preview URLs are not configured");
+    expect(markup).toContain("Previews aren’t available in cloud workspaces yet");
+    // Nothing to retry: a plain state, not an error banner.
+    expect(markup).not.toContain("Retry");
     expect(markup).not.toContain("<iframe");
   });
   it("does not suggest VM-local previews in an empty cloud Browser", async () => {
@@ -86,13 +111,14 @@ describe("preview-free cloud UI", () => {
     expect(cloud).not.toContain("localhost:3000");
     expect(cloud).not.toContain("localhost:5173");
     expect(cloud).not.toContain("localhost:8080");
-    expect(cloud).not.toContain("preview your app");
-    expect(cloud).not.toContain('aria-label="Local servers"');
+    expect(cloud).not.toContain("Local servers");
+    expect(cloud).not.toContain("Server options");
+    expect(cloud).toContain("Previews aren’t available in cloud workspaces yet");
     expect(cloud).not.toContain("<iframe");
     const local = render("/repo");
-    expect(local).toContain('aria-label="Local servers"');
-    expect(local).toContain("preview your app");
-    expect(local).not.toContain('aria-label="Workspace ports"');
+    expect(local).toContain("Local servers");
+    expect(local).toContain("Server options");
+    expect(local).not.toContain("Previews aren’t available");
   });
   it("keeps conversation-owned agent browsers independent from preview domains", async () => {
     vi.stubEnv("VITE_CLOUD_WORKSPACE_PREVIEW_HOST_SUFFIXES", "");
@@ -109,7 +135,10 @@ describe("preview-free cloud UI", () => {
         createElement(BrowserTab, { tab, active: false, scope: folder }),
       ),
     );
-    expect(markup).not.toContain("Cloud preview URLs are not configured");
+    // The agent's own browser keeps its toolbar; only the empty page's server
+    // list says previews are unavailable here.
+    expect(markup).toContain('aria-label="Browser URL"');
+    expect(markup).toContain("The agent’s browser opens here when it visits a page.");
     expect(markup).not.toContain("<iframe");
   });
 });

@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -104,7 +104,8 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "zeros-cursor-startup-cleanup-"));
+  // The Cursor state root must be canonical, and macOS keeps TMPDIR behind the /var symlink.
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), "zeros-cursor-startup-cleanup-")));
   generationRoot = path.join(
     root,
     "sessions",

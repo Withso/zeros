@@ -144,6 +144,13 @@ const statuses = new Map<
   ProviderSubscriptionStatus
 >();
 const reconnectingAccounts = new Map<BrowserSubscriptionProvider, string>();
+const signInFailed = params.has("signInFailed");
+if (signInFailed)
+  statuses.set("claude", {
+    provider: "claude", state: "disconnected", revision: 1, method: "account",
+    error: "The provider could not finish subscription sign-in. Try again or check your account access.",
+    errorReason: "This account's organization has turned off Claude Code sign-in.",
+  });
 if (usageFixture || queueFixture) {
   for (const [index, provider] of ids.entries()) {
     const id = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
@@ -226,6 +233,7 @@ const registry = (): BridgeRegistryAgent[] =>
     id,
     name: names[id],
     version: "fixture",
+    ...(params.has("versions") ? { installedVersion: { claude: "2.1.341", codex: "0.175.0", cursor: "1.5.6" }[id] } : {}),
     description: "",
     installed: true,
     authBinary: id,
@@ -729,7 +737,7 @@ RuntimeClient.prototype.request = async function <
 function Harness() {
   const [provider, setProvider] =
     useState<BrowserSubscriptionProvider>(apiKeyFixture ?? usageFixture ?? "claude");
-  const [settings, setSettings] = useState(Boolean(apiKeyFixture ?? usageFixture));
+  const [settings, setSettings] = useState(Boolean(apiKeyFixture ?? usageFixture ?? signInFailed));
   const [active, setActive] = useState(true);
   const [readOnly, setReadOnly] = useState(false);
   const [draft, setDraft] = useState("Original message");
@@ -741,7 +749,7 @@ function Harness() {
   const recoveredAt = latestAuthenticationRecoveryTurn(turns);
   useEffect(() => subscribeProviderSettingsTab(() => setSettings(true)), []);
   useEffect(() => {
-    const provider = apiKeyFixture ?? usageFixture;
+    const provider = apiKeyFixture ?? usageFixture ?? (signInFailed ? "claude" : undefined);
     if (provider) requestProviderSettings(provider);
   }, []);
   useEffect(() => {

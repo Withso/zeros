@@ -30,11 +30,13 @@ export interface DesignWorkspaceViewState {
   directoryId?: string;
   activePageId?: string;
   byPage?: Record<string, DesignPageViewState>;
-  /** Read for older records only; the Layers drawer has its own flag. */
+  /** Read for older records only; the Layers tab has its own flag. */
   layersVisible: boolean;
-  /** The Layers drawer at the foot of the Style panel; closed by default. */
+  /** The properties panel shows its Layers tab; off by default. */
   layersDrawerOpen: boolean;
-  inspectorVisible: boolean;
+  /** The floating properties panel. A new key, so the always-open panel that
+   * older records remember does not reopen it. */
+  propertiesOpen: boolean;
   selectedFrame: string | null;
   /** True only when the frame itself is the selection target (label, Layers
    * row, or Escape from a root child). An active frame whose tree is merely
@@ -112,7 +114,7 @@ export const DEFAULT_DESIGN_WORKSPACE_VIEW: Readonly<DesignWorkspaceViewState> =
   Object.freeze({
     layersVisible: true,
     layersDrawerOpen: false,
-    inspectorVisible: true,
+    propertiesOpen: false,
     selectedFrame: null,
     frameSelected: false,
     selectedNodeId: null,
@@ -217,7 +219,7 @@ export function normalizeDesignWorkspaceView(
     ...(typeof record.directoryId === "string" && record.directoryId.length <= 128 ? { directoryId: record.directoryId } : {}),
     layersVisible: record.layersVisible !== false,
     layersDrawerOpen: record.layersDrawerOpen === true,
-    inspectorVisible: record.inspectorVisible !== false,
+    propertiesOpen: record.propertiesOpen === true,
     selectedFrame,
     // A remembered node selection owns the selection; the frame flag only
     // survives when the frame itself was the target.
@@ -361,7 +363,7 @@ interface DesignWorkspaceUiStore {
   setSelectedTargets(workspaceId: string, targets: readonly DesignSelectionTarget[], options?: { owner?: DesignPageOwner; activeFrame?: string | null; explicit?: boolean; focusCanvas?: boolean }): void;
   setPanels(
     workspaceId: string,
-    panels: Partial<Pick<DesignWorkspaceViewState, "layersVisible" | "layersDrawerOpen" | "inspectorVisible">>,
+    panels: Partial<Pick<DesignWorkspaceViewState, "layersVisible" | "layersDrawerOpen" | "propertiesOpen">>,
   ): void;
   setPanel(workspaceId: string, panel: DesignBottomPanel): void;
   setActiveTheme(workspaceId: string, activeTheme: string | null): void;

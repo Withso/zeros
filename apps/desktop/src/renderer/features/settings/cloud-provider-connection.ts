@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { CloudAgentConnectionHealthSchema } from "@zeros/protocol";
 import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
+import { cloudProviderCredentialMetadataSchema } from "@zeros/protocol/provider-auth";
 import { cloudAccountRequest } from "../../platform/cloud-workspaces";
+import { nativeInvoke } from "../../platform/runtime";
+import { hasSecret, SECRET_ACCOUNTS } from "../../platform/secrets";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { cloudCredentialRemovalTargetSchema } from "./cloud-credential-removal";
 
@@ -84,6 +87,41 @@ export function saveCloudProviderCredential(input: {
       },
     },
   );
+}
+
+const MAC_API_KEY_ACCOUNT: Record<string, string> = {
+  claude: SECRET_ACCOUNTS.ANTHROPIC_API_KEY,
+  codex: SECRET_ACCOUNTS.OPENAI_API_KEY,
+  cursor: SECRET_ACCOUNTS.CURSOR_API_KEY,
+};
+/** Presence only: the key is never decrypted into the renderer. */
+export async function hasMacApiKey(agentId: string): Promise<boolean> {
+  const account = MAC_API_KEY_ACCOUNT[agentId];
+  return account ? hasSecret(account).catch(() => false) : false;
+}
+/** Electron main reads this Mac's saved API key and saves it as a cloud credential. */
+export async function importMacApiKeyToCloud(input: {
+  organizationId: string;
+  agentId: string;
+  id: string;
+  operationId: string;
+  displayName: string;
+}): Promise<CloudProviderCredential> {
+  const raw = await nativeInvoke("cloud_provider_import_mac_key", {
+    organizationId: input.organizationId,
+    provider: input.agentId,
+    credentialId: input.id,
+    operationId: input.operationId,
+    displayName: input.displayName,
+  });
+  return cloudProviderCredentialMetadataSchema.parse(raw);
+}
+
+/** The first free default name, so several default-named accounts stay distinct. */
+export function defaultCloudAccountName(base: string, existing: readonly Pick<CloudProviderCredential, "displayName">[]): string {
+  const taken = new Set(existing.map(row => row.displayName));
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
 }
 
 const organizationPath = (organizationId: string) =>

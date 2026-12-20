@@ -9,6 +9,7 @@ import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import { isElectron, nativeInvoke, nativeListen } from "../runtime";
 import { cloudIncoming, cloudOutgoing, type CloudRuntimeScope, type WireRecord } from "./cloud-runtime-wire";
 import { parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import type { RuntimeClient } from "./ws-client";
 
 /** The workspace client's connected cloud peer, for translating PTY frames as the relay does. */
@@ -81,6 +82,8 @@ function forget(sessionId: string): void {
 async function choose(bridge: RuntimeClient, args: DirectPtyCreateArgs): Promise<Transport> {
   // One-shot and sign-in terminals keep the relay: their shells end with the client that opened them.
   if (!isElectron() || args.ephemeral || args.loginProvider) return "relay";
+  // Never open a direct socket for an identity that belongs to a remote host.
+  if (isRemoteDestinationValue(args.cwd) || isRemoteDestinationValue(args.sessionId)) return "relay";
   const target = parseCloudWorkspaceKey(args.cwd), cloud = peers(bridge);
   const scope = target && cloud?.cloudTerminalScope(args.cwd);
   if (!target || !scope) return "relay";
@@ -121,6 +124,7 @@ export interface DirectPtyCreateArgs {
   sessionId: string; cwd: string; cols: number; rows: number;
   ephemeral?: boolean; loginProvider?: "claude" | "codex"; restore?: boolean;
   resumeFrom?: { outputStream: string; outputOffset: number };
+  scrollbackBytes?: number;
 }
 
 /** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when refused or unanswered), or
@@ -136,6 +140,7 @@ export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCrea
   });
   const sent = await sendDirect(session, { type: "PTY_CREATE", id, sessionId: args.sessionId, cwd: args.cwd, cols: args.cols, rows: args.rows,
     ...(args.restore ? { restore: true } : {}),
+    ...(args.scrollbackBytes === undefined ? {} : { scrollbackBytes: args.scrollbackBytes }),
     ...(args.resumeFrom ? { outputStream: args.resumeFrom.outputStream, outputOffset: args.resumeFrom.outputOffset } : {}) });
   if (!sent) creates.get(id)?.settle(null);
   try { return await reply; }

@@ -5,6 +5,7 @@ import {
   bridgePtyResize,
   bridgePtyKill,
   bridgePtyList,
+  bridgePtyProcessCensus,
   bridgePtyProcessPids,
   bridgePtyTerminals,
   subscribeBridgePtyData,
@@ -191,6 +192,29 @@ describe("pty-bridge", () => {
     } as unknown as RuntimeClient;
 
     await expect(bridgePtyProcessPids(bridge)).resolves.toEqual([101, 202]);
+  });
+
+  it("bridgePtyProcessCensus keeps valid workspace labels and tolerates an older engine", async () => {
+    const labelled = {
+      request: async () => ({
+        terminals: [],
+        processPids: [101],
+        processWorkspaces: [
+          { pid: 101, workspace: "w-310 · zeros" },
+          { pid: 202, workspace: "w-7" },
+          { pid: 303, workspace: "/Users/dev/zeros" },
+          { pid: 0, workspace: "w-1" },
+        ],
+      }),
+    } as unknown as RuntimeClient;
+    const older = {
+      request: async () => ({ terminals: [], processPids: [101] }),
+    } as unknown as RuntimeClient;
+
+    const census = await bridgePtyProcessCensus(labelled);
+    expect(census.pids).toEqual([101]);
+    expect([...census.workspaces]).toEqual([[101, "w-310 · zeros"], [202, "w-7"]]);
+    expect((await bridgePtyProcessCensus(older)).workspaces.size).toBe(0);
   });
 
   it("keeps the legacy native-shape PTY list empty", async () => {

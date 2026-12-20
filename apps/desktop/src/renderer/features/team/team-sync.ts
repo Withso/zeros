@@ -15,7 +15,9 @@
 //   • Signed out → courier an EMPTY context so a prior account's organization
 //     settings do not linger in engine memory across accounts.
 //   • The active organization, not organizations[0], drives what's synced.
-//     Personal and a mixed-version empty list both clear the remote context.
+//     A default organization syncs like any other (D74). The device entry
+//     (signed out, stable, no snapshot yet) and a mixed-version empty list
+//     both clear the remote context.
 //   • One observation at a time, with a latched epoch so a hide or A → B → A
 //     switch cannot revive an old response after the selection returns.
 //   • On-demand resyncs while disconnected set a pending flag drained on
@@ -39,7 +41,8 @@ import {
   reconcileOrganizationWorkspaceOwnership,
   reconcilePersonalWorkspaceOwnership,
 } from "./organization-membership-history";
-import { desktopOrganizationChoices } from "./personal-organization";
+import { desktopOrganizationChoices, isDeviceOrganizationEntry } from "./personal-organization";
+import { usableCloudOrganization } from "./cloud-owner";
 import {
   acceptOrganizationSnapshot,
   getOrganizationStoreGeneration,
@@ -232,9 +235,9 @@ export function useTeamEngineSync(): void {
           );
         }
         if (!current()) return;
-        // Personal is deliberately device-local. Clear the compatibility
-        // engine team slot rather than fetching/persisting a cloud document.
-        if (!team || team.isPersonal) {
+        // The device entry is no organization: it keeps the slot cleared. A
+        // default organization's document applies like any organization's.
+        if (!team || isDeviceOrganizationEntry(team)) {
           return;
         }
         const settings = await controlPlane.getOrganizationSettings(team.id);
@@ -245,10 +248,13 @@ export function useTeamEngineSync(): void {
           return;
         }
         const write = ++contextWrite;
-        // Only the selected organization's document is loaded, so another organization's historical Local workspaces get no organization layer meanwhile.
+        // Only the selected organization's document is loaded: Local workspaces this Mac owns take it (D88), and another organization's historical Local workspaces get no organization layer meanwhile.
         await bridgeTeamSetContext(bridge, {
           teamId: team.id,
           doc: settings.doc ?? null,
+          // Local chats in workspaces this Mac owns get the selection's Myself
+          // and organization servers, as Customize lists them for it.
+          mcpOrganizationId: usableCloudOrganization(team)?.id ?? null,
         });
         if (current() && write === contextWrite) {
           appliedOrganizationId = team.id;

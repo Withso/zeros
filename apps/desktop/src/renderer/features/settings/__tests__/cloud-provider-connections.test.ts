@@ -1,5 +1,5 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudProviderCredential, readCloudOrganizationConnections } from "../cloud-provider-connection";
 import type { connectCloudProviderSignIn } from "../cloud-provider-sign-in";
 import type { ConnectionMethod } from "../connection-methods";
@@ -26,6 +26,8 @@ const f = vi.hoisted(() => ({
   },
   request: vi.fn<(path: string, schema: { parse(value: unknown): unknown }, options?: { body?: unknown }) => Promise<unknown>>(),
   signIn: vi.fn<typeof connectCloudProviderSignIn>(),
+  hasSecret: vi.fn(async (_account: string) => false),
+  native: vi.fn<(command: string, args?: unknown) => Promise<unknown>>(),
   success: vi.fn(),
   error: vi.fn(),
 }));
@@ -74,14 +76,26 @@ vi.mock("../../agent/native-browser-availability", () => ({ NativeBrowserAvailab
   NATIVE_BROWSER_UNAVAILABLE: "Native browser is unavailable in cloud workspaces." }));
 vi.mock("../../../platform/cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
 vi.mock("../../../platform/app", () => ({ shellOpenUrl: vi.fn() }));
+vi.mock("../../../platform/secrets", async original => ({
+  ...await original<typeof import("../../../platform/secrets")>(),
+  hasSecret: f.hasSecret,
+}));
+vi.mock("../../../platform/runtime", async original => ({
+  ...await original<typeof import("../../../platform/runtime")>(),
+  nativeInvoke: f.native,
+}));
 vi.mock("../cloud-provider-sign-in", () => ({ connectCloudProviderSignIn: f.signIn }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { success: f.success, error: f.error } }));
 
 import { Button } from "../../../shared/ui";
 import { DropdownMenuItem } from "../../../shared/ui/primitives/dropdown-menu";
-import { SettingsAddRow } from "../settings-ui";
+import { SettingsAddRow, SettingsGroup } from "../settings-ui";
+import { InstalledVersion } from "../installed-version";
+import { CLOUD_AGENT_RUNTIME_VERSIONS } from "../cloud-agent-runtime";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
-import { CloudProviderConnections } from "../cloud-provider-connections";
+import { CHATGPT_DEVICE_CODE_SETTINGS, CloudProviderConnections } from "../cloud-provider-connections";
+import { IconButton } from "../../../shared/ui/primitives/icon-button";
+import { shellOpenUrl } from "../../../platform/app";
 import { ProviderConnectionDialog } from "../provider-connection-dialog";
 
 type Element = ReactElement<{
@@ -285,11 +299,13 @@ describe("selected cloud account health and reconnect", () => {
     expect(action("Disconnect")).toBeDefined();
     action("Reconnect").props.onClick!();
     expect(dialog().props.open).toBe(true);
-    expect(elements(dialog().props.children).some(element => element.props["aria-label"] === "Account name")).toBe(true);
+    // Codex sign-in asks for no name; reconnecting keeps the account's own.
+    expect(elements(dialog().props.children).some(element => element.props["aria-label"] === "Account name")).toBe(false);
     expect((dialog().props as { connected?: boolean }).connected).toBe(false);
     submit().props.onClick!();
     await connected();
     expect(f.signIn).toHaveBeenCalledOnce();
+    expect(f.signIn.mock.calls[0]![0]).toMatchObject({ provider: "codex", displayName: "Saved account" });
     expectSelection();
   });
 
@@ -539,5 +555,107 @@ describe("one-step organization provider connection", () => {
     await Promise.resolve();
     expect(f.request).not.toHaveBeenCalled();
     expect(f.signIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("cloud runtime version", () => {
+  it.each(["claude", "codex", "cursor"])("shows the pinned cloud %s runtime beside the Cloud title", provider => {
+    f.provider = provider;
+    const group = elements(tree()).find(element => element.type === SettingsGroup)!;
+    const badge = elements((group.props as { title?: ReactNode }).title).find(element => element.type === InstalledVersion)!;
+    expect((badge.props as { version?: string }).version).toBe(CLOUD_AGENT_RUNTIME_VERSIONS[provider]);
+  });
+});
+
+describe("simpler cloud sign-in", () => {
+  const code = { verificationUrl: "https://auth.openai.com/codex/device" as const, userCode: "ABCD-1234" };
+  const writeText = vi.fn(async (_value: string) => {});
+  beforeEach(() => {
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.mocked(shellOpenUrl).mockResolvedValue();
+    f.hasSecret.mockReset().mockResolvedValue(false);
+    f.native.mockReset();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  function newCodex(): (status: Parameters<Parameters<typeof connectCloudProviderSignIn>[2]>[0]) => void {
+    f.provider = "codex";
+    f.snapshot.data!.credentials = [{ ...credential("codex-chatgpt"), id: f.savedId, displayName: "Codex account" }];
+    f.snapshot.data!.connections = [{ provider: "codex", revision: 12, credentialId: null, models: [], connected: false }];
+    f.signIn.mockImplementationOnce(() => new Promise(() => {}));
+    action("Add account").props.onClick!();
+    submit().props.onClick!();
+    return f.signIn.mock.calls[0]![2];
+  }
+  const buttons = () => elements(dialog().props.children).filter(element => element.type === Button);
+  const button = (label: string) => buttons().find(element => text(element.props.children) === label);
+
+  it("asks Codex for no name, defaults a distinct one and shows device-code help only with the code", () => {
+    const publish = newCodex();
+    expect(elements(dialog().props.children).some(element => element.props["aria-label"] === "Account name")).toBe(false);
+    expect(f.signIn.mock.calls[0]![0]).toEqual({ organizationId: f.organizationId, provider: "codex", displayName: "Codex account 2" });
+    expect(text(dialog().props.children)).not.toContain("Device codes off?");
+    publish({ attemptId: f.createdId, organizationId: f.organizationId, provider: "codex", state: "connecting", deviceCode: code });
+    expect(text(dialog().props.children)).toContain("Device codes off?");
+    expect(elements(dialog().props.children).some(element => (element.props as { value?: string }).value === code.userCode)).toBe(true);
+    expect(button("Copy code") ?? button("Open verification page")).toBeUndefined();
+    button("Copy code and open ChatGPT")!.props.onClick!();
+    expect(writeText).toHaveBeenCalledWith(code.userCode);
+    expect(shellOpenUrl).toHaveBeenCalledWith(code.verificationUrl);
+  });
+
+  it("opens the documented device-code settings for Personal and Business plans", () => {
+    const publish = newCodex();
+    publish({ attemptId: f.createdId, organizationId: f.organizationId, provider: "codex", state: "failed",
+      error: "Could not complete the provider sign-in. Try again." });
+    button("Personal plan")!.props.onClick!();
+    button("Business plan")!.props.onClick!();
+    expect(vi.mocked(shellOpenUrl).mock.calls).toEqual([[CHATGPT_DEVICE_CODE_SETTINGS.personal], [CHATGPT_DEVICE_CODE_SETTINGS.business]]);
+    expect(CHATGPT_DEVICE_CODE_SETTINGS).toEqual({
+      personal: "https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta",
+      business: "https://chatgpt.com/admin/permissions",
+    });
+  });
+
+  it("offers a copy action for the Claude setup-token command", () => {
+    action("Add account").props.onClick!();
+    const command = elements(dialog().props.children).find(element => (element.props as { value?: string }).value === "claude setup-token")!;
+    const rendered = (command.type as (props: unknown) => ReactElement)(command.props);
+    const copy = elements(rendered).find(element => element.type === IconButton) as Element;
+    expect((copy.props as { label?: string }).label).toBe("Copy command");
+    copy.props.onClick!();
+    expect(writeText).toHaveBeenCalledWith("claude setup-token");
+  });
+
+  it("hides the Mac key option when this Mac has no saved key", async () => {
+    action("Add account").props.onClick!();
+    dialog().props.onMethodChange!("apiKey");
+    await vi.waitFor(() => expect(f.hasSecret).toHaveBeenLastCalledWith("anthropic-api-key"));
+    await Promise.resolve();
+    expect(elements(dialog().props.children).some(element => element.type === Checkbox)).toBe(false);
+  });
+
+  it("sends the key saved on this Mac through main only after it is chosen", async () => {
+    f.hasSecret.mockResolvedValue(true);
+    f.native.mockResolvedValue(credential());
+    action("Add account").props.onClick!();
+    dialog().props.onMethodChange!("apiKey");
+    const option = await vi.waitFor(() => {
+      const found = elements(dialog().props.children).find(element => element.type === Checkbox);
+      expect(found).toBeDefined();
+      return found as ReactElement<{ checked: boolean; onChange: () => void }>;
+    });
+    expect(option.props.checked).toBe(false);
+    expect(submit().props.disabled).toBe(true);
+    option.props.onChange();
+    expect(elements(dialog().props.children).some(element => element.props["aria-label"] === "Cloud API key")).toBe(false);
+    expect(submit().props.disabled).toBe(false);
+    submit().props.onClick!();
+    await connected();
+    expect(f.native).toHaveBeenCalledExactlyOnceWith("cloud_provider_import_mac_key", {
+      organizationId: f.organizationId, provider: "claude", credentialId: expect.any(String),
+      operationId: expect.any(String), displayName: "Claude Code API",
+    });
+    expect(f.request.mock.calls.some(([path]) => path.startsWith("/v1/cloud-agent-credentials/"))).toBe(false);
+    expectSelection();
   });
 });

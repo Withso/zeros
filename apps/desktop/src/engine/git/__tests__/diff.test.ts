@@ -281,6 +281,20 @@ describe("diff / status / log", () => {
     expect(full.patch).toContain("+changed line\n");
   });
 
+  it("leaves whitespace-only edits out of the patch only when asked", async () => {
+    upsertRepoByRoot({ repoRoot, repoSlug: "test" });
+    await writeFile(path.join(repoRoot, "README.md"), "function a() {\nreturn 1;\n}\n");
+    await execFileAsync("git", ["commit", "-am", "code", "-q"], { cwd: repoRoot });
+    await writeFile(path.join(repoRoot, "README.md"), "function a() {\n  return 2;\n}\n");
+    const query = { workspaceId: repoRoot, filePath: "README.md", mode: "worktree-vs-head" as const, rawPatch: true };
+    expect((await diff(query)).patch).toContain("-return 1;\n+  return 2;\n");
+    const hidden = await diff({ ...query, ignoreWhitespace: true });
+    expect(hidden.patch).toContain("+  return 2;\n");
+    await writeFile(path.join(repoRoot, "README.md"), "function a() {\n  return 1;\n}\n");
+    expect((await diff(query)).patch).toContain("+  return 1;\n");
+    expect((await diff({ ...query, ignoreWhitespace: true })).patch).toBe("");
+  });
+
   it("rejects an unbounded whole-tree full-context request", async () => {
     await expect(
       diff({
@@ -403,6 +417,28 @@ describe("diff / status / log", () => {
       expect(s.untracked).toContain("fresh.txt");
       expect(s.staged).toEqual([]);
       expect(s.unstaged).toEqual([]);
+    });
+
+    it("hides untracked .context files but keeps tracked ones", async () => {
+      const ws = (await import("..")).getWorkspace(workspaceId);
+      await execFileAsync("git", ["config", "user.email", "t@t"], { cwd: ws.path });
+      await execFileAsync("git", ["config", "user.name", "t"], { cwd: ws.path });
+      await mkdir(path.join(ws.path, ".context", "shared"), { recursive: true });
+      await writeFile(path.join(ws.path, ".context", "shared", "plan.md"), "v1\n");
+      await execFileAsync("git", ["add", ".context/shared/plan.md"], { cwd: ws.path });
+      await execFileAsync("git", ["commit", "-q", "-m", "share plan"], { cwd: ws.path });
+      await mkdir(path.join(ws.path, ".context", "task"), { recursive: true });
+      await writeFile(path.join(ws.path, ".context", "task", "notes.md"), "notes\n");
+      await writeFile(path.join(ws.path, ".context", "shared", "draft.md"), "draft\n");
+
+      expect((await status(workspaceId)).untracked).toEqual([]);
+      expect((await status(workspaceId, { paths: [".context/task/notes.md"] })).untracked).toEqual([]);
+      expect(await changeCounts(workspaceId)).toEqual({ all: 1, uncommitted: 0, staged: 0, unstaged: 0 });
+      expect(await changeLineCounts(workspaceId)).toEqual({ additions: 1, deletions: 0 });
+
+      await writeFile(path.join(ws.path, ".context", "shared", "plan.md"), "v2\n");
+      expect((await status(workspaceId)).unstaged).toEqual([{ path: ".context/shared/plan.md", status: "modified" }]);
+      expect(await changeCounts(workspaceId)).toEqual({ all: 1, uncommitted: 1, staged: 0, unstaged: 1 });
     });
 
     it("classifies a new file as staged after git_stage", async () => {

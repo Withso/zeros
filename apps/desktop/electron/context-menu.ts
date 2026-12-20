@@ -6,6 +6,7 @@
 // is silently ignored. We add a minimal one with:
 //   - Cut / Copy / Paste / Select All (only over an editable area)
 //   - Copy (when there's a non-editable text selection)
+//   - Open link / Copy link (over a web or email link)
 //   - Copy image / Save image… (over a loaded image)
 //   - Inspect Element, but ONLY while DevTools is already open
 //
@@ -19,7 +20,7 @@
 // browser behaviour exactly when it's wanted and keeps it invisible otherwise.
 // ──────────────────────────────────────────────────────────
 
-import { Menu, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { Menu, clipboard, shell, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { FILE_MEDIA_SCHEME, fileMediaType } from "@zeros/protocol/file-media";
 import { editHistoryItem } from "./edit-history";
@@ -39,7 +40,20 @@ function inlineImageFilename(source: string): string | null {
   }
 }
 
-export function setupContextMenu(win: BrowserWindow): void {
+/** The address a link's Copy link writes, and whether it can open in the
+ * system browser. Relative hrefs resolve against the app document, so links
+ * back into the app (in-page anchors, relative file references) are skipped. */
+function linkTarget(linkURL: string, isAppUrl: (url: string) => boolean): { copy: string; open: boolean } | null {
+  if (!linkURL || isAppUrl(linkURL)) return null;
+  const web = normalizeExternalHttpUrl(linkURL);
+  if (web) return { copy: web, open: true };
+  return /^mailto:[^\s]+$/i.test(linkURL) ? { copy: linkURL, open: false } : null;
+}
+
+export function setupContextMenu(
+  win: BrowserWindow,
+  { isAppUrl = () => false }: { isAppUrl?: (url: string) => boolean } = {},
+): void {
   let cancelDownloadListener: (() => void) | undefined;
   win.webContents.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
@@ -57,6 +71,13 @@ export function setupContextMenu(win: BrowserWindow): void {
       );
     } else if (params.selectionText && params.selectionText.length > 0) {
       items.push({ role: "copy" });
+    }
+
+    const link = linkTarget(params.linkURL, isAppUrl);
+    if (link) {
+      if (items.length > 0) items.push({ type: "separator" });
+      if (link.open) items.push({ label: "Open link", click: () => void shell.openExternal(link.copy) });
+      items.push({ label: "Copy link", click: () => clipboard.writeText(link.copy) });
     }
 
     if (params.frame && params.frame === win.webContents.mainFrame && params.mediaType === "image" && params.hasImageContents) {

@@ -1,4 +1,4 @@
-import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
+import { CODEX_CONTEXT_WINDOW_EXCEEDED, codexTerminalAdvice } from "@zeros/protocol/codex-chat";
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
@@ -30,6 +30,8 @@ export interface TurnFailure {
   terms?: "web" | "terminal";
   /** Local only: the turn ran the provider's Settings executable path. */
   customBinary?: { provider: "claude" | "codex"; version?: string; bundledVersion?: string };
+  /** The conversation no longer fits the model's context window. */
+  contextFull?: true;
 }
 
 /** Cursor notice codes whose card is the neutral (grey) notice. */
@@ -209,6 +211,7 @@ export function turnFailureForCard(input: {
     providerBinaryMayExplain(kind, binary.cause)
     ? { provider: binaryProvider, ...(binary.version ? { version: binary.version } : {}),
       ...(binary.bundledVersion ? { bundledVersion: binary.bundledVersion } : {}) } : undefined;
+  const contextFull = nativeCode === CODEX_CONTEXT_WINDOW_EXCEEDED;
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
     invalidKey ? "The provider rejected your API key" : undefined;
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
@@ -227,6 +230,7 @@ export function turnFailureForCard(input: {
     ...(neutral ? { tone: "neutral" as const } : {}),
     ...(terms ? { terms } : {}),
     ...(customBinary ? { customBinary } : {}),
+    ...(contextFull ? { contextFull: true as const } : {}),
   };
 }
 

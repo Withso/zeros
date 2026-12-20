@@ -1,4 +1,4 @@
-import { writePreferenceCache } from "../../platform/personal-preferences";
+import { readPreferenceCache, writePreferenceCache } from "../../platform/personal-preferences";
 
 export const OPEN_CODE_MODEL_SELECTION_PREFIX = "zeros-opencode-model-selection:v1:";
 export const OPEN_CODE_MODEL_SELECTION_OWNER_LIMIT = 64;
@@ -23,6 +23,15 @@ export function trimOpenCodeModelSelections(savedKey: string): void {
   const localKey = OPEN_CODE_MODEL_SELECTION_PREFIX + "local";
   const stale = keys.filter(key => key !== savedKey && key !== localKey).slice(0, overflow);
   for (const key of stale) writePreferenceCache(key, null);
+}
+
+/** The device owner's OpenCode models become `owner`'s, unless it has its own. */
+export function adoptLocalOpenCodeModelSelection(owner: string): void {
+  const target = OPEN_CODE_MODEL_SELECTION_PREFIX + owner;
+  if (owner === "local" || readPreferenceCache(target) !== null) return;
+  const raw = readPreferenceCache(OPEN_CODE_MODEL_SELECTION_PREFIX + "local");
+  if (raw === null || !writePreferenceCache(target, raw)) return;
+  trimOpenCodeModelSelections(target);
 }
 
 export function pruneOpenCodeModelSelections(userId: string, organizationIds: readonly string[]): void {

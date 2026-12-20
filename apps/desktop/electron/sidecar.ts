@@ -24,7 +24,7 @@ import { confirmSpawnResponses, ownedEngineResponsive } from "./engine-health-pr
 import { createLaunchTimeline } from "./launch-timeline";
 import { resolveProductRipgrepPath } from "./ripgrep-runtime-asset";
 import { createEngineWatchdogTick, sameEngineTarget } from "./engine-watchdog";
-import { engineBasePort, ENGINE_PORT_SPAN } from "../src/engine/runtime";
+import { channel, engineBasePort, ENGINE_PORT_SPAN } from "../src/engine/runtime";
 import {
   appIdentity,
   engineRuntimeDir,
@@ -37,19 +37,19 @@ import { requestCloudGithub } from "./cloud-github-client";
 import { getProductAccountIdForMain, getValidSessionForMain, onMainAuthSessionChanged } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
-import { McpControlClient, MCP_CONTROL_MAX_BYTES, persistMcpVaultControl } from "./mcp-control-client";
+import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures, persistMcpVaultControl } from "./mcp-control-client";
 import { githubCredentialForEngine } from "./github-engine-credential";
 import { withoutRejectedGithubApp } from "./github-app-rejection";
 import {
   EngineAppliedSync,
   ProviderCredentialSync,
+  acceptEngineAuthority,
 } from "./provider-credential-sync";
 import { agentControlAvailability } from "./agent-control/rollout";
 import { readProviderCredentialsForEngine } from "./provider-credentials";
 import {
   MCP_VAULT_ACCOUNT,
   parseVaultBlob,
-  parseEngineLocalAuthorityControl,
   vaultSeedFromStore,
   vaultSeedLine,
 } from "../src/engine/agents/gateway/vault-persist";
@@ -74,6 +74,8 @@ import {
   stripWorkOSApiKeys,
 } from "./desktop-engine-auth-config";
 import { desktopAuthConfig } from "./workos-desktop-config";
+import { loginShellVariables } from "./shell-path";
+import { packageVersionAbove } from "./agent-runtime-versions";
 
 // Resolve lazily: main.ts imports this module before its body seeds the release
 // channel baked into a packaged build. Every actual sidecar operation runs after
@@ -325,6 +327,12 @@ function resolveCursorHostPaths(): {
     if (existsSync(dev)) script = dev;
   }
   return { script, sdkEntry };
+}
+
+/** The bundled @cursor/sdk version, read from disk beside its entry. */
+export function resolveCursorSdkVersion(): string | null {
+  const { sdkEntry } = resolveCursorHostPaths();
+  return sdkEntry ? packageVersionAbove(sdkEntry, "@cursor/sdk") : null;
 }
 
 /** Resolve the provider lifecycle supervisor. It keeps exact owned process
@@ -1165,6 +1173,9 @@ async function doSpawnEngine(
       agentControlServiceEnvironment.token;
   }
   if (secretsFile) extraEnv.ZEROS_SECRETS_FILE = secretsFile;
+  // Kept apart from the engine's own environment so agent settings can still override these.
+  const shellVariables = loginShellVariables();
+  if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
 
   // PTY host runtime. The engine runs under bun, where node-pty's PTY I/O is
@@ -1344,6 +1355,7 @@ async function doSpawnEngine(
     },
     current: currentMcpChild,
     write: writeMcpControl,
+    resolveFeatures: () => mcpResolveFeatures(channel()),
   });
   mcpControlClient = mcpControl;
   child.once("close", () => { mcpControl.dispose(); if (mcpControlClient === mcpControl) mcpControlClient = null; });
@@ -1406,7 +1418,9 @@ async function doSpawnEngine(
     (child.stdio[3] as unknown as NodeJS.ReadableStream | null) ?? null,
     (line) => {
       if (state.child !== child) return;
-      const authority = parseEngineLocalAuthorityControl(line);
+      // The engine publishes its authority just before it reads host lines: what main already wrote it now has a
+      // deadline to confirm.
+      const authority = acceptEngineAuthority(line, child, [providerCredentialSync, agentControlAvailabilitySync]);
       if (authority) {
         // Bind the secret to the exact child generation whose pipe delivered
         // it. A stale child racing after replacement cannot overwrite state.
@@ -1543,6 +1557,8 @@ async function doSpawnEngine(
 
   child.once("exit", (code, signal) => {
     mcpControl.dispose();
+    providerCredentialSync.closed(child);
+    agentControlAvailabilitySync.closed(child);
     // Only clear the child reference if this is still the active one
     // (a newer spawn may have already replaced it). CRITICAL: do NOT
     // clear `state.port` OR `state.instance` here — the watchdog needs the

@@ -33,18 +33,28 @@ if (!getSetting("customize:selection", null))
 // fixture's catalog, including its backup, before adding its two projects.
 setSetting("projects-v1", []);
 setSetting("projects-v1-backup", []);
-upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A" });
+const redesignFixture = new URLSearchParams(location.search).get("servers") === "redesign";
+// The redesign's Repo A is a checkout of the organization's acme/app (D84).
+upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A", ...(redesignFixture ? { originUrl: "https://github.com/acme/app.git" } : {}) });
 upsertProject({ repoRoot: "/fixture/repo-b", name: "Repo B" });
 const libraries = new Map<string, ExtensionEntry[]>();
-const redesignFixture = new URLSearchParams(location.search).get("servers") === "redesign";
 // `?servers=redesign` also seeds the Skills tab: a skill, one whose front matter isn't closed,
-// the built-in skills and another tool's skill on disk.
+// one the engine can't read, the built-in skills and another tool's skill on disk.
 if (redesignFixture)
   libraries.set("user", [
     { id: "review-changes", name: "review-changes", description: "Review changed code for correctness", body: "Inspect the diff and check behavior.",
       revision: "r1", sourcePath: "/Users/fixture/.zeros/skills/review-changes/SKILL.md", status: "available" },
     { id: "release-notes", name: "release-notes", description: "", body: "---\nname: release-notes\ndescription: Draft release notes\n\nSummarize merged pull requests.",
-      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
+      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Line 1: Front matter isn’t closed." },
+    { id: "changelog", name: "changelog", description: "", sourcePath: "/Users/fixture/.zeros/skills/changelog/SKILL.md", status: "invalid", statusDetail: "SKILL.md can’t be read." },
+  ]);
+// Repo A's own .zeros/skills: one that overrides yours there, one of its own.
+if (redesignFixture)
+  libraries.set("/fixture/repo-a", [
+    { id: "review-changes", name: "review-changes", description: "Review changes the Repo A way", body: "Follow CONTRIBUTING.md.",
+      revision: "ra1", sourcePath: "/fixture/repo-a/.zeros/skills/review-changes/SKILL.md", status: "available" },
+    { id: "review-ui", name: "review-ui", description: "Review a UI change", body: "Check the frames.",
+      revision: "ra2", sourcePath: "/fixture/repo-a/.zeros/skills/review-ui/SKILL.md", status: "available" },
   ]);
 const builtinSkills: ExtensionEntry[] = redesignFixture ? [
   { id: "builtin:zeros-design", name: "zeros-design", description: "Author and verify Zeros Design frames.", body: "# Zeros Design\n\nRead rules.md first.",
@@ -71,9 +81,13 @@ const redesignServers = [
   { name: "filesystem", command: "npx", args: ["fixture-files", "--root", "."] },
   ...Array.from({ length: 10 }, (_, index) => ({ name: `tools-${index + 1}`, transport: "http", url: `https://tools-${index + 1}.example/mcp` })),
 ];
+// `?servers=empty` is a first run: nothing added, four servers in other tools.
+const serversFixture = new URLSearchParams(location.search).get("servers");
 const settings = new Map<string, Record<string, unknown>>([
-  ["user", { mcp: { servers: new URLSearchParams(location.search).get("servers") === "redesign" ? [...gatewayServers, ...redesignServers] : gatewayServers } }],
+  ["user", { mcp: { servers: serversFixture === "redesign" ? [...gatewayServers, ...redesignServers] : serversFixture === "empty" ? [] : gatewayServers } }],
 ]);
+// `?gateway=down`: this computer's tool gateway couldn't start.
+const gatewayDown = new URLSearchParams(location.search).get("gateway") === "down";
 const gatewayState = new URLSearchParams(location.search).get("gatewayState") === "needs-auth"
   ? "needs-auth" : "error";
 const inventoryProviders: string[] = [];
@@ -142,11 +156,17 @@ RuntimeClient.prototype.request = async function <
   }
   if (request.op === "mcp.resolveComposed") result = { servers: [], warnings: [] };
   // Other tools' configs: one server not yet on this computer (D1).
-  if (request.op === "mcp.scanNative") result = { sources: new URLSearchParams(location.search).get("servers") === "redesign"
+  if (request.op === "mcp.scanNative") result = { sources: serversFixture === "redesign"
     ? [{ source: "cursor", label: "Cursor", path: "~/.cursor/mcp.json", exists: true, servers: [{ name: "linear", transport: "http", url: "https://mcp.linear.example/mcp" }] }]
-    : [] };
+    : serversFixture === "empty" ? [
+      { source: "cursor", label: "Cursor", path: "~/.cursor/mcp.json", exists: true, servers: [
+        { name: "figma", transport: "http", url: "https://mcp.figma.example/mcp" }, { name: "postgres", command: "npx", args: ["pg-mcp"] }] },
+      { source: "claude-code", label: "Claude Code", path: "~/.claude.json", exists: true, servers: [
+        { name: "sentry", transport: "http", url: "https://mcp.sentry.example/mcp" }, { name: "context7", command: "npx", args: ["context7-mcp"] }] },
+    ] : [] };
   if (request.op === "mcp.gateway.disconnect") connectedServers.delete(String(params.server));
-  if (request.op === "mcp.gateway.status") result = { running: true, error: null, servers: [...settings.values()].flatMap(doc => ((doc.mcp as { servers?: { name: string; url?: string; auth?: string }[] } | undefined)?.servers ?? []))
+  if (request.op === "mcp.gateway.status" && gatewayDown) result = { running: false, error: "Gateway can't start", servers: [] };
+  else if (request.op === "mcp.gateway.status") result = { running: true, error: null, servers: [...settings.values()].flatMap(doc => ((doc.mcp as { servers?: { name: string; url?: string; auth?: string }[] } | undefined)?.servers ?? []))
     .filter(server => server.auth === "oauth" || connectedServers.has(server.name)).map(({ name, url }) => ({ name, url, state: connectedServers.has(name) ? "connected" : gatewayState, toolCount: connectedServers.has(name) ? window.mcpFormFixture.gatewayToolNames?.length ?? 3 : 0,
       ...(connectedServers.has(name) && window.mcpFormFixture.gatewayToolNames ? { tools: [...window.mcpFormFixture.gatewayToolNames] } : {}), detail: "Connection unavailable (503)" })) };
   if (request.op === "extensions.list") {
@@ -210,6 +230,39 @@ RuntimeClient.prototype.request = async function <
       ...(libraries.get(scope) ?? []).filter((skill) => skill.id !== entry.id),
       entry,
     ]);
+    result = entry;
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
+  if (request.op === "skills.setZerosEnabled") {
+    if (params.builtin) {
+      for (const [index, entry] of builtinSkills.entries())
+        if (entry.name === params.name) builtinSkills[index] = { ...entry, status: params.enabled ? "available" : "disabled" };
+    } else
+      libraries.set(
+        scope,
+        (libraries.get(scope) ?? []).map((entry) => entry.id === params.name
+          ? { ...entry, status: params.enabled ? "available" as const : "disabled" as const } : entry),
+      );
+    result = { ok: true };
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
+  if (request.op === "skills.setZerosUsedIn") {
+    libraries.set("user", (libraries.get("user") ?? []).map((entry) => {
+      if (entry.id !== params.name) return entry;
+      const { usedIn: _usedIn, ...rest } = entry;
+      return Array.isArray(params.repoRoots) ? { ...rest, usedIn: params.repoRoots as string[] } : rest;
+    }));
+    result = { ok: true };
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
+  if (request.op === "skills.renameZeros") {
+    const library = libraries.get(scope) ?? [];
+    if (library.some((skill) => skill.id === params.newName)) throw new Error(`A skill named ${String(params.newName)} already exists.`);
+    const current = library.find((skill) => skill.id === params.name);
+    if (!current || current.revision !== params.expectedRevision) throw new Error("This skill changed. Refresh it before renaming it.");
+    const entry: ExtensionEntry = { ...current, id: String(params.newName), name: String(params.newName), revision: `renamed-${++skillRevision}`,
+      sourcePath: current.sourcePath.replace(`/${String(params.name)}/SKILL.md`, `/${String(params.newName)}/SKILL.md`) };
+    libraries.set(scope, [...library.filter((skill) => skill.id !== params.name), entry]);
     result = entry;
     document.getElementById("last-write")!.textContent = JSON.stringify(params);
   }

@@ -1,5 +1,8 @@
 import { ChangesScopeMenu } from "./changes-scope-menu";
+import { setChangesScope } from "./changes-filter-store";
+import { useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { RequestReviewButton } from "../../pr/use-request-review";
 import { scopeIdentity } from "./changes-scope";
 import { WorkbenchTabToolbar, useWorkbenchStatusSource } from "../tab-status";
 import {
@@ -51,6 +54,7 @@ import { parseRemote } from "../../pr/github-url";
 import { resolveReviewProvider } from "../../pr/review-provider";
 import { Input, Tooltip } from "@/renderer/shared/ui/primitives";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
+import { RefreshBar } from "@/renderer/shared/ui/loading/refresh-bar";
 import { EmptyState as SharedEmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { cn } from "@/renderer/shared/ui/cn";
 import { triggerGitRefresh, useGitRefreshKey } from "../../use-git-refresh-key";
@@ -66,16 +70,20 @@ import { filterChangeSections } from "./changes-search";
 import {
   ChangesList,
   EmptyState,
+  LineCounts,
   NotAGitRepo,
   useChangesModel,
   useSourceTarget,
   useTrunkGitState,
   type RowActions,
 } from "./changes-tab";
-import { type ChangedFile } from "./changes-parse";
+import { sumLineCounts, type ChangedFile } from "./changes-parse";
+import { SeamLine } from "../../seam-line";
 import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
+import { withoutListPatches } from "./changes-diff-data";
+import { useHideWhitespace } from "./hide-whitespace-store";
 import { useFilesSidebarFraction } from "./files-sidebar-width";
 import { useSidebarResizeDrag } from "./use-sidebar-drag";
 import { useResizeHint } from "../../use-resize-hint";
@@ -103,6 +111,8 @@ interface TabBodyProps {
   scope?: string;
 }
 
+const SHOW_UNCOMMITTED_SHORTCUT: readonly SurfaceGitShortcut[] = ["show-uncommitted"];
+
 // Memoised like FilesTab: the workbench body switch re-renders on unrelated store
 // changes; context hooks below still see live updates.
 export const ChangesWorkbenchSurface = React.memo(
@@ -110,7 +120,8 @@ export const ChangesWorkbenchSurface = React.memo(
     // The same owner as useSourceTarget and the scope, not a lingering new-agent folder.
     const cwd = useWorkspaceStore(selectActiveFolder) ?? undefined;
     const { workspace, isLocalMain, changesTarget } = useSourceTarget();
-    const { project } = useActiveWorkspace();
+    // Review asks the chat's own workspace, which owns every repository of a workspace of several.
+    const { project, workspace: owner } = useActiveWorkspace();
     // The same live refresh bus as the File tabs: agent turn-end / git
     // writes / editor saves re-pull the list, the PR row, and the open diff.
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
@@ -122,6 +133,11 @@ export const ChangesWorkbenchSurface = React.memo(
     // Publish instead of a raw git error.
     const trunkRoot = isLocalMain ? workspace?.repoRoot || null : null;
     const { nonGit, checked } = useTrunkGitState(trunkRoot, gitRefresh, active);
+
+    // ⇧⌘C lands on the Uncommitted view.
+    useGitShortcutRequests(SHOW_UNCOMMITTED_SHORTCUT, active && !!changesTarget, () => {
+      if (changesTarget) setChangesScope(changesTarget, { kind: "uncommitted" });
+    });
 
     // Writes that bypass the engine bridge (discard, git init) nudge the exact
     // cwd's refresh consumers — including this tab's own gitRefresh key.
@@ -155,6 +171,7 @@ export const ChangesWorkbenchSurface = React.memo(
             folder={workspace?.path ?? ""}
             refreshKey={gitRefresh}
             onChanged={handleChanged}
+            reviewAction={owner ? <RequestReviewButton workspace={owner} active={active} /> : null}
           />
         ) : (
           <EmptyState title="Open this folder as a workspace to review its changes" />
@@ -178,6 +195,8 @@ interface ChangesSurfaceProps {
   folder: string;
   refreshKey: number;
   onChanged: (changedCwd?: string) => void;
+  /** The toolbar's Review request, owned by the workspace surface. */
+  reviewAction?: React.ReactNode;
 }
 
 const MAX_RETAINED_CHANGE_FILE_VIEWS = 6;
@@ -293,6 +312,7 @@ export function ChangesSurface({
   folder,
   refreshKey,
   onChanged,
+  reviewAction,
 }: ChangesSurfaceProps) {
   const dispatch = useWorkspaceDispatch();
   const openInWorkbench = useOpenFileInWorkbench();
@@ -343,6 +363,11 @@ export function ChangesSurface({
     (total, section) => total + section.files.length,
     0,
   );
+  // Follows the comparison and the search, like the count beside it.
+  const listedLines = useMemo(
+    () => sumLineCounts(visibleSections.flatMap((section) => section.files)),
+    [visibleSections],
+  );
   const sidebarVisible = useChangesSidebarVisible();
   // The same committed share-of-container preference as the File tab's
   // tree sidebar — rendered as a percentage width so the list and the
@@ -372,6 +397,12 @@ export function ChangesSurface({
     () => model.effectiveSections.flatMap((section) => section.files),
     [model.effectiveSections],
   );
+  const hideWhitespace = useHideWhitespace();
+  const viewerFiles = useMemo(
+    () => (hideWhitespace ? withoutListPatches(diffFiles) : diffFiles),
+    [hideWhitespace, diffFiles],
+  );
+  // Hide whitespace changes every card's patch, so its cards start fresh.
   const diffOwnerKey = JSON.stringify([
     workspaceId,
     tab.id,
@@ -379,6 +410,7 @@ export function ChangesSurface({
     model.turnFilter?.chatId,
     model.turnFilter?.turnId,
     baseBranch,
+    ...(hideWhitespace ? ["hide-whitespace"] : []),
   ]);
   const queryForFile = useCallback(
     (file: ChangedFile): WorkspaceFileDiffQuery => {
@@ -395,9 +427,10 @@ export function ChangesSurface({
         ...(intent.diffScope === "all" || intent.diffHistory?.kind === "commits"
           ? { baseBranch }
           : {}),
+        ...(hideWhitespace ? { ignoreWhitespace: true } : {}),
       };
     },
-    [workspaceId, model.scope, model.turnFilter, baseBranch],
+    [workspaceId, model.scope, model.turnFilter, baseBranch, hideWhitespace],
   );
   const orderedPaths = useMemo(
     () =>
@@ -882,13 +915,21 @@ export function ChangesSurface({
       <WorkbenchTabToolbar>
         <div
           data-testid="changes-toolbar"
-          className="border-border1 flex h-9 shrink-0 items-center border-b px-2"
+          className="border-border1 relative flex h-9 shrink-0 items-center border-b px-2"
         >
           {/* The history menu must survive file selection and empty results so
           a first endpoint cannot dismiss the menu before the second click. */}
           {toolbar}
           <div ref={setHeaderContainer} className="h-full min-w-0 flex-1" />
+          {reviewAction}
           {sidebarToggle}
+          {/* The last snapshot stays usable while it reloads; a cold load
+              shows skeletons instead. */}
+          <RefreshBar
+            active={active && model.refreshing && model.hasContent}
+            label="Refreshing changes"
+            className="absolute inset-x-0 -bottom-px"
+          />
         </div>
       </WorkbenchTabToolbar>
       <div ref={containerRef} className="flex min-h-0 flex-1">
@@ -899,7 +940,7 @@ export function ChangesSurface({
               <ChangesDiffViewer
                 key={diffOwnerKey}
                 active={active}
-                files={diffFiles}
+                files={viewerFiles}
                 selected={selected}
                 selectionRequest={selectionRequest}
                 requestedFile={tab.changesRequestedFile}
@@ -1043,11 +1084,13 @@ export function ChangesSurface({
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize changes sidebar"
-                className="absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
+                className="group/seam absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
                 onPointerDown={onResizePointerDown}
                 onMouseDown={(e) => e.preventDefault()}
                 {...hintHandlers}
-              />
+              >
+                <SeamLine orientation="vertical" className="inset-y-0 left-[3px]" />
+              </div>
               {hint}
             </div>
 
@@ -1076,13 +1119,19 @@ export function ChangesSurface({
                     className="h-6 pl-7 text-xs"
                   />
                 </div>
-                <div className="text-fg2 text-xs" aria-live="polite">
+                <div className="text-fg2 flex min-w-0 items-baseline gap-2 text-xs" aria-live="polite">
                   {model.loading && fileCount === 0 ? (
                     "Files Changed"
                   ) : (
                     <>
-                      {searchQuery ? `${matchingCount} of ` : ""}
-                      {fileCount} {fileCount === 1 ? "File" : "Files"} Changed
+                      <span className="min-w-0 truncate">
+                        {searchQuery ? `${matchingCount} of ` : ""}
+                        {fileCount} {fileCount === 1 ? "File" : "Files"} Changed
+                      </span>
+                      <LineCounts
+                        additions={listedLines.additions}
+                        deletions={listedLines.deletions}
+                      />
                     </>
                   )}
                 </div>
@@ -1098,6 +1147,7 @@ export function ChangesSurface({
                 turnFilterActive={!!model.turnFilter}
                 rowActions={rowActions}
                 scrollKey={listScrollKey}
+                foldKey={workspaceId}
               />
             </div>
           </>

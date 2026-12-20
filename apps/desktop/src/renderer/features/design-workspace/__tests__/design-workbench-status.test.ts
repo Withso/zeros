@@ -21,6 +21,19 @@ const mocks = vi.hoisted(() => ({
   },
   source: vi.fn(),
   localMain: false,
+  engine: "unavailable" as string,
+  connect: vi.fn(async () => {}),
+}));
+vi.mock("../../../platform/bridge/direct-design-engine", () => ({
+  cloudDesignEngineState: () => mocks.engine,
+  connectCloudDesignEngine: mocks.connect,
+  subscribeCloudDesignEngine: () => () => {},
+}));
+vi.mock("../../../platform/bridge/direct-design", () => ({
+  cloudDesignTarget: (folder: string) => ({ key: `owner:${folder}`, repositories: ["org/app"] }),
+}));
+vi.mock("../design-preview-workspace", () => ({
+  DesignPreviewWorkspace: () => createElement("div", null, "Cloud preview"),
 }));
 vi.mock("../../../state/design-directory-target", async (original) => ({
   ...(await original<
@@ -119,5 +132,49 @@ describe("Design workbench status", () => {
     mocks.localMain = true;
     expect(markup()).toContain("Open a workspace to edit Design.");
     expect(markup()).not.toContain("Design settings");
+  });
+});
+
+it("never starts an editor lookup for Cloud without the current preview key", () => {
+  const path = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+  mocks.source.mockClear();
+  const html = renderToStaticMarkup(createElement(DesignWorkbenchSurface, {
+    workspace: { id: path, path } as Workspace, folder: path, active: true,
+  }));
+  expect(html).toBe("");
+  expect(mocks.source).not.toHaveBeenCalled();
+});
+
+describe("Cloud Design on the VM's own Design engine", () => {
+  const path = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+  const cloud = () => renderToStaticMarkup(createElement(DesignWorkbenchSurface, {
+    workspace: { id: path, path } as Workspace, folder: path, active: true, cloudPreviewKey: `owner:${path}`,
+  }));
+  beforeEach(() => {
+    mocks.checkout.data = { conflicts: [] };
+    mocks.target.data = { directory: "Design", exists: true };
+    mocks.localMain = false;
+    mocks.source.mockReset();
+    mocks.connect.mockClear();
+  });
+
+  it("mounts the same Design editor as Local once the VM serves the engine", () => {
+    mocks.engine = "ready";
+    expect(cloud()).toContain("Confirmed canvas");
+  });
+
+  it("waits quietly while the Design socket opens, then offers Retry if it does not", () => {
+    mocks.engine = "connecting";
+    expect(cloud()).toContain("Connecting to Design");
+    expect(cloud()).not.toContain("Confirmed canvas");
+    mocks.engine = "failed";
+    expect(cloud()).not.toContain("Connecting to Design");
+    expect(mocks.source).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.any(Error), pending: false }), `design-engine:${path}`);
+  });
+
+  it("keeps the earlier Cloud preview for a VM without the engine", () => {
+    mocks.engine = "unavailable";
+    expect(cloud()).toContain("Cloud preview");
+    expect(cloud()).not.toContain("Confirmed canvas");
   });
 });

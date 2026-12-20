@@ -38,6 +38,16 @@ describe.each([CodexAppServerTranslator, CodexEventMapper])("%p provider notices
     expect(logs[0]).toContain("ultrafast");
     expect(logs[1]).toContain("Using defaults.");
   });
+
+  it("keeps the full-context code on its terminal notice so the turn can offer compaction", () => {
+    const updates: Array<{ update: Record<string, unknown> }> = [];
+    const translator = new Translator({ sessionId: "full", emit: (event: unknown) => updates.push(event as never), onLog: () => {} });
+    translator.startTurn();
+    translator.handle("error", { error: { message: "Codex ran out of room in the model's context window.", codexErrorInfo: "contextWindowExceeded" }, willRetry: false });
+    translator.handle("error", { error: { message: "Server overloaded", codexErrorInfo: "internalServerError" }, willRetry: false });
+    const notices = updates.map(event => event.update).filter(update => update.sessionUpdate === "error_notice" && update.severity === "error");
+    expect(notices.map(notice => notice.code)).toEqual(["contextWindowExceeded", undefined]);
+  });
 });
 
 function collect(): {

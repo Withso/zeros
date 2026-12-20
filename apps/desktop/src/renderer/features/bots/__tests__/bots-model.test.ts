@@ -1,0 +1,257 @@
+import { describe, expect, it } from "vitest";
+
+import type { BotMessage, BotOptions, BotSummary } from "../../../platform/cloud-bots";
+import { ControlPlaneError } from "../../team/control-plane";
+import { AVATAR_COLORS } from "../avatar";
+import {
+  blockerTitle,
+  botSessions,
+  botsOffered,
+  changeAgent,
+  changeModel,
+  directoryBots,
+  dockKind,
+  fitChoice,
+  fitEffort,
+  isAccessLost,
+  isRevisionConflict,
+  lastActiveLabel,
+  liveActivity,
+  profileModelSummary,
+  queueAction,
+  queueCountLabel,
+  recoveryOf,
+  retryableTurn,
+  sendBlocker,
+  sidebarBots,
+  sidebarWord,
+  threadEntries,
+  turnOutcome,
+} from "../bots-model";
+
+const avatar = { version: 1 as const, type: "clover", color: AVATAR_COLORS[0], shading: "fabric" };
+const bot = (id: string, patch: Partial<BotSummary> = {}): BotSummary => ({
+  id, name: id, avatar, revision: 1, updatedAt: "2026-12-18T10:00:00.000Z", lifecycle: "active", activity: "idle", ...patch,
+});
+const message = (id: string, patch: Partial<BotMessage> = {}): BotMessage => ({
+  id, role: "bot", text: "", createdAt: "2026-12-18T10:00:00.000Z", ...patch,
+});
+const item = (id: string) => ({ id, text: id, revision: 1, editing: false });
+
+const OPTIONS: BotOptions = {
+  agents: [
+    {
+      id: "claude", defaultModel: "opus",
+      models: [
+        { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high", "max"], defaultEffort: "high", supportsFast: true },
+        { id: "haiku", label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: null, supportsFast: false },
+      ],
+    },
+    { id: "cursor", defaultModel: "auto", models: [{ id: "auto", label: "Auto", effortLevels: [], defaultEffort: null, supportsFast: false }] },
+  ],
+};
+
+describe("lists", () => {
+  const bots = [bot("Scout"), bot("Atlas", { lifecycle: "archived" }), bot("Paused", { lifecycle: "paused" })];
+
+  it("keeps archived Bots out of the sidebar", () => {
+    expect(sidebarBots(bots).map((entry) => entry.id)).toEqual(["Scout", "Paused"]);
+  });
+
+  it("filters All Bots by tab and a case-insensitive name search", () => {
+    expect(directoryBots(bots, "personal", "").map((entry) => entry.id)).toEqual(["Scout", "Paused"]);
+    expect(directoryBots(bots, "archived", "").map((entry) => entry.id)).toEqual(["Atlas"]);
+    expect(directoryBots(bots, "personal", "  sco ").map((entry) => entry.id)).toEqual(["Scout"]);
+    expect(directoryBots(bots, "archived", "scout")).toEqual([]);
+  });
+
+  it("names only states the owner acts on in the sidebar", () => {
+    expect(sidebarWord(bot("a"))).toBeNull();
+    expect(sidebarWord(bot("a", { activity: "working" }))).toBeNull();
+    expect(sidebarWord(bot("a", { lifecycle: "paused" }))).toEqual({ label: "Paused", tone: "fg3" });
+    expect(sidebarWord(bot("a", { activity: "failed" }))).toEqual({ label: "Needs attention", tone: "red" });
+  });
+
+  it("labels tiles with when the Bot was last active", () => {
+    const now = Date.parse("2026-12-18T11:00:00.000Z");
+    expect(lastActiveLabel(bot("a", { activity: "working" }), now)).toBe("Active now");
+    expect(lastActiveLabel(bot("a"), now)).toBe("1h ago");
+  });
+});
+
+describe("activity and the queue", () => {
+  it("shows one live line only while a turn wakes or works", () => {
+    expect(liveActivity({ lifecycle: "active", activity: "idle" })).toBeNull();
+    expect(liveActivity({ lifecycle: "active", activity: "sleeping" })).toBeNull();
+    expect(liveActivity({ lifecycle: "active", activity: "waking" })).toEqual({ phase: "waking", label: "Waking up" });
+    expect(liveActivity({ lifecycle: "active", activity: "working", activityLabel: " Reading tests " }))
+      .toEqual({ phase: "working", label: "Reading tests" });
+    expect(liveActivity({ lifecycle: "archived", activity: "working" })).toBeNull();
+  });
+
+  it("offers Send when idle, Resume when paused and nothing while a turn runs or the Bot is archived", () => {
+    expect(queueAction([], "active", "idle")).toBeNull();
+    expect(queueAction([item("a")], "active", "idle")).toBe("send");
+    expect(queueAction([item("a")], "active", "sleeping")).toBe("send");
+    expect(queueAction([item("a")], "active", "working")).toBeNull();
+    expect(queueAction([item("a")], "paused", "idle")).toBe("resume");
+    expect(queueAction([item("a")], "archived", "idle")).toBeNull();
+    expect(queueCountLabel(1)).toBe("1 queued message");
+    expect(queueCountLabel(3)).toBe("3 queued messages");
+  });
+});
+
+describe("sessions", () => {
+  it("lists each child session once, newest reference first, and never Git results", () => {
+    const result = (id: string, kind: "session" | "git" = "session") => ({ id, kind, title: id, repository: "acme/ledger" });
+    const sessions = botSessions([
+      message("1", { createdAt: "2026-12-18T09:00:00.000Z", results: [result("s1"), result("g1", "git")] }),
+      message("2", { createdAt: "2026-12-18T10:00:00.000Z", results: [result("s2")] }),
+      message("3", { createdAt: "2026-12-18T11:00:00.000Z", results: [result("s1")] }),
+    ]);
+    expect(sessions.map((session) => session.id)).toEqual(["s1", "s2"]);
+  });
+
+  it("never treats a request as a session", () => {
+    expect(botSessions([message("u", { role: "user", text: "Fix checkout" })])).toEqual([]);
+  });
+});
+
+describe("model choices", () => {
+  it("keeps a supported effort, else the model default, else High, else the first level", () => {
+    const [opus, haiku] = OPTIONS.agents[0]!.models;
+    expect(fitEffort(opus, "max")).toBe("max");
+    expect(fitEffort(haiku, "max")).toBe("high");
+    expect(fitEffort({ ...haiku!, effortLevels: ["low", "medium"] }, "max")).toBe("low");
+    expect(fitEffort(OPTIONS.agents[1]!.models[0], "high")).toBeNull();
+  });
+
+  it("fits defaults and drops Fast and effort a new model cannot run", () => {
+    const start = fitChoice(OPTIONS)!;
+    expect(start).toEqual({ agent: "claude", model: "opus", effort: "high", fast: false });
+    const fast = { ...start, effort: "max", fast: true };
+    expect(changeModel(OPTIONS, fast, "haiku")).toEqual({ agent: "claude", model: "haiku", effort: "high", fast: false });
+    expect(changeAgent(OPTIONS, fast, "cursor")).toEqual({ agent: "cursor", model: "auto", effort: null, fast: false });
+  });
+
+  it("names a saved Bot's model in the catalog's words", () => {
+    expect(profileModelSummary("claude", "not-in-catalog", "medium", false)).toBe("not-in-catalog Medium");
+    expect(profileModelSummary("claude", "claude-opus-5-5[1m]", "medium", false)).not.toContain("claude-opus");
+  });
+});
+
+describe("send blockers", () => {
+  it("maps refusals to their one action and unknown receipts to a same-key check", () => {
+    expect(sendBlocker(new ControlPlaneError(409, "agent_login_required", "", "claude"))).toEqual({ kind: "reconnect", agent: "claude" });
+    expect(sendBlocker(new ControlPlaneError(409, "project_changed", ""))).toEqual({ kind: "project" });
+    expect(sendBlocker(new ControlPlaneError(409, "bot_delivery_unavailable", "")).kind).toBe("unavailable");
+    expect(sendBlocker(new ControlPlaneError(502, "bad_gateway", "")).kind).toBe("unconfirmed");
+    expect(sendBlocker(new TypeError("fetch failed")).kind).toBe("unconfirmed");
+    expect(sendBlocker(new ControlPlaneError(400, "invalid", "Message too long")))
+      .toEqual({ kind: "failed", message: "Message too long" });
+    expect(blockerTitle({ kind: "reconnect", agent: "claude" })).toBe("Claude is disconnected");
+  });
+
+  it("recognises lost access and stale revisions", () => {
+    expect(isAccessLost(new ControlPlaneError(403, "forbidden", ""))).toBe(true);
+    expect(isAccessLost(new ControlPlaneError(404, "not_found", ""))).toBe(false);
+    expect(isRevisionConflict(new ControlPlaneError(409, "bot_revision_conflict", ""))).toBe(true);
+    expect(isRevisionConflict(new ControlPlaneError(409, "bot_busy", ""))).toBe(false);
+  });
+});
+
+describe("thread", () => {
+  it("stamps each day once and marks the last message of each run", () => {
+    const now = Date.parse("2026-12-18T12:00:00.000Z");
+    const entries = threadEntries([
+      message("u1", { role: "user", createdAt: "2026-12-17T10:00:00.000Z" }),
+      message("b1", { createdAt: "2026-12-17T10:01:00.000Z" }),
+      message("b2", { createdAt: "2026-12-18T10:00:00.000Z" }),
+    ], now);
+    expect(entries.filter((entry) => entry.kind === "stamp")).toHaveLength(2);
+    const runs = entries.flatMap((entry) => (entry.kind === "message" ? [[entry.key, entry.lastOfRun]] : []));
+    expect(runs).toEqual([["u1", true], ["b1", false], ["b2", true]]);
+  });
+
+  it("keeps a request's outcome with it, as history reports it on the request", () => {
+    expect(turnOutcome(message("u", { role: "user", status: "failed" }))).toBe("No answer");
+    expect(turnOutcome(message("u", { role: "user", status: "interrupted" }))).toBe("Interrupted");
+    expect(turnOutcome(message("u", { role: "user", status: "cancelled" }))).toBe("Stopped");
+    expect(turnOutcome(message("u", { role: "user", status: "answered" }))).toBeNull();
+    expect(turnOutcome(message("u", { role: "user", status: "working" }))).toBeNull();
+    expect(turnOutcome(message("b", { status: "failed" }))).toBe("No answer");
+    expect(turnOutcome(message("b", { status: "failed", text: "Partial" }))).toBeNull();
+  });
+});
+
+describe("recovery and retry", () => {
+  const healthy = { lifecycle: "active" as const, activity: "idle" as const, queueLength: 0, recovery: null, pending: false };
+  // Wire shape (cloud/bot-conversations.ts history): the failed request carries
+  // the status and has no reply.
+  const failedTurn: BotMessage[] = [
+    message("t0", { role: "user", text: "Earlier question", status: "answered" }),
+    message("t0:reply", { text: "Earlier answer" }),
+    message("t1", { role: "user", text: "Why did checkout fail?", status: "failed" }),
+  ];
+
+  it("reads only the recoveries history names", () => {
+    expect(recoveryOf({ recovery: "replace" })).toBe("replace");
+    expect(recoveryOf({ recovery: "restart" })).toBe("restart");
+    expect(recoveryOf({ recovery: null })).toBeNull();
+    expect(recoveryOf({ recovery: "other" })).toBeNull();
+    expect(recoveryOf(undefined)).toBeNull();
+  });
+
+  it("shows one surface: Restore, then a blocked send, then Recover, then the queue, then Paused", () => {
+    const base = { lifecycle: "active" as const, blocked: false, recovery: null, queueLength: 0 };
+    expect(dockKind(base)).toBeNull();
+    expect(dockKind({ ...base, lifecycle: "archived", blocked: true, recovery: "replace", queueLength: 2 })).toBe("restore");
+    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("blocker");
+    // Recover shows with a queue, and the card keeps the queued messages.
+    expect(dockKind({ ...base, recovery: "restart", queueLength: 2 })).toBe("recovery");
+    expect(dockKind({ ...base, queueLength: 2, lifecycle: "paused" })).toBe("queue");
+    expect(dockKind({ ...base, lifecycle: "paused" })).toBe("paused");
+    // Paused: nothing replaces Resume. A held send joins the queue under it.
+    expect(dockKind({ ...base, lifecycle: "paused", blocked: true })).toBe("queue");
+    expect(dockKind({ ...base, lifecycle: "paused", recovery: "restart" })).toBe("paused");
+    expect(dockKind({ ...base, lifecycle: "paused", recovery: "replace", queueLength: 1 })).toBe("queue");
+  });
+
+  it("never offers Recover for an ordinary failed turn", () => {
+    expect(dockKind({ lifecycle: "active", blocked: false, recovery: recoveryOf({ recovery: null }), queueLength: 0 })).toBeNull();
+  });
+
+  it("offers Retry of the request on a failed or interrupted newest turn on a healthy machine with nothing queued", () => {
+    expect(retryableTurn(failedTurn, healthy)).toEqual({ messageId: "t1", text: "Why did checkout fail?" });
+    const interrupted = [...failedTurn.slice(0, 2), message("t1", { role: "user", text: "Again", status: "interrupted" })];
+    expect(retryableTurn(interrupted, healthy)).toEqual({ messageId: "t1", text: "Again" });
+    // Older unsuccessful requests keep their note only; the newest answered one offers nothing.
+    const later = [...failedTurn, message("t2", { role: "user", text: "Next", status: "answered" }), message("t2:reply", { text: "Done" })];
+    expect(retryableTurn(later, healthy)).toBeNull();
+    expect(retryableTurn([...failedTurn, message("t2", { role: "user", text: "Next", status: "working" })], healthy)).toBeNull();
+    expect(retryableTurn([message("t1", { role: "user", text: "Stop it", status: "cancelled" })], healthy)).toBeNull();
+    // An older shape with the status on a bot reply still works.
+    expect(retryableTurn([message("u1", { role: "user", text: "Why?" }), message("b1", { status: "failed" })], healthy)?.messageId).toBe("b1");
+    expect(retryableTurn(failedTurn, { ...healthy, queueLength: 1 })).toBeNull();
+    expect(retryableTurn(failedTurn, { ...healthy, recovery: "replace" })).toBeNull();
+    expect(retryableTurn(failedTurn, { ...healthy, pending: true })).toBeNull();
+    expect(retryableTurn(failedTurn, { ...healthy, activity: "working" })).toBeNull();
+    expect(retryableTurn(failedTurn, { ...healthy, lifecycle: "paused" })).toBeNull();
+  });
+});
+
+describe("who is offered Bots", () => {
+  it("keeps Alpha and Production to engineers with the Internal switch on", () => {
+    for (const channel of ["alpha", "stable"] as const) {
+      expect(botsOffered(channel, true, true)).toBe(true);
+      expect(botsOffered(channel, true, false)).toBe(false);
+      expect(botsOffered(channel, false, false)).toBe(false);
+    }
+  });
+
+  it("lets a Dev build follow its control plane, and an engineer's switch still turn Bots off", () => {
+    expect(botsOffered("dev", false, false)).toBe(true);
+    expect(botsOffered("dev", true, true)).toBe(true);
+    expect(botsOffered("dev", true, false)).toBe(false);
+  });
+});

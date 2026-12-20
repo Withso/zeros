@@ -1,7 +1,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setClaudeIdleCompactionEnabled, setClaudeOutputStyle } from "../../agent/reliability-settings";
+import {
+  getClaudeAutoCompactWindow,
+  setClaudeAutoCompactWindow,
+  setClaudeIdleCompactionEnabled,
+  setClaudeOutputStyle,
+} from "../../agent/reliability-settings";
 import { ClaudeProviderSettings } from "../claude-provider-settings";
 
 beforeEach(() => {
@@ -13,6 +18,7 @@ beforeEach(() => {
   });
   setClaudeIdleCompactionEnabled(false);
   setClaudeOutputStyle("Default");
+  setClaudeAutoCompactWindow(null);
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -40,5 +46,22 @@ describe("Claude provider settings", () => {
     expect(html.indexOf("Output style")).toBeLessThan(html.indexOf("Auto memory"));
     expect(html).toContain("For new chats. Open chats keep theirs.");
     expect(html).toContain(`aria-label="Claude output style"`);
+  });
+
+  it("offers Auto-compact at before Idle compaction, defaulting to Claude's own rule", () => {
+    const html = renderToStaticMarkup(createElement(ClaudeProviderSettings, { onChange: vi.fn() }));
+    expect(html.indexOf("Keep sessions active")).toBeLessThan(html.indexOf("Auto-compact at"));
+    expect(html.indexOf("Auto-compact at")).toBeLessThan(html.indexOf("Idle compaction"));
+    expect(html).toContain(`aria-label="Claude auto-compact at"`);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
+  });
+
+  it("keeps only offered windows of at least 100K", () => {
+    setClaudeAutoCompactWindow(150_000);
+    expect(getClaudeAutoCompactWindow()).toBe(150_000);
+    setClaudeAutoCompactWindow(50_000 as never);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
+    setClaudeAutoCompactWindow(null);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
   });
 });

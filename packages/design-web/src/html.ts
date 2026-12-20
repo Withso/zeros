@@ -498,7 +498,11 @@ export function mutateDesignNodeDuplicateSource(
   nodeId: string,
   rawDuplicateNodeId: string,
 ): string {
-  const duplicateNodeId = designNodeIdSchema.parse(rawDuplicateNodeId);
+  const { fragment, offset } = designDuplicateReader(source)(nodeId, rawDuplicateNodeId);
+  return source.slice(0, offset) + fragment + source.slice(offset);
+}
+
+export function designDuplicateReader(source: string) {
   const document = parse(source, { sourceCodeLocationInfo: true });
   const records = elements(document);
   // Shadow content carries identities too, so the copy's must avoid them.
@@ -507,43 +511,45 @@ export function mutateDesignNodeDuplicateSource(
       .map(oid)
       .filter((id): id is string => Boolean(id)),
   );
-  if (existingIds.has(duplicateNodeId)) {
-    throw new Error(`Design element already exists: ${duplicateNodeId}`);
-  }
-  const element = elementForMutation(source, nodeId, records);
-  const location = element.sourceCodeLocation;
-  if (!location)
-    throw new Error(`Design element has no authored span: ${nodeId}`);
-  const cloneSource = source.slice(location.startOffset, location.endOffset);
-  const fragment = parseFragment(cloneSource, { sourceCodeLocationInfo: true });
-  // A copied host's declarative shadow content is copied with it, so its
-  // identities are replaced as well.
-  const cloneRecords = designElements(fragment);
-  if (cloneRecords.length === 0) {
-    throw new Error(`Design element cannot be duplicated: ${nodeId}`);
-  }
-  const used = new Set(existingIds);
-  const edits: Array<{ start: number; end: number; text: string }> = [];
-  cloneRecords.forEach((record, index) => {
-    const originalId = oid(record);
-    if (!originalId) return;
-    const nextId =
-      index === 0
-        ? duplicateNodeId
-        : duplicateIdentity(duplicateNodeId, originalId, index, used);
-    used.add(nextId);
-    const attribute = record.sourceCodeLocation?.attrs?.["data-oid"];
-    if (!attribute) {
-      throw new Error(`Design identity has no authored span: ${originalId}`);
+  return (nodeId: string, rawDuplicateNodeId: string) => {
+    const duplicateNodeId = designNodeIdSchema.parse(rawDuplicateNodeId);
+    if (existingIds.has(duplicateNodeId)) {
+      throw new Error(`Design element already exists: ${duplicateNodeId}`);
     }
-    edits.push({
-      start: attribute.startOffset,
-      end: attribute.endOffset,
-      text: copiedDesignOidAttribute(record, originalId, nextId),
+    const element = elementForMutation(source, nodeId, records);
+    const location = element.sourceCodeLocation;
+    if (!location)
+      throw new Error(`Design element has no authored span: ${nodeId}`);
+    const cloneSource = source.slice(location.startOffset, location.endOffset);
+    const fragment = parseFragment(cloneSource, { sourceCodeLocationInfo: true });
+    // A copied host's declarative shadow content is copied with it, so its
+    // identities are replaced as well.
+    const cloneRecords = designElements(fragment);
+    if (cloneRecords.length === 0) {
+      throw new Error(`Design element cannot be duplicated: ${nodeId}`);
+    }
+    const used = new Set(existingIds);
+    const edits: Array<{ start: number; end: number; text: string }> = [];
+    cloneRecords.forEach((record, index) => {
+      const originalId = oid(record);
+      if (!originalId) return;
+      const nextId =
+        index === 0
+          ? duplicateNodeId
+          : duplicateIdentity(duplicateNodeId, originalId, index, used);
+      used.add(nextId);
+      const attribute = record.sourceCodeLocation?.attrs?.["data-oid"];
+      if (!attribute) {
+        throw new Error(`Design identity has no authored span: ${originalId}`);
+      }
+      edits.push({
+        start: attribute.startOffset,
+        end: attribute.endOffset,
+        text: copiedDesignOidAttribute(record, originalId, nextId),
+      });
     });
-  });
-  const duplicate = applySourceEdits(cloneSource, edits);
-  return `${source.slice(0, location.endOffset)}${duplicate}${source.slice(location.endOffset)}`;
+    return { fragment: applySourceEdits(cloneSource, edits), offset: location.endOffset, span: location };
+  };
 }
 
 /** Move the exact authored span; do not serialize and normalize its subtree.
@@ -788,6 +794,11 @@ function assertSafeElements(records: readonly Element[], sourceFile: string): vo
       }
       if (name === "srcdoc") {
         throw new Error("The srcdoc attribute is not allowed in design HTML.");
+      }
+      // SVG animation can set a URL attribute (`<set attributeName="href"
+      // to="https://…">`), which the URL checks below never see.
+      if (name === "attributename" && /^(?:xlink:)?href$/i.test(attribute.value.trim())) {
+        throw new Error("Animating a link attribute is not allowed in design HTML.");
       }
       if (name === "style") {
         assertSafeInlineStyle(attribute.value, sourceFile);

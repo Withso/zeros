@@ -2,11 +2,12 @@
 // member uses, then New project and Manage projects. A project of several
 // repositories shows "N repos", each with its own branch and, for its editors,
 // Add repositories.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, ChevronDown, GitBranch, Plus, Settings } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
+import { Tooltip } from "../../shared/ui/primitives";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub,
+  DropdownMenu, DropdownMenuContent, DropdownMenuEmpty, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSearch, DropdownMenuSeparator, DropdownMenuSub,
   DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import type { CloudProject, CloudProjects } from "../../platform/cloud-github-levels";
@@ -15,25 +16,37 @@ import { useWorkspaceDispatch } from "../../state/store";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { computerBranchesCache, GITHUB_READ_MAX_AGE_MS } from "../../state/read-caches";
 import { computerSourceReadKey, readComputerBranches } from "./cloud-computer-source";
+import { CREATE_PICKER_SEARCH_MIN, nameMatches, sortByName, useCreatePickerQuery } from "./create-picker-search";
 
 /** The organization's projects, then this member's own; each group by name. */
 export function cloudProjectGroups(projects: readonly CloudProject[], organizationName: string, personal = false) {
+  const sorted = sortByName(projects, project => project.name);
   // Personal's own cloud has one person: one list.
-  if (personal) return projects.length ? [{ label: "Your projects", rows: [...projects] }] : [];
+  if (personal) return sorted.length ? [{ label: "Your projects", rows: sorted }] : [];
   return [
-    { label: organizationName, rows: projects.filter(project => project.level === "organization") },
-    { label: "Only you", rows: projects.filter(project => project.level === "personal") },
+    { label: organizationName, rows: sorted.filter(project => project.level === "organization") },
+    { label: "Only you", rows: sorted.filter(project => project.level === "personal") },
   ].filter(group => group.rows.length > 0);
 }
 
-export function CloudProjectPicker({ projects, selected, rememberedId, organizationName, personal = false, active, open, onOpenChange, disabled, onSelect, warm, onNewProject }: {
+export function CloudProjectPicker({ projects, selected, rememberedId, organizationName, personal = false, active, open, onOpenChange, disabled, onSelect, warm,
+  deniedRepositoryFor, onNewProject }: {
   projects: CloudProjects; selected: CloudProject | null; rememberedId: string | null; organizationName: string; personal?: boolean;
   active: boolean; open: boolean; onOpenChange(open: boolean): void; disabled: boolean;
-  onSelect(id: string): void; warm(projectId: string): void; onNewProject: (() => void) | null;
+  onSelect(id: string): void; warm(projectId: string): void;
+  /** The repository the project's last access check could not read; null when unknown or readable. */
+  deniedRepositoryFor?(projectId: string): string | null;
+  onNewProject: (() => void) | null;
 }) {
   const dispatch = useWorkspaceDispatch();
+  const menuOpen = active && !disabled && open;
+  const [query, setQuery] = useCreatePickerQuery(menuOpen);
+  const searchable = projects.projects.length >= CREATE_PICKER_SEARCH_MIN;
+  const groups = cloudProjectGroups(searchable ? projects.projects.filter(project => nameMatches(project.name, query)) : projects.projects,
+    organizationName, personal);
   return (
-    <DropdownMenu open={active && !disabled && open} onOpenChange={onOpenChange}>
+    <DropdownMenu open={menuOpen} onOpenChange={onOpenChange}>
+      <Tooltip label={selected?.name} disabled={menuOpen}>
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="ghost" aria-label="Choose project" disabled={disabled}
           onPointerEnter={() => { if (active && selected) warm(selected.id); }} onFocus={() => { if (active && selected) warm(selected.id); }}
@@ -42,7 +55,10 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
           <ChevronDown size={12} className="text-fg2 opacity-70" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" sideOffset={4} className="min-w-[240px]" footer={<>
+      </Tooltip>
+      <DropdownMenuContent align="start" sideOffset={4} className="min-w-[240px]"
+        header={searchable ? <DropdownMenuSearch value={query} onValueChange={setQuery} placeholder="Search projects" aria-label="Search projects" /> : undefined}
+        footer={<>
         {onNewProject && (
           <DropdownMenuItem onSelect={onNewProject}><Plus className="text-fg2" strokeWidth={1.5} /><span>New project</span></DropdownMenuItem>
         )}
@@ -50,20 +66,29 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
           <Settings className="text-fg2" strokeWidth={1.5} /><span>Manage projects</span>
         </DropdownMenuItem>
       </>}>
-        {cloudProjectGroups(projects.projects, organizationName, personal).map((group, index) => (
+        {groups.map((group, index) => (
           <div key={group.label} role="group" aria-label={group.label}>
             {index > 0 && <DropdownMenuSeparator />}
             <DropdownMenuLabel>{`${group.label} · ${group.rows.length}`}</DropdownMenuLabel>
-            {group.rows.map(project => (
+            {group.rows.map(project => {
+              const denied = deniedRepositoryFor?.(project.id) ?? null;
+              return (
               <DropdownMenuItem key={project.id} data-selected={project.id === selected?.id || undefined}
                 onPointerEnter={() => warm(project.id)} onFocus={() => warm(project.id)} onSelect={() => onSelect(project.id)}>
-                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                {denied ? (
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate">{project.name}</span>
+                    <span className="text-fg3 truncate text-xs">{`No access to ${denied}`}</span>
+                  </span>
+                ) : <span className="min-w-0 flex-1 truncate">{project.name}</span>}
                 {project.repositories.length > 1 && <span className="text-fg3 text-xs">{`${project.repositories.length} repos`}</span>}
                 {project.id === selected?.id ? <Check className="text-fg1 size-3.5" aria-label="Selected" /> : <span className="size-3.5" />}
               </DropdownMenuItem>
-            ))}
+              );
+            })}
           </div>
         ))}
+        {searchable && groups.length === 0 && <DropdownMenuEmpty>No projects match</DropdownMenuEmpty>}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -71,11 +96,20 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
 
 /** "N repos": each repository with the branch its workspace starts from; the
  * first's choice is Create's own source selection. */
-export function CloudProjectRepositoriesMenu({ project, firstBranch, bases, userKey, active, disabled, onBase, onAddRepositories }: {
+export function CloudProjectRepositoriesMenu({ project, firstBranch, bases, userKey, active, disabled, onBase, onAddRepositories,
+  openRequestId = null, onOpenRequestHandled }: {
   project: CloudProject; firstBranch: string | null; bases: Readonly<Record<string, string>>; userKey: string; active: boolean; disabled: boolean;
   onBase(repository: string, branch: string | null): void; onAddRepositories: (() => void) | null;
+  /** One-shot request to open the menu ("Create from…" or ⇧⌘N); cleared via onOpenRequestHandled. */
+  openRequestId?: number | null; onOpenRequestHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openRequestId == null) return;
+    onOpenRequestHandled?.();
+    if (active && !disabled) setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequestId]);
   return (
     <DropdownMenu open={active && !disabled && open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>

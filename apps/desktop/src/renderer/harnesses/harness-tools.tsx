@@ -1,4 +1,4 @@
-import { SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
+import { COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { providerAuthChanged } from "../platform/provider-auth-state";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -49,7 +49,24 @@ RuntimeClient.prototype.request = async function <
     } as unknown as T;
   }
   if (failRefresh) throw new Error("Fixture offline");
-  const grouped = request.op === SCOPED_SESSION_INVENTORY_OP || request.op === "tools.session.inventory";
+  // Chat D is OpenCode's: the engine lists the servers Zeros gave it (5.A.2).
+  if (request.params?.sessionId === "d") {
+    const detail = "OpenCode doesn't report whether this server connected.";
+    const entries = [
+      { id: "docs", name: "Docs", status: "unverified", detail },
+      { id: "gateway:linear", name: "Linear", status: "connected", toolCount: 24 },
+      { id: "gateway:figma", name: "Figma", status: "needs-auth", canAuthenticate: true },
+    ];
+    return {
+      type: "WORKSPACE_RESPONSE",
+      result: {
+        state: "ready",
+        entries: entries.map(({ toolCount: _count, ...entry }) => ({ ...entry, status: entry.status === "unverified" ? "error" : entry.status })),
+        groups: [{ kind: "mcp", state: "ready", entries }],
+      },
+    } as unknown as T;
+  }
+  const grouped = request.op === REPOSITORY_SESSION_INVENTORY_OP || request.op === LABELED_SESSION_INVENTORY_OP || request.op === COUNTED_SESSION_INVENTORY_OP || request.op === SCOPED_SESSION_INVENTORY_OP || request.op === "tools.session.inventory";
   if (inventoryMode !== "normal")
     return {
       type: "WORKSPACE_RESPONSE",
@@ -89,13 +106,18 @@ RuntimeClient.prototype.request = async function <
             ]
           : [{ id: "calendar", name: "Calendar", status: "needs-auth" }],
   };
+  // Connected servers report their tools only to the counted inventory.
+  const counted = (entries: typeof result.entries) =>
+    request.op === COUNTED_SESSION_INVENTORY_OP || request.op === LABELED_SESSION_INVENTORY_OP || request.op === REPOSITORY_SESSION_INVENTORY_OP
+      ? entries.map((entry) => entry.status === "connected" ? { ...entry, toolCount: entry.id === "codex_apps" ? 12 : 4 } : entry)
+      : entries;
   // Chat C's repository declares its own MCP server in Claude's settings.
-  const mcpEntries =
+  const mcpEntries = counted(
     request.params?.sessionId === "c"
       ? result.entries.map((entry) =>
           entry.id === "repo-tools" ? { ...entry, source: "local" } : entry,
         )
-      : result.entries;
+      : result.entries);
   const groups =
     request.params?.sessionId === "a"
       ? [
@@ -129,7 +151,7 @@ RuntimeClient.prototype.request = async function <
               { id: "disabled-app", name: "Disabled app", status: "disabled" },
             ],
           },
-          { kind: "mcp", state: "ready", entries: result.entries },
+          { kind: "mcp", state: "ready", entries: counted(result.entries) },
         ]
       : [
           {
@@ -228,6 +250,7 @@ function Harness() {
         <Button onClick={() => setOwner("a")}>Chat A</Button>
         <Button onClick={() => setOwner("b")}>Chat B</Button>
         <Button onClick={() => setOwner("c")}>Chat C</Button>
+        <Button onClick={() => setOwner("d")}>OpenCode chat</Button>
         <Button
           onClick={() => {
             inventoryMode = "empty";
@@ -278,7 +301,7 @@ function Harness() {
         >
           <ComposerTools
             ownerId={owner}
-            agentId={owner === "a" ? "codex" : "claude"}
+            agentId={owner === "a" ? "codex" : owner === "d" ? "opencode" : "claude"}
             sessionId={ready ? owner : null}
             workspaceId={owner}
             concealed={hidden}

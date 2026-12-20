@@ -31,6 +31,8 @@ export interface GithubVerificationStore {
   /** renewAfterMs below the admission window lets a renewal claim a positive
    * that is still in force; the positive stays readable during the claim. */
   claim(scope: GithubVerificationScope, renewAfterMs?: number): Promise<GithubVerification | null>;
+  /** backoff(), then, only when it found none, claim() in the same transaction (`claim` present). */
+  backoffThenClaim?(scope: GithubVerificationScope, renewAfterMs?: number): Promise<{ backoff: GithubVerification | null; claim?: GithubVerification | null }>;
   finish(scope: GithubVerificationScope, claimId: string, result: GithubVerificationResult): Promise<GithubVerification | null>;
   /** Ends a claim without recording an outcome. */
   release(scope: GithubVerificationScope, claimId: string): Promise<void>;
@@ -160,17 +162,31 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
     };
   }
 
-  async read(scope: GithubVerificationScope): Promise<GithubVerification | null> {
+  async read(scope: GithubVerificationScope, transaction?: Tx): Promise<GithubVerification | null> {
     const started = this.now();
-    const result = await withSystemTx(this.pool, tx => tx.query<Row>(
+    const read = (tx: Tx) => tx.query<Row>(
       `SELECT ${columns} FROM cloud_github_source_verifications
-       WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3 AND fingerprint=$4`, params(scope)));
+       WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3 AND fingerprint=$4`, params(scope));
+    const result = await (transaction ? read(transaction) : withSystemTx(this.pool, read));
     return this.observation(result.rows[0], started);
   }
 
   async claim(scope: GithubVerificationScope, renewAfterMs = CLOUD_SOURCE_ADMISSION_MS): Promise<GithubVerification | null> {
     const started = this.now();
-    const result = await withSystemTx(this.pool, tx => tx.query<Row>(
+    return this.observation((await withSystemTx(this.pool, tx => this.claimIn(tx, scope, renewAfterMs))).rows[0], started);
+  }
+
+  async backoffThenClaim(scope: GithubVerificationScope, renewAfterMs = CLOUD_SOURCE_ADMISSION_MS) {
+    const started = this.now();
+    const { backoff, claim } = await withSystemTx(this.pool, async tx => {
+      const backoff = (await this.backoffIn(tx, scope)).rows[0];
+      return { backoff, claim: backoff ? undefined : (await this.claimIn(tx, scope, renewAfterMs)).rows[0] };
+    });
+    return { backoff: this.observation(backoff, started), ...(backoff ? {} : { claim: this.observation(claim, started) }) };
+  }
+
+  private claimIn(tx: Tx, scope: GithubVerificationScope, renewAfterMs: number) {
+    return tx.query<Row>(
       `INSERT INTO cloud_github_source_verifications AS v
          (org_id,owner_user_id,repository_id,fingerprint,claim_id,claim_started_at,claim_until)
        VALUES($1,$2,$3,$4,$5,clock_timestamp(),clock_timestamp()+interval '60 seconds')
@@ -186,8 +202,7 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
        WHERE v.fingerprint<>EXCLUDED.fingerprint OR
          ((v.claim_until IS NULL OR v.claim_until<=clock_timestamp()) AND (v.retry_at IS NULL OR v.retry_at<=clock_timestamp())
            AND (v.verified_at IS NULL OR v.failure_code IS NOT NULL OR v.verified_at<=clock_timestamp()-make_interval(secs=>$6::double precision/1000)))
-       RETURNING ${columns}`, [...params(scope), randomUUID(), Math.min(renewAfterMs, CLOUD_SOURCE_ADMISSION_MS)]));
-    return this.observation(result.rows[0], started);
+       RETURNING ${columns}`, [...params(scope), randomUUID(), Math.min(renewAfterMs, CLOUD_SOURCE_ADMISSION_MS)]);
   }
 
   async release(scope: GithubVerificationScope, claimId: string): Promise<void> {
@@ -198,12 +213,15 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
 
   async backoff(scope: GithubVerificationScope): Promise<GithubVerification | null> {
     const started = this.now();
-    const result = await withSystemTx(this.pool, tx => tx.query<Row>(
+    return this.observation((await withSystemTx(this.pool, tx => this.backoffIn(tx, scope))).rows[0], started);
+  }
+
+  private backoffIn(tx: Tx, scope: GithubVerificationScope) {
+    return tx.query<Row>(
       `SELECT ${columns} FROM cloud_github_source_verifications
        WHERE org_id=$1 AND owner_user_id=$2 AND fingerprint=$3 AND retry_at>clock_timestamp()
          AND failure_code IN ('github_rate_limited','github_unavailable')
-       ORDER BY retry_at DESC LIMIT 1`, [scope.organizationId, scope.userId, scope.fingerprint]));
-    return this.observation(result.rows[0], started);
+       ORDER BY retry_at DESC LIMIT 1`, [scope.organizationId, scope.userId, scope.fingerprint]);
   }
 
   async finish(scope: GithubVerificationScope, claimId: string, outcome: GithubVerificationResult): Promise<GithubVerification | null> {

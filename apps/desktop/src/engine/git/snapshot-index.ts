@@ -15,6 +15,11 @@ import path from "node:path";
 import { runGit } from "./git-exec";
 import { readLocalHead } from "./local-head";
 import { writeGitTemporaryFile } from "./git-temporary";
+import { hostGitEnvironment, gitUserHome } from "./host-git-environment";
+
+function gitHome(): string {
+  return hostGitEnvironment()?.home ?? homedir();
+}
 
 const MAX_INDEX_BYTES = 16 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
@@ -143,11 +148,11 @@ async function context(
       ? path.resolve(
           cwd,
           configuredAttributes.startsWith("~/")
-            ? path.join(homedir(), configuredAttributes.slice(2))
+            ? path.join(gitHome(), configuredAttributes.slice(2))
             : configuredAttributes,
         )
       : path.join(
-          process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"),
+          gitUserHome().xdgConfigHome || path.join(gitHome(), ".config"),
           "git/attributes",
         ),
   );
@@ -187,11 +192,11 @@ async function context(
     ? path.resolve(
         cwd,
         configuredExcludes.startsWith("~/")
-          ? path.join(homedir(), configuredExcludes.slice(2))
+          ? path.join(gitHome(), configuredExcludes.slice(2))
           : configuredExcludes,
       )
     : path.join(
-        process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"),
+        gitUserHome().xdgConfigHome || path.join(gitHome(), ".config"),
         "git/ignore",
       );
   ignorePaths.add(globalExcludes);

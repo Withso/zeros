@@ -327,6 +327,7 @@ declare const require: NodeJS.Require;
 
 let cachedClaudeCliVersion: string | null | undefined;
 let cachedCodexVersion: string | null | undefined;
+let cachedCursorSdkVersion: string | null | undefined;
 
 /** The Claude Code CLI version BUNDLED inside `@anthropic-ai/claude-agent-sdk`
  *  — i.e. what `query()` actually runs — read from the SDK's manifest.json
@@ -408,18 +409,47 @@ function readCodexBundledVersion(): string | null {
   return cachedCodexVersion;
 }
 
+/** The bundled @cursor/sdk version. Its package.json is not an exported
+ *  subpath, so walk up from the entry Electron main hands the engine (an
+ *  on-disk, asar-unpacked file in packaged builds) or the resolved entry. */
+function readCursorSdkVersion(): string | null {
+  if (cachedCursorSdkVersion !== undefined) return cachedCursorSdkVersion;
+  cachedCursorSdkVersion = null;
+  try {
+    let dir = path.dirname(process.env.ZEROS_CURSOR_SDK_ENTRY?.trim() || require.resolve("@cursor/sdk"));
+    for (let i = 0; i < 6; i++) {
+      const pkg = path.join(dir, "package.json");
+      if (existsSync(pkg)) {
+        const j = JSON.parse(readFileSync(pkg, "utf8")) as { name?: string; version?: string };
+        if (j.name === "@cursor/sdk") {
+          if (typeof j.version === "string") cachedCursorSdkVersion = j.version;
+          break;
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    /* SDK not resolvable — report no version */
+  }
+  return cachedCursorSdkVersion;
+}
+
 /** The version of the CLI that ACTUALLY runs for an agent whose runtime is
  *  BUNDLED with the app — Claude (the Agent SDK's pinned claude-code) and Codex
  *  (the @openai/codex dep). This is the load-bearing version for "can I run this
  *  model", as opposed to the user's global `<cli> --version` (which only matters
- *  for sign-in via Terminal). Returns null for agents whose runtime IS the
- *  user's global CLI (cursor) — those use the PATH probe. */
+ *  for sign-in via Terminal). Cursor runs the bundled @cursor/sdk, so its SDK
+ *  version is reported instead of a global `cursor-agent --version`. */
 export function bundledRuntimeVersion(agentId: string): string | null {
   switch (agentId) {
     case "claude":
       return readClaudeBundledCliVersion();
     case "codex":
       return readCodexBundledVersion();
+    case "cursor":
+      return readCursorSdkVersion();
     default:
       return null;
   }

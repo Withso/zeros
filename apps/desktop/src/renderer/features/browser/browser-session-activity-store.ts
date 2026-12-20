@@ -12,6 +12,10 @@ const activityBySession = new Map<string, BrowserSessionState>();
 const activityByConversation = new Map<string, BrowserSessionState>();
 const sessionListeners = new Map<string, Set<() => void>>();
 const conversationListeners = new Map<string, Set<() => void>>();
+const allSessionListeners = new Set<() => void>();
+const EMPTY_SESSIONS: readonly BrowserSessionState[] = [];
+let sessionList: readonly BrowserSessionState[] = EMPTY_SESSIONS;
+let sessionListStale = false;
 const MAX_RETAINED_CONVERSATION_ACTIVITIES = 128;
 const dismissedBrowserSessionIds = new Set<string>();
 // Bind page-controlled artwork to the full origin. Reusing by hostname would
@@ -87,6 +91,8 @@ export function publishBrowserSessionActivity(
     );
   }
   notify(sessionListeners, activity.browserSessionId);
+  sessionListStale = true;
+  for (const listener of [...allSessionListeners]) listener();
   if (
     activity.status !== "closed" ||
     previousConversation?.browserSessionId === activity.browserSessionId
@@ -226,6 +232,33 @@ export function useConversationBrowserActivity(
     [key],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+function currentSessionList(): readonly BrowserSessionState[] {
+  if (sessionListStale) {
+    sessionListStale = false;
+    sessionList = activityBySession.size
+      ? [...activityBySession.values()]
+      : EMPTY_SESSIONS;
+  }
+  return sessionList;
+}
+
+function subscribeAllSessions(listener: () => void): () => void {
+  allSessionListeners.add(listener);
+  return () => {
+    allSessionListeners.delete(listener);
+  };
+}
+
+/** Every open Browser session, for the deck's agent cards. The list keeps
+ * its identity until a session publishes. */
+export function useBrowserSessionActivities(): readonly BrowserSessionState[] {
+  return useSyncExternalStore(
+    subscribeAllSessions,
+    currentSessionList,
+    currentSessionList,
+  );
 }
 
 export function browserSessionIsAgentActive(

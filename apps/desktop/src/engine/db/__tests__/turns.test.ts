@@ -224,6 +224,26 @@ describe("turns table", () => {
     expect(getTurn("chat", "t1")?.commits).toEqual([]);
   });
 
+  it("keeps what a turn ran with through a later settle and reset undo; older rows have none", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    startTurn({ chatId: "chat", turnId: "t1", agentId: "claude", workspaceId: "ws", folder: null, summary: null, startedAt: 1, preSnapshot: null });
+    expect(getTurn("chat", "t1")?.run).toBeNull();
+    finishTurn("chat", "t1", { endedAt: 2, status: "completed", stopReason: "end_turn", postSnapshot: null, files: [],
+      run: { model: "claude-opus-5-5", effort: "high", apiDurationMs: 4200.4 } });
+    expect(getTurn("chat", "t1")?.run).toEqual({ model: "claude-opus-5-5", effort: "high", apiDurationMs: 4200 });
+    // A background refresh settles again without a run; the first one stays.
+    finishTurn("chat", "t1", { endedAt: 3, status: "completed", stopReason: "end_turn", postSnapshot: null, files: [] });
+    expect(getTurn("chat", "t1")?.run?.model).toBe("claude-opus-5-5");
+    const captured = getRawTurnsFrom("chat", "t1");
+    deleteTurnsFrom("chat", "t1");
+    reinsertTurns(captured);
+    expect(getTurn("chat", "t1")?.run?.effort).toBe("high");
+    const legacy = captured.map(({ run: _run, ...row }) => row);
+    deleteTurnsFrom("chat", "t1");
+    reinsertTurns(legacy);
+    expect(getTurn("chat", "t1")?.run).toBeNull();
+  });
+
   it("records a running turn then finalizes it", () => {
     setZerosDbPathForTesting(tmpDbFile());
     openZerosDb();

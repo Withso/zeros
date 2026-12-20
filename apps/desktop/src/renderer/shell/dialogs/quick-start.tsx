@@ -131,12 +131,8 @@ export function QuickStartDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-w-[520px]"
-        onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSubmit) {
-            e.preventDefault();
-            void handleCreate();
-          }
-        }}
+        onSubmitShortcut={() => void handleCreate()}
+        submitDisabled={!canSubmit}
       >
         <DialogHeader>
           <DialogTitle className="font-medium">

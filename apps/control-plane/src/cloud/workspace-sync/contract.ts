@@ -33,6 +33,28 @@ export type SyncGrantReply = z.infer<typeof SyncGrantReplySchema>;
 /** A terminal or read grant reply to a request that sent DIRECT_GRANT_LIFE_HEADER: `deadlineAt` only with a `life` claim. */
 export const DirectGrantLifeReplySchema = SyncGrantReplySchema.extend({ deadlineAt: z.string().datetime().optional() }).strict();
 
+// Mirrored from packages/protocol/src/workspace-sync.ts (sync-repositories-v1).
+export const SYNC_REPOSITORIES_FEATURE = "sync-repositories-v1";
+const repositoryFolder = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => ![".", "..", ".git"].includes(value));
+/** One repository of a workspace: its position, GitHub repository id and folder, together. */
+export const SyncRepositorySchema = z.object({
+  position: z.number().int().min(0).max(9),
+  repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+  folder: repositoryFolder,
+}).strict();
+export type SyncRepository = z.infer<typeof SyncRepositorySchema>;
+export const SyncRepositoryListSchema = z.object({
+  repositories: z.array(z.object({
+    position: SyncRepositorySchema.shape.position,
+    repository: z.string().min(3).max(201).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
+    repositoryId: SyncRepositorySchema.shape.repositoryId.nullable(),
+    folder: repositoryFolder.nullable(),
+  })).min(1).max(10),
+});
+export type SyncRepositoryList = z.infer<typeof SyncRepositoryListSchema>;
+export const SyncGrantRequestSchema = z.object({ repository: SyncRepositorySchema.optional() }).strict();
+export const SyncRepositoryGrantReplySchema = SyncGrantReplySchema.extend({ repository: SyncRepositorySchema }).strict();
+
 export const DeviceSyncConnectionSchema = z.object({
   workspaceId: z.string().uuid(),
   repository: z.string().min(3).max(201).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),

@@ -21,7 +21,8 @@ import React, { useEffect, useState } from "react";
 import { ArrowRight, UserRound } from "lucide-react";
 import { Button } from "@/renderer/shared/ui";
 import { useAuth } from "./use-auth";
-import { isElectron, nativeInvoke } from "../../platform/runtime";
+import { shellOpenUrl } from "../../platform/app";
+import { isElectron } from "../../platform/runtime";
 import {
   desktopSignInDeadlineReached,
   desktopSignInExpiryLabel,
@@ -35,8 +36,7 @@ const TERMS_URL = "https://zeros.build/terms";
 
 /** Open a URL in the user's real browser (desktop) / a new tab (web). */
 function openExternal(url: string): void {
-  if (isElectron()) void nativeInvoke("shell_open_url", { url });
-  else globalThis.open?.(url, "_blank", "noopener,noreferrer");
+  void shellOpenUrl(url).catch(() => {});
 }
 
 /** Present channel-appropriate onboarding and the main-owned sign-in attempt's

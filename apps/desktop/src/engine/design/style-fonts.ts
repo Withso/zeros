@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import postcss from "postcss";
 import { designCssUrlReferences } from "@zeros/design-web";
-import { zerosChannelDataDir } from "../db/paths";
+import { zerosChannelDataDir } from "./host/db-paths";
 import { DESIGN_FONT_MIME_TYPES } from "./assets";
 import { readSafeRegularFile } from "./safe-files";
 

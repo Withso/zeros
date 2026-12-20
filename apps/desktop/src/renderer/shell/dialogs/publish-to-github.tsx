@@ -50,6 +50,7 @@ import {
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 
 const NO_OWNERS: GithubOwner[] = [];
 
@@ -107,6 +108,11 @@ export function PublishToGithubDialog({
     ownersRead.data === undefined && ownersRead.error
       ? ownersRead.error.message
       : null;
+  const signedOut =
+    ownersError !== null &&
+    isGitErrorShape(ownersRead.error) &&
+    ownersRead.error.code === "NOT_AUTHENTICATED";
+  const openGithubSettings = useOpenGithubSettings();
 
   // Reset the form on open.
   useEffect(() => {
@@ -194,12 +200,8 @@ export function PublishToGithubDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-w-[520px]"
-        onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSubmit) {
-            e.preventDefault();
-            void handlePublish();
-          }
-        }}
+        onSubmitShortcut={() => void handlePublish()}
+        submitDisabled={!canSubmit}
       >
         <DialogHeader>
           <DialogTitle className="font-medium">
@@ -214,7 +216,20 @@ export function PublishToGithubDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="gap-5">
-          {ownersError ? (
+          {signedOut ? (
+            <div className="flex items-center gap-2 text-sm text-fg2">
+              <p>Sign in to GitHub to publish.</p>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  onOpenChange(false);
+                  openGithubSettings();
+                }}
+              >
+                Sign in
+              </Button>
+            </div>
+          ) : ownersError ? (
             <div className="flex items-center gap-2 text-sm text-fg2">
               <p>Couldn't load GitHub accounts.</p>
               <Button variant="secondary" onClick={ownersRead.refresh}>Retry</Button>

@@ -26,6 +26,8 @@ export interface SidebarWorkspaceSignal {
   setupFailed?: boolean;
   /** The cloud workspace's machine reports an error. */
   cloudError?: boolean;
+  /** A chat has a cloud send this Mac still holds (cloudSendInFlight): a stopped machine stays working for it. */
+  sending?: boolean;
 }
 
 export const NO_SIGNAL: SidebarWorkspaceSignal = Object.freeze({ awaiting: null, working: false, unread: false, draft: false });
@@ -89,13 +91,20 @@ export function agentStatusOf(workspace: Workspace, signal: SidebarWorkspaceSign
 }
 
 export type PrMarkTone = Exclude<SidebarPrFilter, "none">;
-export const PR_MARK_TONES: readonly PrMarkTone[] = ["open", "conflicts", "draft", "merged", "closed"];
+/** A mark's colour: filters and groups know one Open state, the marks split
+ *  off the open pull requests that are ready to merge. */
+export type PrMarkDisplayTone = PrMarkTone | "ready";
+export const PR_MARK_TONES: readonly PrMarkDisplayTone[] = ["ready", "open", "conflicts", "draft", "merged", "closed"];
 
 export interface SidebarPullRequest {
   number: number;
   url: string | null;
+  /** Its title as last read from GitHub; absent until known. */
+  title?: string;
   repository: string | null;
   tone: PrMarkTone;
+  /** An open pull request the island last saw ready to merge. */
+  ready?: true;
 }
 
 /** Every pull request a workspace holds: one per repository, the primary one
@@ -107,23 +116,38 @@ export function workspacePullRequests(workspace: Workspace, islandKind: string |
     : 0;
   const rows = repositories
     ? repositories.map((repository, index) => ({
-        prNumber: repository.prNumber, prState: repository.prState, prUrl: repository.prUrl,
+        prNumber: repository.prNumber, prState: repository.prState, prUrl: repository.prUrl, prTitle: repository.prTitle ?? null,
         repository: repository.repository, island: index === primary ? islandKind : null,
       }))
-    : [{ prNumber: workspace.prNumber, prState: workspace.prState, prUrl: workspace.prUrl, repository: null, island: islandKind }];
+    : [{ prNumber: workspace.prNumber, prState: workspace.prState, prUrl: workspace.prUrl, prTitle: workspace.prTitle ?? null, repository: null, island: islandKind }];
   return rows.flatMap((row) => {
     if (row.prNumber == null) return [];
     const tone = row.prState === "draft" ? "draft" : workspacePrTone(row, row.island);
     if (!tone) return [];
-    return [{ number: row.prNumber, url: row.prUrl, repository: row.repository, tone: tone === "ready" ? "open" : tone }];
+    return [{
+      number: row.prNumber, url: row.prUrl, ...(row.prTitle ? { title: row.prTitle } : {}), repository: row.repository,
+      ...(tone === "ready" ? { tone: "open" as const, ready: true as const } : { tone }),
+    }];
   });
 }
 
-export interface PrMarkGroup { tone: PrMarkTone; pulls: SidebarPullRequest[] }
+/** A PR mark's tooltip: each pull request's number and title ("#42 · Fix
+ * login"), one per line; null while no title is known. */
+export function prMarkTooltip(pulls: readonly SidebarPullRequest[]): string | null {
+  if (!pulls.some((pull) => pull.title)) return null;
+  return pulls
+    .map((pull) => {
+      const name = pull.repository && pulls.length > 1 ? `${pull.repository} #${pull.number}` : `#${pull.number}`;
+      return pull.title ? `${name} · ${pull.title}` : name;
+    })
+    .join("\n");
+}
+
+export interface PrMarkGroup { tone: PrMarkDisplayTone; pulls: SidebarPullRequest[] }
 
 export function prMarkGroups(pulls: readonly SidebarPullRequest[]): PrMarkGroup[] {
   return PR_MARK_TONES.flatMap((tone) => {
-    const group = pulls.filter((pull) => pull.tone === tone);
+    const group = pulls.filter((pull) => (pull.ready ? "ready" : pull.tone) === tone);
     return group.length ? [{ tone, pulls: group }] : [];
   });
 }

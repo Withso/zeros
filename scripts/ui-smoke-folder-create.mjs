@@ -18,7 +18,7 @@ const openCleanPage = async (page, nextUrl = page.url()) => {
 };
 const confirmFolderSetup = async (page) => {
   const dialog = page.getByRole("dialog", {
-    name: "Create a workspace ?",
+    name: "Create a workspace?",
     exact: true,
   });
   await expect(dialog).toBeVisible();
@@ -71,7 +71,9 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await expect.poll(async () => (await snapshot(page)).chats.length).toBe(1);
   const created = await snapshot(page);
   expect(created.page).toBe("workspace");
-  expect(created.drafts[created.activeChatId].text).toBe(prompt);
+  // The prompt waits as the new chat's parked turn, leaving its composer free.
+  expect(created.parked[created.activeChatId].map(row => row.text)).toEqual([prompt]);
+  expect(created.drafts[created.activeChatId]).toBeUndefined();
   await expect.poll(() => page.evaluate(() => window.folderWorkspaceRequests.filter(({ op }) =>
     op === "workspace.create",
   ).length)).toBe(1);
@@ -307,9 +309,11 @@ export async function runFolderCreateSmoke({ page, check }) {
     model: emptyChat.model,
     effort: emptyChat.effort,
   });
-  expect(sent.drafts[sentChat.id].text).toBe(
+  // The first message waits as the chat's parked turn, not as its draft.
+  expect(sent.parked[sentChat.id][0].text).toBe(
     "Create a todo list in this folder",
   );
+  expect(sent.drafts[sentChat.id]).toBeUndefined();
   expect(Object.keys(sent.pendingAutoSend)).toEqual([sentChat.id]);
   expect(sentChat.folder).not.toBe(emptyChat.folder);
   expect(sentChat.folder).toMatch(
@@ -389,7 +393,7 @@ export async function runFolderDesignSetupSmoke({ page, check }) {
   const folderRow = page.locator('[data-workspace-id="local:to-do-app"]');
   await expect(folderRow).toHaveCount(1);
   const chats = await page.locator("[data-folder-state]").textContent();
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
+  await page.locator('[data-workbench-tab][aria-label="Design"]').click();
   const empty = page.locator("[data-design-tab-empty]");
   await expect(empty.locator("svg.lucide-folder-git-2")).toBeVisible();
   await expect(empty.getByText("Design needs Git", { exact: true })).toBeVisible();
@@ -446,7 +450,7 @@ export async function runFolderAutoSetupSmoke({ page, check }) {
   const ops = () =>
     page.evaluate(() => window.folderWorkspaceRequests.map((r) => r.op));
   const dialog = page.getByRole("dialog", {
-    name: "Create a workspace ?",
+    name: "Create a workspace?",
     exact: true,
   });
   await expect(dialog).toBeVisible();
@@ -456,7 +460,9 @@ export async function runFolderAutoSetupSmoke({ page, check }) {
     }),
   ).toBeVisible();
   await expect(dialog.getByText(folder, { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("switch")).toHaveCount(0);
+  // The only control besides confirm is the opt-in Publish to GitHub switch.
+  await expect(dialog.getByRole("switch")).toHaveCount(1);
+  await expect(dialog.getByRole("switch", { name: /Publish to GitHub/ })).not.toBeChecked();
   await expect(
     dialog.getByRole("button", { name: "Cancel", exact: true }),
   ).toHaveCount(0);

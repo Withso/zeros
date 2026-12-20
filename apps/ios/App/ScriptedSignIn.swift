@@ -10,19 +10,30 @@ private actor SignInScript {
 
     init(clientDisabled: Bool) { self.clientDisabled = clientDisabled }
 
+    static let endedElsewhere = ProcessInfo.processInfo.arguments.contains("-scripted-ended-elsewhere")
+
     func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         guard let url = request.url else { throw AuthFailure.unavailable }
         let json: [String: Any]
         var status = 200
         switch url.path {
         case "/user_management/authenticate":
+            let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: String]
+            let refreshing = body?["grant_type"] == "refresh_token"
+            // -scripted-ended-elsewhere: the session was ended on another device, so the provider refuses its refresh.
+            // Its access expires within the minute, so the next authorised call refreshes and meets the refusal.
+            if Self.endedElsewhere && refreshing {
+                status = 400
+                json = ["error": "invalid_grant"]
+                break
+            }
             let claims: [String: Any] = ["sub": subject, "sid": sid, "client_id": client,
-                                         "exp": Date().addingTimeInterval(3600).timeIntervalSince1970]
+                                         "exp": Date().addingTimeInterval(Self.endedElsewhere ? 30 : 3600).timeIntervalSince1970]
             let bytes = try JSONSerialization.data(withJSONObject: claims)
             let payload = bytes.base64EncodedString().replacingOccurrences(of: "=", with: "")
                 .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
             json = ["access_token": UUID().uuidString + "." + payload + "." + UUID().uuidString,
-                    "refresh_token": UUID().uuidString,
+                    "refresh_token": UUID().uuidString, "authentication_method": "GoogleOAuth",
                     "user": ["id": subject, "email": "fixture@example.invalid", "email_verified": true]]
         case "/v1/me":
             if ProcessInfo.processInfo.arguments.contains("-scripted-upgrade") {
@@ -54,7 +65,8 @@ extension NativeAccount {
             .scripted(config: config, send: { try await script.respond($0) }, signedOut: signedOut)
         }
         enum Step { case cancel, deny, timeout, succeed }
-        var steps = (clientDisabled || ProcessInfo.processInfo.arguments.contains("-scripted-upgrade") ? [] : [Step.cancel, .deny, .timeout]).makeIterator()
+        let direct = clientDisabled || SignInScript.endedElsewhere || ProcessInfo.processInfo.arguments.contains("-scripted-upgrade")
+        var steps = (direct ? [] : [Step.cancel, .deny, .timeout]).makeIterator()
         owner.scriptedBrowser = { start in
             let outcome: String
             switch steps.next() ?? .succeed {

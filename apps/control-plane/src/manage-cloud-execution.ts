@@ -42,7 +42,7 @@ export async function manageCloudExecution(pool: pg.Pool, raw: unknown,
       [[input.operatorUserId,input.initiatorUserId]])).rows;
     const operator = accounts.find(row => row.id === input.operatorUserId);
     if (operator?.staff_role !== "platform_owner" || operator.auth_status !== "active" || operator.deleted_at) throw new Error("Execution activation requires an active platform owner");
-    const workspace = (await client.query("SELECT * FROM cloud_v2_workspaces WHERE id=$1 AND org_id=$2 FOR UPDATE", [input.workspaceId,input.organizationId])).rows[0];
+    const workspace = (await client.query("SELECT * FROM cloud_v2_workspaces WHERE id=$1 AND org_id=$2 AND bot_parent IS NULL FOR UPDATE", [input.workspaceId,input.organizationId])).rows[0];
     if (!workspace) throw new Error("Execution plan workspace not found");
     // Shared execution is refused in a Personal organization; its workspaces stay on the creator path.
     if (action !== "rollback" && (await client.query("SELECT 1 FROM organizations WHERE id=$1 AND is_personal", [input.organizationId])).rowCount)

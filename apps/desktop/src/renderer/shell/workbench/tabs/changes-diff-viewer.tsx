@@ -33,8 +33,25 @@ import {
   CircleAlert,
   ChevronsDownUp,
   ChevronsUpDown,
+  MoreHorizontal,
+  Eye,
+  FileDiff,
+  MessageSquarePlus,
+  Pencil,
 } from "lucide-react";
-import { Badge, Button, Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+  Tooltip,
+} from "@/renderer/shared/ui/primitives";
 import type { FileChangeStatus } from "@/renderer/platform/git";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkbenchStatusSource } from "../tab-status";
@@ -42,16 +59,35 @@ import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-typ
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { finishDiffRender } from "@/renderer/shared/theme/diff-theme";
 import { savedScrollOffset, useScrollMemory } from "../../scroll-memory";
-import type { WorkspaceFileDiffQuery } from "../../workspace-file-data-cache";
+import {
+  prefetchWorkspaceFileRead,
+  type WorkspaceFileDiffQuery,
+} from "../../workspace-file-data-cache";
+import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
+import { MarkdownPreview } from "./markdown-preview";
+import { ChangesImageCompare } from "./changes-image-compare";
+import { newSideIsWorktree, type ChangesImages } from "./changes-image-diff";
+import {
+  canPreviewChangedMarkdown,
+  changedMarkdownPreviewShown,
+  setChangedMarkdownPreview,
+} from "./changes-markdown-preview";
 import type { ChangedFile } from "./changes-parse";
+import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
+import { setHideWhitespace, useHideWhitespace } from "./hide-whitespace-store";
 import {
   hashString,
   isFileViewed,
   setFileViewed,
   useViewedVersion,
 } from "./use-viewed-files";
+import {
+  changesFileOnScreen,
+  useViewedHotkey,
+  VIEWED_SHORTCUT,
+} from "./use-viewed-hotkey";
 import {
   changesDiffDataKey,
   changesDiffDataWeight,
@@ -109,6 +145,13 @@ import {
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
 import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
+import { reviewStepTargets } from "@/renderer/features/code-review/review-comment-stepper";
+import {
+  NEXT_COMMENT_SHORTCUT,
+  PREVIOUS_COMMENT_SHORTCUT,
+  ReviewCommentSteps,
+  useReviewCommentSteps,
+} from "@/renderer/features/code-review/review-comment-steps";
 import {
   cloudTargetForValue,
   cloudWorkspaceKey,
@@ -116,6 +159,7 @@ import {
 } from "@/renderer/platform/bridge/cloud-workspace-key";
 import {
   consumeReviewCommentReveal,
+  requestReviewCommentReveal,
   useReviewCommentReveal,
 } from "@/renderer/features/code-review/review-comment-reveal";
 import {
@@ -150,10 +194,93 @@ interface Props {
   reviewPrRevision?: string;
 }
 
-/** Review threads, plus a conflicted card's accept rows and notice. */
+/** Review threads, plus a conflicted card's accept rows and notice, or a
+ *  Markdown card's rendered page. */
 type ChangesAnnotationPayload = ReviewAnnotationPayload & {
   conflict?: ConflictAnnotation;
+  markdown?: { path: string; text: string };
+  images?: { path: string; images: ChangesImages };
 };
+
+/** A Markdown card in Preview is an empty file whose one file-level
+ *  annotation is the rendered page: Pierre measures it like a review thread,
+ *  so the stream's geometry stays its own. One item per page text. */
+const markdownPreviewItems = new Map<
+  string,
+  {
+    text: string;
+    file: FileContents;
+    annotations: NonNullable<Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }>["annotations"]>;
+    versions: [open: number, collapsed: number];
+  }
+>();
+const markdownPreviewKey = (ownerKey: string, path: string) => JSON.stringify([ownerKey, path]);
+function markdownPreviewItem(
+  ownerKey: string,
+  path: string,
+  text: string,
+  collapsed: boolean,
+): Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }> {
+  const key = markdownPreviewKey(ownerKey, path);
+  let entry = markdownPreviewItems.get(key);
+  if (entry?.text !== text) {
+    const version = `markdown-preview:${text}`;
+    entry = {
+      text,
+      file: placeholderFileContents(path, "", `markdown-preview:${hashString(text)}`),
+      annotations: [{ lineNumber: 0, metadata: { id: "markdown-preview", threads: [], markdown: { path, text } } }],
+      versions: [diffViewVersion(version, "open"), diffViewVersion(version, "collapsed")],
+    };
+    markdownPreviewItems.delete(key);
+    markdownPreviewItems.set(key, entry);
+    while (markdownPreviewItems.size > 64) markdownPreviewItems.delete(markdownPreviewItems.keys().next().value!);
+  }
+  return {
+    id: path,
+    type: "file",
+    file: entry.file,
+    annotations: entry.annotations,
+    collapsed,
+    version: entry.versions[collapsed ? 1 : 0],
+  };
+}
+
+/** A changed image is, like a Markdown page, an empty file whose one
+ *  file-level annotation is its pictures. `identity` is its read's cache key. */
+function imagePreviewItem(
+  ownerKey: string,
+  path: string,
+  identity: string,
+  images: ChangesImages,
+  collapsed: boolean,
+): Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }> {
+  const key = markdownPreviewKey(ownerKey, path);
+  const text = `\0image:${identity}`;
+  let entry = markdownPreviewItems.get(key);
+  if (entry?.text !== text) {
+    const version = `image-preview:${identity}`;
+    entry = {
+      text,
+      file: placeholderFileContents(path, "", `image-preview:${hashString(identity)}`),
+      annotations: [{ lineNumber: 0, metadata: { id: "image-preview", threads: [], images: { path, images } } }],
+      versions: [diffViewVersion(version, "open"), diffViewVersion(version, "collapsed")],
+    };
+    markdownPreviewItems.delete(key);
+    markdownPreviewItems.set(key, entry);
+    while (markdownPreviewItems.size > 64) markdownPreviewItems.delete(markdownPreviewItems.keys().next().value!);
+  }
+  return {
+    id: path,
+    type: "file",
+    file: entry.file,
+    annotations: entry.annotations,
+    collapsed,
+    version: entry.versions[collapsed ? 1 : 0],
+  };
+}
+
+/** Hides the empty preview file's line chrome; the page spans the card. */
+const MARKDOWN_PREVIEW_CSS = "[data-gutter]{display:none}[data-line-annotation]{grid-column:1/-1}";
 
 /** One parse, row style and annotation list per conflicted snapshot. */
 interface ConflictCard {
@@ -200,6 +327,24 @@ function composedElements(root: ParentNode, selector: string): HTMLElement[] {
     }
   }
   return matches;
+}
+
+function toggleChangedFileViewed(workspaceId: string, file: ChangedFile): void {
+  setFileViewed(
+    workspaceId,
+    file.path,
+    !isFileViewed(workspaceId, file.path),
+    file.hash ?? hashString(file.patch),
+  );
+}
+
+function headerTopsByPath(scroller: HTMLElement): Map<string, number> {
+  const tops = new Map<string, number>();
+  for (const header of composedElements(scroller, '[data-testid="changes-diff-header"]')) {
+    const path = header.dataset.filePath;
+    if (path) tops.set(path, header.getBoundingClientRect().top);
+  }
+  return tops;
 }
 
 function conflictItemForPath(
@@ -361,6 +506,67 @@ export function ChangesDiffViewer({
   reviewPrRevision,
 }: Props) {
   const view = useRef<CodeViewHandle<ChangesAnnotationPayload, undefined>>(null);
+  // Kept in a ref so a tab-list change doesn't rebuild every card header.
+  const openInWorkbench = useOpenFileInWorkbench();
+  const openFile = useRef(openInWorkbench);
+  openFile.current = openInWorkbench;
+  const editFile = useCallback(
+    (path: string) => openFile.current(path, CHANGE_EDIT_INTENT),
+    [],
+  );
+  const warmFile = useCallback(
+    (path: string) => prefetchWorkspaceFileRead(cwd, path),
+    [cwd],
+  );
+  const openLinkedFile = useOpenLinkedFileInWorkbench();
+  const openPreviewLink = useCallback(
+    (target: string) => openLinkedFile(cwd, target),
+    [openLinkedFile, cwd],
+  );
+  const [previewChoice, setPreviewChoice] = useState(0);
+  const previewShown = useCallback(
+    (file: ChangedFile) => changedMarkdownPreviewShown(ownerKey, file),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the session choice store is external; its version re-derives this
+    [ownerKey, previewChoice],
+  );
+  const togglePreview = useCallback(
+    (file: ChangedFile) => {
+      setChangedMarkdownPreview(ownerKey, file.path, !changedMarkdownPreviewShown(ownerKey, file));
+      setPreviewChoice((version) => version + 1);
+    },
+    [ownerKey],
+  );
+  const [previewTexts, setPreviewTexts] = useState(
+    () => new Map<string, { signature: string; text: string | null }>(),
+  );
+  const publishPreviewText = useCallback(
+    (file: ChangedFile, signature: string, text: string | null) =>
+      setPreviewTexts((old) => {
+        if (old.get(file.path)?.signature === signature && old.get(file.path)?.text === text) return old;
+        const next = new Map(old);
+        next.delete(file.path);
+        next.set(file.path, { signature, text });
+        while (next.size > 64) next.delete(next.keys().next().value!);
+        return next;
+      }),
+    [],
+  );
+  const previewSignature = useCallback(
+    (file: ChangedFile) => `${file.hash ?? hashString(file.patch)}:${file.status}:${refreshKey}`,
+    [refreshKey],
+  );
+  /** The new version's text: a new file's from its list patch, else what
+   *  the card's full read returned. Undefined until it is known; null when
+   *  there is none to show. */
+  const previewText = useCallback(
+    (file: ChangedFile): string | null | undefined => {
+      const immediate = initial(file).copyText;
+      if (immediate !== undefined && file.patch) return immediate;
+      const stored = previewTexts.get(file.path);
+      return stored?.signature === previewSignature(file) ? stored.text : undefined;
+    },
+    [previewTexts, previewSignature],
+  );
   const shown = files;
   const shownPaths = useMemo(() => shown.map((file) => file.path), [shown]);
   const review = useCodeReview({
@@ -415,6 +621,7 @@ export function ChangesDiffViewer({
   );
   const theme = useCodeTheme();
   const diffStyle = useDiffStyle();
+  const hideWhitespace = useHideWhitespace();
   const viewedVersion = useViewedVersion();
   const trailingScrollRange = !isCloudWorkspace(cwd)
     ? scrollRangeState.key === scrollKey
@@ -576,6 +783,15 @@ export function ChangesDiffViewer({
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
+  useViewedHotkey(active, () => {
+    const viewport = scroller?.getBoundingClientRect();
+    const path =
+      (scroller && viewport
+        ? changesFileOnScreen(shownPaths, headerTopsByPath(scroller), viewport)
+        : null) ?? selected;
+    const file = path ? byPath.get(path) : undefined;
+    if (file) toggleChangedFileViewed(workspaceId, file);
+  });
   const baseDiffOptions = useMemo(
     () =>
       changesDiffOptions<ChangesAnnotationPayload>({
@@ -793,6 +1009,12 @@ export function ChangesDiffViewer({
   const items = useMemo<CodeViewItem<ChangesAnnotationPayload>[]>(
     () =>
       shown.map((file) => {
+        const pageText = previewShown(file) ? previewText(file) : null;
+        if (typeof pageText === "string")
+          return retainReviewCodeViewItem(
+            retainedReviewItems,
+            markdownPreviewItem(ownerKey, file.path, pageText, collapsed(file.path)),
+          );
         const entry = data.get(file.path);
         const current =
           entry?.signature === (file.hash ?? hashString(file.patch))
@@ -802,10 +1024,15 @@ export function ChangesDiffViewer({
         // A remounted summary row must reuse its resolved diff immediately;
         // rendering a loading placeholder changes the virtual scroll geometry.
         const key = !file.patch
-          ? changesDiffDataKey(queryForFile(file), file, refreshKey)
+          ? changesDiffDataKey(queryForFile(file), file, refreshKey, "patch")
           : undefined;
         const cached = key ? peekChangesDiffData(key) : undefined;
         const value = cached ?? current?.value;
+        if (value?.images)
+          return retainReviewCodeViewItem(
+            retainedReviewItems,
+            imagePreviewItem(ownerKey, file.path, key ?? current?.key ?? file.path, value.images, collapsed(file.path)),
+          );
         if (value?.conflictFile) {
           const sourceFile = value.conflictFile;
           const card = conflictCard(sourceFile, !!value.conflictReadOnly);
@@ -896,8 +1123,11 @@ export function ChangesDiffViewer({
       }),
     [
       shown,
+      ownerKey,
       data,
       collapsed,
+      previewShown,
+      previewText,
       queryForFile,
       refreshKey,
       annotationsForDiff,
@@ -1165,6 +1395,30 @@ export function ChangesDiffViewer({
       },
       item: CodeViewItem<ChangesAnnotationPayload>,
     ) => {
+      const markdown = annotation.metadata.markdown;
+      if (markdown)
+        return (
+          <div data-testid="changes-markdown-preview" className="bg-bg1 px-5 py-4 font-sans">
+            <MarkdownPreview
+              markdown={markdown.text}
+              path={markdown.path}
+              onOpenFile={openPreviewLink}
+              onWarmFile={warmFile}
+            />
+          </div>
+        );
+      const images = annotation.metadata.images;
+      if (images) {
+        const file = byPath.get(images.path);
+        const current = file && file.status !== "deleted" && newSideIsWorktree(queryForFile(file));
+        return (
+          <ChangesImageCompare
+            path={images.path}
+            images={images.images}
+            onOpen={current ? () => openFile.current(images.path) : undefined}
+          />
+        );
+      }
       const conflict = annotation.metadata.conflict;
       if (!conflict) return inlineReview.renderAnnotation(annotation);
       return (
@@ -1183,7 +1437,7 @@ export function ChangesDiffViewer({
         />
       );
     },
-    [inlineReview, active, accepting, acceptConflict],
+    [inlineReview, active, accepting, acceptConflict, openPreviewLink, warmFile, byPath, queryForFile],
   );
   useEffect(() => {
     const paths = new Set(shown.map((file) => file.path));
@@ -1201,7 +1455,13 @@ export function ChangesDiffViewer({
         peekChangesDiffData(key) ??
         (await loadChangesDiffData(key, query, file, cwd));
       if (!value.loadedFiles) {
-        publish(file, key, value);
+        // A no-patch card keeps the hunks it drew; the failure is a notice.
+        const drawn = file.patch
+          ? undefined
+          : peekChangesDiffData(changesDiffDataKey(query, file, refreshKey, "patch"));
+        const notice = value.notice ?? value.message;
+        if (file.patch) publish(file, key, value);
+        else if (drawn) publish(file, key, notice ? { ...drawn, notice } : drawn);
         throw new Error(
           value.notice ??
             value.message ??
@@ -1220,7 +1480,11 @@ export function ChangesDiffViewer({
       byPath,
       measureConflictViewport,
       onConflictItemRendered,
-      getConflictStyle: (path) => conflictStyles.current.get(path),
+      getConflictStyle: (path) => {
+        const preview = markdownPreviewItems.get(markdownPreviewKey(ownerKey, path));
+        return conflictStyles.current.get(path) ??
+          (preview ? { file: preview.file, card: { css: MARKDOWN_PREVIEW_CSS } } : undefined);
+      },
       finishRender: finishDiffRender,
       labelGutter: labelReviewGutter,
       setLoadingState: setChangesDiffLoadingState,
@@ -1238,6 +1502,7 @@ export function ChangesDiffViewer({
   }, [
     byPath,
     cwd,
+    ownerKey,
     reviewOptions,
     loadDiffFiles,
     measureConflictViewport,
@@ -1328,7 +1593,8 @@ export function ChangesDiffViewer({
       const fence = revealFence.current;
       if (!fence.active || fence.ownerKey !== owner) return;
       releaseTrailingScrollRange(true);
-      view.current?.scrollTo({
+      // A discussion in the file's own slot sits above its code.
+      view.current?.scrollTo(target.line < 1 ? { type: "item", id: target.path, align: "start" } : {
         type: "line",
         id: target.path,
         lineNumber: target.line,
@@ -1347,6 +1613,39 @@ export function ChangesDiffViewer({
     snapshotFor,
     releaseTrailingScrollRange,
   ]);
+  const stepTargets = useMemo(
+    () => reviewStepTargets(review.threads, shown, snapshotFor),
+    [review.threads, shown, snapshotFor],
+  );
+  const commentSteps = useReviewCommentSteps({
+    active,
+    scroller,
+    targets: stepTargets,
+    files: shown,
+    onStep: useCallback(
+      (target) =>
+        requestReviewCommentReveal({
+          owner: workspaceId,
+          path: target.path,
+          side: target.side,
+          line: target.line,
+          threadKey: target.key,
+        }),
+      [workspaceId],
+    ),
+  });
+  const { commentOnFile: openFileComment } = inlineReview;
+  const commentOnFile = useCallback(
+    (path: string) => {
+      // The comment box opens at the top of the card's diff, so a folded card
+      // unfolds and a Markdown preview shows its diff.
+      if (collapsed(path)) toggle(path);
+      const file = files.find((entry) => entry.path === path);
+      if (file && previewShown(file)) togglePreview(file);
+      openFileComment(path);
+    },
+    [collapsed, toggle, files, previewShown, togglePreview, openFileComment],
+  );
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
@@ -1373,6 +1672,20 @@ export function ChangesDiffViewer({
           hydrateOnMount={initial(file).loading === true}
           notice={entry?.value.notice}
           viewed={isFileViewed(workspaceId, file.path)}
+          onEdit={canEditChangedFile(file) ? editFile : undefined}
+          onComment={review.fileCommentsAvailable ? commentOnFile : undefined}
+          onWarmEdit={warmFile}
+          preview={
+            // A file whose new version can't be read keeps only its diff.
+            canPreviewChangedMarkdown(file) && previewText(file) !== null
+              ? {
+                  shown: previewShown(file),
+                  needsText: previewShown(file) && previewText(file) === undefined,
+                  onToggle: () => togglePreview(file),
+                  onText: (text) => publishPreviewText(file, previewSignature(file), text),
+                }
+              : undefined
+          }
           conflicts={
             conflicts.length
               ? {
@@ -1404,6 +1717,15 @@ export function ChangesDiffViewer({
       conflictItems,
       conflictAt,
       stepCardConflict,
+      editFile,
+      warmFile,
+      previewShown,
+      previewText,
+      togglePreview,
+      publishPreviewText,
+      previewSignature,
+      review.fileCommentsAvailable,
+      commentOnFile,
     ],
   );
 
@@ -1461,6 +1783,30 @@ export function ChangesDiffViewer({
                 )}
               </IconButton>
             </Tooltip>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <IconButton size="standard" label="View options" aria-pressed={hideWhitespace || undefined}>
+                  <MoreHorizontal className="size-3.5" />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-56">
+                <DropdownMenuCheckboxItem
+                  checked={hideWhitespace}
+                  onCheckedChange={(checked) => setHideWhitespace(checked === true)}
+                >
+                  Hide whitespace
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem disabled={!commentSteps.below} onSelect={commentSteps.next}>
+                  Next comment
+                  <DropdownMenuShortcut>{NEXT_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={!commentSteps.above} onSelect={commentSteps.previous}>
+                  Previous comment
+                  <DropdownMenuShortcut>{PREVIOUS_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>,
           toolbarContainer,
         )}
@@ -1498,11 +1844,23 @@ export function ChangesDiffViewer({
           )}
           className="absolute inset-0 min-h-0 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         />
+        {active && (
+          <ReviewCommentSteps
+            above={commentSteps.above}
+            below={commentSteps.below}
+            onPrevious={commentSteps.previous}
+            onNext={commentSteps.next}
+          />
+        )}
       </div>
     </>
   );
 }
 
+
+/** Card actions that appear while the header is hovered or keyboard-focused. */
+const HEADER_HOVER_ACTION =
+  "pointer-events-none shrink-0 opacity-0 group-hover/diff-header:pointer-events-auto group-hover/diff-header:opacity-100 group-has-focus-visible/diff-header:pointer-events-auto group-has-focus-visible/diff-header:opacity-100 hover:bg-transparent [&_svg]:size-3";
 
 /** A file's status as a tag before its Viewed box: New in green, Deleted and
  *  Conflicted in red, Renamed in grey; a modified file has none. */
@@ -1532,7 +1890,11 @@ function ChangesDiffHeader({
   hydrateOnMount,
   notice,
   viewed,
+  onEdit,
+  onWarmEdit,
+  onComment,
   conflicts,
+  preview,
 }: {
   file: ChangedFile;
   query: WorkspaceFileDiffQuery;
@@ -1549,14 +1911,31 @@ function ChangesDiffHeader({
   hydrateOnMount: boolean;
   notice?: string;
   viewed: boolean;
+  /** Opens the file in the File tab's editable Diff view; absent when the
+   *  File tab can't edit it. */
+  onEdit?: (path: string) => void;
+  onWarmEdit: (path: string) => void;
+  /** Opens a whole-file comment; absent when the workspace store can't keep one. */
+  onComment?: (path: string) => void;
   /** An expanded conflicted card's navigator. */
   conflicts?: {
     count: number;
     shown: number;
     onStep: (direction: 1 | -1) => void;
   } | null;
+  /** A Markdown card's Preview/Diff switch. `needsText` asks the card to
+   *  read its new version, which arrives through `onText`. */
+  preview?: {
+    shown: boolean;
+    needsText: boolean;
+    onToggle: () => void;
+    onText: (text: string | null) => void;
+  };
 }) {
-  const key = changesDiffDataKey(query, file, refreshKey);
+  // A card without a list patch draws its own -U3 patch first; full context
+  // waits for hidden-line expansion or copy.
+  const depth = file.patch ? "full" : "patch";
+  const key = changesDiffDataKey(query, file, refreshKey, depth);
   const [failure, setFailure] = useState<{ key: string; error: string | null }>(
     { key, error: null },
   );
@@ -1609,7 +1988,7 @@ function ChangesDiffHeader({
     try {
       const value =
         cached ??
-        (await loadChangesDiffData(key, args.query, args.file, args.cwd));
+        (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth));
       if (trackConflictRead) args.onConflictReadResolved(args.file.path);
       args.onData(args.file, key, value);
       setError(null);
@@ -1621,9 +2000,19 @@ function ChangesDiffHeader({
     } finally {
       setPendingKey((current) => (current === key ? null : current));
     }
-  }, [key, setError]);
+  }, [key, depth, setError]);
+  const loadCopyText = useCallback(async () => {
+    const value = await load();
+    if (value.copyText !== undefined || depth === "full") return value.copyText;
+    const args = latest.current;
+    const fullKey = changesDiffDataKey(args.query, args.file, refreshKey);
+    const full =
+      peekChangesDiffData(fullKey) ??
+      (await loadChangesDiffData(fullKey, args.query, args.file, args.cwd));
+    return full.copyText;
+  }, [load, depth, refreshKey]);
   useEffect(() => {
-    if (!active || collapsed || file.binary || !hydrateOnMount) return;
+    if (!active || collapsed || !hydrateOnMount) return;
     let cancelled = false;
     setError(null);
     void load().catch((error) => {
@@ -1633,7 +2022,21 @@ function ChangesDiffHeader({
     return () => {
       cancelled = true;
     };
-  }, [active, collapsed, file.binary, hydrateOnMount, load, setError]);
+  }, [active, collapsed, hydrateOnMount, load, setError]);
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const needsPreviewText = preview?.needsText === true;
+  useEffect(() => {
+    if (!active || collapsed || !needsPreviewText) return;
+    let cancelled = false;
+    void loadCopyText().then(
+      (text) => { if (!cancelled) previewRef.current?.onText(text ?? null); },
+      () => { if (!cancelled) previewRef.current?.onText(null); },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [active, collapsed, needsPreviewText, loadCopyText]);
   useEffect(() => {
     if (!copied) return;
     const id = setTimeout(() => setCopied(false), 1500);
@@ -1687,6 +2090,18 @@ function ChangesDiffHeader({
           <span className="text-red-text">−{file.deletions}</span>
         </span>
       )}
+      {preview && (
+        <Tooltip label={preview.shown ? "Show diff" : "Show preview"}>
+          <IconButton
+            size="standard"
+            className="shrink-0 [&_svg]:size-3.5"
+            label={`${preview.shown ? "Show diff of" : "Show preview of"} ${file.path}`}
+            onClick={preview.onToggle}
+          >
+            {preview.shown ? <FileDiff /> : <Eye />}
+          </IconButton>
+        </Tooltip>
+      )}
       {conflicts && !collapsed && (
         <ConflictNavigator
           count={conflicts.count}
@@ -1724,19 +2139,19 @@ function ChangesDiffHeader({
       <Tooltip label="Copy file">
         <IconButton
           size="standard"
-          className="pointer-events-none shrink-0 opacity-0 group-hover/diff-header:pointer-events-auto group-hover/diff-header:opacity-100 group-has-focus-visible/diff-header:pointer-events-auto group-has-focus-visible/diff-header:opacity-100 hover:bg-transparent [&_svg]:size-3"
+          className={HEADER_HOVER_ACTION}
           label={`Copy ${file.path}`}
           disabled={file.binary}
           onClick={() => {
             const immediate = initial(file).copyText;
             void (
               immediate === undefined
-                ? load().then((value) => {
-                    if (value.copyText === undefined)
+                ? loadCopyText().then((copyText) => {
+                    if (copyText === undefined)
                       throw new Error(
                         "File content is unavailable for this change",
                       );
-                    return value.copyText;
+                    return copyText;
                   })
                 : Promise.resolve(immediate)
             )
@@ -1753,6 +2168,32 @@ function ChangesDiffHeader({
           {copied ? <Check /> : <Copy />}
         </IconButton>
       </Tooltip>
+      {onComment && (
+        <Tooltip label="Comment on file">
+          <IconButton
+            size="standard"
+            className={HEADER_HOVER_ACTION}
+            label={`Comment on ${file.path}`}
+            onClick={() => onComment(file.path)}
+          >
+            <MessageSquarePlus />
+          </IconButton>
+        </Tooltip>
+      )}
+      {onEdit && (
+        <Tooltip label="Edit file">
+          <IconButton
+            size="standard"
+            className={HEADER_HOVER_ACTION}
+            label={`Edit ${file.path}`}
+            onPointerEnter={() => onWarmEdit(file.path)}
+            onFocus={() => onWarmEdit(file.path)}
+            onClick={() => onEdit(file.path)}
+          >
+            <Pencil />
+          </IconButton>
+        </Tooltip>
+      )}
       {/* A modified file carries no tag; the others say what changed. */}
       {FILE_STATUS_TAG[file.status] && (
         <Badge
@@ -1763,7 +2204,10 @@ function ChangesDiffHeader({
         </Badge>
       )}
       {/* The checkbox alone; its name stays Viewed for screen readers. */}
-      <Tooltip label={viewed ? "Mark unviewed" : "Mark viewed"}>
+      <Tooltip
+        label={viewed ? "Mark unviewed" : "Mark viewed"}
+        shortcut={VIEWED_SHORTCUT}
+      >
         <label
           className={cn(
             "flex size-7 shrink-0 cursor-pointer items-center justify-center",
@@ -1773,14 +2217,7 @@ function ChangesDiffHeader({
           <Checkbox
             checked={viewed}
             aria-label={`Viewed ${file.path}`}
-            onChange={() =>
-              setFileViewed(
-                workspaceId,
-                file.path,
-                !viewed,
-                file.hash ?? hashString(file.patch),
-              )
-            }
+            onChange={() => toggleChangedFileViewed(workspaceId, file)}
           />
         </label>
       </Tooltip>

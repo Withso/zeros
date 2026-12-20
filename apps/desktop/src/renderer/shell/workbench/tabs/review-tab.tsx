@@ -50,7 +50,9 @@ import {
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
-import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
+import { mergeFailureToast } from "../../pr/merge-failure-toast";
+import { useWaitForAllChecks } from "../../../features/settings/wait-for-all-checks";
+import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, approvingViewer, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
   githubPullRequestRepository,
   reviewCommentDocument,
@@ -85,6 +87,7 @@ import {
 } from "../tab-status";
 import { ReviewCommitsSection } from "./review-commits";
 import { ReviewChecksSection } from "./review-checks";
+import { useReviewCheckAnnotations, useReviewCheckLogs } from "./review-check-annotations";
 import { useReviewCommitChats } from "./review-commit-chats";
 import { ReviewTimelineSection } from "./review-timeline";
 import type { ReviewSubtab } from "../tab-model";
@@ -114,6 +117,7 @@ const reviewFileRequests = new LatestGenerationFlight<ReviewFilesSnapshot>();
 type ReviewFilesRevision = readonly [
   refreshKey: number,
   prHeadSha: string | undefined,
+  prBaseSha: string | undefined,
   reviewHeadSha: string | undefined,
   reviewBaseSha: string | undefined,
 ];
@@ -197,6 +201,7 @@ export function ReviewView({
   sub,
   onSubChange,
   gitStatus,
+  fixInstructions,
 }: {
   provider: ReviewProvider;
   workspaceId: string;
@@ -220,16 +225,24 @@ export function ReviewView({
   /** Overview's Git status card: the shared PR status island in its
    *  git-status presentation, owned by the surface that knows the workspace. */
   gitStatus?: React.ReactNode;
+  /** The repository's Fix errors prompt, appended to failing-check briefs. */
+  fixInstructions?: string;
 }) {
   const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
-  const { snap, refresh, postComment, merge, markReady, updateBody, rerunFailedChecks } = useReviewLiveData({
+  const { snap, refresh, postComment, merge, markReady, updateBody, updateTitle, rerunFailedChecks, approve } = useReviewLiveData({
     provider,
     workspaceId,
     prNumber,
     refreshKey,
     active,
   });
+  const checkAnnotations = useReviewCheckAnnotations({
+    provider,
+    workspaceId,
+    prNumber,
+  });
+  const checkLogs = useReviewCheckLogs({ provider, workspaceId, prNumber });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
   const acting = useWorkspaceGitActionClaim(workspaceId);
   const [busy, setBusy] = useState(false);
@@ -361,13 +374,14 @@ export function ReviewView({
     });
     if (reviewFilesStillFresh({
       retained: retainedFiles, meta: reviewFilesMeta.get(filesKey), diffGeneration, publishedDiff: !!provider.getDiff,
-      prHeadSha: snap.pr?.headSha, reviewHeadSha, reviewBaseSha, now: Date.now(),
+      prHeadSha: snap.pr?.headSha, prBaseSha: snap.pr?.baseSha, reviewHeadSha, reviewBaseSha, now: Date.now(),
     })) {
       return;
     }
     const revision: ReviewFilesRevision = [
       diffGeneration,
       snap.pr?.headSha,
+      snap.pr?.baseSha,
       reviewHeadSha,
       reviewBaseSha,
     ];
@@ -419,11 +433,12 @@ export function ReviewView({
           reviewFileRequestVersions.get(filesKey) !== requestVersion
         )
           return;
-        const [, prHead, reviewHead, reviewBase] = requestVersion.revision;
+        const [, prHead, prBase, reviewHead, reviewBase] = requestVersion.revision;
         if (
           provider.getDiff &&
           requestVersion.validateResult &&
           ((prHead && nextFiles.headSha !== prHead) ||
+            (prBase && nextFiles.baseSha !== prBase) ||
             (reviewHead && nextFiles.headSha !== reviewHead) ||
             (reviewBase && nextFiles.baseSha !== reviewBase))
         ) {
@@ -468,15 +483,18 @@ export function ReviewView({
     return () => {
       cancelled = true;
     };
-  }, [active, provider, workspaceId, prNumber, baseBranch, filesKey, diffGeneration, filesReloadNonce, snap.pr?.headSha, reviewHeadSha, reviewBaseSha]);
+  }, [active, provider, workspaceId, prNumber, baseBranch, filesKey, diffGeneration, filesReloadNonce, snap.pr?.headSha, snap.pr?.baseSha, reviewHeadSha, reviewBaseSha]);
 
   const pr = snap.pr;
+  // A copy saved by an earlier launch, not yet confirmed by GitHub: it reads,
+  // but its merge verdict and writes wait for the fresh read.
+  const savedCopy = snap.restoredAt > 0;
   // The sign-in gate is the review's failure even when the published diff
   // was refused first: both are the same connection, named in the banner.
   const signedOut = snap.authed === false;
   const primaryError = useReviewGithubFailure(
     signedOut ? GITHUB_SIGNED_OUT : snap.error ?? filesError,
-    { workspaceId, active },
+    { workspaceId, active, prUrl: snap.pr?.url || prUrl, prNumber },
   );
   const resourceError = useReviewGithubFailure(
     snap.resourceErrors.checks ??
@@ -502,7 +520,9 @@ export function ReviewView({
               : sub === "activity"
                 ? snap.timeline !== null
                 : true),
-      retry: async () => {
+      retry: async (request) => {
+        // Only the person's Retry reads again a published diff the host could not produce for this revision.
+        if (request?.explicit) provider.retryDiff?.({ workspaceId, hostOrigin: provider.hostOrigin, reviewRef: String(prNumber) });
         reviewFilesMeta.delete(filesKey);
         setFilesReloadNonce((n) => n + 1);
         await refresh();
@@ -554,17 +574,20 @@ export function ReviewView({
       { files: 0, additions: 0, deletions: 0 },
     );
   }, [snap.pr, files, filesLoading]);
+  const waitForAllChecks = useWaitForAllChecks();
   const statusStabilityKey = `${workspaceId}#${provider.cacheKey}#${prNumber}@${snap.pr?.baseBranch ?? baseBranch}:${snap.pr?.headSha ?? "unknown"}`;
   const statusResolution = useMemo(() => {
     if (!snap.pr) return { view: null, coldChecking: false, mergeabilityChecking: false };
-    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline });
+    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline, fixInstructions, waitForAllChecks });
     const mergeabilityChecking = isPrStatusViewChecking(derived);
     const stable = stabilizeReviewPrStatusView(statusStabilityKey, derived);
     return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
-  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline]);
+  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline, fixInstructions, waitForAllChecks]);
   const statusView = statusResolution.view;
-  const statusUnavailable = reviewStatusUnavailable(snap);
-  const statusLoading = reviewStatusPending(snap) || (statusResolution.coldChecking && !statusUnavailable);
+  const statusUnavailable = savedCopy ? !!snap.error : reviewStatusUnavailable(snap);
+  const statusLoading = savedCopy
+    ? !snap.error
+    : reviewStatusPending(snap) || (statusResolution.coldChecking && !statusUnavailable);
   // Comments: the PR conversation, GitHub line comments, workspace comments
   // and code-scanning findings (the GitHub review source joins the last).
   const codeReview = useCodeReview({
@@ -616,7 +639,7 @@ export function ReviewView({
 
   const runMerge = useCallback(
     async (method: ReviewMergeMethod) => {
-      if (agentWorking || statusResolution.mergeabilityChecking) return;
+      if (agentWorking || statusResolution.mergeabilityChecking || savedCopy) return;
       const owner = claimWorkspaceGitAction(workspaceId, { kind: "merge", behavior: "merge" });
       if (!owner) return;
       clearReviewPrStatusView(statusStabilityKey);
@@ -626,16 +649,34 @@ export function ReviewView({
         notifyWorkspacesChanged(repoSlug ?? undefined);
         toast.success(`PR #${prNumber} merged`);
       } catch (e) {
-        toast.error(`Couldn’t merge PR #${prNumber}`, {
-          description: humanGitError(e),
-        });
+        mergeFailureToast(`Couldn’t merge PR #${prNumber}`, e, snap.pr?.url, humanGitError);
       } finally {
         setBusy(false);
         releaseWorkspaceGitAction(owner);
       }
     },
-    [agentWorking, merge, prNumber, repoSlug, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
+    [agentWorking, merge, prNumber, repoSlug, savedCopy, snap.pr?.url, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
+
+  const [approving, setApproving] = useState(false);
+  const runApprove = useCallback(async () => {
+    if (!approve || agentWorking || savedCopy) return;
+    setApproving(true);
+    try {
+      await approve();
+      toast.success(`Approved PR #${prNumber}`);
+    } catch (e) {
+      mergeFailureToast(`Couldn’t approve PR #${prNumber}`, e, snap.pr?.url, humanGitError,
+        "Someone pushed to this PR after you loaded it, so Zeros didn't approve commits you haven't seen.");
+    } finally {
+      setApproving(false);
+    }
+  }, [agentWorking, approve, prNumber, savedCopy, snap.pr?.url]);
+  const viewerLogin = commentViewer?.login ?? null;
+  const approveOffer = useMemo(() => {
+    const login = approve && !savedCopy ? approvingViewer(snap.pr, viewerLogin, snap.timeline) : null;
+    return login ? { login, busy: approving, onApprove: () => void runApprove() } : null;
+  }, [approve, approving, runApprove, savedCopy, snap.pr, snap.timeline, viewerLogin]);
 
   const runRerunFailed = useCallback(async () => {
     if (!rerunFailedChecks) return;
@@ -649,6 +690,7 @@ export function ReviewView({
   }, [rerunFailedChecks]);
 
   const runMarkReady = useCallback(async () => {
+    if (savedCopy) return;
     const owner = claimWorkspaceGitAction(workspaceId, { kind: "ready-for-review", behavior: "ready" });
     if (!owner) return;
     clearReviewPrStatusView(statusStabilityKey);
@@ -664,7 +706,7 @@ export function ReviewView({
       setBusy(false);
       releaseWorkspaceGitAction(owner);
     }
-  }, [markReady, prNumber, repoSlug, statusStabilityKey, workspaceId]);
+  }, [markReady, prNumber, repoSlug, savedCopy, statusStabilityKey, workspaceId]);
 
   // ── top-level gates ──
   if (signedOut) return <WorkbenchEmptyState type="review" />;
@@ -717,7 +759,10 @@ export function ReviewView({
           hostLabel={provider.hostLabel}
           prUrl={prUrl}
           changes={changeCounts}
+          deployments={snap.checks?.deployments}
+          savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
+          onSaveTitle={savedCopy ? null : updateTitle}
         />
         <ReviewSubnav
           sub={sub}
@@ -738,6 +783,7 @@ export function ReviewView({
                 view={statusView}
                 loading={statusLoading}
                 unavailable={statusUnavailable}
+                confirmed={!savedCopy}
                 mergeabilityChecking={statusResolution.mergeabilityChecking}
                 provider={provider}
                 pr={pr}
@@ -750,6 +796,7 @@ export function ReviewView({
                 onMerge={(method) => void runMerge(method)}
                 onMarkReady={() => void runMarkReady()}
                 onAddToChat={addToChat}
+                approve={approveOffer}
               />
             }
             comments={
@@ -803,7 +850,7 @@ export function ReviewView({
         )}
         {sub === "description" && (
           <div className={SUBTAB_FRAME}>
-            <DescriptionSection key={pr.number} pr={pr} hostLabel={provider.hostLabel} onSave={updateBody} />
+            <DescriptionSection key={pr.number} pr={pr} hostLabel={provider.hostLabel} onSave={savedCopy ? null : updateBody} />
           </div>
         )}
         {sub === "commits" && (
@@ -830,7 +877,11 @@ export function ReviewView({
               branch={branch || pr.headBranch}
               onAddToChat={addToChat}
               onRetry={() => void refresh()}
-              onRerunFailed={rerunFailedChecks ? runRerunFailed : undefined}
+              onRerunFailed={rerunFailedChecks && !savedCopy ? runRerunFailed : undefined}
+              checkAnnotations={checkAnnotations}
+              fixInstructions={fixInstructions}
+              active={active}
+              checkLogs={checkLogs}
             />
           </div>
         )}

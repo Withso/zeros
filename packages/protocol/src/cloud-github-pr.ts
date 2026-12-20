@@ -114,6 +114,24 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
   read("gh.prReviewDiff"),
   z
     .object({
+      op: z.literal("gh.prCheckAnnotations"),
+      params: z
+        .object({ prNumber: number, checkRunId: z.number().int().positive().safe() })
+        .strict(),
+      expected,
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("gh.prCheckLog"),
+      params: z
+        .object({ prNumber: number, checkRunId: z.number().int().positive().safe() })
+        .strict(),
+      expected,
+    })
+    .strict(),
+  z
+    .object({
       op: z.literal("gh.prCreate"),
       expected: CloudGithubPrAuthoritySchema,
       params: z
@@ -165,6 +183,23 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
           method: z.enum(["squash", "merge", "rebase"]),
           commitTitle: z.string().max(256).optional(),
           commitMessage: z.string().max(60_000).optional(),
+          /** Sent only to a control plane whose workspace documents carry `githubDeleteBranch`. */
+          deleteBranch: z.boolean().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  // Sent only to a control plane whose workspace documents carry `githubAutoMerge`.
+  z
+    .object({
+      op: z.literal("gh.prAutoMerge"),
+      expected: CloudGithubPrAuthoritySchema,
+      params: z
+        .object({
+          prNumber: number,
+          ...revision,
+          enable: z.boolean(),
+          method: z.enum(["squash", "merge", "rebase"]).optional(),
         })
         .strict(),
     })
@@ -216,6 +251,14 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
             resolved: z.boolean(),
           })
           .strict(),
+        // An approving review of exactly the reviewed head.
+        z
+          .object({
+            prNumber: number,
+            ...revision,
+            kind: z.literal("approve"),
+          })
+          .strict(),
       ]),
     })
     .strict(),
@@ -228,6 +271,7 @@ export const CLOUD_GITHUB_PR_WRITES: ReadonlySet<string> = new Set([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
 ]);
 export const CLOUD_GITHUB_PR_OPERATIONS: ReadonlySet<string> = new Set([
   "gh.authStatus",
@@ -236,6 +280,8 @@ export const CLOUD_GITHUB_PR_OPERATIONS: ReadonlySet<string> = new Set([
   "gh.prList",
   "gh.prGet",
   "gh.prChecks",
+  "gh.prCheckAnnotations",
+  "gh.prCheckLog",
   "gh.prCommits",
   "gh.prReviews",
   "gh.prInlineReview",

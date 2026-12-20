@@ -45,7 +45,7 @@ import {
 import { isCloudWorkspace } from "./cloud-workspace-key";
 
 import type { RuntimeClient } from "./ws-client";
-import { workspaceOp as rawWorkspaceOp, showsNothingParam } from "./workspace-bridge";
+import { workspaceOp as rawWorkspaceOp, designNegotiationParams } from "./workspace-bridge";
 import { designCaptureScheduler, type DesignCapturePriority } from "./design-capture-scheduler";
 
 const directoryIds = new Map<string, string>();
@@ -57,7 +57,7 @@ export function rememberDesignDirectoryIdentity(workspaceId: string, directoryId
 
 const workspaceOp: typeof rawWorkspaceOp = (bridge, op, params = {}, ...rest) => {
   const directoryId = typeof params.workspaceId === "string" ? directoryIds.get(params.workspaceId) : undefined;
-  return rawWorkspaceOp(bridge, op, { ...params, ...(directoryId ? { directoryId } : {}), ...showsNothingParam(bridge, params.workspaceId) }, ...rest);
+  return rawWorkspaceOp(bridge, op, { ...params, ...(directoryId ? { directoryId } : {}), ...designNegotiationParams(bridge, params.workspaceId) }, ...rest);
 };
 
 // A cold aggregate composes every frame; a healthy engine can exceed the generic RPC budget while the renderer revalidates its exact-key snapshot.
@@ -122,13 +122,13 @@ export async function bridgeDesignPrepareFrames(bridge: RuntimeClient, input: {
     ...(bridge.supportsEngineCapability?.(DESIGN_COMPONENT_IDENTITY_CAPABILITY, input.workspaceId) ? { [DESIGN_COMPONENT_IDENTITY_PARAM]: true } : {}),
     ...(lintFiles?.length && bridge.supportsEngineCapability?.(DESIGN_FRAMES_PREPARE_LINT_CAPABILITY, input.workspaceId) ? { lintFiles } : {}),
   });
-  if (isCloudWorkspace(params.workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_LAZY_PREPARATION_CAPABILITY, params.workspaceId))
+  if (!bridge.supportsEngineCapability?.(DESIGN_LAZY_PREPARATION_CAPABILITY, params.workspaceId))
     throw new Error("Design preparation requires a capable Local engine.");
   let retired = false;
   const off = bridge.onStatusChange?.((status) => { if (status !== "connected") retired = true; });
   try {
     // Use the directory that produced the descriptors, not a later remembered selection.
-    const showsNothing = showsNothingParam(bridge, params.workspaceId);
+    const showsNothing = designNegotiationParams(bridge, params.workspaceId);
     const raw = await rawWorkspaceOp(bridge, "design.frames.prepare", { ...params, ...showsNothing }, 20_000);
     if (retired) throw new Error("Design preparation connection was retired.");
     const result = parseDesignFramesPrepareReply(raw, { optionsShowNothing: DESIGN_OPTIONS_SHOW_NOTHING_PARAM in showsNothing });
@@ -145,7 +145,7 @@ export async function bridgeDesignPrepareFrames(bridge: RuntimeClient, input: {
 export async function bridgeDesignLintFrames(bridge: RuntimeClient, input: {
   workspaceId: string; directoryId: string; frames: ReadonlyArray<{ file: string; sourceVersion: string }>;
 }) {
-  if (isCloudWorkspace(input.workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, input.workspaceId)) return null;
+  if (!bridge.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, input.workspaceId)) return null;
   const params = designFramesLintSchema.parse(input);
   let retired = false;
   const off = bridge.onStatusChange?.((status) => { if (status !== "connected") retired = true; });
@@ -243,6 +243,15 @@ export interface DesignTextFrameSeedWire {
   /** CSS typography properties written on the new text. */
   typography?: Record<string, string>;
 }
+
+/** Markup captured from a live page; the engine checks it like any HTML write
+ * and places it inside the new frame's root. */
+export interface DesignCaptureFrameSeedWire {
+  kind: "capture";
+  html: string;
+}
+
+export type DesignFrameSeedWire = DesignTextFrameSeedWire | DesignCaptureFrameSeedWire;
 
 export interface DesignAssetWire {
   path: string;
@@ -1150,7 +1159,7 @@ export async function bridgeDesignCreateFrame(
   workspaceId: string,
   title?: string,
   geometry?: DesignFrameGeometryWire,
-  seed?: DesignTextFrameSeedWire,
+  seed?: DesignFrameSeedWire,
   pageId?: string,
 ): Promise<{
   frame: DesignFrameSummaryWire;
@@ -1162,7 +1171,9 @@ export async function bridgeDesignCreateFrame(
     ...(pageId !== undefined ? { pageId } : {}),
     ...(title ? { title } : {}),
     ...(geometry ? geometry : {}),
-    ...(seed
+    ...(seed?.kind === "capture"
+      ? { kind: "capture", html: seed.html }
+      : seed
       ? {
           kind: seed.kind,
           textNodeId: seed.nodeId,
@@ -1276,7 +1287,7 @@ export async function bridgeDesignMoveFrames(
 
 /** Cut removes its source only where the engine can paste it back. */
 export function designCutPasteSupported(bridge: RuntimeClient, workspaceId: string): boolean {
-  return !isCloudWorkspace(workspaceId) && bridge.supportsEngineCapability?.(DESIGN_CUT_PASTE_CAPABILITY, workspaceId) === true;
+  return bridge.supportsEngineCapability?.(DESIGN_CUT_PASTE_CAPABILITY, workspaceId) === true;
 }
 
 export async function bridgeDesignDuplicateFrame(
@@ -1289,9 +1300,9 @@ export async function bridgeDesignDuplicateFrame(
   frame: DesignFrameSummaryWire;
   snapshot: DesignWorkspaceSnapshotWire;
 }> {
-  if (placement?.componentCopy && (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, workspaceId)))
+  if (placement?.componentCopy && !bridge.supportsEngineCapability?.(DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, workspaceId))
     throw new Error("Update the Local engine to duplicate this component as a linked instance.");
-  if (placement?.geometry && (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, workspaceId)))
+  if (placement?.geometry && !bridge.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, workspaceId))
     throw new Error("Update the Local engine to copy frames at the pointer.");
   if (placement?.cutSource !== undefined && !designCutPasteSupported(bridge, workspaceId))
     throw new Error("Update the Local engine to paste a cut frame.");
@@ -1396,9 +1407,9 @@ export async function bridgeDesignTransferNode(
   nodeId: string;
   snapshot: DesignWorkspaceSnapshotWire;
 }> {
-  if (input.componentCopy && (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, workspaceId)))
+  if (input.componentCopy && !bridge.supportsEngineCapability?.(DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, workspaceId))
     throw new Error("Update the Local engine to duplicate this component as a linked instance.");
-  if (input.duplicateNodeId !== undefined && (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, workspaceId)))
+  if (input.duplicateNodeId !== undefined && !bridge.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, workspaceId))
     throw new Error("Update the Local engine to copy layers between frames.");
   if (input.cutSource !== undefined && !designCutPasteSupported(bridge, workspaceId))
     throw new Error("Update the Local engine to paste a cut layer.");
@@ -1427,12 +1438,11 @@ export function setDesignKnownPagesReader(reader: typeof knownPagesReader): void
 }
 
 function componentIdentityMutationSnapshot(bridge: RuntimeClient, workspaceId: string) {
-  if (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_COMPONENT_IDENTITY_CAPABILITY, workspaceId)) return {};
+  if (!bridge.supportsEngineCapability?.(DESIGN_COMPONENT_IDENTITY_CAPABILITY, workspaceId)) return {};
   return { [DESIGN_COMPONENT_IDENTITY_PARAM]: true };
 }
 
 function scopedMutationSnapshot(bridge: RuntimeClient, workspaceId: string) {
-  if (isCloudWorkspace(workspaceId)) return {};
   const componentIdentity = componentIdentityMutationSnapshot(bridge, workspaceId);
   if (!bridge.supportsEngineCapability?.(DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, workspaceId)) return componentIdentity;
   const knownPages = bridge.supportsEngineCapability(DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, workspaceId)

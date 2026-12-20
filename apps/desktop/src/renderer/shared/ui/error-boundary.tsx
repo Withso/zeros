@@ -2,23 +2,44 @@ import React from "react";
 import { captureException } from "../../platform/observability/analytics/posthog";
 import { dismissStartupLoader } from "./startup-loader";
 
+export interface ErrorBoundaryFailure {
+  error: Error | null;
+  componentStack: string | null;
+  /** Clears the error so the children mount again. */
+  reset: () => void;
+}
+
 interface Props {
   children: React.ReactNode;
-  fallback?: React.ReactNode;
+  fallback?: React.ReactNode | ((failure: ErrorBoundaryFailure) => React.ReactNode);
+  /** A changed key clears a caught error, so the next owner renders afresh. */
+  resetKey?: unknown;
+  /** Reported with the error, to tell nested boundaries apart. */
+  boundary?: string;
 }
 interface State {
   hasError: boolean;
   error: Error | null;
+  componentStack: string | null;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
-  state: State = { hasError: false, error: null };
+  state: State = { hasError: false, error: null, componentStack: null };
 
-  static getDerivedStateFromError(error: Error): State {
+  static getDerivedStateFromError(error: Error): Partial<State> {
     return { hasError: true, error };
   }
 
+  componentDidUpdate(previous: Props) {
+    if (this.state.hasError && !Object.is(previous.resetKey, this.props.resetKey)) this.reset();
+  }
+
+  reset = () => {
+    this.setState({ hasError: false, error: null, componentStack: null });
+  };
+
   componentDidCatch(error: Error, info: React.ErrorInfo) {
+    this.setState({ componentStack: info.componentStack ?? null });
     // A throw above/before AuthGate means its normal layout-effect dismissal
     // cannot run. The committed error surface must replace the logo instead of
     // being hidden underneath it.
@@ -32,12 +53,17 @@ export class ErrorBoundary extends React.Component<Props, State> {
       component_stack: info.componentStack,
       severity: "major",
       area: "renderer",
+      ...(this.props.boundary ? { boundary: this.props.boundary } : {}),
     });
   }
 
   render() {
     if (this.state.hasError) {
-      if (this.props.fallback) return this.props.fallback;
+      const { fallback } = this.props;
+      if (typeof fallback === "function") {
+        return fallback({ error: this.state.error, componentStack: this.state.componentStack, reset: this.reset });
+      }
+      if (fallback) return fallback;
       // Inline styles, not a CSS class: the boundary's whole job is to
       // render *something* when the tree is broken, and that can
       // include a broken styling/token layer or a failure before
@@ -96,7 +122,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
             <button
               type="button"
               style={btnStyle}
-              onClick={() => this.setState({ hasError: false, error: null })}
+              onClick={this.reset}
             >
               Try again
             </button>

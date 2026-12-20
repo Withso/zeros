@@ -62,9 +62,40 @@ function isBoundedNumber(value: unknown): value is number {
   );
 }
 
+/** Device pixels one capture may hold. */
+export const CAPTURE_OUTPUT_PIXELS_MAX = 4_000_000;
+/** Device pixels a region capture (`fit`) may read before it is scaled down
+ *  to CAPTURE_OUTPUT_PIXELS_MAX: a whole viewport on a high-density screen. */
+export const CAPTURE_FIT_PIXELS_MAX = 16_000_000;
+
+/** How much a capture of `pixels` device pixels is scaled to fit the output
+ *  budget: 1 when it already fits, null when it may not be taken at all.
+ *  Element thumbnails never scale; a region (`fit`) scales down to fit. */
+export function captureFitScale(pixels: number, fit: boolean): number | null {
+  if (!Number.isSafeInteger(pixels) || pixels <= 0) return null;
+  if (pixels <= CAPTURE_OUTPUT_PIXELS_MAX) return 1;
+  if (!fit || pixels > CAPTURE_FIT_PIXELS_MAX) return null;
+  return Math.sqrt(CAPTURE_OUTPUT_PIXELS_MAX / pixels);
+}
+
+/** The size a region screenshot of `size` device px is sent at: its own
+ *  pixels decide, not the estimate taken before it (which assumes the
+ *  densest screen), so a region on a standard screen is not shrunk twice. */
+export function captureFitSize(size: { width: number; height: number }): {
+  width: number;
+  height: number;
+} {
+  const pixels = size.width * size.height;
+  const scale = pixels > CAPTURE_OUTPUT_PIXELS_MAX ? Math.sqrt(CAPTURE_OUTPUT_PIXELS_MAX / pixels) : 1;
+  return {
+    width: Math.max(1, Math.floor(size.width * scale)),
+    height: Math.max(1, Math.floor(size.height * scale)),
+  };
+}
+
 export function parseCaptureRegionArgs(
   args: unknown,
-): { frameName: string; rect: CaptureRect } | null {
+): { frameName: string; rect: CaptureRect; fit?: true } | null {
   if (!args || typeof args !== "object") return null;
   const raw = args as Record<string, unknown>;
   if (!isBrowserFrameName(raw.frameName)) return null;
@@ -80,7 +111,11 @@ export function parseCaptureRegionArgs(
     height <= 0
   )
     return null;
-  return { frameName: raw.frameName, rect: { x, y, width, height } };
+  return {
+    frameName: raw.frameName,
+    rect: { x, y, width, height },
+    ...(raw.fit === true ? { fit: true as const } : {}),
+  };
 }
 
 export function parseFrameBounds(value: unknown): FrameBounds | null {

@@ -3,30 +3,17 @@
 // TaskCreate renders the task subject as the row description and preserves the
 // longer task body in its detail. TaskUpdate translates the provider status
 // into a useful lifecycle label while retaining the exact status and task id.
+// The chat's latest task row instead expands to the whole task checklist.
 
 import { memo } from "react";
 import { Circle, CircleCheck, CircleDot, CircleX, SquareCheckBig } from "lucide-react";
 
 import { DETAIL_BODY_CLS } from "./tool-detail-surface";
+import { asObject, readClaudeTask, text } from "./claude-task-list";
 
 import type { AgentToolMessage } from "../use-agent-session";
 import { EventRow, type EventMeta } from "./event-row";
 import type { Renderer } from "./types";
-
-const asObject = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-
-const text = (...values: unknown[]): string | null => {
-  for (const value of values) {
-    if (typeof value === "string" && value.trim().length > 0) return value;
-    if (typeof value === "number" && Number.isFinite(value)) {
-      return String(value);
-    }
-  }
-  return null;
-};
 
 function taskLabel(message: AgentToolMessage, status: string | null): string {
   if (message.toolKind === "task_create") return "Task Created";
@@ -36,23 +23,17 @@ function taskLabel(message: AgentToolMessage, status: string | null): string {
   return "Task Updated";
 }
 
-function taskIdFromText(message: AgentToolMessage): string | null {
-  const values: string[] = [];
-  if (typeof message.rawOutput === "string") values.push(message.rawOutput);
-  for (const block of message.content ?? []) {
-    if (block.type !== "content" || block.content.type !== "text") continue;
-    values.push(block.content.text);
-  }
-  for (const value of values) {
-    const match = value.match(/\bTask\s+#?([\w.-]+)\b/i);
-    if (match?.[1]) return match[1];
-  }
-  return null;
-}
-
 export function isAcpTaskList(message: AgentToolMessage): boolean {
   const input = asObject(message.rawInput);
   return input.acpPlan === true && Array.isArray(input.todos);
+}
+
+/** Claude's older to-do tool, TodoWrite: titled "Updating plan" by both
+ *  Claude translators, with the whole list as its input. */
+export function isClaudeTodoList(message: AgentToolMessage): boolean {
+  return (message.toolKind === "other" || message.toolKind === undefined) &&
+    (message.title === "Updating plan" || message.title === "TodoWrite") &&
+    Array.isArray(asObject(message.rawInput).todos);
 }
 
 const TODO_STATUS = {
@@ -87,24 +68,18 @@ function TaskChecklist({ todos }: { todos: unknown[] }) {
 export const TaskToolRecord: Renderer<AgentToolMessage> = memo(
   function TaskToolRecord({ message, ctx }) {
     const input = asObject(message.rawInput);
-    if (input.acpPlan === true && Array.isArray(input.todos)) {
+    if (isAcpTaskList(message) || isClaudeTodoList(message)) {
       return <EventRow
         message={message}
         ctx={ctx}
         meta={{ Icon: SquareCheckBig, label: "Plan updated", expandable: true }}
-        detail={<TaskChecklist todos={input.todos} />}
+        detail={<TaskChecklist todos={input.todos as unknown[]} />}
       />;
     }
-    const output = asObject(message.rawOutput);
-    const outputTask = asObject(output.task);
-    const statusChange = asObject(output.statusChange);
-    const status = text(input.status, statusChange.to);
-    const subject = text(input.subject, outputTask.subject);
-    const description = text(input.description);
-    const taskId =
-      text(input.taskId, output.taskId, outputTask.id) ??
-      taskIdFromText(message);
-    const target = subject ?? text(input.activeForm);
+    const { status, subject, description, activeForm, taskId } = readClaudeTask(message);
+    const target = subject ?? activeForm;
+    const checklist = ctx.claudeTaskChecklist?.latestToolCallId === message.toolCallId
+      ? ctx.claudeTaskChecklist.tasks : null;
     const meta: EventMeta = {
       Icon: SquareCheckBig,
       label: taskLabel(message, status),
@@ -117,7 +92,7 @@ export const TaskToolRecord: Renderer<AgentToolMessage> = memo(
         message={message}
         ctx={ctx}
         meta={meta}
-        detail={
+        detail={checklist ? <TaskChecklist todos={checklist} /> : (
           <div className={DETAIL_BODY_CLS}>
             {subject ? (
               <strong className="text-fg1 font-medium">{subject}</strong>
@@ -128,7 +103,7 @@ export const TaskToolRecord: Renderer<AgentToolMessage> = memo(
             {status ? <InfoRow label="Status" value={status} /> : null}
             <InfoRow label="Task ID" value={taskId ?? "Unknown"} mono />
           </div>
-        }
+        )}
       />
     );
   },

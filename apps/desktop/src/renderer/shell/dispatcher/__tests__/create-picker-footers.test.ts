@@ -133,3 +133,101 @@ describe("Create's project pickers", () => {
     expect(select).toHaveBeenCalledWith("project-3");
   });
 });
+
+const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+const search = () => document.querySelector<HTMLInputElement>('[data-slot="dropdown-menu-search"]');
+const type = (value: string) => act(() => {
+  const input = search()!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const key = (target: Element, name: string) =>
+  act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
+const rowLabels = () =>
+  [...document.querySelectorAll('[data-slot="dropdown-menu-rows"] [role="menuitem"]')].map(node => node.textContent?.replace(/^example\//, ""));
+const footerLabels = () =>
+  [...document.querySelectorAll('[data-slot="dropdown-menu-footer"] [role="menuitem"]')].map(node => node.textContent);
+
+describe("Create's project picker search", () => {
+  const names = ["delta", "Alpha", "echo", "charlie", "Bravo", "project-10", "project-9"];
+  it.each([
+    ["Local projects", local],
+    ["cloud repositories", cloudRepositories],
+    ["cloud projects", cloudProjects],
+  ])("sorts the %s by name, ignoring case", (_, picker) => {
+    render(picker(names));
+    expect(rowLabels()).toEqual(["Alpha", "Bravo", "charlie", "delta", "echo", "project-9", "project-10"]);
+  });
+
+  it.each([
+    ["Local projects", local, "No projects match", ["Open project", "Open GitHub project", "Start from scratch"]],
+    ["cloud repositories", cloudRepositories, "No repositories match", ["Add repository"]],
+    ["cloud projects", cloudProjects, "No projects match", ["New project", "Manage projects"]],
+  ])("filters the %s from a focused search, keeping the footer", async (_, picker, empty, actions) => {
+    render(picker(names));
+    await flush();
+    expect(document.activeElement).toBe(search());
+    type("CH");
+    expect(rowLabels()).toEqual(["charlie", "echo"]);
+    expect(footerLabels()).toEqual(actions);
+    type("zzz");
+    expect(rowLabels()).toEqual([]);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(empty);
+    expect(footerLabels()).toEqual(actions);
+  });
+
+  it.each([
+    ["Local projects", local],
+    ["cloud repositories", cloudRepositories],
+    ["cloud projects", cloudProjects],
+  ])("shows no search for four %s", (_, picker) => {
+    render(picker(many(4)));
+    expect(search()).toBeNull();
+  });
+
+  it("moves between the search and the rows by keyboard and picks the first match with Enter", async () => {
+    const select = vi.fn();
+    render(createElement(LocalProjectPicker, {
+      projects: names.map(localProject), selected: null, open: true, onOpenChange: vi.fn(), disabled: false, onSelect: select, warm: vi.fn(),
+      onOpenProject: vi.fn(), onOpenGithubProject: vi.fn(), onQuickStart: vi.fn(),
+    }));
+    await flush();
+    key(search()!, "ArrowDown");
+    expect(document.activeElement?.textContent).toBe("Alpha");
+    // Typing on a row keeps filtering instead of jumping by first letter.
+    key(document.activeElement!, "e");
+    expect(document.activeElement).toBe(search());
+    expect(search()!.value).toBe("e");
+    key(search()!, "ArrowDown");
+    key(document.activeElement!, "ArrowUp");
+    expect(document.activeElement).toBe(search());
+    type("bra");
+    key(search()!, "Enter");
+    expect(select).toHaveBeenCalledWith("Bravo");
+  });
+
+  it.each([
+    ["Local projects", () => createElement(LocalProjectPicker, {
+      projects: [localProject("a-very-long-project-name-that-truncates")], selected: localProject("a-very-long-project-name-that-truncates"),
+      open: false, onOpenChange: vi.fn(), disabled: false, onSelect: vi.fn(), warm: vi.fn(),
+      onOpenProject: vi.fn(), onOpenGithubProject: vi.fn(), onQuickStart: vi.fn(),
+    }), "a-very-long-project-name-that-truncates"],
+    ["cloud repositories", () => createElement(CloudComputerRepositoryPicker, {
+      repositories: [repository("a-very-long-repository-name")], selected: repository("a-very-long-repository-name"), active: true, open: false,
+      onOpenChange: vi.fn(), disabled: false, onSelect: vi.fn(), warm: vi.fn(),
+    }), "example/a-very-long-repository-name"],
+    ["cloud projects", () => createElement(CloudProjectPicker, {
+      projects: { projects: [cloudProject("a-very-long-project")], personalAllowed: true, canCreateOrganization: true } as unknown as CloudProjects,
+      selected: cloudProject("a-very-long-project"), rememberedId: null, organizationName: "Example", active: true, open: false,
+      onOpenChange: vi.fn(), disabled: false, onSelect: vi.fn(), warm: vi.fn(), onNewProject: null,
+    }), "a-very-long-project"],
+  ])("names the chosen %s in full on the button's tooltip", async (_, picker, full) => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(picker()));
+    act(() => document.querySelector<HTMLElement>('[aria-label="Choose project"]')!.focus());
+    await flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(full);
+  });
+});

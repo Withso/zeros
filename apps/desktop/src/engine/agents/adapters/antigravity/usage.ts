@@ -5,8 +5,8 @@ import { z } from "zod";
 import { spawnStdioAgent, type SpawnStdioAgentOptions } from "../shared/stdio-process";
 import { antigravitySupportsUsage } from "./runtime";
 
-const USAGE_TIMEOUT_MS = 30_000;
-const USAGE_MAX_STDOUT_BYTES = 256 * 1024;
+export const USAGE_TIMEOUT_MS = 30_000;
+export const USAGE_MAX_STDOUT_BYTES = 256 * 1024;
 const USAGE_UNAVAILABLE = "Usage limits unavailable";
 
 const usage = z.object({

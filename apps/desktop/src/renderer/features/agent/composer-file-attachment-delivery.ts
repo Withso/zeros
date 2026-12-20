@@ -72,6 +72,13 @@ export function registerLiveChatFileStager(
   };
 }
 
+/** Focus the exact chat's live composer, as a delivery with focus does;
+ * false when that composer is not on screen. */
+export function focusLiveChatComposer(chatId: string): boolean {
+  const stage = stagers.get(chatId);
+  return stage ? stage({ id: "focus", files: [] }, { focus: true }) : false;
+}
+
 export function hasPendingFileDelivery(chatId: string): boolean {
   return (pending.get(chatId)?.size ?? 0) > 0;
 }

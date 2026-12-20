@@ -20,20 +20,20 @@ const script = buildSync({
     import { TooltipProvider } from "../../shared/ui/primitives/tooltip";
     const f = window.fixture = {
       open: true, doc: {}, sources: [], attempts: [], errors: [], successes: [], closed: 0,
-      failName: null, hold: false, release: null,
+      failName: null, hold: false, release: null, read: {},
     };
     const bridge = { status: "connected", executionIdentity: { kind: "local" } };
     const useBridge = () => bridge;
     const useBridgeStatus = () => bridge.status;
     const useProjects = () => ({ projects: [{ repoRoot: "/personal/repo" }, { repoRoot: "/organization/repo" }] });
-    const useSettingsLayer = () => ({ layer: { doc: f.doc }, loading: false, error: null, readError: null, refresh: () => f.render() });
+    const useSettingsLayer = () => ({ layer: { doc: f.doc, ...f.read }, loading: false, error: null, readError: null, refresh: () => f.render() });
     const bridgeMcpScanNative = async () => structuredClone(f.sources);
     const bridgeMcpResolveComposed = async () => structuredClone(f.doc.mcp?.servers ?? []);
     const bridgeSettingsRead = async () => ({ path: "/fixture/settings.toml", doc: structuredClone(f.doc) });
     const primeSettingsLayer = (_layer, _root, result) => { f.doc = result.doc; f.render(); };
     const workspaceOp = async (_bridge, op, params) => {
       if (op !== "mcp.saveServer" || params.layer !== "user" || params.repoRoot) throw new Error("Unexpected save target");
-      f.attempts.push({ name: params.server.name, id: params.server.credential_id });
+      f.attempts.push({ name: params.server.name, id: params.server.credential_id, importedFrom: params.importedFrom });
       if (f.hold) await new Promise(resolve => f.release = resolve);
       if (params.server.name === f.failName) throw new Error("Fixture vault unavailable");
       const servers = f.doc.mcp?.servers ?? [];
@@ -102,6 +102,8 @@ it("allows a discovered name already used in Zeros to be imported under a differ
   await submit.click();
   await page.waitForFunction(() => (window as any).fixture.closed === 1);
   expect(await page.evaluate(() => (window as any).fixture.doc.mcp.servers.map((server: any) => server.command))).toEqual(["saved", "discovered"]);
+  // Metadata › Source reads "Imported from Cursor".
+  expect(await page.evaluate(() => (window as any).fixture.attempts.map((attempt: any) => attempt.importedFrom))).toEqual(["Cursor"]);
 });
 
 it("keeps failed rows selected and retries only those rows with their original credential identity", async () => {
@@ -123,6 +125,28 @@ it("keeps failed rows selected and retries only those rows with their original c
   const attempts = await page.evaluate(() => (window as any).fixture.attempts);
   expect(attempts.map((attempt: { name: string }) => attempt.name)).toEqual(["one", "two", "two"]);
   expect(attempts[1].id).toBe(attempts[2].id);
+});
+
+it("shows a settings file it cannot read and blocks imports while that file holds the saved servers", async () => {
+  await page.evaluate(() => {
+    const f = (window as any).fixture;
+    f.read = { fileError: "Invalid TOML document: fixture" };
+    f.sources = [{ source: "cursor", label: "Cursor", exists: true, path: "/fixture/mcp.json", servers: [{ name: "database", transport: "stdio", command: "discovered" }] }];
+    f.render();
+  });
+  await page.getByRole("alert").filter({ hasText: "Invalid TOML document: fixture" }).waitFor();
+  const submit = page.getByRole("button", { name: "Import 1", exact: true });
+  expect(await submit.isDisabled()).toBe(true);
+
+  // With the servers in zeros.db, the file's other values are not needed to import.
+  await page.evaluate(() => {
+    const f = (window as any).fixture;
+    f.read = { fileError: "Invalid TOML document: fixture", mcpServersInLocalStore: true };
+    f.render();
+  });
+  expect(await page.getByRole("alert").count()).toBe(0);
+  await submit.click();
+  await page.waitForFunction(() => (window as any).fixture.closed === 1);
 });
 
 it("states no tool limit for any provider", async () => {

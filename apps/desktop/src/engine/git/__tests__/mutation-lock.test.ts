@@ -211,6 +211,62 @@ describe("workspace Git mutation lane", () => {
     }
   });
 
+  it("lets worktree-scoped mutations in a linked worktree skip the repository lane", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "zeros-repo-worktree-scope-"));
+    const commonGitDir = path.join(root, "repo", ".git");
+    const firstWorktree = path.join(root, "first");
+    const secondWorktree = path.join(root, "second");
+    const firstGitDir = path.join(commonGitDir, "worktrees", "first");
+    const secondGitDir = path.join(commonGitDir, "worktrees", "second");
+    await Promise.all([
+      mkdir(firstGitDir, { recursive: true }),
+      mkdir(secondGitDir, { recursive: true }),
+      mkdir(firstWorktree, { recursive: true }),
+      mkdir(secondWorktree, { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(path.join(firstWorktree, ".git"), `gitdir: ${firstGitDir}\n`),
+      writeFile(path.join(secondWorktree, ".git"), `gitdir: ${secondGitDir}\n`),
+      writeFile(path.join(firstGitDir, "commondir"), "../..\n"),
+      writeFile(path.join(secondGitDir, "commondir"), "../..\n"),
+    ]);
+
+    const entered = deferred();
+    const release = deferred();
+    const push = withWorkspaceGitMutation(firstWorktree, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const stageMutation = vi.fn(async () => "staged");
+    const commitMutation = vi.fn(async () => undefined);
+    const stage = withWorkspaceGitMutation(secondWorktree, stageMutation, {
+      scope: "worktree",
+    });
+
+    try {
+      const staged = await Promise.race([
+        stage,
+        new Promise<"blocked">((resolve) => setTimeout(() => resolve("blocked"), 1_000)),
+      ]);
+      expect(staged).toBe("staged");
+      const commit = withWorkspaceGitMutation(secondWorktree, commitMutation);
+      const state = await Promise.race([
+        commit.then(() => "ran" as const),
+        new Promise<"blocked">((resolve) => setTimeout(() => resolve("blocked"), 25)),
+      ]);
+      expect(state).toBe("blocked");
+      expect(commitMutation).not.toHaveBeenCalled();
+      release.resolve();
+      await commit;
+      expect(commitMutation).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([push, stage]);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects cross-worktree nested mutation instead of deadlocking behind repository ownership", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "zeros-repo-nested-lane-"));
     const commonGitDir = path.join(root, "repo", ".git");

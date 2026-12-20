@@ -25,6 +25,7 @@ import {
 } from "./required-update-state";
 import { useNativeSurfaceOverlayIntent } from "../../shared/ui/native-surface-overlay";
 import { claimShortcutPriority } from "../agent/shortcut-priority";
+import { downloadPercent } from "./download-progress";
 
 export function RequiredUpdateScreen({
   required,
@@ -84,10 +85,8 @@ export function RequiredUpdateScreen({
     );
   }, [ready, anyAgentRunning, install]);
 
-  const progress =
-    status.kind === "downloading" && status.total && status.total > 0
-      ? `${Math.min(100, Math.max(0, Math.round((status.downloaded / status.total) * 100)))}%`
-      : null;
+  const percent = downloadPercent(status);
+  const progress = percent === null ? null : `${percent}%`;
   const updateState = ready
     ? "Update ready to install."
     : status.kind === "downloading"

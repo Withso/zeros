@@ -110,6 +110,27 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   await service.handle(again.client, frame("PTY_WRITE", { sessionId: "shared", data: "pwd\n" })); expect(native.written).toEqual(["pwd\n"]);
 });
 
+it("keeps the client's scrollback size and replays that history on reattach", async () => {
+  const { scope } = await repositoryFixture(); const native = new FakeProcess(); const sizes: Array<number | undefined> = [];
+  const service = new Terminals(scope, { spawn: async () => native,
+    mirror: (cols, rows, scrollbackBytes) => { sizes.push(scrollbackBytes); return new TerminalMirror(cols, rows, scrollbackBytes); } }); services.push(service);
+  const a = client("a");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "deep", cols: 120, rows: 24, scrollbackBytes: 10 * 1024 * 1024 }));
+  expect(sizes).toEqual([10 * 1024 * 1024]);
+  for (let i = 0; i < 6000; i++) native.emit(`line ${i}\r\n`);
+  await service.flush();
+  const oldest = async (fields: Record<string, unknown>) => {
+    const b = client("b"); await service.handle(b.client, frame("PTY_CREATE", { sessionId: "deep", cols: 120, rows: 24, ...fields }));
+    const created = b.frames.find(message => message.type === "PTY_CREATED");
+    if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+    return Number(/line (\d+)/.exec(created.replay ?? "")?.[1]);
+  };
+  // 10 MB keeps all 6,000 lines at 120 columns; the default 2 MB keeps 1,456 rows of history.
+  expect(await oldest({ scrollbackBytes: 10 * 1024 * 1024 })).toBe(0);
+  expect(await oldest({})).toBe(0);
+  expect(await oldest({ scrollbackBytes: 2 * 1024 * 1024 })).toBe(6000 - 24 - 1456 + 1);
+});
+
 it("resumes a dropped view with only the output since its offset, then live output after it", async () => {
   const { scope } = await repositoryFixture(); const native = new FakeProcess();
   const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
@@ -209,14 +230,15 @@ it("checks native cwd and login exclusions and gives a terminal only runtime/bro
 
 it("gives a terminal the workspace identity and API variables read at spawn, beside the user's own API key", async () => {
   const { scope, root } = await repositoryFixture(); const launches: TerminalSpawnOptions[] = [];
-  let zeros: Record<string, string> = { ZEROS_WORKSPACE_ID: "fixture-workspace" };
+  const link = "zeros-alpha://cloud-workspace/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  let zeros: Record<string, string> = { ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_WORKSPACE_URL: link };
   const service = new Terminals(scope, { environment: { PATH: "/usr/bin" }, applicationEnvironment: { ZEROS_API_KEY: "zk_user_own" },
     zerosEnvironment: () => zeros, spawn: async options => { launches.push(options); return new FakeProcess(); } }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "first", cwd: root }));
   zeros = { ...zeros, ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx };
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "second", cwd: root }));
-  expect(launches[0].env).toMatchObject({ ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_API_KEY: "zk_user_own" });
+  expect(launches[0].env).toMatchObject({ ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_WORKSPACE_URL: link, ZEROS_API_KEY: "zk_user_own" });
   expect(launches[0].env).not.toHaveProperty("ZEROS_API_TOKEN");
   expect(launches[1].env).toMatchObject({ ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx, ZEROS_API_KEY: "zk_user_own" });
 });

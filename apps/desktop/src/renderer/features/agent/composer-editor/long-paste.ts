@@ -2,17 +2,13 @@
 // Keep the boundary and clipboard precedence in this DOM-free module so all
 // composer surfaces share one exact, regression-tested policy.
 
-import { textFileAttachment } from "./attachment-io";
+import { pastedAttachmentName, textFileAttachment } from "./attachment-io";
 import type { ComposerAttachment } from "../composer-attachments";
 
 /** Pasting strictly more than this many Unicode code points creates a .txt
  * attachment. Typing is never subject to this limit, and exactly 3,000
  * characters still follows ProseMirror's normal inline paste path. */
 export const LONG_PASTE_CHARACTER_LIMIT = 3_000;
-
-/** Attachment folders are keyed by a unique id, so a stable human-readable
- * filename remains unambiguous on disk while staying compact in the pill. */
-export const LONG_PASTE_ATTACHMENT_NAME = "pasted-text.txt";
 
 export type ComposerPastePayload =
   | { kind: "files"; files: FileList }
@@ -57,5 +53,5 @@ export function longPasteToAttachment(
   text: string,
   _opts: LongPasteAttachmentOpts,
 ): ComposerAttachment {
-  return textFileAttachment(LONG_PASTE_ATTACHMENT_NAME, text);
+  return textFileAttachment(pastedAttachmentName("text", "txt"), text);
 }

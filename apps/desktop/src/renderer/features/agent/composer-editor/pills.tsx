@@ -24,7 +24,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Book, Download, Files, Film, MessageSquare, MoreHorizontal, TextQuote } from "lucide-react";
+import { Book, Download, Files, Film, MessageSquare, MoreHorizontal, SquareTerminal, TextQuote } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { FileTypeIcon } from "./file-type-icon";
@@ -77,6 +77,8 @@ import {
   subscribeFileAttachmentProgress,
 } from "../file-attachment-transfer";
 import { CHAT_REPLY_SOURCE, CHAT_SELECTION_SOURCE } from "../chat-selection";
+import { skillFileName } from "../mentions";
+import { TERMINAL_OUTPUT_SOURCE } from "../../../shell/terminal/terminal-chat-output";
 
 function removePill(props: NodeViewProps): void {
   if (!props.editor.isEditable) return;
@@ -96,6 +98,8 @@ export function MentionPill(props: NodeViewProps) {
     kind: "file" | "folder" | "selection";
   };
   const canOpen = attrs.kind !== "folder" && ctx.sourceFilesOpen !== false && ctx.attachmentImagesActive && !!filePillPath(ctx.cwd, attrs.path);
+  const skill = attrs.kind === "file" ? skillFileName(attrs.path) : null;
+  const label = skill ?? attrs.label;
   const shell = (
       <NodeViewWrapper
         as="span"
@@ -108,25 +112,25 @@ export function MentionPill(props: NodeViewProps) {
         contentEditable={false}
       >
         <PillRemoveButton
-          label={attrs.label}
+          label={label}
           disabled={!ctx.editable}
           onRemove={() => {
             removePill(props);
           }}
         >
-          <FileTypeIcon
+          {skill ? <Book className="size-3" /> : <FileTypeIcon
             name={attrs.path || attrs.label}
             kind={attrs.kind}
             size={13}
-          />
+          />}
         </PillRemoveButton>
-        <Button type="button" variant="ghost" aria-label={`Open ${attrs.label}`} disabled={!canOpen}
+        <Button type="button" variant="ghost" aria-label={`Open ${label}`} disabled={!canOpen}
           onMouseDown={(event) => event.preventDefault()}
           onPointerEnter={() => { if (canOpen) warmFilePill(ctx.cwd, attrs.path); }}
           onFocus={() => { if (canOpen) warmFilePill(ctx.cwd, attrs.path); }}
           onClick={() => { if (canOpen) openFilePill(ctx.cwd, attrs.path); }}
           className="m-0 min-w-0 border-0 bg-transparent p-0 text-inherit hover:bg-transparent disabled:opacity-100">
-          <span className="max-w-[18rem] truncate">{attrs.label}</span>
+          <span className="max-w-[18rem] truncate">{label}</span>
         </Button>
       </NodeViewWrapper>
   );
@@ -321,7 +325,8 @@ function SingleAttachmentPill(props: NodeViewProps) {
   const ctx = useComposerEditorContext();
   const att = ctx.getAttachment(attrs.attachmentId);
   const chatQuote = attrs.sourceKey?.startsWith(CHAT_SELECTION_SOURCE) ? "selection"
-    : attrs.sourceKey?.startsWith(CHAT_REPLY_SOURCE) ? "reply" : null;
+    : attrs.sourceKey?.startsWith(CHAT_REPLY_SOURCE) ? "reply"
+      : attrs.sourceKey?.startsWith(TERMINAL_OUTPUT_SOURCE) ? "terminal" : null;
   const download = useRef<AbortController | null>(null);
   const [downloading, setDownloading] = useState(false);
   useEffect(() => () => { download.current?.abort(); download.current = null; setDownloading(false); }, [ctx.cwd, ctx.attachmentImagesActive, att]);
@@ -411,6 +416,7 @@ function SingleAttachmentPill(props: NodeViewProps) {
       >
         {chatQuote === "selection" ? <TextQuote size={13} aria-hidden="true" />
           : chatQuote === "reply" ? <MessageSquare size={13} aria-hidden="true" />
+          : chatQuote === "terminal" ? <SquareTerminal size={13} aria-hidden="true" />
             : <FileTypeIcon
               name={attrs.name}
               kind={isImage ? "image" : "file"}

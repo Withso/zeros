@@ -1,4 +1,4 @@
-import { TriangleAlert } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
 import type React from "react";
 import type { DesignLintViolationWire } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";
@@ -10,6 +10,8 @@ const ROWS_PER_RULE = 20;
 
 const stop = (event: React.SyntheticEvent) => event.stopPropagation();
 
+/** A frame's findings as one quiet row under the panel header (S4): its
+ * tone glyph and count, opening the list of findings. */
 export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
   title: string;
   violations: readonly DesignLintViolationWire[];
@@ -24,29 +26,26 @@ export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
         <Button
           type="button"
           variant="ghost"
-          size="compact"
           data-design-frame-lint=""
           data-severity={errors ? "error" : "warning"}
           aria-label={`${label} in ${title}`}
-          title={label}
-          className={cn(
-            "text-2xxs h-4 shrink-0 gap-0.5 rounded-sm px-1 py-0 leading-4 tabular-nums",
-            errors ? "text-red-text hover:text-red-text" : "text-yellow-text hover:text-yellow-text",
-          )}
+          className="text-fg2 h-8 w-full min-w-0 justify-start gap-2 rounded-none pr-1.5 pl-3 text-left text-xs leading-4.5 font-normal"
           onPointerDown={stop}
           onDoubleClick={stop}
         >
-          <TriangleAlert className="size-[11px]" aria-hidden="true" />
-          <span>{violations.length}</span>
+          <TriangleAlert className={cn("size-4 shrink-0", errors ? "text-red-text" : "text-yellow-text")} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
         aria-label={`Findings in ${title}`}
         align="start"
+        side="left"
         padding="none"
         className="max-h-96"
         // The list is portalled, but React still bubbles its events to the
-        // frame, which would hover, descend into or open menus on its layers.
+        // panel and canvas behind it.
         onPointerDown={stop}
         onPointerMove={stop}
         onDoubleClick={stop}

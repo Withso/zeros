@@ -94,3 +94,20 @@ export function materializeMcpServerRegistrations(
     materializeMcpServerRegistration(registration, env),
   );
 }
+
+/** The configured address of the server an MCP request came from, found by the
+ * name the provider reports (its own, or the name Codex gives it). A gateway
+ * route answers with its own server's address, never the loopback route; a
+ * command server has none. Used only to show the server's site in the chat. */
+export function configuredMcpServerUrl(
+  registrations: readonly McpServerRegistration[] | undefined,
+  serverName: string | undefined,
+): string | undefined {
+  if (!registrations || !serverName) return undefined;
+  const server =
+    registrations.find((entry) => entry.name === serverName) ??
+    registrations.find((entry) => entry.name.replace(/[^A-Za-z0-9_-]/g, "_") === serverName);
+  const own = server && server.transport !== "stdio" && server.zerosRoute ? server.direct : server;
+  if (!own || own.transport === "stdio") return undefined;
+  return own.zerosRoute ? undefined : own.url;
+}

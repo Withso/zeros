@@ -44,6 +44,7 @@ vi.mock("../../../state/workspace-store", () => {
     localLinkNavigation: null,
     chats: [...harness.chats.values()],
     pendingAutoSend: harness.pendingAutoSend,
+    parkedTurns: {},
     chatComposerDrafts: {},
   });
   return {

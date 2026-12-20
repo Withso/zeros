@@ -13,7 +13,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function remote(holdDelete = false, pages = [["fixture"]]) {
+async function remote(holdDelete = false, pages = [["fixture"]], icons?: { src: string; theme?: "light" | "dark" }[]) {
   const sessions = new Set<StreamableHTTPServerTransport>();
   const methods: string[] = [];
   const http = createServer(async (request, response) => {
@@ -22,10 +22,11 @@ async function remote(holdDelete = false, pages = [["fixture"]]) {
     const existing = [...sessions].find(session => session.sessionId === request.headers["mcp-session-id"]);
     if (existing) { await existing.handleRequest(request, response); return; }
     if (request.method !== "POST") { response.writeHead(400).end(); return; }
-    const server = new Server({ name: "probe-fixture", version: "1" }, { capabilities: { tools: {} } });
+    const server = new Server({ name: "probe-fixture", version: "1", ...(icons ? { icons } : {}) }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async request => {
       const page = Number(request.params?.cursor ?? 0);
-      return { tools: (pages[page] ?? []).map(name => ({ name, inputSchema: { type: "object" as const } })),
+      return { tools: (pages[page] ?? []).map(name => ({ name, inputSchema: { type: "object" as const },
+        ...(name.startsWith("read_") ? { annotations: { readOnlyHint: true } } : {}) })),
         ...(page + 1 < pages.length ? { nextCursor: String(page + 1) } : {}) };
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
@@ -54,12 +55,27 @@ describe("native MCP connection checks", () => {
   it("reports every discovered name, including disabled tools and later pages", async () => {
     const server = await remote(false, [["read_file"], ["delete_file"]]);
     expect(await probeMcpServer({ ...server.config, disabled_tools: ["delete_file"] }, {}, new OAuthVault()))
-      .toMatchObject({ status: "connected", toolCount: 2, tools: ["read_file", "delete_file"] });
+      .toMatchObject({ status: "connected", toolCount: 2, tools: ["read_file", "delete_file"], readOnlyTools: ["read_file"] });
   });
 
   it("distinguishes an authoritative empty catalog from tools not yet listed", async () => {
     const server = await remote(false, [[]]);
     expect(await probeMcpServer(server.config, {}, new OAuthVault())).toMatchObject({ status: "connected", toolCount: 0, tools: [] });
+  });
+
+  it("returns only the safe icons a server reports when it connects", async () => {
+    const server = await remote(false, [["fixture"]], [
+      { src: "https://cdn.example.com/logo.png", theme: "dark" },
+      { src: "http://cdn.example.com/plain.png" },
+      { src: "https://127.0.0.1/local.png" },
+    ]);
+    const result = await probeMcpServer(server.config, {}, new OAuthVault());
+    expect(result.icons).toEqual([{ src: "https://cdn.example.com/logo.png", theme: "dark" }]);
+  });
+
+  it("omits icons when the server reports none", async () => {
+    const server = await remote();
+    expect(await probeMcpServer(server.config, {}, new OAuthVault())).not.toHaveProperty("icons");
   });
 
   it.each(["cancellation", "deadline"])("bounds remote session cleanup by the probe's %s", async reason => {

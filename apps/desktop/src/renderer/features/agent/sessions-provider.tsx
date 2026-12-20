@@ -12,6 +12,7 @@ import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
+import { backgroundChatToast } from "../../platform/notify-user";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
 import { localTranscriptPerformance } from "./local-transcript-performance";
@@ -53,6 +54,7 @@ import type {
   AgentSessionsListMessage,
   AgentSafetyReviewRetriedMessage,
   AgentSteeredMessage,
+  WorkspaceResponseMessage,
 } from "../../platform/bridge/messages";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
@@ -63,7 +65,8 @@ import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
-import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
+import { cloudReplyOwnership, remoteUnavailableError } from "../../platform/bridge/cloud-runtime-wire";
+import { executionIdentities, isRemoteSession, refuseRemoteSession, slotIdentities } from "./remote-session";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -76,6 +79,7 @@ import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
+import { mergeStreamingWindow } from "./cloud-stream-gap";
 import { subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
@@ -95,6 +99,7 @@ import {
   BLANK,
   buildQuestionStamp,
   MAX_MESSAGES_PER_CHAT,
+  MAX_EXPANDED_MESSAGES_PER_CHAT,
   mergeWindowedTail,
   useSessionsStore,
   canBatchLocalTranscriptUpdate,
@@ -244,6 +249,7 @@ import {
   isCurrentTranscriptRequest,
   releaseTranscriptRequest,
   shouldEvictTranscriptPayload,
+  hiddenTranscriptChanges,
 } from "./transcript-retention";
 import {
   closeActivityForSession,
@@ -545,7 +551,7 @@ export function AgentSessionsProvider({
   useEffect(() => {
     const catchUp = cloudCatchUpRef.current = new CloudCatchUp({
       noticed: chatId => transcriptRereadsRef.current.noticed(chatId),
-      owes: chatId => transcriptRereadsRef.current.take(chatId),
+      owes: chatId => transcriptRereadsRef.current.owesRead(chatId),
       resident: chatId => getStore().sessions[chatId]?.transcriptState === "resident",
       visible: () => document.visibilityState !== "hidden",
       read: chatId => reconcileChatMessagesRef.current(chatId),
@@ -673,6 +679,7 @@ export function AgentSessionsProvider({
         const chatId = sid ? store.executionToChatId[sid] : undefined;
         const policies = chatId ? (store.chatPolicies[chatId] ?? []) : [];
         const tool = p.request.toolCall;
+        if (isRemoteSession(chatId, ...slotIdentities(chatId ? store.sessions[chatId] : undefined), ...executionIdentities(p.request))) continue;
         if (p.request.autoResolution) {
           trackAgentPermissionDecided({
             chatId: chatId ?? "",
@@ -713,7 +720,7 @@ export function AgentSessionsProvider({
       }
       for (const settled of permissionSettles) {
         const chatId = store.executionToChatId[settled.sessionId];
-        if (chatId) {
+        if (chatId && !isRemoteSession(chatId, settled.sessionId, ...slotIdentities(store.sessions[chatId]))) {
           store.settlePendingPermission(chatId, settled.permissionId);
         }
       }
@@ -1431,8 +1438,12 @@ export function AgentSessionsProvider({
   // sends, it is not delivery. Steered sends are already with the agent.
   const localQueueReadRef = useRef(new Set<string>());
   const localQueueSavesRef = useRef(new Set<string>());
-  const isLocalQueueChat = useCallback((chatId: string) =>
-    !parseCloudScopedId(chatId) && !isCloudWorkspace(getStore().sessions[chatId]?.cwd), [getStore]);
+  // A remote session is never a Local queue owner: its queued prompt content
+  // must not reach the Local journal, including behind an ordinary chat id.
+  const isLocalQueueChat = useCallback((chatId: string) => {
+    const slot = getStore().sessions[chatId];
+    return !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd) && !isRemoteSession(chatId, ...slotIdentities(slot));
+  }, [getStore]);
   const saveLocalQueue = useCallback((chatId: string) => {
     if (!localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId)) return;
     const queue = sendQueueRef.current;
@@ -1480,10 +1491,10 @@ export function AgentSessionsProvider({
   /** Closing, resetting or switching a chat discards its follow-ups, in memory
    * and on disk, even when they were never read back this session. */
   const discardLocalQueue = useCallback((chatId: string) => {
-    if (parseCloudScopedId(chatId)) return;
+    if (parseCloudScopedId(chatId) || isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
     localQueueReadRef.current.add(chatId);
     void localQueueJournal().write(chatId, []).catch(() => { /* Nothing else to undo. */ });
-  }, []);
+  }, [getStore]);
   const discardLocalQueueRef = useRef(discardLocalQueue);
   discardLocalQueueRef.current = discardLocalQueue;
 
@@ -1627,12 +1638,17 @@ export function AgentSessionsProvider({
   /** Release payloads that are outside the committed deck and no longer owned
    *  by a local operation. The slot itself stays: session routing, active-turn
    *  status, gates, questions, task wake-ups and config updates remain live. */
-  const evictUnretainedTranscripts = useCallback((): void => {
+  const evictUnretainedTranscripts = useCallback((only?: readonly string[]): void => {
     const store = getStore();
     const chats = new Map(useWorkspaceStore.getState().chats.map((chat) => [chat.id, chat]));
-    for (const [chatId, slot] of Object.entries(store.sessions)) {
+    // `only`: just these chats (a turn that ended outside the deck), so a chat opened before the deck publishes it stays.
+    const candidates = only
+      ? only.flatMap((chatId) => store.sessions[chatId] ? [[chatId, store.sessions[chatId]!] as const] : [])
+      : Object.entries(store.sessions);
+    for (const [chatId, slot] of candidates) {
       const chat = chats.get(chatId);
       if (!chat) {
+        if (only) continue;
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
@@ -1684,6 +1700,20 @@ export function AgentSessionsProvider({
       store.evictTranscript(chatId);
     }
   }, [getStore]);
+
+  // Each local send's finally runs the eviction pass; a cloud turn ends by push instead. A transcript that left the
+  // deck while its turn ran is released once that turn ends, and a scrolled-up one keeps a ceiling while it streams.
+  // Only those chats are touched, so one opened before the deck publishes it is left alone.
+  useEffect(() => useSessionsStore.subscribe((state, previous) => {
+    const hidden = hiddenTranscriptChanges(state.sessions, previous.sessions, retainedChatIdsRef.current, hasBackgroundAgentWork,
+      MAX_EXPANDED_MESSAGES_PER_CHAT);
+    if (!hidden) return;
+    queueMicrotask(() => {
+      for (const chatId of hidden.overgrown)
+        if (!retainedChatIdsRef.current.has(chatId)) useSessionsStore.getState().capTranscript(chatId, MAX_EXPANDED_MESSAGES_PER_CHAT);
+      if (hidden.ended.length) evictUnretainedTranscripts(hidden.ended);
+    });
+  }), [evictUnretainedTranscripts]);
 
   const setRetainedChatIds = useCallback<SessionsActions["setRetainedChatIds"]>(
     (chatIds) => {
@@ -1769,6 +1799,7 @@ export function AgentSessionsProvider({
       allowBackgroundWork = false,
       explicitOverride = false,
     ): Promise<boolean> => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return false;
       if (!sendQueueRef.current.claim(chatId, entry.bubbleId)) return false;
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
       const local = !entry.cloud && !isCloudWorkspace(getStore().sessions[chatId]?.cwd);
@@ -1820,9 +1851,11 @@ export function AgentSessionsProvider({
             beginCloudSendWaitRef.current?.(chatId);
           } else {
             pauseQueue(chatId, "send-failed");
-            toast.error("Queued message wasn't sent", {
+            // The message stays queued, so Retry is its Send now.
+            toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
               description: error instanceof Error ? error.message : String(error),
-            });
+              action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, entry.bubbleId, true) },
+            }));
           }
         }
         return false;
@@ -2021,11 +2054,11 @@ export function AgentSessionsProvider({
           n === 1
             ? "A queued message wasn’t sent"
             : `${n} queued messages weren’t sent`,
-          {
+          backgroundChatToast(chatId, {
             description: restored
               ? "This chat hit an error before your follow-up could go out — the text is back in the composer."
               : "This chat hit an error before your follow-up could go out — resend once it reconnects.",
-          },
+          }),
         );
       }
     },
@@ -2056,6 +2089,11 @@ export function AgentSessionsProvider({
 
   const ensureSession = useCallback<SessionsActions["ensureSession"]>(
     async (chatId, agentId, options) => {
+      // Before the bridge check, credential preparation (provider, MCP and
+      // environment-vault env), provider initialization and any optimistic
+      // slot write: a remote destination is never Local-eligible.
+      const ownedCwd = getStore().sessions[chatId]?.cwd;
+      if (refuseRemoteSession(chatId, options?.cwd, ...slotIdentities(getStore().sessions[chatId]), resolveSpawnCwd(chatId, options?.cwd, ownedCwd))) return;
       if (!bridge) return;
       const store = getStore();
       let existing = store.sessions[chatId];
@@ -2517,11 +2555,14 @@ export function AgentSessionsProvider({
   const refreshModelCatalog = useCallback((chatId: string) => {
     const slot = getStore().sessions[chatId];
     if (!bridge || !slot?.agentId) return;
+    // A background refresh: a remote session is skipped without a toast.
+    if (isRemoteSession(chatId, ...slotIdentities(slot))) return;
     const agentId = slot.agentId;
     void refreshAgentModelCatalog({
       current: () => {
         const current = getStore().sessions[chatId];
         if (getActiveBridge() !== bridge || !current || current.agentId !== agentId) return null;
+        if (isRemoteSession(chatId, ...slotIdentities(current))) return null;
         return { bridge, key: JSON.stringify([chatId, current.cwd, current.agentId,
           current.executionId, current.sessionId, current.appliedChatEnvKey, cloudCatalogGeneration()]),
           initialize: current.initialize };
@@ -2551,6 +2592,9 @@ export function AgentSessionsProvider({
       preferredFollowUp = "queue",
       onCommitted,
     ) => {
+      // First, before queue admission, the optimistic bubble, credential
+      // preparation or any bridge dispatch. Throwing keeps the composer draft.
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
       const dispatch = takeQueuedPromptDispatch(flushBubbleRef.current, chatId);
       const flushBubbleId = dispatch?.bubbleId;
       const localBackgroundOverride = dispatch?.localBackgroundOverride === true;
@@ -4407,6 +4451,7 @@ export function AgentSessionsProvider({
       // awaiting a rebuild or resume has no session id to address a cancel at, so
       // recording the intent is a local counter bump.
       bumpCancelGeneration(cancelGenerationsRef.current, chatId);
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       // Stop publishes the entire received Local tail before marking it final.
       // The callback filters by exact chat and leaves cloud scheduling intact.
       flushLocalNotificationsRef.current(chatId);
@@ -4717,6 +4762,7 @@ export function AgentSessionsProvider({
       const current = getStore().sessions[chatId];
       const pending = current?.pendingPermission;
       if (!pending) return;
+      if (refuseRemoteSession(chatId, ...slotIdentities(current), ...executionIdentities(pending.request))) return;
       const reply = {
         type: "AGENT_PERMISSION_RESPONSE",
         ...cloudReplyOwnership(current.cwd, chatId, pending.request),
@@ -4758,6 +4804,7 @@ export function AgentSessionsProvider({
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
       if (!head || !bridge) return;
+      if (refuseRemoteSession(chatId, ...slotIdentities(current), ...executionIdentities(head.request))) return;
       const cloud = isCloudWorkspace(current.cwd);
       const queueOptionalAnswer = () => {
         if (head.request.blocking || response.outcome.outcome !== "answered") return;
@@ -4950,6 +4997,8 @@ export function AgentSessionsProvider({
 
   const setMode = useCallback<SessionsActions["setMode"]>(
     async (chatId, modeId) => {
+      // Before the optimistic mode flip and AGENT_SET_MODE.
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       if (!bridge) return;
       const current = getStore().sessions[chatId];
       if (!current?.agentId || !current.sessionId) return;
@@ -4996,6 +5045,7 @@ export function AgentSessionsProvider({
 
   const openBoundaryPort = useCallback<SessionsActions["openBoundaryPort"]>(
     async (chatId, portId) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
       if (!bridge) throw new Error("Engine not connected");
       const slot = getStore().sessions[chatId];
       if (!slot?.executionId || !slot.agentId) {
@@ -5039,6 +5089,7 @@ export function AgentSessionsProvider({
 
   const setModel = useCallback<SessionsActions["setModel"]>(
     (chatId, model) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       if (!bridge || !model) return;
       const current = getStore().sessions[chatId];
       // Only for a live session: apply the persisted model for the next turn
@@ -5057,6 +5108,7 @@ export function AgentSessionsProvider({
 
   const compactContext = useCallback<SessionsActions["compactContext"]>(
     (chatId) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       if (!bridge) return;
       const current = getStore().sessions[chatId];
       // Only meaningful for a LIVE session with native compaction support
@@ -5076,23 +5128,30 @@ export function AgentSessionsProvider({
   );
 
   const stopBackgroundTask = useCallback<SessionsActions["stopBackgroundTask"]>(
-    (chatId, taskId) => {
-      if (!bridge || !taskId) return;
+    async (chatId, taskId) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
+      if (!bridge) throw new Error("Engine not connected");
       const current = getStore().sessions[chatId];
-      if (!current?.agentId || !current.sessionId) return;
-      bridge.send({
-        type: "AGENT_STOP_BACKGROUND_TASK",
-        agentId: current.agentId,
-        executionId: current.executionId ?? current.sessionId,
-        sessionId: current.sessionId,
-        taskId,
-      });
+      if (!taskId || !current?.agentId || !current.sessionId) return;
+      const response = await bridge.request<WorkspaceResponseMessage | AgentErrorMessage>(
+        {
+          type: "AGENT_STOP_BACKGROUND_TASK",
+          agentId: current.agentId,
+          executionId: current.executionId ?? current.sessionId,
+          sessionId: current.sessionId,
+          taskId,
+        },
+        30_000,
+      );
+      if (response.type === "AGENT_ERROR") throw new Error(response.message || "The task could not be stopped.");
     },
     [bridge, getStore],
   );
 
   const updateConfig = useCallback<SessionsActions["updateConfig"]>(
     (chatId) => {
+      // Before AGENT_UPDATE_CONFIG and the appliedChatEnvKey stamp.
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       if (!bridge) return;
       const current = getStore().sessions[chatId];
       // Only for a live session: apply the persisted config for the next turn
@@ -5129,6 +5188,7 @@ export function AgentSessionsProvider({
 
   const setConfigOption = useCallback<SessionsActions["setConfigOption"]>(
     async (chatId, configId, value) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       try {
         await changeSessionConfigOption(bridge, getStore, chatId, configId, value);
       } finally {
@@ -5140,6 +5200,7 @@ export function AgentSessionsProvider({
 
   const setGoal = useCallback<SessionsActions["setGoal"]>(
     async (chatId, update) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
       if (!bridge) throw new Error("Engine not connected");
       const current = getStore().sessions[chatId];
       if (!current?.agentId || !current.sessionId) {
@@ -5172,6 +5233,7 @@ export function AgentSessionsProvider({
 
   const clearGoal = useCallback<SessionsActions["clearGoal"]>(
     async (chatId) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
       if (!bridge) throw new Error("Engine not connected");
       const current = getStore().sessions[chatId];
       if (!current?.agentId || !current.sessionId) return;
@@ -5199,6 +5261,7 @@ export function AgentSessionsProvider({
 
   const retrySafetyReview = useCallback<SessionsActions["retrySafetyReview"]>(
     async (chatId, retryId) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
       if (!bridge) throw new Error("Engine not connected");
       const current = getStore().sessions[chatId];
       if (!current?.agentId || !current.sessionId) {
@@ -5353,12 +5416,10 @@ export function AgentSessionsProvider({
     [drainNextQueued, evictUnretainedTranscripts],
   );
 
-  const prioritizeQueued = useCallback((chatId: string, messageId: string) => {
-    const queue = sendQueueRef.current;
-    queue.prioritize(chatId, messageId);
+  const syncQueuedOrder = useCallback((chatId: string) => {
     const slot = getStore().sessions[chatId];
     if (!slot) return;
-    const messages = queuedMessagesInSendOrder(slot.messages, queue.get(chatId) ?? []);
+    const messages = queuedMessagesInSendOrder(slot.messages, sendQueueRef.current.get(chatId) ?? []);
     if (messages !== slot.messages) getStore().patchSession(chatId, {
       messages,
       ...(isCloudWorkspace(slot.cwd) ? { transcriptState: slot.transcriptState,
@@ -5366,8 +5427,36 @@ export function AgentSessionsProvider({
     });
   }, [getStore]);
 
+  const prioritizeQueued = useCallback((chatId: string, messageId: string) => {
+    sendQueueRef.current.prioritize(chatId, messageId);
+    syncQueuedOrder(chatId);
+  }, [syncQueuedOrder]);
+
+  const reorderQueued = useCallback<SessionsActions["reorderQueued"]>((chatId, messageId, beforeId) => {
+    const queue = sendQueueRef.current;
+    const head = queue.get(chatId)?.[0];
+    const entry = queue.get(chatId)?.find(item => item.bubbleId === messageId);
+    if (!head || !entry || entry.steerRequest || queue.isSending(chatId, messageId) ||
+        !queue.move(chatId, messageId, beforeId)) return false;
+    syncQueuedOrder(chatId);
+    const next = queue.get(chatId)![0]!;
+    // A cloud readiness wait belongs to the head. Restart it for the message
+    // that now sends first, keeping its clock and budget continuous.
+    if (head.cloud && next !== head && next.cloud && getStore().sessions[chatId]?.cloudSendWait?.state === "waiting") {
+      cloudSendWaitRef.current.cancel(chatId); cloudSendPreparationRef.current.cancel(chatId);
+      next.waitStartedAt = head.waitStartedAt; next.waitDisplayStartedAt = head.waitDisplayStartedAt;
+      next.waitBudget = head.waitBudget; next.waitStopVersion = head.waitStopVersion; next.failureLogId = head.failureLogId;
+      head.waitStartedAt = undefined; head.waitDisplayStartedAt = undefined; head.waitBudget = undefined;
+      head.waitStopVersion = undefined; head.wakeIntent = undefined; head.failureLogId = undefined;
+      getStore().patchSession(chatId, { cloudSendWait: undefined });
+      beginCloudSendWaitRef.current?.(chatId);
+    }
+    return true;
+  }, [getStore, syncQueuedOrder]);
+
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
     async (chatId, messageId, explicit, prepareAttachments) => {
+      if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return false;
       if (!bridge) return false;
       const q = sendQueueRef.current.get(chatId);
       const entry = q?.find((e) => e.bubbleId === messageId);
@@ -5515,9 +5604,11 @@ export function AgentSessionsProvider({
         } catch (error) {
           if (ownsEntry() && !stoppedLocalSteer()) {
             pauseQueue(chatId, "send-failed");
-            toast.error("Queued message wasn't sent", {
+            // The message stays queued, so Retry is its Send now.
+            toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
               description: error instanceof Error ? error.message : String(error),
-            });
+              action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, messageId, true) },
+            }));
           }
           return false;
         } finally {
@@ -5753,7 +5844,29 @@ export function AgentSessionsProvider({
           }
           return;
         }
-        if (slot.status === "streaming") return; // live turn here is canonical
+        if (slot.status === "streaming") {
+          // The live turn here is canonical. Only a cloud relay reconnect leaves a gap in it: repair that once, and only
+          // on screen. A hidden chat keeps the gap and repairs when the catch-up reads it on screen.
+          if (!cloud || !transcriptRereadsRef.current.streamGapOwed(chatId) || !cloudCatchUpRef.current?.onScreen(chatId)) return;
+          try {
+            const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
+            if (cache?.epoch !== cacheEpoch || !isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request)) return;
+            const fresh = getStore().sessions[chatId];
+            if (!fresh || fresh.transcriptState !== "resident" || fresh.executionId !== slot.executionId || fresh.sessionId !== slot.sessionId) return;
+            // The turn ended during the read: the normal read replaces the transcript.
+            if (fresh.status !== "streaming") { retryAfterChange = true; return; }
+            transcriptRereadsRef.current.streamGapRepaired(chatId);
+            // A cut during the turn is replaced when the turn ends.
+            if ((page.historyState?.revision ?? 0) !== (fresh.transcriptHistoryState?.revision ?? 0)) return;
+            const merged = mergeStreamingWindow(fresh.messages, reconcileHistoryMessages(page.messages));
+            if (merged !== fresh.messages) getStore().setSession(chatId, { ...fresh, messages: merged, transcriptPresentation: null });
+          } catch (err) {
+            readFailed = true;
+            retryDelay = cloudRetryAfterMs(err);
+            if (!retryableCloudRequest(err)) console.warn("[Zeros agent-history] stream repair failed:", err);
+          }
+          return;
+        }
         try {
           const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
           if (cache?.epoch !== cacheEpoch) return;
@@ -5783,6 +5896,8 @@ export function AgentSessionsProvider({
             return;
           }
           if (cloud && !canReplaceCloudTranscript(fresh, page)) return;
+          // An idle chat's read covers any gap its live stream had.
+          if (cloud) transcriptRereadsRef.current.streamGapRepaired(chatId);
           const cur = fresh.messages;
           const historyReplaced = cloud && (fresh.transcriptReplacementPending || (page.historyState?.revision ?? 0) > (fresh.transcriptHistoryState?.revision ?? 0));
           // Merge the engine's authoritative window into the local slot: keep
@@ -5851,6 +5966,10 @@ export function AgentSessionsProvider({
 
   const hydrateChat = useCallback<SessionsActions["hydrateChat"]>(
     (chatId, options) => {
+      // A remote conversation has no Local transcript, policy slice or queue
+      // journal to read. Hydration is passive (open, hover, focus), so it
+      // ends quietly; the user-facing refusal belongs to explicit actions.
+      if (isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return Promise.resolve();
       const existingRequest = hydrateInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
       // Same self-identity guard as reconcileChatMessages above.
@@ -6167,7 +6286,12 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
-        if (cloud && catchUp && cloudCatchUpRef.current) { cloudCatchUpRef.current.changed(id); continue; }
+        if (cloud && catchUp && cloudCatchUpRef.current) {
+          // A reconnect may have lost live updates: a streaming chat on screen repairs from the worker's window.
+          transcriptRereadsRef.current.streamGap(id);
+          cloudCatchUpRef.current.changed(id);
+          continue;
+        }
         // Counted first: a read in flight may predate this change (or belong to a dropped connection).
         transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current, chat => { void reconcileChatMessages(chat); })(id);
       }
@@ -6183,6 +6307,7 @@ export function AgentSessionsProvider({
 
   const listSessionsFor = useCallback<SessionsActions["listSessionsFor"]>(
     async (agentId, opts) => {
+      if (refuseRemoteSession(undefined, opts?.cwd)) throw remoteUnavailableError();
       if (!bridge) throw new Error("Engine not connected");
       const resp = await bridge.request<
         AgentSessionsListMessage | AgentErrorMessage
@@ -6276,6 +6401,12 @@ export function AgentSessionsProvider({
 
   const loadIntoChat = useCallback<SessionsActions["loadIntoChat"]>(
     async (chatId, agentId, providerBinding, options) => {
+      // Before the warming slot write, provider, MCP and environment-vault
+      // preparation and AGENT_LOAD_SESSION. Resolves true like the no-bridge
+      // path: false would read as a provider miss and clear the durable
+      // binding, then fall through to ensureSession.
+      const ownedCwd = getStore().sessions[chatId]?.cwd;
+      if (refuseRemoteSession(chatId, options?.cwd, ...slotIdentities(getStore().sessions[chatId]), resolveSpawnCwd(chatId, options?.cwd, ownedCwd))) return true;
       if (!bridge) return true;
       // An admission is already running for this chat. A re-fired mount
       // effect (deps flip during boot) or a null-binding probe must ride it
@@ -6660,6 +6791,9 @@ export function AgentSessionsProvider({
     SessionsActions["refreshProviderCapabilities"]
   >(
     async (chatId) => {
+      // A settings transition refreshes open sessions in the background;
+      // a remote one has no Local provider to restart, so it ends quietly.
+      if (isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return null;
       const shared = capabilityRefreshInFlightRef.current.get(chatId);
       if (shared) return shared;
       if (!bridge) return null;
@@ -6894,6 +7028,9 @@ export function AgentSessionsProvider({
         promptActivityRef.current.delete(chatId);
         getStore().detachSession(chatId);
       };
+      // A remote execution is not this machine's to close: the tab detaches
+      // locally (no Local journal, no bridge close), the remote run is untouched.
+      if (refuseRemoteSession(chatId, ...slotIdentities(slot), chat?.folder)) { release(); return; }
       const requestClose = () => bridge!.request({ type: "AGENT_CLOSE_SESSION", agentId: agentId!, chatId,
         ...closeRouteForSession(getStore().sessions[chatId]) }, { timeoutMs: 15_000 });
       if (switchingCloudAgent || closingIdleCloudTab) {
@@ -7058,6 +7195,7 @@ export function AgentSessionsProvider({
       readConfigurationProvenance,
       readProviderQuota,
       removeQueued,
+      reorderQueued,
       getQueuedDraft,
       editQueued,
       steerQueued,
@@ -7104,6 +7242,7 @@ export function AgentSessionsProvider({
       readConfigurationProvenance,
       readProviderQuota,
       removeQueued,
+      reorderQueued,
       getQueuedDraft,
       editQueued,
       steerQueued,

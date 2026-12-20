@@ -364,6 +364,8 @@ export interface ContinueOnNewBranchResult {
   branch: string;
   /** Paths whose carried edits overlap the target; left unmerged to resolve. */
   conflicts: string[];
+  /** Target commit the new branch starts from. */
+  startCommit: string;
 }
 
 function nulPaths(stdout: string): string[] {
@@ -652,7 +654,7 @@ export async function continueOnNewBranch(
     // guard would preserve.
     status: "in-progress",
   });
-  return { branch, conflicts };
+  return { branch, conflicts, startCommit };
 }
 
 export interface DeleteBranchOptions {

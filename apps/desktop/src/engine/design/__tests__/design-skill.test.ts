@@ -131,7 +131,7 @@ describe("Zeros Design skill package", () => {
     const directory = path.join(path.dirname(skillFile), "reference");
     const shipped = readdirSync(directory).filter((name) => name.endsWith(".md")).sort();
     expect(shipped).toEqual(
-      ["craft.md", "editor.md", "format.md", "implement.md", "states.md", "styling.md", "verify.md"],
+      ["craft.md", "design-system.md", "editor.md", "format.md", "implement.md", "states.md", "styling.md", "verify.md"],
     );
     const linked = [...new Set([...skill.matchAll(/\]\(reference\/([a-z-]+\.md)\)/g)].map((match) => match[1]))];
     expect(linked.sort()).toEqual(shipped);

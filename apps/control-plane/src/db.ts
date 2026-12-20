@@ -18,6 +18,7 @@ import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationR
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { backgroundDatabaseOrigin, observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
+import { countDatabaseWireQuery, databaseWireOrigin, dispatchDatabaseWireQuery, countDatabaseWireSession, forgetDatabaseWireClient } from "./database-wire-census.js";
 import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, iosPushRegistrationContext, userContextWithLiteral } from "./db-context.js";
 
 export type Db = pg.Pool;
@@ -96,10 +97,21 @@ export const PREPARED_STATEMENTS_PER_CONNECTION = 128;
 // get one. count(*) and whole-row function arguments keep a fixed shape.
 const WILDCARD_RESULT = /(?:\bSELECT(?:\s+DISTINCT)?|\bRETURNING|,)\s*(?:[A-Za-z_][\w$]*\.)?\*/i;
 
+/** Clients a transaction helper has checked out: the timing census attributes their transactions already. */
+const helperClients = new WeakSet<object>();
+const applicationName = (client: pg.Client): unknown =>
+  (client as unknown as { connectionParameters?: { application_name?: unknown } }).connectionParameters?.application_name;
+
 class PreparedStatementClient extends pg.Client {
   readonly #names = new Map<string, string>();
 
+  override connect(...args: any[]): any {
+    countDatabaseWireSession(applicationName(this));
+    return Reflect.apply(super.connect, this, args);
+  }
+
   override query(...args: any[]): any {
+    countDatabaseWireQuery(this, applicationName(this), args[0], helperClients.has(this));
     const [text, values, callback] = args;
     const plain = args.length === 2 || (args.length === 3 && typeof callback === "function");
     const name = plain && typeof text === "string" && Array.isArray(values) ? this.#nameFor(text) : undefined;
@@ -155,6 +167,7 @@ function observeOwnedConnection(client: Tx) {
   // service, its checked-out connection still needs an error listener.
   client.on?.("error", onLost);
   client.once?.("end", onLost);
+  helperClients.add(client);
   return {
     get lost() {
       return lost;
@@ -164,6 +177,8 @@ function observeOwnedConnection(client: Tx) {
       assertWorkOSProviderLockHeld();
     },
     release(discard: boolean) {
+      helperClients.delete(client);
+      if (discard || lost) forgetDatabaseWireClient(client);
       client.removeListener?.("error", onLost);
       client.removeListener?.("end", onLost);
       client.release(discard || lost);
@@ -209,6 +224,23 @@ export function createPool(
   pool.on("error", () => {
     console.error("[database] idle connection lost; pool will replace it");
   });
+  // An autocommit `pool.query` is a transaction no helper owns: the wire census names its caller. pg-pool checks out a
+  // connection synchronously inside query() and sends the query from its checkout callback, possibly much later (a
+  // waiting queue, a new connection), so the caller is captured at the call and handed over only in that callback.
+  const query = pool.query, connect = pool.connect;
+  let calling: string | undefined;
+  pool.connect = function (this: pg.Pool, ...args: unknown[]) {
+    const at = calling, callback = args[0];
+    calling = undefined;
+    if (at !== undefined && typeof callback === "function")
+      args[0] = (error: unknown, client: pg.PoolClient | undefined, release: unknown) =>
+        dispatchDatabaseWireQuery(client, at, () => Reflect.apply(callback, undefined, [error, client, release]));
+    return Reflect.apply(connect, this, args);
+  } as typeof pool.connect;
+  pool.query = function (this: pg.Pool, ...args: unknown[]) {
+    calling = typeof args[0] === "function" ? undefined : databaseWireOrigin();
+    try { return Reflect.apply(query, this, args); } finally { calling = undefined; }
+  } as typeof pool.query;
   return pool;
 }
 
@@ -234,6 +266,11 @@ export function createMigrationPool(
   return pool;
 }
 
+/** A rollback, including a failed COMMIT, is reported as failed. A lost connection's outcome is unknown. */
+function transactionFailed(committed: boolean, lost: boolean): boolean | null {
+  return committed ? false : lost ? null : true;
+}
+
 /** Run `fn` in a transaction with the acting user's id bound for RLS. */
 export async function withUserTx<T>(
   pool: pg.Pool,
@@ -253,7 +290,7 @@ export async function withUserTx<T>(
   const acquired = performance.now();
   const connection = observeOwnedConnection(client);
   const stopObserving = observeDatabaseTransaction(client);
-  let discard = false;
+  let discard = false, committed = false;
   try {
     connection.assert();
     // set_config with is_local=true scopes the GUC to this transaction. A user
@@ -270,7 +307,8 @@ export async function withUserTx<T>(
     connection.assert();
     const result = await fn(client);
     connection.assert();
-    await client.query("COMMIT");
+    // COMMIT of a transaction an error aborted succeeds as a ROLLBACK, so the result's command is the outcome.
+    committed = (await client.query("COMMIT"))?.command !== "ROLLBACK";
     connection.assert();
     return result;
   } catch (err) {
@@ -284,7 +322,7 @@ export async function withUserTx<T>(
   } finally {
     stopObserving?.();
     connection.release(discard);
-    recordTransactionTiming(acquired - started, performance.now() - started, origin);
+    recordTransactionTiming(acquired - started, performance.now() - started, origin, transactionFailed(committed, connection.lost));
   }
 }
 
@@ -315,7 +353,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
   const acquired = performance.now();
   const connection = observeOwnedConnection(client);
   const stopObserving = observeDatabaseTransaction(client);
-  let discard = false;
+  let discard = false, committed = false;
   try {
     connection.assert();
     // The newline ends any trailing `--` comment before COMMIT.
@@ -324,6 +362,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
     const results = await client.query(
       `BEGIN; ${limit}${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}; ${statement.text}\n; COMMIT`,
     ) as unknown as pg.QueryResult<R>[];
+    committed = true;
     connection.assert();
     const length = timeout === undefined ? 5 : 6;
     if (!Array.isArray(results) || results.length !== length) throw new Error("system_statement_batch_invalid");
@@ -339,7 +378,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
   } finally {
     stopObserving?.();
     connection.release(discard);
-    recordTransactionTiming(acquired - started, performance.now() - started, origin);
+    recordTransactionTiming(acquired - started, performance.now() - started, origin, transactionFailed(committed, connection.lost));
   }
 }
 
@@ -362,7 +401,7 @@ export async function withSystemTx<T>(
   const acquired = performance.now();
   const connection = observeOwnedConnection(client);
   const stopObserving = observeDatabaseTransaction(client);
-  let discard = false;
+  let discard = false, committed = false;
   try {
     connection.assert();
     let context = configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
@@ -375,7 +414,8 @@ export async function withSystemTx<T>(
     connection.assert();
     const result = await fn(client);
     connection.assert();
-    await client.query("COMMIT");
+    // COMMIT of a transaction an error aborted succeeds as a ROLLBACK, so the result's command is the outcome.
+    committed = (await client.query("COMMIT"))?.command !== "ROLLBACK";
     connection.assert();
     return result;
   } catch (err) {
@@ -389,6 +429,6 @@ export async function withSystemTx<T>(
   } finally {
     stopObserving?.();
     connection.release(discard);
-    recordTransactionTiming(acquired - started, performance.now() - started, origin);
+    recordTransactionTiming(acquired - started, performance.now() - started, origin, transactionFailed(committed, connection.lost));
   }
 }

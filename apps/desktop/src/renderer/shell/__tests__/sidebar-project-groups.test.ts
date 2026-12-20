@@ -88,4 +88,17 @@ describe("sidebar groups by joined project", () => {
     expect(names([clone, localNotes])).toEqual([["local-zeros", "zz-vlater-batch2-folder"], ["local-notes", "notes"]]);
     expect(names([clone, cloudA], false)).toEqual([["local-zeros", "zz-vlater-batch2-folder"], [cloudA.id, "zeros"]]);
   });
+
+  it("labels a cloud repository group after its named project only without a joined Local clone, under the same key", () => {
+    const inProject: Project = { ...cloudA, cloudProjectName: "Zeros App" };
+    const labels = (projects: Project[], lookup = true) => (lookup ? build(projects, [cloud1]) : buildSidebarWorkspaceEntries({
+      filter: "grouped", projects, workspaces: [cloud1], pending: [] }))
+      .flatMap(entry => entry.kind === "repository" ? [[entry.key, entry.name]] : []);
+    expect(labels([inProject])).toEqual([[`project:${cloudA.id}`, "Zeros App"]]);
+    expect(labels([inProject], false)).toEqual([[`project:${cloudA.id}`, "Zeros App"]]);
+    expect(labels([localZeros, inProject])).toEqual([["project:local-zeros", "Zeros"]]);
+    expect(labels([{ ...localZeros, name: "zeros", repoRoot: "/repos/zeros" }, inProject])).toEqual([["project:local-zeros", "zeros"]]);
+    // Without the joined clone the cloud group keeps its own key, as before.
+    expect(labels([cloudA])).toEqual([[`project:${cloudA.id}`, "zeros"]]);
+  });
 });

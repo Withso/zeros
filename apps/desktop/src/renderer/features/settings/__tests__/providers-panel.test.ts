@@ -74,3 +74,36 @@ describe("Antigravity Settings registration", () => {
     expect(html).not.toContain("Antigravity");
   });
 });
+
+describe("installed agent versions", () => {
+  const agent = (id: string, name: string, installedVersion?: string): BridgeRegistryAgent => ({
+    id, name, version: installedVersion ?? "", description: `${name} fixture`, installed: true, installedVersion,
+  });
+  beforeEach(() => {
+    fixture.organization = null;
+    fixture.settings.clear();
+  });
+
+  it.each([
+    [null, "claude", "Claude Code", "2.1.341"],
+    ["fixture-org", "codex", "Codex", "0.175.0"],
+    [null, "cursor", "Cursor Agent", "1.5.6"],
+  ] as const)("shows This Mac's runtime for owner %s on the %s page", (organizationId, id, name, version) => {
+    fixture.organization = organizationId ? { id: organizationId, isPersonal: false } : null;
+    fixture.agents = [agent(id, name, version)];
+    writeScopedSettingsSelection(settingsOwnerKey(fixture.user.id, organizationId), "provider", id);
+    const html = renderToStaticMarkup(createElement(ProvidersPanel, { unified: true, surfaceActive: false }));
+    expect(html).toContain(`Installed ${version}`);
+  });
+
+  it("names a custom executable's path beside its version and shows nothing unknown", () => {
+    fixture.settings.set("provider-prefs:codex", { authMethod: "cli", binaryPath: "/opt/fixture/codex" });
+    fixture.agents = [agent("codex", "Codex", "0.170.0")];
+    writeScopedSettingsSelection(settingsOwnerKey(fixture.user.id, null), "provider", "codex");
+    const html = renderToStaticMarkup(createElement(ProvidersPanel, { unified: true, surfaceActive: false }));
+    expect(html).toMatch(/Installed 0\.170\.0.*\/opt\/fixture\/codex/s);
+    fixture.agents = [agent("claude", "Claude Code")];
+    writeScopedSettingsSelection(settingsOwnerKey(fixture.user.id, null), "provider", "claude");
+    expect(renderToStaticMarkup(createElement(ProvidersPanel, { unified: true, surfaceActive: false }))).not.toContain("Installed");
+  });
+});

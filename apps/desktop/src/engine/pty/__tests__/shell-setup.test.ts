@@ -1,5 +1,12 @@
-import { describe, it, expect, afterEach } from "vitest";
-import { buildOneShotArgs, buildPtyEnv } from "../shell-setup";
+import { spawnSync } from "node:child_process";
+import fs, { existsSync } from "node:fs";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { setWorkspaceLinkResolver } from "../../env/workspace-identity";
+import {
+  buildOneShotArgs,
+  buildPtyEnv,
+  buildRepositoryScriptLaunch,
+} from "../shell-setup";
 
 // Include credentials whose names do not look secret: connection URLs, DSNs and agent sockets.
 const PLANTED = [
@@ -28,6 +35,7 @@ const ENGINE_INTERNAL_SECRETS = [
   // Context must be rebuilt from this terminal's owner, never its parent app.
   "ZEROS_WORKSPACE_CANONICAL_ID",
   "ZEROS_WORKSPACE_ROOT",
+  "ZEROS_WORKSPACE_URL",
   "ZEROS_GITHUB_TOKEN",
   "ZEROS_LOCAL_WS_TOKEN",
   "ZEROS_CLOUD_TOKEN",
@@ -152,6 +160,19 @@ describe("buildPtyEnv sheds the dev-instance identity", () => {
           `${key} describes the APP — it must not follow it into a shell`,
         ).toBeUndefined();
       }
+    }
+  });
+
+  it("links the terminal's own workspace, never the parent app's", () => {
+    process.env.ZEROS_WORKSPACE_URL = "zeros://local/w/1";
+    const release = setWorkspaceLinkResolver((folder) => (folder.startsWith("/repo/wt") ? "zeros-dev://local/w/7" : null));
+    try {
+      expect(buildPtyEnv({ cwd: "/repo/wt/src", workspaceId: "ws-1" }).ZEROS_WORKSPACE_URL).toBe("zeros-dev://local/w/7");
+      expect(buildPtyEnv({ cwd: "/elsewhere" }).ZEROS_WORKSPACE_URL).toBeUndefined();
+      expect(buildPtyEnv().ZEROS_WORKSPACE_URL).toBeUndefined();
+    } finally {
+      release();
+      delete process.env.ZEROS_WORKSPACE_URL;
     }
   });
 
@@ -284,5 +305,98 @@ describe("buildOneShotArgs — terminal parity without leaking processes", () =>
         ).toMatch(/pnpm build$/);
       }
     }
+  });
+});
+
+describe("buildOneShotArgs — setup input", () => {
+  const prompt = 'printf "Continue? [y/N] "; if read answer; then echo "got:$answer"; else echo no-input; fi';
+
+  it.each(["/bin/sh", "/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
+    "%s: a prompt reads end-of-file even when input stays open",
+    (shell) => {
+      const args = buildOneShotArgs(shell, prompt, false, true);
+      // Typed input would answer the prompt if the script could read it.
+      const result = spawnSync(shell, ["-c", args.at(-1)!], { input: "y\n", encoding: "utf8", timeout: 5_000 });
+      expect(result.stdout).toBe("Continue? [y/N] no-input\n");
+      expect(spawnSync(shell, ["-c", prompt], { input: "y\n", encoding: "utf8", timeout: 5_000 }).stdout)
+        .toBe("Continue? [y/N] got:y\n");
+    },
+  );
+
+  it("keeps input by default and leaves non-POSIX shells unchanged", () => {
+    expect(buildOneShotArgs("/bin/zsh", "pnpm dev", true).at(-1)).not.toContain("exec </dev/null");
+    expect(buildOneShotArgs("/bin/bash", "pnpm install").at(-1)).toBe("pnpm install");
+    expect(buildOneShotArgs("/opt/homebrew/bin/fish", "pnpm install", false, true).at(-1)).toBe("pnpm install");
+  });
+});
+
+describe("buildRepositoryScriptLaunch — sh-syntax scripts never run under fish", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function onPlatform(platform: NodeJS.Platform, existing: readonly string[]) {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    vi.spyOn(fs, "existsSync").mockImplementation((file) =>
+      existing.includes(String(file)),
+    );
+  }
+
+  it("keeps a zsh or bash login shell with its terminal-parity arguments", () => {
+    onPlatform("darwin", ["/bin/zsh", "/bin/bash"]);
+    for (const shell of ["/opt/homebrew/bin/zsh", "/bin/bash", "-zsh"]) {
+      for (const interactive of [false, true]) {
+        expect(buildRepositoryScriptLaunch("pnpm dev", interactive, false, shell)).toEqual({
+          shell,
+          args: buildOneShotArgs(shell, "pnpm dev", interactive),
+        });
+      }
+    }
+  });
+
+  it("fish on macOS: zsh without login or rc startup, so the probed PATH stays as-is", () => {
+    onPlatform("darwin", ["/bin/zsh", "/bin/bash"]);
+    const script = 'if [ -n "$HOME" ]; then echo ok; fi';
+    for (const interactive of [false, true]) {
+      expect(
+        buildRepositoryScriptLaunch(script, interactive, false, "/opt/homebrew/bin/fish"),
+      ).toEqual({ shell: "/bin/zsh", args: ["-c", script] });
+    }
+  });
+
+  it("fish or nushell elsewhere: bash, falling back to sh when bash is missing", () => {
+    onPlatform("linux", ["/bin/bash"]);
+    expect(buildRepositoryScriptLaunch("x", true, false, "/usr/bin/fish")).toEqual({
+      shell: "/bin/bash",
+      args: ["-c", "x"],
+    });
+    expect(buildRepositoryScriptLaunch("x", false, false, "/usr/bin/nu")).toEqual({
+      shell: "/bin/bash",
+      args: ["-c", "x"],
+    });
+    onPlatform("linux", []);
+    expect(buildRepositoryScriptLaunch("x", false, false, "/usr/bin/fish")).toEqual({
+      shell: "/bin/sh",
+      args: ["-c", "x"],
+    });
+  });
+
+  it("Setup input still reads end-of-file in the replacement shell", () => {
+    onPlatform("darwin", ["/bin/zsh"]);
+    expect(buildRepositoryScriptLaunch("pnpm install", false, true, "/opt/homebrew/bin/fish")).toEqual({
+      shell: "/bin/zsh",
+      args: ["-c", "exec </dev/null\npnpm install"],
+    });
+    expect(buildRepositoryScriptLaunch("pnpm install", false, true, "/bin/bash").args).toEqual(
+      buildOneShotArgs("/bin/bash", "pnpm install", false, true),
+    );
+  });
+
+  it("Windows keeps its command shell", () => {
+    onPlatform("win32", []);
+    expect(buildRepositoryScriptLaunch("x", false, false, "cmd.exe")).toEqual({
+      shell: "cmd.exe",
+      args: ["/c", "x"],
+    });
   });
 });

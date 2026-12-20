@@ -1,8 +1,9 @@
 
 import { z } from "zod";
 import { CLAUDE_OUTPUT_STYLES } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_AUTO_COMPACT_WINDOWS } from "@zeros/protocol/context-usage";
 import { foldRetiredAgentControl } from "./retired-agent-control";
-import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
+import { personalPreferencesSchema, readPersonalPreferences } from "@zeros/protocol/personal-preferences";
 import { GITHUB_AUTH_METHODS } from "@zeros/protocol/github-auth";
 import { AWS_PROFILE_PATTERN, AWS_REGION_PATTERN } from "@zeros/protocol/claude-bedrock";
 import { SIMULATOR_IDLE_SHUTDOWN_CHOICES } from "@zeros/protocol/simulators";
@@ -129,6 +130,11 @@ const gitSchema = z
         'The namespace used when branch_prefix_type = "custom". Joined to the ' +
           "workspace name with a single `/`, so `acme` gives `acme/Cream`. A " +
           "leading or trailing slash is optional and ignored.",
+      ),
+    name_branch_from_first_message: z
+      .boolean()
+      .describe(
+        "Rename a new workspace's numbered branch after the task in its first message, before the first push. Never renames a pushed branch or one with a pull request. Off by default.",
       ),
     delete_branch_on_archive: z
       .boolean()
@@ -416,6 +422,9 @@ const claudeModelsSchema = z
     output_style: z
       .enum(CLAUDE_OUTPUT_STYLES)
       .describe("Claude Code output style for new chats. Default leaves your own Claude configuration in charge."),
+    auto_compact_window: z
+      .literal(CLAUDE_AUTO_COMPACT_WINDOWS)
+      .describe("Claude Code compacts as the context nears this many tokens. Omit to leave Claude's own rule in charge."),
   })
   .partial();
 const codexModelsSchema = z
@@ -486,6 +495,8 @@ const modelsSchema = z
         "Agent the default model belongs to. Disambiguates a model id that's shared across agents or whose value embeds another family's name.",
       ),
     review: z.string().describe("Model used for code reviews."),
+    review_effort: z.string().describe("Effort for code reviews with the review model; absent = the chat's."),
+    review_fast: z.boolean().describe("Fast mode for code reviews with the review model."),
     default_fast_mode: z
       .boolean()
       .describe(
@@ -622,7 +633,7 @@ export const repoLocalSettingsSchema = userSettingsSchema
     github: true,
   })
   .extend({
-    models: modelsSchema.pick({ review: true }).strict().optional(),
+    models: modelsSchema.pick({ review: true, review_effort: true, review_fast: true }).strict().optional(),
     settings_version: z.literal(2).optional(),
     settings_migration_notes: z.array(z.string()).optional(),
   })
@@ -1006,9 +1017,14 @@ export function sanitizeLayer(
       continue;
     }
     if (key === "preferences") {
-      const parsed = personalPreferencesSchema.safeParse(value);
-      if (parsed.success) doc.preferences = parsed.data;
-      else warnings.push("preferences: invalid app preferences — ignored");
+      if (!isPlainObject(value)) {
+        warnings.push("preferences: invalid app preferences — ignored");
+        continue;
+      }
+      const { preferences, ignored } = readPersonalPreferences(value);
+      doc.preferences = preferences;
+      for (const name of ignored)
+        warnings.push(`preferences.${name}: invalid app preference — ignored`);
       continue;
     }
     if (key === "$schema") {

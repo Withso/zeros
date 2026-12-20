@@ -5,11 +5,13 @@
 // A tab holds one destination the sidebar can open (a workspace, Home,
 // Customize, Create or a repository page) or Settings, plus the layout it was
 // left in. The strip follows the app instead of driving it: whatever the app
-// shows lands in a tab. A destination already open in another tab focuses
-// that tab; anything else replaces the active tab, unless the user asked for
-// a new one. Settings always gets its own tab and closes when it is left.
+// shows lands in a tab: it replaces the active tab's destination, unless the
+// user asked for a new tab. Settings, Customize, Create and workspaces all
+// open in the tab on screen, even when another tab shows the same place
+// (17 Dec: duplicate tabs are fine; jumping to another tab was not).
 
 import type { SidebarDestination } from "./sidebar-navigation-history";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 
 export type ShellTabDestination = SidebarDestination | { readonly kind: "settings" };
 
@@ -25,16 +27,17 @@ export interface ShellTab {
   readonly id: string;
   readonly destination: ShellTabDestination;
   readonly layout: ShellTabLayout;
+  /** On Settings: the page the tab showed before it, which a restart
+   * restores (Settings itself is never restored). */
+  readonly beforeSettings?: ShellTabDestination;
 }
 
 export interface ShellTabsState {
   readonly tabs: readonly ShellTab[];
   readonly activeId: string | null;
-  /** The tab Settings was opened from, which Settings returns to. */
-  readonly settingsReturnId: string | null;
 }
 
-export const EMPTY_SHELL_TABS: ShellTabsState = { tabs: [], activeId: null, settingsReturnId: null };
+export const EMPTY_SHELL_TABS: ShellTabsState = { tabs: [], activeId: null };
 
 export const DEFAULT_TAB_LAYOUT: ShellTabLayout = {
   sidebarCollapsed: false,
@@ -63,16 +66,19 @@ export function activeShellTab(state: ShellTabsState): ShellTab | null {
   return state.tabs.find((tab) => tab.id === state.activeId) ?? null;
 }
 
-function insertAfterActive(state: ShellTabsState, tab: ShellTab): ShellTab[] {
-  const at = state.tabs.findIndex((candidate) => candidate.id === state.activeId);
-  const tabs = [...state.tabs];
-  tabs.splice(at < 0 ? tabs.length : at + 1, 0, tab);
-  return tabs;
+/** New tabs open at the end of the strip (Shell-Confirms 6), so opening one
+ * never renumbers ⌘1–⌘8. */
+function insertTab(state: ShellTabsState, tab: ShellTab): ShellTab[] {
+  return [...state.tabs, tab];
 }
 
 export interface FollowOptions {
   /** The user asked for this destination in a new tab. */
   readonly newTab?: boolean;
+  /** Sync the strip to what the app shows after a boot or an organization
+   * switch: a tab already showing it comes on screen instead of the active
+   * tab changing. Ordinary navigation never jumps tabs. */
+  readonly focusOpen?: boolean;
   /** The layout a new tab starts with (the current one). */
   readonly layout: ShellTabLayout;
   readonly makeId: () => string;
@@ -84,46 +90,49 @@ export function followShellDestination(
   shown: ShellTabDestination,
   options: FollowOptions,
 ): ShellTabsState {
-  const active = activeShellTab(state);
-  if (shown.kind === "settings") {
-    if (active?.destination.kind === "settings") return state;
-    const existing = state.tabs.find((tab) => tab.destination.kind === "settings");
-    if (existing) return { ...state, activeId: existing.id, settingsReturnId: active?.id ?? null };
+  const current = activeShellTab(state);
+  if (options.newTab || !current) {
     const tab: ShellTab = { id: options.makeId(), destination: shown, layout: options.layout };
-    return { tabs: insertAfterActive(state, tab), activeId: tab.id, settingsReturnId: active?.id ?? null };
+    return { tabs: insertTab(state, tab), activeId: tab.id };
   }
-
-  let next = state;
-  // Leaving Settings closes its tab and goes back to the tab it came from.
-  if (active?.destination.kind === "settings" && !options.newTab) {
-    const tabs = state.tabs.filter((tab) => tab.id !== active.id);
-    const back = tabs.find((tab) => tab.id === state.settingsReturnId) ?? tabs[tabs.length - 1] ?? null;
-    next = { tabs, activeId: back?.id ?? null, settingsReturnId: null };
+  if (options.focusOpen && !sameTabDestination(current.destination, shown)) {
+    const open = state.tabs.find((tab) => sameTabDestination(tab.destination, shown));
+    if (open) return replaceDestination({ ...state, activeId: open.id }, open.id, shown);
   }
-  const current = activeShellTab(next);
-  if (options.newTab) {
-    const tab: ShellTab = { id: options.makeId(), destination: shown, layout: options.layout };
-    return { tabs: insertAfterActive(next, tab), activeId: tab.id, settingsReturnId: next.settingsReturnId };
-  }
-  if (current && sameTabDestination(current.destination, shown)) {
-    // Adopt what the app showed (a chat in a subdirectory of the workspace).
-    if (current.destination === shown || JSON.stringify(current.destination) === JSON.stringify(shown)) return next;
-    return replaceDestination(next, current.id, shown);
-  }
-  const open = next.tabs.find((tab) => sameTabDestination(tab.destination, shown));
-  if (open) return { ...next, activeId: open.id };
-  if (!current) {
-    const tab: ShellTab = { id: options.makeId(), destination: shown, layout: options.layout };
-    return { ...next, tabs: [...next.tabs, tab], activeId: tab.id };
-  }
-  return replaceDestination(next, current.id, shown);
+  // Same place (Create adopting the repository it was opened for), or a new
+  // place: either way the tab on screen takes it.
+  return replaceDestination(state, current.id, shown);
 }
 
 function replaceDestination(state: ShellTabsState, id: string, destination: ShellTabDestination): ShellTabsState {
+  const tab = state.tabs.find((candidate) => candidate.id === id);
+  if (tab && JSON.stringify(tab.destination) === JSON.stringify(destination)) return state;
   return {
     ...state,
-    tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, destination } : tab)),
+    tabs: state.tabs.map((tab) => {
+      if (tab.id !== id) return tab;
+      if (destination.kind !== "settings") return { id: tab.id, destination, layout: tab.layout };
+      const beforeSettings = tab.destination.kind === "settings" ? tab.beforeSettings : tab.destination;
+      return { ...tab, destination, ...(beforeSettings ? { beforeSettings } : {}) };
+    }),
   };
+}
+
+/** Point workspace tabs at their workspace's root folder. A chat can run in a
+ * subdirectory; the tab is the workspace. Two tabs may show one workspace. */
+export function normalizeWorkspaceTabs(
+  state: ShellTabsState,
+  rootOf: (folder: string) => string | null,
+): ShellTabsState {
+  let changed = false;
+  const mapped = state.tabs.map((tab) => {
+    if (tab.destination.kind !== "workspace") return tab;
+    const root = rootOf(tab.destination.folder);
+    if (!root || root === tab.destination.folder) return tab;
+    changed = true;
+    return { ...tab, destination: { kind: "workspace" as const, folder: root } };
+  });
+  return changed ? { ...state, tabs: mapped } : state;
 }
 
 export interface CloseResult {
@@ -142,16 +151,13 @@ export function closeShellTab(
   const at = state.tabs.findIndex((tab) => tab.id === id);
   if (at < 0) return { state, show: null };
   const tabs = state.tabs.filter((tab) => tab.id !== id);
-  const settingsReturnId = state.settingsReturnId === id ? null : state.settingsReturnId;
-  if (state.activeId !== id) return { state: { ...state, tabs, settingsReturnId }, show: null };
+  if (state.activeId !== id) return { state: { ...state, tabs }, show: null };
   if (tabs.length === 0) {
     const tab: ShellTab = { id: options.makeId(), destination: NEW_TAB_DESTINATION, layout: options.layout };
-    return { state: { tabs: [tab], activeId: tab.id, settingsReturnId: null }, show: tab };
+    return { state: { tabs: [tab], activeId: tab.id }, show: tab };
   }
-  const closedSettings = state.tabs[at].destination.kind === "settings";
-  const show = (closedSettings && tabs.find((tab) => tab.id === state.settingsReturnId)) ||
-    tabs[Math.min(at, tabs.length - 1)];
-  return { state: { tabs, activeId: show.id, settingsReturnId }, show };
+  const show = tabs[Math.min(at, tabs.length - 1)];
+  return { state: { tabs, activeId: show.id }, show };
 }
 
 /** Close every tab showing a workspace folder. Returns the removed tabs with
@@ -162,29 +168,33 @@ export function closeWorkspaceTabs(
 ): { state: ShellTabsState; removed: { tab: ShellTab; index: number }[] } {
   const removed = state.tabs.flatMap((tab, index) =>
     tab.destination.kind === "workspace" && tab.destination.folder === folder ? [{ tab, index }] : []);
-  if (removed.length === 0) return { state, removed };
-  const tabs = state.tabs.filter((tab) => !removed.some((entry) => entry.tab.id === tab.id));
+  // A tab on Settings forgets the archived workspace as its way back.
+  const returnsHere = (tab: ShellTab) =>
+    tab.beforeSettings?.kind === "workspace" && tab.beforeSettings.folder === folder;
+  if (removed.length === 0 && !state.tabs.some(returnsHere)) return { state, removed };
+  const tabs = state.tabs
+    .filter((tab) => !removed.some((entry) => entry.tab.id === tab.id))
+    .map((tab) => {
+      if (!returnsHere(tab)) return tab;
+      const { beforeSettings: _archived, ...rest } = tab;
+      return rest;
+    });
   const activeRemoved = removed.some((entry) => entry.tab.id === state.activeId);
   const fallback = activeRemoved ? tabs[Math.min(removed[0].index, tabs.length - 1)] ?? null : null;
   return {
-    state: {
-      tabs,
-      activeId: activeRemoved ? fallback?.id ?? null : state.activeId,
-      settingsReturnId: tabs.some((tab) => tab.id === state.settingsReturnId) ? state.settingsReturnId : null,
-    },
+    state: { tabs, activeId: activeRemoved ? fallback?.id ?? null : state.activeId },
     removed,
   };
 }
 
-/** Put tabs back where they were (Undo). Tabs whose destination is open again
- * by now are not duplicated. */
+/** Put tabs back where they were (Undo). */
 export function restoreShellTabs(
   state: ShellTabsState,
   removed: readonly { tab: ShellTab; index: number }[],
 ): ShellTabsState {
   const tabs = [...state.tabs];
   for (const { tab, index } of removed) {
-    if (tabs.some((candidate) => candidate.id === tab.id || sameTabDestination(candidate.destination, tab.destination))) continue;
+    if (tabs.some((candidate) => candidate.id === tab.id)) continue;
     tabs.splice(Math.min(index, tabs.length), 0, tab);
   }
   return { ...state, tabs };
@@ -236,6 +246,7 @@ function validDestination(value: unknown): ShellTabDestination | null {
   switch (record.kind) {
     case "dashboard":
     case "customize":
+    case "bots":
     case "settings":
       return { kind: record.kind };
     case "create":
@@ -243,7 +254,9 @@ function validDestination(value: unknown): ShellTabDestination | null {
     case "repo":
       return typeof record.projectId === "string" ? { kind: "repo", projectId: record.projectId } : null;
     case "workspace":
-      return typeof record.folder === "string" && record.folder ? { kind: "workspace", folder: record.folder } : null;
+      // A remote host's workspace is never reopened from saved tabs as Local.
+      return typeof record.folder === "string" && record.folder && !isRemoteDestinationValue(record.folder)
+        ? { kind: "workspace", folder: record.folder } : null;
     default:
       return null;
   }
@@ -259,7 +272,8 @@ function validLayout(value: unknown): ShellTabLayout {
   };
 }
 
-/** Saved tabs, validated. Settings is never restored: it opens on demand. */
+/** Saved tabs, validated. Settings is never restored: a tab left on it comes
+ * back on the page it showed before. */
 export function parseShellTabs(raw: string | null): ShellTabsState {
   if (!raw) return EMPTY_SHELL_TABS;
   try {
@@ -269,19 +283,22 @@ export function parseShellTabs(raw: string | null): ShellTabsState {
       const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
       const destination = validDestination(record.destination);
       if (!destination || destination.kind === "settings" || typeof record.id !== "string") continue;
-      if (tabs.some((tab) => tab.id === record.id || sameTabDestination(tab.destination, destination))) continue;
+      if (tabs.some((tab) => tab.id === record.id)) continue;
       tabs.push({ id: record.id, destination, layout: validLayout(record.layout) });
     }
     const activeId = tabs.some((tab) => tab.id === parsed.activeId) ? parsed.activeId as string : tabs[0]?.id ?? null;
-    return { tabs, activeId, settingsReturnId: null };
+    return { tabs, activeId };
   } catch {
     return EMPTY_SHELL_TABS;
   }
 }
 
 export function serializeShellTabs(state: ShellTabsState): string {
-  return JSON.stringify({
-    tabs: state.tabs.filter((tab) => tab.destination.kind !== "settings"),
-    activeId: state.activeId,
+  const tabs = state.tabs.flatMap((tab) => {
+    const destination = tab.destination.kind === "settings" ? tab.beforeSettings : tab.destination;
+    if (!destination || (destination.kind === "workspace" && isRemoteDestinationValue(destination.folder))) return [];
+    return [{ id: tab.id, destination, layout: tab.layout }];
   });
+  const activeId = tabs.some((tab) => tab.id === state.activeId) ? state.activeId : tabs[tabs.length - 1]?.id ?? null;
+  return JSON.stringify({ tabs, activeId });
 }

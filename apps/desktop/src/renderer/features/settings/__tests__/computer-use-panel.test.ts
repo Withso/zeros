@@ -89,7 +89,7 @@ beforeEach(() => {
 });
 
 function asLocalOwner(): void {
-  state.organization = { id: "personal", isPersonal: true };
+  state.organization = { id: "local-personal", isPersonal: true };
   state.selected = "";
 }
 

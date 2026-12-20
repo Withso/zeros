@@ -37,6 +37,7 @@ import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 export type SidebarDestination =
   | { readonly kind: "dashboard" }
   | { readonly kind: "customize" }
+  | { readonly kind: "bots" }
   | { readonly kind: "create"; readonly projectId: string | null }
   | { readonly kind: "repo"; readonly projectId: string }
   | { readonly kind: "workspace"; readonly folder: string };
@@ -62,7 +63,7 @@ export interface SidebarHistoryScope {
 
 /** One history entry resolved against the current sidebar. */
 export type SidebarHistoryRoute =
-  | { readonly kind: "page"; readonly page: "dashboard" | "customize" }
+  | { readonly kind: "page"; readonly page: "dashboard" | "customize" | "bots" }
   | { readonly kind: "create"; readonly projectId: string | null }
   | {
       readonly kind: "repo";
@@ -85,6 +86,7 @@ export const SIDEBAR_HISTORY_LIMIT = 50;
 
 const DASHBOARD: SidebarDestination = { kind: "dashboard" };
 const CUSTOMIZE: SidebarDestination = { kind: "customize" };
+const BOTS: SidebarDestination = { kind: "bots" };
 const EMPTY_HISTORY: SidebarHistory = { entries: [], index: -1 };
 
 /** The destination a store snapshot shows, or null for Settings and for a
@@ -97,6 +99,8 @@ export function sidebarDestinationFor(
       return DASHBOARD;
     case "customize":
       return CUSTOMIZE;
+    case "bots":
+      return BOTS;
     case "create":
       return { kind: "create", projectId: state.createWorkspaceProjectId };
     case "repo":
@@ -171,6 +175,7 @@ export function resolveSidebarDestination(
   switch (destination.kind) {
     case "dashboard":
     case "customize":
+    case "bots":
       return { kind: "page", page: destination.kind };
     case "create":
       return {

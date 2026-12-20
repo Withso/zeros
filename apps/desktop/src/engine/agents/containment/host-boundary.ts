@@ -188,6 +188,37 @@ async function signalProcessDomain(
   }
 }
 
+/** What ending one process domain uses: its signals, and a wait that reports whether it is gone. */
+export interface ProcessDomainStop {
+  exists(): boolean;
+  signal(signal: NodeJS.Signals): Promise<void>;
+  gone(timeoutMs: number): Promise<boolean>;
+}
+
+/**
+ * Ends a process domain: asked to stop, then forced after the grace period.
+ * Says how it ended once it is proven gone, and throws when it survives
+ * being forced.
+ */
+export async function stopProcessDomain(
+  pid: number, domain: ProcessDomainStop, platform: NodeJS.Platform = process.platform,
+): Promise<"absent" | "stopped" | "forced"> {
+  if (!domain.exists()) return "absent";
+  try {
+    await domain.signal("SIGTERM");
+  } catch (error) {
+    // Windows ends a console process that has no window only when forced: a
+    // refused request is expected there, and the force below decides.
+    if (platform !== "win32") throw error;
+  }
+  if (await domain.gone(GRACEFUL_STOP_MS)) return "stopped";
+  await domain.signal("SIGKILL");
+  if (!(await domain.gone(FORCE_STOP_MS))) {
+    throw new Error(`Host process domain ${pid} survived SIGKILL`);
+  }
+  return "forced";
+}
+
 function childExit(child: ChildProcess): Promise<BoundaryProcessExit> {
   return new Promise((resolve) => {
     let settled = false;
@@ -231,15 +262,13 @@ function trackedHostProcess(
     stopAndProve: () => {
       if (stopPromise) return stopPromise;
       const attempt = (async () => {
-        if (!processDomainExists(pid)) return;
-        await signal("SIGTERM");
-        if (await waitForProcessDomain(pid, GRACEFUL_STOP_MS)) return;
-        await signal("SIGKILL");
-        if (!(await waitForProcessDomain(pid, FORCE_STOP_MS))) {
-          throw new Error(`Host process domain ${pid} survived SIGKILL`);
-        }
+        const ended = await stopProcessDomain(pid, {
+          exists: () => processDomainExists(pid),
+          signal,
+          gone: (timeoutMs) => waitForProcessDomain(pid, timeoutMs),
+        });
         // Reap the direct child after proving every descendant is gone.
-        await exited;
+        if (ended === "forced") await exited;
       })();
       const wrapped = attempt.catch((error) => {
         if (stopPromise === wrapped) stopPromise = null;

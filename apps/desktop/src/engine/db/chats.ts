@@ -390,6 +390,56 @@ export function getChat(id: string): ChatRow | null {
   return row ? toChatRow(row) : null;
 }
 
+const CHAT_COLUMNS = `id, composer_mode, composer_mode_revision, folder, agent_id, agent_name, model, effort, permission_mode,
+              last_mode_id, pre_plan_mode_id, fast, speed,
+              additional_directories, title,
+              created_at, updated_at, session_id, provider_binding, provider_metadata,
+              pinned, archived, source_chat_id, kind`;
+
+/** The unarchived chats that live in exactly one workspace folder, newest first. */
+export function listChatsForFolder(folder: string): ChatRow[] {
+  if (!folder) return [];
+  const rows = openZerosDb()
+    .prepare(`SELECT ${CHAT_COLUMNS} FROM chats WHERE folder = ? ORDER BY updated_at DESC`)
+    .all(folder) as ChatDbRow[];
+  return rows.map(toChatRow).filter(row => !row.archived);
+}
+
+export type FolderChatClaim =
+  | { status: "saved"; chat: ChatRow }
+  | { status: "foreign" | "unbound" | "tombstoned" };
+
+/**
+ * Saves a chat only when it already lives in `folder` or never existed, in one
+ * immediate transaction, so two writers can't both claim an absent id. Unlike
+ * `upsertChat`, it never moves a chat between folders, adopts a chat with no
+ * folder, or revives a deleted id. `build` receives the stored row (or null)
+ * read inside the same transaction and returns the row to write.
+ */
+export function upsertChatIfOwnedOrAbsent(
+  id: string,
+  folder: string,
+  build: (existing: ChatRow | null) => ChatRow,
+): FolderChatClaim {
+  if (!id || !folder) return { status: "unbound" };
+  const db = openZerosDb();
+  const tx = db.transaction((): FolderChatClaim => {
+    const existing = getChat(id);
+    if (existing && !existing.folder) return { status: "unbound" };
+    if (existing && existing.folder !== folder) return { status: "foreign" };
+    if (!existing && wasChatDeleted(id)) return { status: "tombstoned" };
+    const row = build(existing);
+    if (row.id !== id || row.folder !== folder) throw new Error("A claimed chat keeps its id and folder.");
+    const params = toDbParams(row);
+    db.prepare(UPSERT_SQL).run({ ...params, rev: nextRev() });
+    adoptWorkspaceTitle(db, chatWorkspaceId(params), row);
+    const saved = getChat(id);
+    if (!saved) throw new Error("The chat was not saved.");
+    return { status: "saved", chat: saved };
+  });
+  return tx.immediate();
+}
+
 export function wasChatDeleted(id: string): boolean {
   return !!openZerosDb().prepare("SELECT 1 FROM sync_tombstones WHERE kind = 'chat' AND id = ?").get(id);
 }

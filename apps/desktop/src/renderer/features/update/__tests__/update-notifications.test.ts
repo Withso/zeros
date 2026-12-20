@@ -8,6 +8,7 @@ const fixture = vi.hoisted(() => ({
   enabled: false,
   working: false,
   setup: false as boolean | null,
+  run: false,
   readSetup: vi.fn(),
   readDeferredSetup: vi.fn(),
   page: new EventTarget() as EventTarget & { visibilityState: DocumentVisibilityState },
@@ -19,6 +20,7 @@ const fixture = vi.hoisted(() => ({
   dismissToast: vi.fn(),
   info: vi.fn(),
   warning: vi.fn(),
+  error: vi.fn(),
   menuCheck: undefined as (() => void) | undefined,
   states: [] as unknown[],
   effects: [] as Effect[],
@@ -107,7 +109,7 @@ vi.mock("../local-setup-activity", async (original) => {
   const actual = await original<typeof import("../local-setup-activity")>();
   return {
     ...actual,
-    readLocalSetupRunning: fixture.readDeferredSetup,
+    readLocalWork: fixture.readDeferredSetup,
   };
 });
 vi.mock("../../../shared/ui/primitives/elements", () => ({
@@ -117,7 +119,7 @@ vi.mock("../../../shared/ui/primitives/elements", () => ({
     info: fixture.info,
     warning: fixture.warning,
     success: vi.fn(),
-    error: vi.fn(),
+    error: fixture.error,
   },
 }));
 vi.mock("../required-update-screen", () => ({
@@ -139,6 +141,7 @@ vi.mock("../required-update-state", () => ({
 }));
 
 import { UpdateNotifications } from "../update-notifications";
+import { localWorkFrom } from "../local-setup-activity";
 
 function render() {
   do {
@@ -166,9 +169,10 @@ beforeEach(() => {
   vi.stubGlobal("document", fixture.page);
   fixture.status = { kind: "idle", revision: 0 };
   fixture.enabled = fixture.working = fixture.dirty = false;
-  fixture.setup = false;
-  fixture.readSetup.mockImplementation(async () => ({ running: fixture.setup }));
-  fixture.readDeferredSetup.mockImplementation(async () => fixture.setup);
+  fixture.setup = fixture.run = false;
+  fixture.readSetup.mockImplementation(async () => ({ running: fixture.setup, runActions: fixture.run }));
+  fixture.readDeferredSetup.mockImplementation(async () =>
+    localWorkFrom({ running: fixture.setup, runActions: fixture.run }));
   fixture.required = null;
   fixture.idleSeconds = 600;
   fixture.invoke.mockImplementation(async (command: string) =>
@@ -364,6 +368,51 @@ describe("optional automatic update restarts", () => {
     ready();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("holds an automatic restart while a run action is running and says so", async () => {
+    fixture.enabled = fixture.run = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    const fallback = fixture.showToast.mock.lastCall?.[0];
+    expect(fallback).toMatchObject({ activity: "Run action still running", restartLabel: "Restart anyway" });
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.run = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("restarts now from Restart anyway while a run action keeps running", async () => {
+    fixture.enabled = fixture.run = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(360_000);
+    render();
+    fixture.showToast.mock.lastCall![0].onRestart();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [false, false, true, "Run action running"],
+    [false, true, true, "Setup and run action running"],
+    [true, false, true, "Agents and run action running"],
+    [true, true, true, "Agents, setup and run action running"],
+  ])("names local run actions in the ready toast (agents %s, setup %s, run %s)", async (working, setup, run, activity) => {
+    fixture.working = working;
+    fixture.setup = setup;
+    fixture.run = run;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity,
+      onRestartWhenIdle: expect.any(Function),
+    }));
   });
 
   it("shows when both an agent and setup are active", async () => {
@@ -577,7 +626,7 @@ describe("optional automatic update restarts", () => {
     await vi.advanceTimersByTimeAsync(0);
     render();
     expect(fixture.info).toHaveBeenCalledWith(
-      "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
+      "Zeros will restart to update once agents, setup and run actions are idle and you've been away for 10 minutes.",
     );
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fixture.install).toHaveBeenCalledOnce();
@@ -669,5 +718,71 @@ describe("optional automatic update restarts", () => {
     fixture.effects = [];
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fixture.install).not.toHaveBeenCalled();
+  });
+});
+
+describe("download progress after a manual check", () => {
+  function status(next: Partial<UpdaterStatus> & { kind: UpdaterStatus["kind"] }) {
+    fixture.status = { ...next, revision: fixture.status.revision + 1 } as UpdaterStatus;
+    render();
+  }
+  async function checkFinds(version: string) {
+    fixture.invoke.mockImplementation(async (command: string) =>
+      command === "updater_check" ? { version } : fixture.idleSeconds,
+    );
+    fixture.menuCheck!();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+  }
+  const last = () => fixture.showToast.mock.lastCall![0];
+
+  it("counts up in the update toast, then turns it into the ready toast", async () => {
+    render();
+    status({ kind: "available", version: "1.2.4" });
+    await checkFinds("1.2.4");
+    expect(last()).toMatchObject({ title: "Downloading update", description: "Version 1.2.4", progress: null });
+    expect(last().onRestart).toBeUndefined();
+    status({ kind: "downloading", version: "1.2.4", downloaded: 40, total: 100 });
+    expect(last()).toMatchObject({ title: "Downloading update", description: "Version 1.2.4 · 40%", progress: 40 });
+    status({ kind: "downloading", version: "1.2.4", downloaded: 250, total: 100 });
+    expect(last()).toMatchObject({ description: "Version 1.2.4 · 100%", progress: 100 });
+    ready("1.2.4");
+    expect(last()).toMatchObject({ title: "New update available", description: "Version 1.2.4 is ready." });
+    expect(last().onRestart).toBeTypeOf("function");
+    expect(last().progress).toBeUndefined();
+  });
+
+  it("keeps a background download silent", () => {
+    render();
+    status({ kind: "available", version: "1.2.4" });
+    status({ kind: "downloading", version: "1.2.4", downloaded: 40, total: 100 });
+    expect(fixture.showToast).not.toHaveBeenCalled();
+  });
+
+  it("stops following when dismissed, and still offers the ready update", async () => {
+    render();
+    status({ kind: "downloading", version: "1.2.4", downloaded: 10, total: 100 });
+    await checkFinds("1.2.4");
+    expect(last().title).toBe("Downloading update");
+    last().onDismiss();
+    render();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    const shown = fixture.showToast.mock.calls.length;
+    status({ kind: "downloading", version: "1.2.4", downloaded: 60, total: 100 });
+    expect(fixture.showToast).toHaveBeenCalledTimes(shown);
+    ready("1.2.4");
+    expect(last().title).toBe("New update available");
+  });
+
+  it("says once when the followed download fails", async () => {
+    render();
+    status({ kind: "downloading", version: "1.2.4", downloaded: 10, total: 100 });
+    await checkFinds("1.2.4");
+    status({ kind: "idle" });
+    expect(fixture.error).toHaveBeenCalledExactlyOnceWith("Couldn't download the update — try again in a bit.");
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    const shown = fixture.showToast.mock.calls.length;
+    status({ kind: "downloading", version: "1.2.4", downloaded: 20, total: 100 });
+    expect(fixture.showToast).toHaveBeenCalledTimes(shown);
   });
 });

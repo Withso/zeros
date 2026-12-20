@@ -167,8 +167,19 @@ describe("a create from a project", () => {
     const input = f.createWorkspace.mock.calls[0]![0] as { branch: string; repositories: { folder: string; branch: string; baseBranch: string }[] };
     expect(input).toMatchObject({ name: "Zeros App", repository: "withso/api", baseBranch: "release", folder: "zeros-app", checkoutFolder: "zeros-app/api" });
     expect(input.repositories.map(entry => [entry.folder, entry.baseBranch])).toEqual([["api", "release"], ["web", "trunk"], ["web-acme", "next"]]);
+    // sync-repositories-v1: a sync grant names each repository by its row's folder, and the worker by its checkout's last
+    // segment; the first repository's checkout is the workspace's own, so the two must be the same name.
+    expect((input as unknown as { checkoutFolder: string }).checkoutFolder).toBe(`${(input as unknown as { folder: string }).folder}/${input.repositories[0]!.folder}`);
     expect(new Set(input.repositories.map(entry => entry.branch))).toEqual(new Set([input.branch]));
     expect(input.branch).toMatch(/^zeros\/zeros-app-[0-9a-f]{8}$/);
+  });
+
+  it("names a project's one new branch under the creator's branch prefix", async () => {
+    const f = create(alice, APP);
+    expect((await f.send({ organizationId: org, projectId: P2, branchPrefix: "jordan" })).status).toBe(201);
+    const input = f.createWorkspace.mock.calls[0]![0] as { branch: string; repositories: { branch: string }[] };
+    expect(input.branch).toMatch(/^jordan\/zeros-app-[0-9a-f]{8}$/);
+    expect(new Set(input.repositories.map(entry => entry.branch))).toEqual(new Set([input.branch]));
   });
 
   it("resolves submodules at create only for a repository with the setting on, and writes them with the workspace", async () => {

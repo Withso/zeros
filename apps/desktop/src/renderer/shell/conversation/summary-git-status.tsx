@@ -19,6 +19,8 @@ import { CreatePrButton } from "../pr/create-pr-button";
 import { firstPushReason } from "../pr/create-pr-action";
 import { isGithubDotComRemote } from "../pr/github-url";
 import { useShowReviewTab } from "../pr/use-open-review-tab";
+import { githubSettingsToastAction } from "../pr/pr-github-access";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { useSendToActiveChat } from "../pr/use-send-to-active-chat";
 import {
   AGENT_WORKING_REASON,
@@ -72,6 +74,7 @@ export function SummaryGitStatus({
   const acting = useWorkspaceGitActionClaim(workspace.id);
   const sendToChat = useSendToActiveChat(workspace.path);
   const showPr = useShowReviewTab();
+  const openGithubSettings = useOpenGithubSettings();
   const remote = useGitRemote(workspace.repoRoot);
   const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, originUrl, active && nativeReady);
   const facts = git.data;
@@ -175,7 +178,6 @@ export function SummaryGitStatus({
       else if (row.action === "pull") {
         const result = await gitPull({
           workspaceId: workspace.id,
-          strategy: "rebase",
           autoStash: true,
         });
         if (result.conflicts.length)
@@ -207,7 +209,7 @@ export function SummaryGitStatus({
           : row.action === "pull"
             ? "Couldn't pull"
             : "Couldn't mark ready for review",
-        { description: gitErrorDescription(error) },
+        { description: gitErrorDescription(error), ...githubSettingsToastAction(error, openGithubSettings) },
       );
     } finally {
       finish();

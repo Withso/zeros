@@ -1,9 +1,10 @@
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { CheckedFiles } from "./checked-files";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { appendFile, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
+import { LEGACY_RUN_ACTION_ID } from "@zeros/protocol/run-actions";
 import { commandRunner, type CommandRunner } from "./commands";
 import { FileService } from "./files";
 import { AttachmentTransfers } from "./attachments";
@@ -67,6 +68,54 @@ export async function workspaceStateNames(directory: string, workspaceId: string
 
 /** Native wire contract from engine/workspace/service.ts and git/types.ts,
  * snapshot be2801b9. One primary row; the renderer owns cloud key translation. */
+const PRIVATE_SETTINGS_NAME = "settings.local.toml";
+const PRIVATE_SETTINGS = `.zeros/${PRIVATE_SETTINGS_NAME}`;
+const RUN_ACTION_LIMIT = 64;
+const RUN_ACTION_FIELDS: Record<string, { type: "string" | "boolean"; max?: number }> = {
+  id: { type: "string", max: 128 }, name: { type: "string", max: 200 }, command: { type: "string", max: 16 * 1024 },
+  icon: { type: "string", max: 64 }, run_on_create: { type: "boolean" }, default: { type: "boolean" },
+};
+const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function privateLayer(layer: unknown): void {
+  if (layer !== "repo-local") throw new WorkspaceError("VALIDATION_FAILED", "Only your private run actions can be changed in a cloud workspace.");
+}
+
+/** Local's editor patch: `scripts.run_actions` and, optionally, clearing the legacy `scripts.run`. */
+function runActionsPatch(patch: unknown): Record<string, unknown>[] {
+  const invalid = () => new WorkspaceError("VALIDATION_FAILED", "Run actions are invalid.");
+  if (!isTable(patch) || Object.keys(patch).some(key => key !== "scripts") || !isTable(patch.scripts)) throw invalid();
+  const { run_actions: actions, ...rest } = patch.scripts;
+  if (Object.entries(rest).some(([key, value]) => key !== "run" || value !== null)) throw invalid();
+  if (!Array.isArray(actions) || actions.length > RUN_ACTION_LIMIT) throw invalid();
+  return actions.map(action => {
+    if (!isTable(action) || typeof action.id !== "string" || !action.id || typeof action.name !== "string" || !action.name.trim() ||
+        typeof action.command !== "string" || !action.command.trim()) throw invalid();
+    for (const [key, value] of Object.entries(action)) {
+      const field = RUN_ACTION_FIELDS[key];
+      if (!field || typeof value !== field.type || (field.max !== undefined && (value as string).length > field.max)) throw invalid();
+    }
+    return { ...action };
+  });
+}
+
+/** The person's repository run actions (behavior.run_actions) under the checkout's files: a file's action replaces the
+ * repository one with its id, its own actions follow, and a default it sets wins. */
+export function withRepositoryRunActions(scripts: Record<string, unknown>, repository: readonly Record<string, unknown>[] | undefined): Record<string, unknown> {
+  if (!repository?.length) return scripts;
+  const legacy = typeof scripts.run === "string" && scripts.run.trim();
+  const own = Array.isArray(scripts.run_actions) ? scripts.run_actions.filter(isTable)
+    : legacy ? [{ id: LEGACY_RUN_ACTION_ID, name: "Run", command: legacy, icon: "play", default: true }] : [];
+  const byId = new Map(own.map(action => [action.id, action]));
+  const ids = new Set(repository.map(action => action.id));
+  const ownDefault = own.some(action => action.default === true);
+  const { run: _run, ...rest } = scripts;
+  return { ...rest, run_actions: [
+    ...repository.map(action => byId.get(action.id) ?? (ownDefault ? { ...action, default: false } : { ...action })),
+    ...own.filter(action => !ids.has(action.id)),
+  ] };
+}
+
 export class WorkspaceService {
   readonly git: GitService;
   private resources?: Pick<ResourceSampler, "sample">;
@@ -106,6 +155,7 @@ export class WorkspaceService {
       setBaseBranch: branch => this.update(state => ({ ...state, baseBranch: branch })), changed: () => this.invalidate(true) });
     this.files = new FileService(scope, this.run, () => this.invalidate(false));
     this.attachments = new AttachmentTransfers(scope, join(directory, "attachment-uploads"), () => this.invalidate(false));
+    if (!scope.repositories.length) return;
     if (options.reportGithubCheckout) this.githubCheckout = new GithubCheckoutReporter(async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const branch = await this.git.branch(), headSha = await this.git.head(), baseBranch = this.state.baseBranch;
@@ -137,6 +187,7 @@ export class WorkspaceService {
       }
       if (options.createdBranch) await service.update(state => ({ ...state, ownedBranch: scope.workspace.branch, publishedBranch: undefined }));
       recordStartupTiming("worker_workspace_state", stateStarted, options.onStartupTiming);
+      if (!scope.repositories.length) return service;
       await service.configure(scope.workspace, options.onStartupTiming);
       const pollStarted = performance.now();
       await service.poll(false, { waitForCheckoutReport: false });
@@ -152,7 +203,9 @@ export class WorkspaceService {
   }
 
   async configure(workspace: WorkerConfig["workspace"], timing?: StartupTimingObserver): Promise<void> {
+    const runActionsChanged = JSON.stringify(this.behavior?.run_actions) !== JSON.stringify(workspace.behavior?.run_actions);
     this.behavior = workspace.behavior;
+    if (runActionsChanged) this.options.publish?.(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"], workspaceIds: [this.scope.workspace.id] }));
     const epoch = ++this.configurationEpoch;
     const metadataStarted = performance.now();
     await this.update(state => state.configuredBase === workspace.baseBranch ? state : { ...state, configuredBase: workspace.baseBranch, baseBranch: workspace.baseBranch });
@@ -166,25 +219,83 @@ export class WorkspaceService {
     }
   }
 
-  async runScripts() {
-    const files = new CheckedFiles(this.scope);
-    const read = async (name: string) => {
-      const handle = await files.file(`.zeros/${name}`).catch((err: NodeJS.ErrnoException) => {
-        if (err.code !== "ENOENT") throw err;
-      });
-      if (!handle) return {};
-      try {
-        const buffer = Buffer.alloc(256 * 1024 + 1);
-        const { bytesRead } = await handle.read(buffer);
-        if (bytesRead === buffer.length) throw new WorkspaceError("VALIDATION_FAILED", "Repository settings are too large.");
-        return parseToml(buffer.toString("utf8", 0, bytesRead));
-      } finally { await handle.close(); }
+  private async settingsText(file: string): Promise<string | null> {
+    const handle = await new CheckedFiles(this.scope).file(`.zeros/${file}`).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") throw err;
+    });
+    if (!handle) return null;
+    try {
+      const buffer = Buffer.alloc(256 * 1024 + 1);
+      const { bytesRead } = await handle.read(buffer);
+      if (bytesRead === buffer.length) throw new WorkspaceError("VALIDATION_FAILED", "Repository settings are too large.");
+      return buffer.toString("utf8", 0, bytesRead);
+    } finally { await handle.close(); }
+  }
+
+  /** One table of the checkout's repository settings: settings.local.toml over the legacy settings.toml. */
+  private async settingsTable(name: string): Promise<Record<string, unknown>> {
+    const read = async (file: string) => {
+      const text = await this.settingsText(file);
+      return text === null ? {} : parseToml(text);
     };
     const current = await read("settings.local.toml");
     const legacy = current.settings_version === 2 ? {} : await read("settings.toml");
-    const scripts = (doc: Record<string, unknown>) => typeof doc.scripts === "object" && doc.scripts && !Array.isArray(doc.scripts) ? doc.scripts : {};
-    const { run, run_actions } = { ...scripts(legacy), ...scripts(current) } as Record<string, unknown>;
-    return { run, run_actions };
+    const table = (doc: Record<string, unknown>) => {
+      const value = doc[name];
+      return typeof value === "object" && value && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    };
+    return { ...table(legacy), ...table(current) };
+  }
+
+  async runScripts() {
+    const { run, run_actions } = await this.settingsTable("scripts");
+    return withRepositoryRunActions({ run, run_actions }, this.behavior?.run_actions);
+  }
+
+  /** The private settings file, as Local's repo-local layer reads it. */
+  private async readPrivateSettings(params: Record<string, unknown>) {
+    privateLayer(params.layer);
+    const text = await this.settingsText(PRIVATE_SETTINGS_NAME);
+    return { layer: "repo-local", path: PRIVATE_SETTINGS, doc: text === null ? {} : parseToml(text), exists: text !== null };
+  }
+
+  /** Cloud clients change only the private file's run actions; everything else in it is kept. */
+  private async writePrivateSettings(params: Record<string, unknown>) {
+    privateLayer(params.layer);
+    const runActions = runActionsPatch(params.patch);
+    await this.keepPrivateSettingsOutOfGit();
+    const text = await this.settingsText(PRIVATE_SETTINGS_NAME);
+    const doc = text === null ? {} : parseToml(text);
+    const scripts = typeof doc.scripts === "object" && doc.scripts && !Array.isArray(doc.scripts) ? { ...doc.scripts as Record<string, unknown> } : {};
+    delete scripts.run;
+    const next = { ...doc, scripts: { ...scripts, run_actions: runActions } };
+    const written = await this.files.handle("file.write", { path: PRIVATE_SETTINGS, content: stringifyToml(next) + "\n",
+      ...(text === null ? {} : { expectedContent: text }) }) as { kind?: string };
+    if (written.kind !== "success") throw new WorkspaceError("VALIDATION_FAILED", "Run actions changed in this workspace. Reopen them and try again.");
+    this.options.publish?.(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"], workspaceIds: [this.scope.workspace.id] }));
+    return { layer: "repo-local", path: PRIVATE_SETTINGS, doc: next, warnings: [] };
+  }
+
+  /** Private like Local's: never committed, so it is excluded before it first exists. */
+  private async keepPrivateSettingsOutOfGit(): Promise<void> {
+    if ((await this.run("git", ["ls-files", "--", PRIVATE_SETTINGS], { readOnly: true })).stdout.trim())
+      throw new WorkspaceError("VALIDATION_FAILED", `${PRIVATE_SETTINGS} is tracked by Git. Untrack it before saving run actions here.`);
+    const ignored = await this.run("git", ["check-ignore", "--quiet", "--", PRIVATE_SETTINGS], { readOnly: true }).then(() => true, () => false);
+    if (ignored) return;
+    const exclude = (await this.run("git", ["rev-parse", "--git-path", "info/exclude"], { readOnly: true })).stdout.trim();
+    const path = isAbsolute(exclude) ? exclude : join(this.scope.root, exclude);
+    await mkdir(dirname(path), { recursive: true });
+    const current = await readFile(path, "utf8").catch(() => "");
+    await appendFile(path, `${current && !current.endsWith("\n") ? "\n" : ""}/${PRIVATE_SETTINGS}\n`);
+  }
+
+  /** What a new chat's first-turn instructions need, as Local resolves it: the remote target when it exists. */
+  async agentInstructionContext(): Promise<{ targetBranch: string; generalPreferences?: string }> {
+    const base = this.state.baseBranch;
+    const remote = await this.run("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`], { readOnly: true }).then(() => true, () => false);
+    const general = (await this.settingsTable("prompts").catch(() => ({} as Record<string, unknown>))).general;
+    return { targetBranch: remote ? `origin/${base}` : base,
+      ...(typeof general === "string" && general.trim() ? { generalPreferences: general } : {}) };
   }
 
   async archiveStatus(run = this.run) {
@@ -243,6 +354,8 @@ export class WorkspaceService {
         return published;
       }
       case "settings.resolve": return { effective: { scripts: await this.runScripts() }, sources: {}, warnings: [] };
+      case "settings.read": return this.readPrivateSettings(params);
+      case "settings.write": return this.writePrivateSettings(params);
       case "skills.list": return listWorkspaceSkills(this.scope, params.agentId);
       case "workspace.list": {
         if (params.archived === true || (params.status !== undefined && params.status !== "in-progress") || (params.repoSlug !== undefined && params.repoSlug !== this.scope.workspace.repository)) return { workspaces: [] };

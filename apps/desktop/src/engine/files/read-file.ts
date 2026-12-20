@@ -2,19 +2,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
-import { fileMediaType, type FileMediaDescriptor } from "@zeros/protocol/file-media";
+import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaType, fileMediaVersion, type FileMediaDescriptor } from "@zeros/protocol/file-media";
 import { readWorkspaceMediaMetadata } from "./file-media";
 import { openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 
 const MAX_TEXT_BYTES = 2_000_000;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 // Legacy video payloads must opt in and fit the existing media budget below the bridge limit.
 const VIDEO_MIME: Record<string, string> = {
   ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
   ".mov": "video/quicktime", ".ogv": "video/ogg", ".mkv": "video/x-matroska",
 };
 
-const IMAGE_MIME: Record<string, string> = {
+export const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -40,6 +40,8 @@ export interface ReadFileResult {
   code?: "WORKSPACE_ROOT_UNAVAILABLE";
   /** Advisory Design classification for the viewer; write authorization is enforced separately, and Local source repair remains available. */
   designPath?: boolean;
+  /** The blob a read by blob id returned, so a caller can tell an older runtime's ordinary read apart. */
+  blobId?: string;
 }
 
 function fail(rel: string, message: string): ReadFileResult {
@@ -87,6 +89,7 @@ export function readWorkspaceFile(
 
   let fd: number;
   let size: number;
+  let stat: fs.Stats;
   try {
     const realRoot = opts?.canonicalRoot ?? fs.realpathSync(root);
     if (opts?.streamMedia && (imageMime || videoMime || document)) {
@@ -96,7 +99,7 @@ export function readWorkspaceFile(
     if (!isInside(realTarget, realRoot)) return fail(rel, "refusing to follow a symlink outside the workspace");
     if (remote && isSensitiveRepoPath(path.relative(realRoot, realTarget))) return fail(rel, SECRET_REFUSAL);
     fd = openBoundedFileSync(realTarget);
-    const stat = fs.fstatSync(fd);
+    stat = fs.fstatSync(fd);
     if (!stat.isFile()) {
       fs.closeSync(fd);
       return fail(rel, stat.isDirectory() ? "this is a folder, not a file" : "not a regular file");
@@ -107,6 +110,11 @@ export function readWorkspaceFile(
     return fail(rel, code === "ENOENT" ? "file no longer exists on disk" : `cannot safely read file (${code ?? "unknown error"})`);
   }
 
+  // A file with no preview still streams, bounded, for download.
+  const download = (result: ReadFileResult): ReadFileResult =>
+    opts?.streamMedia && size <= MAX_FILE_MEDIA_BYTES
+      ? { ...result, media: { mimeType: FILE_DOWNLOAD_MIME_TYPE, version: fileMediaVersion(stat) } }
+      : result;
   try {
     if (document) return { kind: "binary", path: rel, bytes: size };
     if (imageMime || videoMime) {
@@ -122,11 +130,11 @@ export function readWorkspaceFile(
     }
 
     if (size > MAX_TEXT_BYTES)
-      return { kind: "too-large", path: rel, bytes: size };
+      return download({ kind: "too-large", path: rel, bytes: size });
 
     const buf = readBoundedBufferDescriptorSync(fd, MAX_TEXT_BYTES);
     const head = buf.subarray(0, Math.min(buf.length, 8192));
-    if (head.includes(0)) return { kind: "binary", path: rel, bytes: size };
+    if (head.includes(0)) return download({ kind: "binary", path: rel, bytes: size });
 
     return {
       kind: "text",

@@ -6,6 +6,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -18,6 +19,8 @@ import {
 
 const originalStagedPath = process.env.ZEROS_CODEX_CLI_PATH;
 const roots: string[] = [];
+// The resolver canonicalizes, and macOS /tmp is a link to /private/tmp.
+const tempRoot = (prefix: string) => mkdtemp(path.join(realpathSync.native(tmpdir()), prefix));
 const fixture = vi.hoisted(() => ({ unpackaged: false }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -46,7 +49,7 @@ afterEach(async () => {
 
 describe("resolveCodexBinary", () => {
   it("uses the recovered session PATH for the unpackaged fallback", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "codex-session-path-"));
+    const root = await tempRoot("codex-session-path-");
     roots.push(root);
     const binary = path.join(root, "codex");
     await writeFile(binary, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -67,7 +70,7 @@ describe("resolveCodexBinary", () => {
   });
 
   it("reports the bundled native runtime root needed by provider sandboxing", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "codex-staged-runtime-"));
+    const root = await tempRoot("codex-staged-runtime-");
     roots.push(root);
     const runtimeRoot = path.join(
       root,
@@ -97,7 +100,7 @@ describe("resolveCodexBinary", () => {
   });
 
   it("canonicalizes a PATH fallback before runtime launch", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "codex-path-fallback-"));
+    const root = await tempRoot("codex-path-fallback-");
     roots.push(root);
     const native = path.join(root, "codex-native");
     const shim = path.join(root, "codex");

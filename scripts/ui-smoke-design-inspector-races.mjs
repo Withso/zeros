@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignInspectorRacesSmoke({ page, check }) {
   const openTypeSettings = async () => {
@@ -12,11 +12,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator(
-      '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
-    )
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   await page
     .getByRole("button", { name: "Type settings", exact: true })
     .click();
@@ -117,11 +113,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
       { waitUntil: "networkidle" },
     );
     await openLayersDrawer(page);
-    await page
-      .locator(
-        '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
-      )
-      .click();
+    await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
     await page
       .getByRole("button", { name: "Type settings", exact: true })
       .click();
@@ -221,11 +213,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator(
-      '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
-    )
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   await page.getByRole("button", { name: "Edit fill", exact: true }).click();
   const colorValue = page.getByRole("textbox", {
     name: "Fill value",

@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 import { runDesignPageFocusSmoke } from "./ui-smoke-design-focus.mjs";
 import { runDesignCanvasItemsSmoke } from "./ui-smoke-design-canvas-items.mjs";
 import { designCanvasPoint,
-  designCanvasSafeRect, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+  designCanvasSafeRect, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignPagesSmoke({ page, check }) {
   await visitPageStorage(page);
@@ -101,6 +101,12 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
       await expect(page.locator("[data-design-selected-element]")).toHaveCount(
         0,
       );
+      // An empty page says so in one quiet line (frame 06).
+      const empty = page.locator("[data-design-canvas-empty]");
+      await expect(empty).toContainText("This page is empty");
+      await expect(empty).toContainText(
+        "Draw a frame (F), add a live page, or ask the agent to start one.",
+      );
     };
 
     await expect(picker).toHaveAccessibleName("Page: Page 1");
@@ -109,6 +115,7 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
         '[data-design-frame="page-1/home.html"] iframe[data-design-document-ready]',
       ),
     ).toBeVisible();
+    await expect(page.locator("[data-design-canvas-empty]")).toHaveCount(0);
     await picker.click();
     await page.getByRole("menuitem", { name: "New page", exact: true }).click();
     await assertEmptyPage("Page 2");
@@ -419,6 +426,7 @@ async function exercisePages({ page, check }) {
     await expect(picker()).toHaveAccessibleName("Page: " + title);
   };
   const setBackground = async (hex) => {
+    await showPropertiesTab(page);
     const field = page.getByRole("textbox", {
       name: "Canvas background",
       exact: true,
@@ -443,7 +451,12 @@ async function exercisePages({ page, check }) {
   const deselect = async () => {
     await viewport.focus();
     await page.keyboard.press("Escape");
-    await expect(picker()).toBeVisible();
+    await expect.poll(() => page.evaluate(async () => {
+      const { designWorkspaceView } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+      const view = designWorkspaceView("ws_design_pages_harness");
+      return !view.frameSelected && !view.selectedNodeId;
+    })).toBe(true);
   };
   await expect(picker()).toHaveAccessibleName("Page: Page 1");
   await expect(
@@ -585,6 +598,58 @@ async function exercisePages({ page, check }) {
   await input.press("Escape");
   await expect(picker()).toHaveAccessibleName("Page: Landing screens");
   await expect(picker()).toBeFocused();
+  // The picker lives in the Design top bar ("directory / page"), not the panel.
+  const topBar = page.locator("[data-design-directory-header]");
+  const pageHeaderTitle = page.locator('[data-design-inspector-header][data-design-selection-type="Page"] [data-design-inspector-title]');
+  check("the page picker sits in the top bar after the directory, and the panel header only names the page",
+    (await topBar.getByRole("button", { name: /^Page: / }).count()) === 1 &&
+      (await page.locator("[data-design-inspector-header]").getByRole("button", { name: /^Page: / }).count()) === 0 &&
+      (await pageHeaderTitle.innerText()) === "Landing screens");
+  // A long page name truncates; the right-hand buttons keep their place.
+  const toggle = topBar.getByRole("button", { name: "Toggle properties panel" });
+  const toggleBefore = await toggle.boundingBox();
+  const renameTo = async (value) => {
+    await picker().click();
+    await page.getByRole("menuitem", { name: "Rename page…", exact: true }).click();
+    await input.fill(value);
+    await input.press("Enter");
+    await expect(picker()).toHaveAccessibleName(`Page: ${value}`);
+  };
+  await renameTo("A very long page name ".repeat(5).trim());
+  const toggleAfter = await toggle.boundingBox();
+  check("a long page name leaves the top bar's right-hand buttons where they were",
+    toggleAfter.x === toggleBefore.x, JSON.stringify({ toggleBefore, toggleAfter }));
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 560, height: wide.height });
+  await expect.poll(async () => (await topBar.boundingBox()).width).toBeLessThan(600);
+  const narrow = await page.evaluate(() => {
+    const bar = document.querySelector("[data-design-directory-header]").getBoundingClientRect();
+    const name = document.querySelector("[data-design-page-trigger] > span");
+    const toggle = document.querySelector('[data-design-directory-header] [aria-label="Toggle properties panel"]').getBoundingClientRect();
+    const trigger = document.querySelector("[data-design-page-trigger]").getBoundingClientRect();
+    return { truncated: name.scrollWidth > name.clientWidth, visible: name.clientWidth > 40, fits: trigger.right <= toggle.left && toggle.right <= bar.right };
+  });
+  check("in a narrow column the long page name truncates and the right-hand buttons stay in the bar",
+    narrow.truncated && narrow.visible && narrow.fits, JSON.stringify(narrow));
+  await page.setViewportSize(wide);
+  await renameTo("Landing screens");
+  // Keys on the page trigger (where its menu returns focus) stay off the canvas.
+  const frames = page.locator("[data-design-frame]");
+  const frameCount = await frames.count();
+  if (frameCount) {
+    await frames.first().locator("[data-design-frame-label]").click();
+    await expect.poll(async () => (await page.evaluate(async () => {
+      const { designWorkspaceView } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+      return designWorkspaceView("ws_design_pages_harness").frameSelected;
+    }))).toBe(true);
+    await picker().focus();
+    for (const key of ["Backspace", "Delete", "t", "ArrowRight"]) await page.keyboard.press(key);
+    await page.waitForTimeout(150);
+    check("Delete, tool and arrow keys on the page trigger never reach the selected frame",
+      (await frames.count()) === frameCount &&
+        (await page.locator("[data-design-canvas-viewport]").getAttribute("data-design-active-tool")) === "select");
+  }
   await switchTo("Page 2");
   await expect
     .poll(() =>
@@ -635,7 +700,7 @@ async function exercisePages({ page, check }) {
     "Files Design files section includes meta, page folders, rules and shared tokens",
     true,
   );
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
+  await page.locator('[data-workbench-tab][aria-label="Design"]').click();
   await expect(picker()).toHaveAccessibleName("Page: Landing screens");
   await picker().click();
   await page
@@ -645,7 +710,7 @@ async function exercisePages({ page, check }) {
     page.getByRole("dialog", { name: "Delete page “Landing screens”?" }),
   ).toBeVisible();
   await expect(
-    page.getByText("This deletes its 1 frame. Other files in", {
+    page.getByText("Deletes its 1 frame. Other files in", {
       exact: false,
     }),
   ).toBeVisible();

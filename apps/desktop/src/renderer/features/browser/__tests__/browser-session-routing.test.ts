@@ -249,6 +249,48 @@ describe("agent browser workbench routing", () => {
     ).toEqual([]);
   });
 
+  it("keeps the tab of a page main closed in the background, so it can say why", () => {
+    const browser = createBrowserTab({
+      url: "https://example.com/",
+      title: "Example",
+      browserConversationId: "conversation-a",
+    });
+    for (const closeReason of ["idle", "evicted", "crashed"] as const) {
+      expect(
+        planBrowserSessionClose([browser], {
+          browserSessionId: "browser-runtime-a",
+          conversationId: "conversation-a",
+          closeReason,
+        }),
+        closeReason,
+      ).toEqual([]);
+    }
+    // A deleted chat still takes its tab with it.
+    expect(
+      planBrowserSessionClose([browser], {
+        browserSessionId: "browser-runtime-a",
+        conversationId: "conversation-a",
+        closeReason: "chat-deleted",
+      }),
+    ).toEqual([{ type: "REMOVE_WORKBENCH_TAB", id: browser.id }]);
+  });
+
+  it("accepts only known close reasons from main", () => {
+    const valid = {
+      ...browserState({
+        browserSessionId: "browser-a",
+        conversationId: "conversation-a",
+        url: "https://example.com/",
+      }),
+      status: "closed" as const,
+      closeReason: "idle" as const,
+    };
+    expect(validBrowserSessionState(valid)).toBe(true);
+    expect(validBrowserSessionState({ ...valid, closeReason: "whatever" })).toBe(
+      false,
+    );
+  });
+
   it("syncs the conversation tab's page appearance to its live session once per change", () => {
     const tab: WorkbenchTab = {
       ...createBrowserTab({
@@ -517,6 +559,13 @@ describe("agent browser workbench routing", () => {
       }),
     ).toBe(true);
     expect(validBrowserSessionState({ ...valid, canGoBack: "yes" })).toBe(
+      false,
+    );
+    expect(
+      validBrowserSessionState({ ...valid, paused: true, agent: "claude" }),
+    ).toBe(true);
+    expect(validBrowserSessionState({ ...valid, paused: "yes" })).toBe(false);
+    expect(validBrowserSessionState({ ...valid, agent: "<b>me</b>" })).toBe(
       false,
     );
     expect(

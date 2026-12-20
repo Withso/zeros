@@ -7,10 +7,9 @@ import {
   type ReactNode,
 } from "react";
 import { parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
-import { parseLocalLink } from "@zeros/protocol/local-orchestration";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { useLocalLinks } from "./context";
-import { localLinkSpans } from "./model";
+import { chipLink, chipLinkInScope, localLinkSpans, mayContainChipLinks } from "./model";
 import { LocalLinkPill } from "./pill";
 import { canOpenPathLocally } from "@/renderer/platform/app";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
@@ -47,9 +46,9 @@ export const LocalLinkText = memo(function LocalLinkText({
   webLinks?: boolean;
   onOpenPreview?: (url: string) => boolean;
 }) {
-  const { enabled, scheme } = useLocalLinks();
+  const { enabled, cloud, scheme } = useLocalLinks();
   const spans = useMemo(() => {
-    const local = enabled ? localLinkSpans(text, scheme) : [];
+    const local = enabled || cloud ? localLinkSpans(text, scheme, { enabled, cloud }) : [];
     if (!webLinks) return local;
     const ordered = [...local, ...webLinkSpans(text)].sort((a, b) => a.start - b.start);
     let end = 0;
@@ -58,7 +57,7 @@ export const LocalLinkText = memo(function LocalLinkText({
       end = span.end;
       return true;
     });
-  }, [enabled, scheme, text, webLinks]);
+  }, [enabled, cloud, scheme, text, webLinks]);
   if (spans.length === 0) return <>{text}</>;
   return (
     <>
@@ -144,18 +143,22 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   id,
   workspaceCwd,
   workspaceActive = true,
+  openImages = false,
 }: {
   html: string;
   className?: string;
   id?: string;
   workspaceCwd?: string | null;
   workspaceActive?: boolean;
+  /** The container delegates `data-file-path` activation (chat replies). */
+  openImages?: boolean;
 }) {
-  const { enabled, scheme } = useLocalLinks();
+  const { enabled, cloud: cloudLinks, scheme } = useLocalLinks();
   const cloud = isCloudWorkspace(workspaceCwd);
   const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
   const content = useMemo(() => {
-    const hasLocalLinks = enabled && html.includes(`${scheme}://`);
+    const scope = { enabled, cloud: cloudLinks };
+    const hasLocalLinks = mayContainChipLinks(html, scheme, scope);
     const hasWorkspaceImages = html.includes("data-workspace-image=");
     const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
       (html.includes('data-file-path="/') || html.includes('data-file-path="~/'));
@@ -173,11 +176,8 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
         node.attrs.map((attr) => [attr.name, attr.value]),
       );
       const href = attrs["data-local-link"] ?? attrs.href;
-      if (
-        hasLocalLinks && !verbatim && node.tagName === "a" &&
-        href &&
-        parseLocalLink(href)?.scheme === scheme
-      )
+      const link = hasLocalLinks && !verbatim && node.tagName === "a" && href ? chipLink(href, scheme) : null;
+      if (link && chipLinkInScope(link, scope))
         return (
           <LocalLinkPill key={key} href={href} />
         );
@@ -208,7 +208,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
       if (node.tagName === "img" && reference) {
         delete props["data-workspace-image"];
         if (workspaceCwd && workspaceActive)
-          return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} />;
+          return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} openable={openImages} />;
         return null;
       }
       if (VOID.has(node.tagName)) return createElement(node.tagName, { ...props, key });
@@ -225,7 +225,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
         node.childNodes.map((child, index) => render(child, index, verbatim || VERBATIM.has(node.tagName))));
     };
     return parseFragment(html).childNodes.map((node, index) => render(node, index));
-  }, [enabled, scheme, html, workspaceCwd, workspaceActive, cloud, cloudConnected]);
+  }, [enabled, cloudLinks, scheme, html, workspaceCwd, workspaceActive, openImages, cloud, cloudConnected]);
   return content === null ? (
     <div
       id={id}

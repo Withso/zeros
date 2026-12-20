@@ -6,7 +6,8 @@
 // stopping a turn, changing a mode and creating a workspace go through the
 // exact handlers a renderer reaches (AGENT_NEW_SESSION / AGENT_LOAD_SESSION /
 // AGENT_PROMPT / AGENT_STEER / AGENT_CANCEL / AGENT_SET_MODE and
-// workspace.prepareCreate → workspace.create), dispatched to a private
+// workspace.prepareCreate → workspace.create, and the sidebar's
+// workspace.rename / setStatus / archive), dispatched to a private
 // in-process receiver. Admission, persistence, turn rows, routing and
 // lifecycle gates therefore stay single-sourced in zeros-engine.ts. A
 // receiver is never registered with the router: it hears only the replies
@@ -25,7 +26,7 @@ import type {
 import { LocalOrchestrationError, type LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import { getChat, listChats, updateChatPermissionMode, upsertChat, wasChatDeleted } from "../db/chats";
 import { isHumanStopped } from "../db/local-orchestration";
-import { listProjects } from "../db/projects";
+import { listProjects, projectForRoot } from "../db/projects";
 import { runGitRead } from "../git/git-exec";
 import { getWorkspaceById } from "../git/state";
 import { listWorkspaces, whenSeedingSettled } from "../git/worktree";
@@ -398,8 +399,11 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
     },
 
     createWorkspace: async (input) => {
+      // Match desktop creation even when the registered repository has no origin.
+      const repoSlug = projectForRoot(input.repoRoot)?.repoSlug;
+      const repository = { repoRoot: input.repoRoot, ...(repoSlug ? { repoSlug } : {}) };
       const prepared = (await workspaceOp("workspace.prepareCreate", {
-        repoRoot: input.repoRoot,
+        ...repository,
         ...(input.name ? { prompt: input.name } : {}),
       })) as { workspaceId?: unknown; branch?: unknown } | null;
       if (typeof prepared?.workspaceId !== "string" || typeof prepared.branch !== "string") {
@@ -411,7 +415,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       let created: { workspaceId?: unknown; path?: unknown; branch?: unknown; setupCommand?: unknown } | null;
       try {
         created = (await workspaceOp("workspace.create", {
-          repoRoot: input.repoRoot,
+          ...repository,
           preparedId: prepared.workspaceId,
           preparedBranch: prepared.branch,
           ...(baseBranch ? { baseBranch } : {}),
@@ -472,6 +476,17 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
             connected: false,
             message: `Sign in to ${host.agentDisplayName(agentId) ?? agentId} in Zeros Settings before starting a chat with it.`,
           },
+    renameWorkspace: async (workspaceId, title) => {
+      const result = (await workspaceOp("workspace.rename", { workspaceId, title })) as { title?: unknown } | null;
+      return { title: typeof result?.title === "string" ? result.title : title };
+    },
+    setWorkspaceStatus: async (workspaceId, status) => {
+      await workspaceOp("workspace.setStatus", { workspaceId, status });
+    },
+    archiveWorkspace: async (workspaceId) => {
+      const result = (await workspaceOp("workspace.archive", { workspaceId, keepBranch: true })) as { archivedAt?: unknown } | null;
+      return { archivedAt: typeof result?.archivedAt === "number" ? result.archivedAt : null };
+    },
     removeChat: async (chatId) => {
       // A bind can outlive the prompt it was for; close it with the tab.
       const live = host.executionForChat(chatId);

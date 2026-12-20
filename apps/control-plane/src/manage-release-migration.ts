@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import type pg from "pg";
 
 import { createMigrationPool } from "./db.js";
-import { planMigrations, runMigrations } from "./migrate.js";
+import { MigrationOperatorError, planMigrations, runMigrations } from "./migrate.js";
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ROLE_TTL_SECONDS = 3600;
@@ -251,8 +251,10 @@ export async function releaseMigration(
       await pool.end();
     }
   } catch (error) {
-    // Never surface a driver message: it can quote the connection string.
-    failure = error instanceof ReleaseMigrationError ? error : new ReleaseMigrationError("Migration step failed: database error");
+    // Never surface a driver message: it can quote the connection string. A migration's operator instruction is
+    // the runner's own fixed text.
+    failure = error instanceof ReleaseMigrationError ? error
+      : new ReleaseMigrationError(`Migration step failed: ${error instanceof MigrationOperatorError ? error.message : "database error"}`);
   } finally {
     const removed = await deps.planetScale("DELETE", `${branchPath}/roles/${role.id}`).catch(() => ({ status: 0, body: null }));
     role.password = "";

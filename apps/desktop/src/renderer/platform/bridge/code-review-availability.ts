@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
 import { cloudTargetForValue, cloudWorkspaceKey, type CloudWorkspaceTarget } from "./cloud-workspace-key";
 import { hasCloudGithubPrCapability } from "../cloud-github-pr-capability";
 import { getActiveBridge, onActiveBridgeChange } from "./active-bridge";
@@ -19,13 +19,13 @@ export function codeReviewTarget({ cwd, workspaceId }: ReviewContext): CloudWork
 export function codeReviewAvailable(context: ReviewContext, capability = "code-review-v1"): boolean {
   const target = codeReviewTarget(context);
   if (target === false) return false;
-  if (!target && capability !== CODE_REVIEW_DELETE_CAPABILITY) return true;
+  if (!target && capability !== CODE_REVIEW_DELETE_CAPABILITY && capability !== CODE_REVIEW_FILE_EDIT_CAPABILITY) return true;
   return getActiveBridge()?.supportsEngineCapability?.(
     capability, target ? cloudWorkspaceKey(target) : undefined,
   ) === true;
 }
 
-export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, active: boolean, capability?: typeof CODE_REVIEW_DELETE_CAPABILITY): boolean {
+export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, active: boolean, capability?: typeof CODE_REVIEW_DELETE_CAPABILITY | typeof CODE_REVIEW_FILE_EDIT_CAPABILITY): boolean {
   const subscribe = useCallback((listener: () => void) => {
     const target = codeReviewTarget({ cwd, workspaceId });
     if (!active || target === false || (!target && !capability)) return () => {};

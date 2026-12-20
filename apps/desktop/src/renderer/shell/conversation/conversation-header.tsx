@@ -1,6 +1,6 @@
 // conversation-pane.tsx mounts this hidden for the Open In and Copy Path shortcuts.
 
-import { handleCopyPathKey } from "./copy-path-shortcut";
+import { handleCopyPathKey, isEditableTarget } from "./copy-path-shortcut";
 import React, {
   useCallback,
   useEffect,
@@ -40,8 +40,10 @@ import {
   FINDER_APP_ID,
   TERMINAL_APP_ID,
   detectedIdeApps,
+  ensureDetectedOpenApps,
   findOpenApp,
   getDetectedOpenApps,
+  openItemWithApp,
   openPathWithApp,
   refreshDetectedOpenApps,
   resolveOpenInDefault,
@@ -51,6 +53,7 @@ import {
   type DetectedOpenApp,
 } from "../../platform/open-apps";
 import { canOpenPathLocally } from "../../platform/app";
+import { shownWorkbenchFile } from "../workbench/shown-file";
 import { OpenAppIcon } from "../../features/agent/open-app-icon";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
 import { useProjectDisplayName } from "../../state/use-project-display-name";
@@ -104,16 +107,6 @@ function useResolvedContext(folder: string | null): ResolvedContext {
   return { project, workspace };
 }
 
-/** True when a key event originates from a surface that owns typing —
- *  the ⌘C copy-path shortcut must never hijack a real copy there
- *  (composer, rename input, xterm's hidden textarea, …). */
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
-
 // OpenAppIcon lives in features/agent/open-app-icon.tsx (also used by the
 // settings page's agent-config "Open in" menu); re-exported here for
 // existing importers.
@@ -125,6 +118,16 @@ interface OpenInDropdownProps {
   path: string;
 }
 
+/** A file the side panel shows opens on its own; Finder reveals it. */
+async function openShownFileWith(app: DetectedOpenApp, file: { folder: string; path: string }) {
+  try {
+    await openItemWithApp(app.id, { path: file.path, root: { kind: "local", folder: file.folder } });
+  } catch (err: unknown) {
+    toast.error(`Couldn't open ${file.path} in ${app.name}: ${err instanceof Error ? err.message : String(err)}`);
+    void refreshDetectedOpenApps();
+  }
+}
+
 /** Everything the "Open in" surfaces need for a given target `path`: the
  *  resolved app rows, the current default, and the open / re-point / copy
  *  actions (all bound to `path`). Shared by the topbar split button and
@@ -133,11 +136,10 @@ function useOpenInMenu(path: string) {
   const detected = useDetectedOpenApps();
   const defaultId = useOpenInDefaultId();
 
-  // Cold cache (first run after this feature ships / fresh profile):
-  // detection normally runs at workspace creation, so probe once here
-  // for workspaces that predate the feature.
+  // Detection normally runs at workspace creation; probe here on a cold
+  // cache or one detected before the app registry last grew.
   useEffect(() => {
-    if (getDetectedOpenApps() === null) void refreshDetectedOpenApps();
+    void ensureDetectedOpenApps();
   }, []);
 
   const ides = detectedIdeApps(detected);
@@ -262,15 +264,16 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
  *  default and its logo takes over the trigger. Also the sole owner of
  *  the ⌘O / ⌘C shortcuts (the pane-menu submenu is a pure visual entry
  *  point; see OpenInSubmenu). */
-function OpenInDropdown({ path }: OpenInDropdownProps) {
+export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { sidePanelOpen: boolean }) {
   const menu = useOpenInMenu(path);
   const { defaultApp, defaultId, openWith, handleCopyPath } = menu;
   const workspacePageActive = useWorkspaceStore(
     (state) => state.activePage === "workspace",
   );
 
-  // ⌘O — open in the current default app. Reaches the renderer because
-  // the native menu's Open Folder… accelerator moved to ⌘⇧O (menu.ts).
+  // ⌘O — open in the current default app: the file the side panel shows,
+  // else the workspace. Reaches the renderer because the native menu's
+  // Open Folder… accelerator moved to ⌘⇧O (menu.ts).
   useEffect(() => {
     if (!menu.canOpenLocally) return;
     const handler = (e: KeyboardEvent) => {
@@ -279,11 +282,14 @@ function OpenInDropdown({ path }: OpenInDropdownProps) {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (!matchesShortcutLetter(e, "o")) return;
       e.preventDefault();
-      void openWith(resolveOpenInDefault(getDetectedOpenApps(), defaultId));
+      const app = resolveOpenInDefault(getDetectedOpenApps(), defaultId);
+      const file = sidePanelOpen ? shownWorkbenchFile(useWorkspaceStore.getState()) : null;
+      if (file && canOpenPathLocally(file.folder)) void openShownFileWith(app, file);
+      else void openWith(app);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally]);
+  }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally, sidePanelOpen]);
 
   // ⌘C — copy the worktree path, but ONLY when it can't be a real copy.
   useEffect(() => {
@@ -419,11 +425,14 @@ export interface ConversationHeaderProps {
    *  collapse button can live as a real DOM descendant of this drag
    *  region; sibling overlays do not subtract from it. */
   onToggleWorkbench?: () => void;
+  /** ⌘O opens the file the open side panel shows instead of the workspace. */
+  sidePanelOpen?: boolean;
 }
 
 export function ConversationHeader({
   workbenchCollapsed = false,
   onToggleWorkbench,
+  sidePanelOpen = false,
 }: ConversationHeaderProps = {}) {
   // Resolve the folder inside the selector, so the topbar re-renders only when it
   // changes. selectActiveFolder falls back to the persisted folder, so a fresh
@@ -475,7 +484,7 @@ export function ConversationHeader({
         </span>
         <span className={WORKSPACE_NAME_CLS}>{workspaceLabel}</span>
       </div>
-      {nativeReady && <OpenInDropdown path={openInPath} />}
+      {nativeReady && <OpenInDropdown path={openInPath} sidePanelOpen={sidePanelOpen} />}
       {workbenchCollapsed && onToggleWorkbench && (
         <WorkbenchToggleButton
           workbenchCollapsed

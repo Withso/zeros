@@ -48,7 +48,7 @@ export class DesignInstanceHostStyleError extends Error {
 }
 
 /** Whether the canvas's style tools (padding and gap handles with their
- * entry, the motion timeline) stay away from a selection: any of it is an
+ * entry) stay away from a selection: any of it is an
  * instance host, which takes only size and place, or a part or slot, which
  * take nothing. Their writes would be refused, so they are not offered. */
 export function designCanvasStyleToolsBlocked(

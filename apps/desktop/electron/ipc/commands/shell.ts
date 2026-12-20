@@ -5,6 +5,7 @@
 // Native shell commands:
 //   shell_open_url          — open an http(s) URL in default browser
 //   reveal_in_finder        — open a folder or highlight a file in Finder
+//   open_item_default       — open a workspace file in its default app
 //   open_in_terminal        — launch Terminal.app at a directory
 //   open_install_terminal   — run a whitelisted shell command in Terminal
 //
@@ -16,6 +17,7 @@ import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync,
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
+import { openMediaFile, openSavedMedia } from "../../media-saves";
 import { isKnownInstallCommand, trustedInstallLogin } from "../../../src/engine/agents/install-commands";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { withoutLocalDevelopment } from "../../../src/engine/env/local-development";
@@ -158,6 +160,22 @@ export const resolveOpenItem: CommandHandler = (args, event) => {
   }
 };
 
+// Opening must never run workspace code: scripts, apps, installers, links and
+// executables launch or redirect instead of showing a document.
+const LAUNCHABLE_FILE =
+  /\.(?:app|command|tool|terminal|sh|bash|zsh|csh|tcsh|ksh|fish|pkg|mpkg|dmg|scpt|scptd|applescript|workflow|action|prefpane|webloc|inetloc|fileloc|url|desktop|jar|py|rb|pl|php|js|mjs|cjs|exe|bat|cmd|ps1|vbs|msi)$/i;
+
+/** Open a regular workspace file with the Mac's default app for its type. */
+export const openItemDefault: CommandHandler = async (args, event) => {
+  const item = resolveWorkspaceItem({ ...args, item: true }, event).path;
+  const stat = statSync(item);
+  if (!stat.isFile()) throw new Error("Only files open in their default app.");
+  if (LAUNCHABLE_FILE.test(item) || (stat.mode & 0o111) !== 0)
+    throw new Error("This file can run code. Reveal it in Finder to open it.");
+  const failure = await shell.openPath(item);
+  if (failure) throw new Error(failure);
+};
+
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
 export const revealInFinder: CommandHandler = async (args, event) => {
   if (args.item === true) {
@@ -184,6 +202,13 @@ export const revealInFinder: CommandHandler = async (args, event) => {
   ]);
   if (isPackage !== "false") throw new Error("Finder can't open a package as a workspace folder.");
   await runFinderHelper("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", folder]);
+};
+
+/** Open a workspace image or video, or one the person just saved from this
+ * window, in the Mac's default app for it. */
+export const openMediaDefault: CommandHandler = async (args, event) => {
+  if (args.item === true) return openMediaFile(resolveWorkspaceItem(args, event).path);
+  return openSavedMedia(args.saved);
 };
 
 /** Launch macOS Terminal.app at the given directory.

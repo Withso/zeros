@@ -71,4 +71,24 @@ describe("Local link metadata reads", () => {
       );
     }
   });
+  it("ignores a remote host's rows, keeping Local rows unchanged", async () => {
+    const project = { id: "p1", repoRoot: "/Users/me/app", repoSlug: "me/app" };
+    const workspace = { id: "w1", path: "/Users/me/app-w1", repoRoot: "/Users/me/app", repoSlug: "me/app" };
+    const chat = { id: "c1", folder: "/Users/me/app", title: "remote: notes" };
+    const rows = {
+      projects: [project, { ...project, id: "p2", repoRoot: "remote://host-1/ws-1" }],
+      workspaces: [workspace, { ...workspace, id: "w2", path: "remote://host-1/ws-1", placement: "local" },
+        { ...workspace, id: "w3", placement: "remote" }],
+      chats: [chat, { ...chat, id: "c2", folder: "remote://host-1/ws-1" },
+        { ...chat, id: "remote:host-1:ws-1:c3" }, { ...chat, id: "c4", parentChatId: "remote:bad" }],
+    };
+    const client = {
+      executionIdentity: { kind: "local" },
+      request: vi.fn(async (message: { op: string }) => {
+        const key = message.op === "project.list" ? "projects" : message.op === "workspace.list" ? "workspaces" : "chats";
+        return { type: "WORKSPACE_RESPONSE", result: { [key]: rows[key] } };
+      }),
+    } as unknown as RuntimeClient;
+    expect(await readLocalLinkSnapshot(client)).toEqual({ projects: [project], workspaces: [workspace], chats: [chat] });
+  });
 });

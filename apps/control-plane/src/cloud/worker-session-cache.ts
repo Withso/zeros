@@ -33,7 +33,7 @@ const MAX_MOVED = 100_000;
  * it never decides whether a pin is returned, so it carries no trigger. */
 export const WORKER_SESSION_CACHE_INPUTS = {
   cloud_v2_workspaces: { columns: ["id", "worker_token_hash", "worker_boot_id", "state", "execution_mode", "access_epoch", "login_revision",
-    "org_id", "creator_user_id", "archived_at", "execution_transition_id"], insert: false },
+    "org_id", "creator_user_id", "archived_at", "execution_transition_id", "bot_parent"], insert: false },
   cloud_workspace_environment_current_pins: { columns: "all", insert: true },
   cloud_v2_github_sources: { columns: ["workspace_id", "source_repository", "repository_id"], insert: true },
   organizations: { columns: ["id", "deleted_at", "cloud_workspaces_allowed", "is_personal", "created_by"], insert: false },

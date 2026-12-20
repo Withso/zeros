@@ -29,8 +29,7 @@ import { EventStripe } from "./renderers/event-stripe";
 import { MessageView } from "./renderers";
 import type { RendererContext } from "./renderers";
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
-import type { BackgroundTask, WorkflowProgress } from "../../platform/bridge/agent-events";
-import { BackgroundTasksWaitingLine } from "./background-task-activity";
+import type { WorkflowProgress } from "../../platform/bridge/agent-events";
 import { useTurnSequence } from "./use-turn-sequence";
 import { TurnDisclosureProvider, useTurnDisclosure } from "./turn-disclosures";
 import type { TurnSegment } from "./turn-partition";
@@ -44,8 +43,11 @@ import { PROVISIONAL_WAIT_MS, provisionalCallSince } from "./renderers/tool-read
 import { RevealHeldContext } from "./renderers/use-text-reveal";
 import { prefersReducedMotion } from "@/renderer/shared/ui/motion/soft-motion";
 import { useShowInBetweenMessages } from "../settings/in-between-messages";
+import { useShowAllSteps } from "../settings/show-all-steps";
 import { tailIndicators } from "./tail-indicators";
 import { WorkflowActivity } from "./workflow-activity";
+import { CLOUD_COMPUTER_WAIT_LABEL } from "./cloud-prompt-presentation";
+import { useCloudComputerWait } from "./use-cloud-computer-wait";
 
 interface TurnEventListProps {
   events: AgentMessage[];
@@ -78,8 +80,6 @@ interface TurnEventListProps {
   /** Provider-turn start fallback for an adopted live turn whose newest visual
    * segment has not received an event yet. */
   activityStartedAt?: number;
-  /** Claude's quiet continuation belongs below the settled output/footer. */
-  backgroundTasks?: BackgroundTask[];
   surfaceActive?: boolean;
   /** Newest foreground workflow for this exact session. It renders only at
    * the live visual tail, directly above the ordinary agent shimmer. */
@@ -90,6 +90,8 @@ interface TurnEventListProps {
    *  as a TurnContainer sibling it picked up the container's gap-4 (a ~20px gap
    *  the user flagged). Null/absent for turns with no footer. */
   footer?: ReactNode;
+  /** Cloud: when this turn's message was sent, while the running workspace has not begun it. */
+  cloudWaitingSince?: number;
   ctx: RendererContext;
 }
 
@@ -102,11 +104,11 @@ export const TurnEventList = memo(function TurnEventList({
   showActivity = true,
   activityEvents,
   activityStartedAt,
-  backgroundTasks,
   surfaceActive = true,
   workflow,
   onStopWorkflow,
   footer,
+  cloudWaitingSince,
   ctx,
   endedNaturally = false,
 }: TurnEventListProps) {
@@ -137,8 +139,10 @@ export const TurnEventList = memo(function TurnEventList({
     (ctx.hasBlockingQuestion ?? ctx.pendingQuestionToolCallIds.size > 0) || !!ctx.pendingPermission;
   const tail = tailIndicators({ live, showActivity, awaitingUserInput });
   const showShimmer = tail.shimmer && surfaceActive;
+  // The turn's own element: the wait's clock runs only while it is visible in a foreground window.
+  const root = useRef<HTMLDivElement>(null);
+  const waitingOnComputer = useCloudComputerWait(showShimmer ? cloudWaitingSince : undefined, root);
   const [gibberish] = useExperimentalFeature("gibberishAgentThinking");
-  const showBackgroundWaiting = isActive && showActivity && !live && !awaitingUserInput && !!backgroundTasks?.length;
   const workflowRow =
     tail.workflow && workflow && onStopWorkflow
       ? { workflow, onStop: onStopWorkflow }
@@ -147,7 +151,6 @@ export const TurnEventList = memo(function TurnEventList({
   // When the turn stops (by the user, by itself, failed or interrupted) the
   // transcript is simply in its settled state: every dissolve, rise and glide
   // still running in the turn ends at once, before the next paint.
-  const root = useRef<HTMLDivElement>(null);
   const wasLive = useRef(live);
   useLayoutEffect(() => {
     if (wasLive.current && !live && root.current) settleTurnMotion(root.current);
@@ -178,7 +181,6 @@ export const TurnEventList = memo(function TurnEventList({
   if (
     sequence.length === 0 &&
     !showShimmer &&
-    !showBackgroundWaiting &&
     !workflowRow &&
     !footer
   ) {
@@ -203,6 +205,7 @@ export const TurnEventList = memo(function TurnEventList({
           shimmer={showShimmer ? {
             startedAt: pickStartedAt(activityEvents ?? events, activityStartedAt),
             gibberish,
+            waitingOnComputer,
           } : null}
         />
         {showShimmer && ctx.chatId && <ActingAs chatId={ctx.chatId} active={surfaceActive} />}
@@ -212,13 +215,6 @@ export const TurnEventList = memo(function TurnEventList({
             hovered row and the badge. */}
         {footer && sequence.at(-1)?.kind === "working" && <div aria-hidden="true" className="h-1 shrink-0" />}
         {footer}
-        {showBackgroundWaiting && (
-          <BackgroundTasksWaitingLine
-            tasks={backgroundTasks!}
-            startedAt={pickStartedAt(activityEvents ?? events, activityStartedAt)}
-            active={surfaceActive}
-          />
-        )}
       </div>
     </TurnDisclosureProvider>
   );
@@ -284,7 +280,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
   tailLive: boolean;
   loaderVisible: boolean;
   workflowRow: ReactNode;
-  shimmer: { startedAt: number; gibberish: boolean } | null;
+  shimmer: { startedAt: number; gibberish: boolean; waitingOnComputer?: boolean } | null;
   /** A newer call not drawn yet (its description is still streaming). */
   pendingCall: { since: number; long: boolean } | null;
 }) {
@@ -308,7 +304,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
   const shown = heldTail ? sequence.slice(0, -1) : sequence;
   const heldLong = useHeldTooLong(heldTail ? tailMessage!.id : null);
   const last = shown.at(-1);
-  const [tailOpen] = useTurnDisclosure<boolean>(last?.kind === "working" ? last.key : "", "group", false);
+  const [tailOpen] = useTurnDisclosure<boolean>(last?.kind === "working" ? last.key : "", "group", useShowAllSteps());
   // The tail's still-streaming thought shows only once its description has
   // settled; a Local thought grows without re-rendering this feed, so read it
   // live (this re-renders once, when the description is known).
@@ -320,6 +316,8 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
     thoughtReady: (event) => event === streamingThought ? thoughtPreview !== undefined : streamingThoughtReady(event) });
   const reconnect = useReconnectPhase(named.kind === "status" && isTransientConnectionNotice(named.event) ? named.event.id : null);
   const subject = settledLoaderLine(named, { heldLong, pendingCall, reconnect });
+  // A cloud message its workspace has not begun has no work to name: the line says what it waits on, not a timer.
+  const waitingLabel = subject.kind === "timer" && shimmer?.waitingOnComputer ? CLOUD_COMPUTER_WAIT_LABEL : undefined;
   // A lone work row (a call or a thought) lives on the loader line instead.
   const loneCallId = (subject.kind === "tool" || subject.kind === "thinking") && last &&
     !isWorkingGroup(workingFeedEvents(last.events))
@@ -369,7 +367,9 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
             bare={subject.kind === "bare"}
             resetKey={reenterKey}
             tucked={tucked}
-            subject={subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
+            label={waitingLabel}
+            subject={waitingLabel ? { key: "cloud-computer-wait", label: waitingLabel }
+              : subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
               ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject}
                 source={ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined} /> }
               : null}

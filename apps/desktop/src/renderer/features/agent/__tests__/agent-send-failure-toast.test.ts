@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSendFailureInput } from "../agent-send-failure-toast";
 
 type Slot = { cwd: string; messages: { id: string }[]; cloudSendWait?: { state: string; turnId?: string } };
-const mocks = vi.hoisted(() => ({ error: vi.fn(), log: vi.fn(), sessions: {} as Record<string, Slot> }));
+const mocks = vi.hoisted(() => ({ error: vi.fn(), log: vi.fn(), sessions: {} as Record<string, Slot>, unarchive: vi.fn(() => true),
+  background: vi.fn((_chatId: string, options: object) => options) }));
+vi.mock("../../../state/archive-actions", () => ({ unarchiveWorkspaceForFolder: mocks.unarchive }));
+vi.mock("../../../platform/notify-user", () => ({ backgroundChatToast: mocks.background }));
 vi.mock("../../../shared/ui/primitives/elements/toast", () => ({ toast: { error: mocks.error } }));
 vi.mock("../../../platform/observability/logging/renderer-log", () => ({ logEvent: mocks.log }));
 vi.mock("../sessions-store", () => ({ useSessionsStore: { getState: () => ({ sessions: mocks.sessions }) } }));
@@ -95,7 +98,7 @@ describe("agent send failure toasts", () => {
     ["workspace_start_timeout", "Workspace is still starting", "Retry"],
     ["workspace_stopped", "Cloud workspace stopped", "Retry"],
     ["user_stopped", "Stopped before sending", undefined],
-    ["workspace_archived", "Cloud workspace is archived", undefined],
+    ["workspace_archived", "Cloud workspace is archived", "Unarchive"],
     ["workspace_unavailable", "Cloud workspace is unavailable", "Retry"],
     ["unknown", "Message wasn't sent", undefined],
   ] as const)("presents %s with only its relevant action", (reason, message, label) => {
@@ -108,6 +111,29 @@ describe("agent send failure toasts", () => {
       options.action.onClick();
       expect(retry).toHaveBeenCalledOnce();
     }
+  });
+
+  it("unarchives the workspace from the archived error without sending anything", async () => {
+    const retry = vi.fn();
+    notify(input(undefined, { reason: "workspace_archived", onRetry: retry }));
+    const [, options] = mocks.error.mock.calls[0];
+    expect(options.description).toBe("Unarchive the workspace before sending again.");
+    options.action.onClick();
+    await vi.waitFor(() => expect(mocks.unarchive).toHaveBeenCalledExactlyOnceWith(folder));
+    expect(retry).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledOnce();
+
+    mocks.unarchive.mockReturnValueOnce(false);
+    options.action.onClick();
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenLastCalledWith("Couldn't find this workspace", expect.any(Object)));
+  });
+
+  it("passes its text and action through the background chat context, so Retry keeps the one action slot", () => {
+    mocks.background.mockImplementationOnce((_chatId, options) => ({ ...options, description: `Workspace · ${(options as { description: string }).description}` }));
+    notify(input(undefined, { reason: "queued_timeout", onRetry: vi.fn() }));
+    expect(mocks.background).toHaveBeenCalledExactlyOnceWith("chat", expect.objectContaining({ action: expect.objectContaining({ label: "Retry" }) }));
+    expect(mocks.error.mock.calls[0]![1]).toMatchObject({ description: "Workspace · Try sending again when the workspace is ready.",
+      action: { label: "Retry" } });
   });
 
   it("shares queue UUID dedupe with the promoted turn, even when its failure reason changes", () => {

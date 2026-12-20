@@ -1,3 +1,9 @@
+import * as parent from "../bot-parent";
+import { GithubBroker } from "../credentials/github";
+import * as identity from "../credentials/git-identity";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { randomUUID } from "node:crypto";
 import { WorkspaceError } from "../workspace/scope";
 import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
@@ -1104,4 +1110,160 @@ it("prompt-begin-ack-v1: a delivery the fallback ack finds cancelled never reach
   await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "cancelled")).toBe(true);
   expect(relay.calls.filter(call => call.op === "begin")).toHaveLength(1);
   expect(f.driver.prompts).toHaveLength(0);
+});
+
+it.each(["claude", "cursor"] as const)("admits only the configured %s Bot turn and delivers solely via its live private grant", async agentId => {
+  const f = await repositoryFixture(), chatId = randomUUID();
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}), botSource: vi.fn(async () => ({})) });
+  const drivers: FakeDriver[] = [];
+  const setupRunner = vi.fn(async () => { throw new Error("Unexpected setup"); });
+  const worker = new CloudWorker({ directory: f.state, transport: relay, homeDirectory: f.directory, setupRunner,
+    prepareCheckout: async () => ({ createdBranch: true }), workspaceServices: { watch: false },
+    drivers: { [agentId]: () => { const d = new FakeDriver(); drivers.push(d); return d; } } });
+  workers.push(worker); worker.start();
+  const bound = { ...config, workspace: { ...f.scope.workspace, setup: "echo unexpected" }, promptOutbox: 1, agentInteractions: 1,
+    api: { url: "https://api.example.test", token: "zw2a_" + "a".repeat(43) }, localCommands: 1, notifyUser: 1,
+    mcpServers: [{ id: randomUUID(), name: "external", transport: "http", url: "https://mcp.example.test", auth: "none" }],
+    botParent: { chatId, fast: false }, agents: { [agentId]: { apiKey: "fixture-parent-agent" } } };
+  await relay.receive(bound);
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  await relay.request(CLIENT_A, browserFrame("AGENT_NEW_SESSION", { chatId, agentId, cwd: f.scope.key }));
+  await relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "files.list", params: {} }));
+  expect(relay.bridge()).toEqual([]);
+  const first = delivery(randomUUID(), chatId, "0", "1", "claude");
+  first.payload.prompt[0].text = JSON.stringify({ instructions: "Inspect tests", message: "What failed?" });
+  Object.assign(first.payload, { agentId, model: agentId === "cursor" ? "default" : "claude-haiku-4-5", permissionMode: "plan" });
+  const wrong = delivery(randomUUID(), randomUUID(), "0", "1", "claude");
+  Object.assign(wrong.payload, { agentId, permissionMode: "plan" });
+  const elevated = delivery(randomUUID(), chatId, "0", "1", "claude");
+  Object.assign(elevated.payload, { agentId, permissionMode: "bypass" });
+  const malformed = delivery(randomUUID(), chatId, "0", "1", "claude");
+  Object.assign(malformed.payload, { agentId, permissionMode: "plan" });
+  const codex = delivery(randomUUID(), chatId);
+  Object.assign(codex.payload, { permissionMode: "plan", prompt: first.payload.prompt });
+  relay.enqueue({ prompts: [wrong, elevated, malformed, codex, first], stops: [] });
+  await expect.poll(() => drivers[0]?.prompts.length, { timeout: 3000 }).toBe(1);
+  expect(relay.calls.filter(x => x.op === "outcome" && x.body.state === "failed")).toHaveLength(4);
+  expect(drivers[0]!.prompts[0]).toEqual(first.payload.prompt);
+  const opened = drivers[0]!.opened!;
+  expect(opened).toMatchObject({ botParent: true, modeId: "plan", fast: false });
+  expect(opened.cwd).not.toBe(f.root);
+  for (const key of ["zerosEnvironment", "application", "gitEnvironment", "onPermission"]) expect(opened).not.toHaveProperty(key);
+  expect(setupRunner).not.toHaveBeenCalled();
+  expect(Object.keys(opened.mcpServers!)).toEqual(["zeros_workspace"]);
+  const server = opened.mcpServers!.zeros_workspace;
+  const client = new Client({ name: "bot-test", version: "1" });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+    expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"]);
+    const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+    expect((await call("CallWorkspaceTool", { operation: "workspace.create" })).isError).toBe(true);
+    expect((await call("ListProjects", {})).isError).toBe(true);
+    expect(JSON.stringify(await call("ListProjectFiles", {}))).toContain("readme.txt");
+    expect(JSON.stringify(await call("ReadProjectFile", { repository: "fixture/repo", path: "readme.txt" }))).toContain("initial");
+    expect(relay.botSource).not.toHaveBeenCalled();
+    expect((await call("ReplyToOwner", { text: "fake", chatId })).isError).toBe(true);
+    expect(relay.botReply).not.toHaveBeenCalled();
+    const answer = { text: "Ready", file: { name: "report.md", markdown: "# Evidence" } };
+    await Promise.all([call("ReplyToOwner", answer), call("ReplyToOwner", answer)]);
+    expect(relay.botReply).toHaveBeenCalledExactlyOnceWith({ ...answer, chatId, userMessageId: first.payload.userMessageId,
+      deliveryId: first.deliveryId }, expect.any(AbortSignal));
+    expect((await call("ReplyToOwner", { text: "different" })).isError).toBe(true);
+    drivers[0]!.complete();
+    await expect.poll(() => relay.calls.some(x => x.op === "outcome" && x.body.state === "completed")).toBe(true);
+    const next = delivery(randomUUID(), chatId, "0", "2", "claude");
+    next.payload.prompt[0].text = JSON.stringify({ instructions: null, message: "Check again" });
+    Object.assign(next.payload, { agentId, model: first.payload.model, permissionMode: "plan" });
+    relay.enqueue({ prompts: [next], stops: [] });
+    await expect.poll(() => drivers[1]?.prompts.length).toBe(1);
+    expect(drivers[1]?.opened?.mcpServers?.zeros_workspace.url).not.toBe(server.url);
+    await expect(call("ReplyToOwner", answer)).rejects.toThrow();
+    expect(relay.botReply).toHaveBeenCalledTimes(1);
+    const nextClient = new Client({ name: "bot-follow-up", version: "1" });
+    const fresh = drivers[1]!.opened!.mcpServers!.zeros_workspace;
+    try {
+      await nextClient.connect(new StreamableHTTPClientTransport(new URL(fresh.url), { requestInit: { headers: fresh.headers } }));
+      relay.enqueue({ prompts: [], stops: [{ chatId, epoch: "1" }] });
+      await expect.poll(() => relay.calls.some(x => x.op === "stop-ack")).toBe(true);
+      await expect(nextClient.callTool({ name: "ReplyToOwner", arguments: { text: "Late reply" } })).rejects.toThrow();
+      expect(relay.botReply).toHaveBeenCalledTimes(1);
+    } finally { await nextClient.close(); }
+    await expect(relay.receive({ ...bound, botParent: undefined })).rejects.toThrow();
+  } finally { await client.close(); }
+});
+
+it.each(["shared", "codex", "multiple", "no delivery"] as const)("refuses a %s parent configuration before provider or checkout setup", async kind => {
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}) });
+  const directory = await mkdtemp(join(tmpdir(), "zeros-parent-"));
+  directories.push(directory);
+  const prepareCheckout = vi.fn(async () => {});
+  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout });
+  workers.push(worker); worker.start();
+  await expect(relay.receive({ ...config, botParent: { chatId: randomUUID(), fast: false }, agentInteractions: 1,
+    ...(kind === "shared" ? { actingUser: 1 } : {}), ...(kind === "no delivery" ? {} : { promptOutbox: 1 }),
+    agents: kind === "codex" ? config.agents : { cursor: { apiKey: "fixture" }, ...(kind === "multiple" ? config.agents : {}) } }))
+    .rejects.toThrow();
+  expect(prepareCheckout).not.toHaveBeenCalled();
+});
+
+const botHome = {
+  ...config, workspace: { ...config.workspace, repository: "bot", checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [] },
+  botParent: { chatId: randomUUID(), fast: false, projectless: true }, promptOutbox: 1, agentInteractions: 1,
+  agents: { claude: { apiKey: "fixture-parent-agent" } },
+};
+
+it("runs a projectless Bot turn without checkout, setup, Git or GitHub credentials", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-projectless-"));
+  directories.push(directory);
+  const prepare = parent.prepareBotHome, home = join(directory, "bot");
+  const prepared = vi.spyOn(parent, "prepareBotHome").mockImplementation(() => prepare(home));
+  const broker = vi.spyOn(GithubBroker.prototype, "start"), gitIdentity = vi.spyOn(identity, "configureGitIdentity");
+  const unexpected = vi.fn(async (): Promise<never> => { throw new Error("Unexpected repository operation"); });
+  const projectId = randomUUID(), repository = "fixture/repo", revision = "a".repeat(40);
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}),
+    botSource: vi.fn(async () => ({ repository, revision, paths: ["README.md"], total: 1 })) });
+  const driver = new FakeDriver();
+  const worker = new CloudWorker({ directory, transport: relay, homeDirectory: directory, drivers: { claude: () => driver },
+    prepareCheckout: unexpected, cloneCheckout: unexpected, setupRunner: unexpected, workspaceServices: { run: unexpected } });
+  workers.push(worker); worker.start();
+  await relay.receive(botHome);
+  await relay.receive({ ...botHome, loginRevision: "1" });
+  expect(prepared).toHaveBeenCalledWith("/home/user/bot");
+  expect(await readdir(home)).toEqual([]);
+  const chatId = botHome.botParent.chatId, first = delivery(randomUUID(), chatId, "0", "1", "claude");
+  first.payload.prompt[0].text = JSON.stringify({ instructions: null, message: "What does the project do?" });
+  Object.assign(first.payload, { permissionMode: "plan", model: "claude-haiku-4-5" });
+  relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => driver.prompts.length).toBe(1);
+  expect(driver.opened).toMatchObject({ botParent: "projectless", modeId: "plan" });
+  const server = driver.opened!.mcpServers!.zeros_workspace;
+  const client = new Client({ name: "bot-test", version: "1" });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["ListProjects", "ListProjectFiles", "ReadProjectFile", "ReplyToOwner"]);
+    const turn = { chatId, userMessageId: first.payload.userMessageId, deliveryId: first.deliveryId };
+    const answer = { text: "Done", results: [{ kind: "git", repository, revision }] };
+    const reply = () => client.callTool({ name: "ReplyToOwner", arguments: answer });
+    expect((await reply()).isError).toBe(true);
+    expect(relay.botReply).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: "ListProjectFiles", arguments: { projectId, repository } })).isError).toBe(false);
+    expect(relay.botSource).toHaveBeenCalledWith({ ...turn, query: { kind: "files", projectId, repository } }, expect.any(AbortSignal));
+    expect((await reply()).isError).toBe(false);
+    expect(relay.botReply).toHaveBeenCalledWith({ ...turn, ...answer }, expect.any(AbortSignal));
+    driver.complete();
+    await until(() => relay.calls.some(call => call.op === "outcome")).toBe(true);
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(broker).not.toHaveBeenCalled();
+    expect(gitIdentity).not.toHaveBeenCalled();
+    await expect(relay.receive({ ...botHome, workspace: config.workspace, botParent: { chatId, fast: false } })).rejects.toThrow();
+  } finally { await client.close(); }
+});
+
+it("refuses a projectless binding without a source transport", async () => {
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}) });
+  const directory = await mkdtemp(join(tmpdir(), "zeros-projectless-"));
+  directories.push(directory);
+  const worker = new CloudWorker({ directory, transport: relay });
+  workers.push(worker); worker.start();
+  await expect(relay.receive(botHome)).rejects.toThrow(/source/i);
 });

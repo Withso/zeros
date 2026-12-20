@@ -20,5 +20,5 @@ afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 it.each([null, "organization"])("runs an ordinary Local fetch (owner=%s)", async organizationId => {
   fixture.workspace.organizationId = organizationId;
   expect(await fetch({ workspaceId: "local", prune: true })).toEqual({ summary: "" });
-  expect(fixture.git).toHaveBeenCalledExactlyOnceWith(root, ["fetch", "--prune", "origin"], { timeoutMs: 60000 });
+  expect(fixture.git).toHaveBeenCalledExactlyOnceWith(root, ["fetch", "--prune", "origin"], { timeoutMs: 60000, offerGithubHttps: true });
 });

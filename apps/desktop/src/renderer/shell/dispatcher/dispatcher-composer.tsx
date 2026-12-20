@@ -35,10 +35,12 @@ import {
 } from "lucide-react";
 
 import { Button } from "../../shared/ui";
+import { Tooltip } from "../../shared/ui/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import {
@@ -71,8 +73,18 @@ import {
 } from "../../features/agent/composer-shell";
 import { cn } from "../../shared/ui/cn";
 import { AddedDirectories } from "../../features/agent/added-directories";
+import { useAttachFilesShortcut } from "../../features/agent/use-attach-files-shortcut";
+import { ComposerResizeEdge } from "../../features/agent/composer-resize-edge";
 import { WorkspaceDirectoryPicker } from "../../features/agent/workspace-directory-picker";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import type { AvailableCommand } from "../../platform/bridge/agent-events";
+import {
+  agentCommandCatalog,
+  agentCommandCatalogKey,
+  fetchAgentCommandCatalog,
+  loadAgentCommandCatalog,
+} from "../../platform/agent-command-catalog";
+import { useCachedRead } from "../../state/use-cached-read";
 import type { ChatEffort, ChatPermissionMode } from "../../state/store";
 import type { DesignDirectoryTarget } from "../../state/design-directory-target";
 import type { WorkspaceMode } from "../../shared/ui/workspace-mode-header";
@@ -138,7 +150,11 @@ export interface DispatcherCreatePayload {
   additionalDirectories: string[];
   /** Only a confirmed creation may consume this exact submitted draft. */
   draft?: { key: string; revision: number };
+  /** ⌥↵: the prompt waits unsent in the new chat's composer. */
+  holdPrompt?: boolean;
 }
+
+const NO_REPOSITORY_COMMANDS: AvailableCommand[] = [];
 
 export type DispatcherComposerConfiguration = Pick<DispatcherCreatePayload,
   "selection" | "effort" | "fast" | "speed" | "permissionMode" | "lastModeId">;
@@ -238,6 +254,9 @@ export function DispatcherComposer({
   const linkedDirsRef = useRef(linkedDirs);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const openFilePicker = useCallback(() => fileInputRef.current?.click(), []);
+  useAttachFilesShortcut(cardRef, active && !designMode && !busy && draftKey !== null, openFilePicker);
 
   // Model and permission choices belong to the open Create page, so replacing
   // its scoped document must not silently reset the selected agent or model.
@@ -300,7 +319,18 @@ export function DispatcherComposer({
   // Enter / ⌘Enter route here through a ref (the editor is built once, so it
   // can't close over the latest handler directly). Declared before the editor
   // hook so the onSubmit closure resolves it; assigned below.
-  const submitRef = useRef<(afterReads?: boolean) => void>(() => {});
+  const submitRef = useRef<(afterReads?: boolean, holdPrompt?: boolean) => void>(() => {});
+  const permissionCycleRef = useRef<(() => boolean) | null>(null);
+
+  // No session exists yet, so read the chosen repository's file-based custom
+  // commands, as a started chat lists them.
+  const commandKey = agentCommandCatalogKey(cwd, agentId);
+  const commandSnapshot = useCachedRead(agentCommandCatalog, commandKey, fetchAgentCommandCatalog, {
+    maxAgeMs: 10_000, enabled: active,
+  });
+  const repositoryCommands = commandKey === null
+    ? NO_REPOSITORY_COMMANDS
+    : commandSnapshot.data ?? NO_REPOSITORY_COMMANDS;
 
   const composer = useComposerEditor({
     agentId,
@@ -309,9 +339,15 @@ export function DispatcherComposer({
     modelId: model,
     cwd,
     originUrl,
-    availableCommands: [],
+    availableCommands: repositoryCommands,
+    onSlashOpen: () => void loadAgentCommandCatalog(cwd, agentId).catch(() => {}),
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(),
+    onAltEnter: () => {
+      submitRef.current(false, true);
+      return true;
+    },
+    onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onChange: () => draftChangedRef.current(),
     initialContent: initialDraft ? { json: initialDraft.json ?? textToDoc(initialDraft.text), attachments: initialDraft.attachments } : undefined,
     attachmentImagesActive: active,
@@ -449,7 +485,7 @@ export function DispatcherComposer({
     draftChangedRef.current();
   };
 
-  submitRef.current = (afterReads = false) => {
+  submitRef.current = (afterReads = false, holdPrompt = false) => {
     if (!activeRef.current || draftKey === null || busy || disabled || readingAttachmentsRef.current) return;
     if (designMode) {
       // Switched to Design while the frames were read: that was not a
@@ -465,7 +501,7 @@ export function DispatcherComposer({
         readingAttachmentsRef.current = false;
         if (!mountedRef.current) return;
         setReadingAttachments(false);
-        submitRef.current(true);
+        submitRef.current(true, holdPrompt);
       });
       return;
     }
@@ -485,6 +521,7 @@ export function DispatcherComposer({
       lastModeId: modeId,
       additionalDirectories: linkedDirs,
       ...(draftKey && saved ? { draft: { key: draftKey, revision: saved.revision } } : {}),
+      ...(holdPrompt && hasContent ? { holdPrompt: true } : {}),
     };
     readingAttachmentsRef.current = true;
     setReadingAttachments(true);
@@ -527,6 +564,7 @@ export function DispatcherComposer({
 
   return (
     <div
+      ref={cardRef}
       data-dispatcher-composer=""
       className={cn(
         "relative flex w-full min-w-0 flex-col border px-3.5 py-3",
@@ -535,6 +573,7 @@ export function DispatcherComposer({
       )}
       {...(designMode ? {} : (dragHandlers ?? {}))}
     >
+      <ComposerResizeEdge enabled={active && !designMode} />
       {/* @ / # / slash pickers anchor to this surface (position: relative). */}
       {!designMode && suggestionPopup}
       {!designMode && dragActive && (
@@ -626,14 +665,8 @@ export function DispatcherComposer({
                   </IconButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" side="top">
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      window.setTimeout(() => fileInputRef.current?.click(), 0)
-                    }
-                  >
-                    <Paperclip size={14} />
-                    Add attachment
-                  </DropdownMenuItem>
+                  {/* Opens upward: the usual action sits next to the button
+                      and starts highlighted. */}
                   {allowAdditionalDirectories && <DropdownMenuItem
                     onSelect={() =>
                       window.setTimeout(() => setWorkspacePickerOpen(true), 0)
@@ -642,6 +675,15 @@ export function DispatcherComposer({
                     <FolderInput size={14} />
                     Link workspaces
                   </DropdownMenuItem>}
+                  <DropdownMenuItem
+                    data-initial-focus=""
+                    aria-keyshortcuts="Meta+U"
+                    onSelect={() => window.setTimeout(openFilePicker, 0)}
+                  >
+                    <Paperclip size={14} />
+                    Add attachment
+                    <DropdownMenuShortcut aria-hidden="true">⌘U</DropdownMenuShortcut>
+                  </DropdownMenuItem>
                   {/* Permission modes moved OUT of this menu (2026-07-10):
                   they're cycled by the PermissionToggle in the pill row. */}
                 </DropdownMenuContent>
@@ -677,9 +719,11 @@ export function DispatcherComposer({
                   model={model}
                   currentModeId={coerceModeIdForModel(agentId, model, modeId)}
                   onSelectMode={selectNativeMode}
+                  cycleRef={permissionCycleRef}
                 />
               )}
             </PromptInputTools>
+            <Tooltip label={designMode ? undefined : "Create without sending"} shortcut="⌥↵">
             <Button
               variant="primary"
               type="submit"
@@ -698,6 +742,7 @@ export function DispatcherComposer({
                 </>
               )}
             </Button>
+            </Tooltip>
           </PromptInputToolbar>
         </PromptInputBody>
       </PromptInput>

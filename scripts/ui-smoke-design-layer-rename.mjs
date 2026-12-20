@@ -192,7 +192,7 @@ export async function runDesignLayerRenameSmoke({ page, waitFor, check }) {
   await nameInput.fill("Rejected name");
   await nameInput.press("Enter");
   await page
-    .getByText("Couldn't rename the design layer", { exact: true })
+    .getByText("Couldn’t rename the design layer", { exact: true })
     .waitFor();
   check(
     "failed rename keeps the last confirmed source name",

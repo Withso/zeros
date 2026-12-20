@@ -108,7 +108,7 @@ export function designForcedValueBrief(input: {
   return {
     label: `Change ${inline(input.label)} on ${inline(input.layer)}`,
     text: [
-      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, forced by ${where} with !important, so the Style panel cannot edit it.`,
+      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, forced by ${where} with !important, so the properties panel cannot edit it.`,
       "Remove the !important, or move the value so this layer's own value can be edited, without changing how other layers look. Tell me what you changed.",
       CODE_RULE,
     ].join("\n"),
@@ -175,6 +175,24 @@ export function designComponentAddControlBrief(input: { directory: string; file:
   };
 }
 
+/** "Create component" in the panel header: the agent turns a frame, or a
+ * layer in it, into a main component. */
+export function designCreateComponentBrief(input: { directory: string; file: string; title: string; layer?: { id: string; name: string } }): DesignAgentBrief {
+  // Not `where()`: that names a component, and this frame is not one yet.
+  const frame = `the frame ${quoted(input.title)} (${quoted(input.file)} in the Design directory ${quoted(input.directory)})`;
+  const subject = input.layer
+    ? `the layer ${quoted(input.layer.name)} (data-oid ${quoted(input.layer.id)}) in ${frame}`
+    : frame;
+  return {
+    label: `Make ${inline(input.layer?.name ?? input.title)} a component`,
+    text: [
+      `I want to make ${subject} a component. Ask me its name and which parts should be options first.`,
+      'Follow "Components" in the Zeros Design skill and "Components with options" in its format reference. Do not stage or commit.',
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
 /** A value written with a CSS function on a layer with no CSS tab (a
  * component's): the agent changes it in source. */
 export function designComputedValueBrief(input: {
@@ -191,7 +209,7 @@ export function designComputedValueBrief(input: {
   return {
     label: `Change ${inline(input.label)} on ${inline(input.layer)}`,
     text: [
-      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, written with a CSS function, so the Style panel cannot edit it. Ask me what to change first.`,
+      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, written with a CSS function, so the properties panel cannot edit it. Ask me what to change first.`,
       "Change it in the source without changing how other layers look, and tell me what you changed. Do not stage or commit.",
       CODE_RULE,
     ].join("\n"),
@@ -219,7 +237,7 @@ export function designControlBoundValueBrief(input: {
   return {
     label: `Change ${inline(input.label)} on ${inline(input.title)}`,
     text: [
-      `In the main component ${quoted(input.title)} (${quoted(input.file)} in the Design directory ${quoted(input.directory)}), ${controls} set ${quoted(input.property)} on the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}), so the Style panel does not edit it. Ask me what to change first.`,
+      `In the main component ${quoted(input.title)} (${quoted(input.file)} in the Design directory ${quoted(input.directory)}), ${controls} set ${quoted(input.property)} on the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}), so the properties panel does not edit it. Ask me what to change first.`,
       'Change the control or how the main reads it, following "Change a component\'s options" in the Zeros Design skill. Do not stage or commit.',
       CODE_RULE,
     ].join("\n"),
@@ -243,6 +261,46 @@ export function designComponentOptionsFixBrief(input: {
         ? ["Problems:", ...listLines(input.problems, (problem) => `- line ${problem.line}: ${quoted(problem.message)}`)]
         : []),
       'Follow "Fix a component\'s options" in the Zeros Design skill. Do not stage or commit.',
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
+const DESIGN_SYSTEM_PROCEDURE = 'Follow "Set up the design system" in the Zeros Design skill';
+
+/** Write, or bring up to date, the design-system folder of a Design directory. */
+export function designSystemSetupBrief(directory: string, existing: boolean): DesignAgentBrief {
+  const folder = `${directory}/design-system`;
+  return {
+    label: existing ? "Update the design system from this repo" : "Set up the design system from this repo",
+    text: [
+      `${existing ? "Update" : "Set up"} the design system for the Design directory ${quoted(directory)} in ${quoted(folder)}.`,
+      `${DESIGN_SYSTEM_PROCEDURE}: read this repository's tokens, themes, type styles and components, write README.md, tokens.json (every token with a value per theme and a usage note) and one folder per component with README.md and preview.html, and tell me what you found and anything I need to decide.`,
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
+/** Add a section the design system has nothing in yet, such as Shadows. */
+export function designSystemAddBrief(input: { directory: string; section: string }): DesignAgentBrief {
+  return {
+    label: `Add ${inline(input.section)} to the design system`,
+    text: [
+      `I want to add ${quoted(input.section)} to the design system ${quoted(`${input.directory}/design-system`)}. Read what this repository already uses for it and ask me what should go in before you edit.`,
+      `${DESIGN_SYSTEM_PROCEDURE}: keep tokens.json, the component READMEs and the application's own token files in step.`,
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
+/** Change one part of the design system: a token, a scale or a component. */
+export function designSystemChangeBrief(input: { directory: string; section: string; item?: string }): DesignAgentBrief {
+  const target = input.item ? `${quoted(input.item)} in ${quoted(input.section)}` : quoted(input.section);
+  return {
+    label: `Change ${inline(input.item ?? input.section)} in the design system`,
+    text: [
+      `I want to change ${target} in the design system ${quoted(`${input.directory}/design-system`)}. Ask me what should change before you edit.`,
+      `${DESIGN_SYSTEM_PROCEDURE}: keep tokens.json, the component READMEs and the application's own token files in step.`,
       CODE_RULE,
     ].join("\n"),
   };

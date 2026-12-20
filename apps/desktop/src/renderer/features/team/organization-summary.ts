@@ -1,4 +1,4 @@
-import type { OrganizationSeat, OrganizationSummary, PersonalCloudOffer, TeamRole } from "./control-plane";
+import type { OrganizationSeat, OrganizationSummary, TeamRole } from "./control-plane";
 
 const SEATS: ReadonlySet<unknown> = new Set<OrganizationSeat>(["pro", "free", "hold"]);
 
@@ -9,10 +9,12 @@ export type OrganizationSummaryWire = {
   logo?: string | null;
   role: TeamRole;
   isPersonal?: boolean;
+  isDefault?: boolean;
   defaultTeamId?: string | null;
   workspaceCapabilities?: { local?: boolean; cloud?: boolean };
   teamCapabilities?: { multiple?: boolean; canCreate?: boolean };
   seat?: OrganizationSeat;
+  invitations?: { available?: unknown };
 };
 
 /**
@@ -33,6 +35,15 @@ export function normalizeOrganizationSummary(
     value.defaultTeamId == null &&
     value.workspaceCapabilities == null &&
     value.teamCapabilities == null;
+  // A default organization's row says cloud while the control plane offers it,
+  // with a seat from its owner's Pro; without Pro that seat opens nothing.
+  // Released desktops never select that row, so it changes nothing for them.
+  const cloud = isPersonal
+    ? value.workspaceCapabilities?.cloud === true
+    : value.workspaceCapabilities?.cloud ?? true;
+  const seat: OrganizationSeat | undefined = isPersonal
+    ? cloud ? value.seat === "pro" ? "pro" : "free" : undefined
+    : value.seat && SEATS.has(value.seat) ? value.seat : undefined;
   return {
     id: value.id,
     slug: value.slug,
@@ -40,23 +51,22 @@ export function normalizeOrganizationSummary(
     logo: value.logo ?? null,
     role: value.role,
     isPersonal,
+    ...(typeof value.isDefault === "boolean" ? { isDefault: value.isDefault } : {}),
     ...(legacyFlat ? { legacyFlat: true } : {}),
     defaultTeamId: value.defaultTeamId ?? null,
-    workspaceCapabilities: {
-      local: isPersonal,
-      cloud: !isPersonal && (value.workspaceCapabilities?.cloud ?? true),
-    },
+    workspaceCapabilities: { local: isPersonal, cloud },
     teamCapabilities: { multiple: false, canCreate: false },
-    ...(!isPersonal && value.seat && SEATS.has(value.seat) ? { seat: value.seat } : {}),
+    ...(seat ? { seat } : {}),
+    ...(typeof value.invitations?.available === "boolean"
+      ? { invitations: { available: value.invitations.available } }
+      : {}),
   };
 }
 
-/** The server Personal organization's cloud offer, from the raw /v1/me rows: its
- * Personal row says cloud only while the control plane's switch is on, with a
- * seat from the owner's live Pro. Read beside, never through, the normalized
- * row, which keeps a Personal organization local-only as released desktops do. */
-export function personalCloudOffer(rows: readonly OrganizationSummaryWire[]): PersonalCloudOffer | null {
-  const row = rows.find(candidate => candidate.isPersonal === true);
-  if (!row || row.workspaceCapabilities?.cloud !== true || typeof row.id !== "string" || typeof row.slug !== "string") return null;
-  return { organizationId: row.id, slug: row.slug, seat: row.seat === "pro" ? "pro" : "free" };
+/** Whether this organization takes invitations now. An older control plane
+ * omits the answer; it refused every default organization's (409). */
+export function organizationInvitationsOpen(
+  organization: Pick<OrganizationSummary, "isPersonal" | "invitations">,
+): boolean {
+  return organization.invitations?.available ?? !organization.isPersonal;
 }

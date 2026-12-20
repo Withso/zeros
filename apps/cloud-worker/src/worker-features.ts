@@ -1,10 +1,12 @@
-import { CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DEV_FIXTURE_GIT_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { DEVICE_COMMANDS_FEATURE } from "@zeros/protocol/local-commands";
+import { CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DEV_FIXTURE_GIT_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { ENVIRONMENT_RELOAD_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
-import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
-import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
+import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_SUBMODULES_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE, CLOUD_PROMPT_SENDER_NAME_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { DIRECT_TERMINALS_FEATURE } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_FEATURE, DIRECT_READS_FEATURE } from "@zeros/protocol/cloud-v2-reads";
-import { DIRECT_GRANT_LIFE_FEATURE } from "@zeros/protocol/workspace-sync";
+import { DIRECT_GRANT_LIFE_FEATURE, SYNC_REPOSITORIES_FEATURE } from "@zeros/protocol/workspace-sync";
+import { FILE_LINK_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
  * each configuration on the list it saw, so the two must be identical. */
@@ -46,6 +48,18 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   CHECKOUT_SOURCE_FEATURE, ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE, DEV_FIXTURE_GIT_FEATURE,
   /** Activity reports name the chats whose running turn waits for a person, once per change (with config.liveWaiting). */
   LIVE_WAITING_FEATURE,
+  /** D87: keeps the servers config.mcpKeepRunning names for turns already running, and drops every other left-out server at once. */
+  MCP_KEEP_RUNNING_FEATURE,
+  /** U6: lists the servers config.mcpOffHere names as off for this repository in the repository inventory. */
+  MCP_OFF_HERE_FEATURE,
+  /** B16: enforces each server's tool_permissions, asking the chat before a tool set to Ask runs. */
+  MCP_TOOL_PERMISSIONS_WORKER_FEATURE,
+  /** U9: applies each server's member_tool_permissions beside its tool_permissions, the stricter mode winning. */
+  MCP_MEMBER_TOOL_RULES_WORKER_FEATURE,
+  /** Offers Always allow on an Ask card for the servers a turn lease lists in `mcpEditable`, saved as the turn's person. */
+  MCP_ALWAYS_ALLOW_WORKER_FEATURE,
+  /** Names each server's account (config or lease `account`) on the chat's Ask card. */
+  MCP_TOOL_ACCOUNT_WORKER_FEATURE,
   /** A failed checkout names its Git step and a closed reason on checkout-failed (with config.checkoutFailureCause). */
   CHECKOUT_FAILURE_CAUSE_FEATURE,
   /** Checkout reports carry the branch's upstream head (with config.checkoutUpstream). */
@@ -67,4 +81,16 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   /** Begins a saved delivery without an ack while the pull reply offers beginAcks; acks first after a plain 409. */
   CLOUD_PROMPT_BEGIN_ACK_FEATURE,
   /** Drops a held GitHub grant as soon as an activity reply or a pushed configuration names a new login revision. */
-  GITHUB_TOKEN_LONG_HOLD_FEATURE].join(",");
+  GITHUB_TOKEN_LONG_HOLD_FEATURE,
+  /** Activated: tells the agent who sent each message, from the delivery's senderName (never shown in the bubble). */
+  CLOUD_PROMPT_SENDER_NAME_FEATURE,
+  /** Parses behavior.review_effort and review_fast and runs a review with them. */
+  REVIEW_EFFORT_FEATURE,
+  /** Layers config.workspace.behavior.run_actions (the person's repository run actions) under the checkout's own. */
+  REPOSITORY_RUN_ACTIONS_FEATURE, "bot-parent-v1", "bot-projects-v1",
+  /** A workspace of several repositories syncs each into its own subfolder: a sync grant names one by its `repo` claim. */
+  SYNC_REPOSITORIES_FEATURE,
+  /** Serves `link-open` clients: a server-side file link's digest and content reads and guarded writes, never activity. */
+  FILE_LINK_FEATURE,
+  /** Offers RunLocalCommand's device and ListCommandTargets (with config.deviceCommands). */
+  DEVICE_COMMANDS_FEATURE].join(",");

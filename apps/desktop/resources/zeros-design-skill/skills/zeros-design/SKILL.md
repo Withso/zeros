@@ -11,7 +11,7 @@ The Zeros Design tab is a canvas over a folder of HTML and CSS files in this rep
 
 ## The folder and its pages
 
-`meta/design.toml` registers a Design folder; Zeros writes it when someone creates the folder in the Design tab. `meta/canvas.json` is the canvas itself: its pages, and for each frame a stable ID, its source file, title, position and size, together with notes, link cards, themes and style sources. Every page has a folder that holds its frames. Something is on the canvas only when `canvas.json` lists it, so a frame is an HTML file plus its record in one page's `frames`.
+`meta/design.toml` registers a Design folder; Zeros writes it when someone creates the folder in the Design tab. `meta/canvas.json` is the canvas itself: its pages, and for each frame a stable ID, its source file, title, position and size, together with notes, link cards, live pages, themes and style sources. Every page has a folder that holds its frames. Something is on the canvas only when `canvas.json` lists it, so a frame is an HTML file plus its record in one page's `frames`.
 
 ## Frames
 
@@ -19,11 +19,11 @@ A frame is an artboard: one HTML file rendered at its canvas size. HTML and CSS 
 
 ## Styles
 
-Style lives in three places, and the Style panel shows each one differently.
+Style lives in three places, and the properties panel shows each one differently.
 
 - **Tokens** are the custom properties in `tokens.css` or a style source; themes give them other values (`[data-zd-theme="dark"]`). A value written as `var(--token)` appears as that token in the panel and follows the theme. A literal that equals a token appears as a plain value.
 - **Shared classes** in the folder's stylesheets or a style source are the style library. The panel lists them under "Styled by", and changing one changes every frame that uses it. A class defined inside one frame is not part of the library, so the panel cannot attribute it and the checks report it.
-- **A layer's own `style` attribute** holds one-off values. It is also where people's Style panel edits land, so the values in it are often a person's work.
+- **A layer's own `style` attribute** holds one-off values. It is also where people's properties panel edits land, so the values in it are often a person's work.
 
 ## Components
 
@@ -46,6 +46,7 @@ Each turn Zeros names the active folder, the page open in the Design tab and a v
 | Page and frame records, assets, components, options, slots, limits | [`reference/format.md`](reference/format.md) |
 | Layout, type, recreating a reference | [`reference/craft.md`](reference/craft.md) |
 | Tokens, themes, fonts, style sources, tidying hand edits | [`reference/styling.md`](reference/styling.md) |
+| The design-system folder and setting it up from the repo | [`reference/design-system.md`](reference/design-system.md) |
 | States and variants | [`reference/states.md`](reference/states.md) |
 | What the inspector writes and how markup appears in it | [`reference/editor.md`](reference/editor.md) |
 | Checks, captures and preview | [`reference/verify.md`](reference/verify.md) |

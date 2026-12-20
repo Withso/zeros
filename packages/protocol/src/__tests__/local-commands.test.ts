@@ -104,7 +104,9 @@ describe("order 2 wire v1.1 shapes", () => {
   });
 
   it("names the SSE events exactly and bounds worker, claim and setting bodies", () => {
-    expect(Object.keys(LocalCommandEventSchemas).sort()).toEqual(["heartbeat", "notify", "presence", "ready", "request", "revoked", "sync"]);
+    expect(Object.keys(LocalCommandEventSchemas).sort()).toEqual(["ending", "heartbeat", "notify", "presence", "ready", "request", "revoked", "sync"]);
+    expect(LocalCommandEventSchemas.ending.safeParse({ reason: "deploy_drain" }).success).toBe(true);
+    expect(LocalCommandEventSchemas.ending.safeParse({ reason: "client_closed" }).success).toBe(false);
     expect(LocalCommandEventSchemas.ready.safeParse({ deviceId: uuid, registrationId: other, instanceId: uuid, presence, heartbeatIntervalMs: 25000 }).success).toBe(true);
     expect(LocalCommandEventSchemas.revoked.safeParse({ code: "session_revoked" }).success).toBe(true);
     expect(LocalCommandEventSchemas.revoked.safeParse({ code: "other" }).success).toBe(false);

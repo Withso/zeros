@@ -2,7 +2,8 @@
 // IPC commands: "Open in…" — installed-app detection + launch
 // ──────────────────────────────────────────────────────────
 //
-//   detect_open_apps — probe this Mac for supported editors and CLI tools,
+//   detect_open_apps — probe this Mac for supported editors, terminals, Git
+//                      clients and CLI tools,
 //                      plus the always-present Finder/Terminal entries,
 //                      returning each application with its real native
 //                      icon (sips-extracted from the bundle .icns → PNG data
@@ -43,6 +44,9 @@ interface OpenAppSpec {
   /** CLI binary name (kind "cli") — probed on PATH + well-known bin dirs.
    *  Launched inside Terminal.app at the target directory. */
   binary?: string;
+  /** Terminals and Git clients take a folder, never a file: a selected file
+   *  opens its folder, like Terminal. */
+  folderOnly?: boolean;
 }
 
 /** Registry order == menu order: Finder first, IDEs in the middle,
@@ -69,6 +73,20 @@ const OPEN_APPS: OpenAppSpec[] = [
     bundleIds: ["com.microsoft.VSCode"],
   },
   {
+    id: "vscode-insiders",
+    name: "VS Code Insiders",
+    kind: "ide",
+    bundleNames: ["Visual Studio Code - Insiders.app"],
+    bundleIds: ["com.microsoft.VSCodeInsiders"],
+  },
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    kind: "ide",
+    bundleNames: ["Windsurf.app"],
+    bundleIds: ["com.exafunction.windsurf"],
+  },
+  {
     id: "antigravity",
     name: "Antigravity",
     kind: "ide",
@@ -81,6 +99,55 @@ const OPEN_APPS: OpenAppSpec[] = [
     kind: "ide",
     bundleNames: ["Zed.app", "Zed Preview.app"],
     bundleIds: ["dev.zed.Zed", "dev.zed.Zed-Preview"],
+  },
+  {
+    id: "sublime-text",
+    name: "Sublime Text",
+    kind: "ide",
+    bundleNames: ["Sublime Text.app"],
+    bundleIds: ["com.sublimetext.4", "com.sublimetext.3"],
+  },
+  {
+    id: "nova",
+    name: "Nova",
+    kind: "ide",
+    bundleNames: ["Nova.app"],
+    bundleIds: ["com.panic.Nova"],
+  },
+  {
+    id: "intellij-idea",
+    name: "IntelliJ IDEA",
+    kind: "ide",
+    bundleNames: ["IntelliJ IDEA.app", "IntelliJ IDEA Ultimate.app", "IntelliJ IDEA CE.app"],
+    bundleIds: ["com.jetbrains.intellij", "com.jetbrains.intellij.ce"],
+  },
+  {
+    id: "webstorm",
+    name: "WebStorm",
+    kind: "ide",
+    bundleNames: ["WebStorm.app"],
+    bundleIds: ["com.jetbrains.WebStorm"],
+  },
+  {
+    id: "pycharm",
+    name: "PyCharm",
+    kind: "ide",
+    bundleNames: ["PyCharm.app", "PyCharm Professional Edition.app", "PyCharm CE.app", "PyCharm Community Edition.app"],
+    bundleIds: ["com.jetbrains.pycharm", "com.jetbrains.pycharm.ce"],
+  },
+  {
+    id: "goland",
+    name: "GoLand",
+    kind: "ide",
+    bundleNames: ["GoLand.app"],
+    bundleIds: ["com.jetbrains.goland"],
+  },
+  {
+    id: "android-studio",
+    name: "Android Studio",
+    kind: "ide",
+    bundleNames: ["Android Studio.app", "Android Studio Preview.app"],
+    bundleIds: ["com.google.android.studio", "com.google.android.studio-EAP"],
   },
   {
     id: "xcode",
@@ -104,6 +171,62 @@ const OPEN_APPS: OpenAppSpec[] = [
     // else fall back to the CLI-in-Terminal launch.
     bundleNames: ["OpenCode.app"],
     binary: "opencode",
+  },
+  {
+    id: "iterm",
+    name: "iTerm",
+    kind: "ide",
+    bundleNames: ["iTerm.app"],
+    bundleIds: ["com.googlecode.iterm2"],
+    folderOnly: true,
+  },
+  {
+    id: "warp",
+    name: "Warp",
+    kind: "ide",
+    bundleNames: ["Warp.app"],
+    bundleIds: ["dev.warp.Warp-Stable"],
+    folderOnly: true,
+  },
+  {
+    id: "ghostty",
+    name: "Ghostty",
+    kind: "ide",
+    bundleNames: ["Ghostty.app"],
+    bundleIds: ["com.mitchellh.ghostty"],
+    folderOnly: true,
+  },
+  {
+    id: "github-desktop",
+    name: "GitHub Desktop",
+    kind: "ide",
+    bundleNames: ["GitHub Desktop.app"],
+    bundleIds: ["com.github.GitHubClient"],
+    folderOnly: true,
+  },
+  {
+    id: "fork",
+    name: "Fork",
+    kind: "ide",
+    bundleNames: ["Fork.app"],
+    bundleIds: ["com.DanPristupov.Fork"],
+    folderOnly: true,
+  },
+  {
+    id: "sourcetree",
+    name: "Sourcetree",
+    kind: "ide",
+    bundleNames: ["Sourcetree.app"],
+    bundleIds: ["com.torusknot.SourceTreeNotMAS"],
+    folderOnly: true,
+  },
+  {
+    id: "tower",
+    name: "Tower",
+    kind: "ide",
+    bundleNames: ["Tower.app"],
+    bundleIds: ["com.fournova.Tower3"],
+    folderOnly: true,
   },
   {
     id: "terminal",
@@ -409,6 +532,25 @@ function openViaOpen(appPath: string, itemPath: string): Promise<void> {
   });
 }
 
+/** Xcode opens a folder's .xcworkspace, .xcodeproj or Package.swift through
+ *  `xed`, which `open -a` does not. The detected bundle's own xed is used so
+ *  Xcode-beta opens in Xcode-beta. Rejects when xed is missing or fails. */
+function openViaXed(appPath: string, itemPath: string): Promise<void> {
+  const xed = path.join(appPath, "Contents", "Developer", "usr", "bin", "xed");
+  if (!isFile(xed)) return Promise.reject(new Error("xed not found"));
+  return new Promise<void>((resolve, reject) => {
+    execFile(
+      xed,
+      [itemPath],
+      {
+        timeout: 10_000,
+        env: { ...withoutLocalDevelopment(process.env), DEVELOPER_DIR: path.join(appPath, "Contents", "Developer") },
+      },
+      (err) => (err ? reject(err) : resolve()),
+    );
+  });
+}
+
 /** CLI launch: a real Terminal window cd'd into the worktree and running the
  *  detected binary by absolute path — the same osascript route as
  *  shell.ts openInstallTerminal, so the user's login-shell env applies. */
@@ -456,7 +598,17 @@ export const openInApp: CommandHandler = async (args, event) => {
   if (!target) throw new Error(`${spec.name} doesn't appear to be installed`);
 
   const item = args.item === true ? resolveWorkspaceItem(args, event) : null;
-  if (target.appPath) return openViaOpen(target.appPath, item?.path ?? itemPath);
+  if (target.appPath) {
+    const launchPath = spec.folderOnly ? (item?.directory ?? itemPath) : (item?.path ?? itemPath);
+    if (spec.id === "xcode") {
+      try {
+        return await openViaXed(target.appPath, launchPath);
+      } catch {
+        // Older or partial Xcode installs: open the folder as before.
+      }
+    }
+    return openViaOpen(target.appPath, launchPath);
+  }
   if (target.binPath) return openCliInTerminal(target.binPath, item?.directory ?? itemPath);
   throw new Error(`${spec.name} doesn't appear to be installed`);
 };

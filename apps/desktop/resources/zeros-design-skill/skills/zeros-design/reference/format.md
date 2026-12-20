@@ -74,22 +74,24 @@ To create a frame:
 - Renaming a page changes its title only; the folder never moves. Each frame belongs to exactly one page and its source stays in that page's folder.
 - 1–64 pages and at most 1,000 frames per page. A directory has no separate frame limit; a page over 1,000 does not open until frames move to another page.
 
-## Sections, notes and link cards
+## Sections, notes, link cards and live pages
 
-A page's optional `items` list holds canvas annotations people place with the Section, Note and Link card tools. They are canvas chrome, not design: they never appear inside a frame, in Layers, or in any capture, preview or export.
+A page's optional `items` list holds canvas annotations people place with the Section, Note, Link card and Live page tools. They are canvas chrome, not design: they never appear inside a frame, in Layers, or in any capture, preview or export.
 
 ```json
 "items": [
   { "id": "sec_onboarding", "kind": "section", "x": 0, "y": -60, "width": 480, "text": "Onboarding" },
   { "id": "note_copy", "kind": "note", "x": 1500, "y": 0, "width": 240, "height": 160, "text": "Check the empty state\nand the error copy" },
-  { "id": "link_brief", "kind": "link", "x": 1500, "y": 200, "width": 280, "target": "docs/brief.md", "title": "Brief" }
+  { "id": "link_brief", "kind": "link", "x": 1500, "y": 200, "width": 280, "target": "docs/brief.md", "title": "Brief" },
+  { "id": "live_home", "kind": "live", "x": -1400, "y": 0, "width": 1280, "height": 800, "url": "http://localhost:5173/", "title": "Home" }
 ]
 ```
 
 - **IDs** follow the frame ID rules and are unique across every frame and item in the directory.
-- **Geometry.** `x`/`y` within ±1,000,000; `width` 1–16,384. A note also needs `height` (1–16,384); a section's and a link card's heights come from their text.
+- **Geometry.** `x`/`y` within ±1,000,000; `width` 1–16,384. A note and a live page also need `height` (1–16,384); a section's and a link card's heights come from their text.
 - **Text.** A section title is one line of 1–120 Unicode code points. A note holds up to 2,000 code points and keeps its line breaks. A link card's optional `title` is one line of up to 120 code points and defaults to the file name; clearing a custom title restores that fallback.
 - **Link targets** are workspace-relative file paths of up to 512 characters: no leading `/`, `\`, `~`, URL or scheme, no empty, `.` or `..` segment, no control characters, and no private files (`.git`, `.zeros`, `.env*`, keys, databases and the like). A card opens its file in Files; a missing file shows as "File not found". An internal symlink to a regular file works, but a symlink whose resolved target leaves the workspace is missing. Nothing is ever fetched.
+- **Live pages** show a running local dev server inside the canvas. `url` is an `http` or `https` address of up to 2,048 characters on `localhost`, a `*.localhost` name, `127.x.x.x` or `[::1]`, with no user name or password; anything else is skipped and reported as `canvas-item-link-unsafe`. The optional `title` is one line of up to 120 code points and defaults to the address. A live page is a preview, not design: its content is never part of a frame until someone picks part of it and chooses Make frame, which writes a new frame of plain HTML and CSS beside it (scripts, frames, external URLs and fonts are dropped). Add live pages only when asked, and never point one at a remote site.
 - At most 256 items and 256 KiB of item text per page. An invalid item is skipped without reserving its id against a later valid item; canvas edits and deletes act on the entry that is drawn and keep the skipped one exactly as written. Skipped items are reported by `design validate` (`canvas-item-invalid`, `canvas-item-link-unsafe`, and `canvas-item-link-missing` for a file that is gone), all as warnings; the canvas stays readable. An unknown `kind` is kept as written and not drawn. Valid items past the cap still reserve their ids, and the canvas says how many more items are not shown.
 - Keep items people placed; add or edit them only when asked.
 
@@ -102,7 +104,7 @@ A page's optional `items` list holds canvas annotations people place with the Se
 
 ### Components with options
 
-A frame becomes a component when its file declares options and its record in `meta/canvas.json` registers a name. People adjust options in the Style panel; you create and change them. There is no JavaScript: Zeros evaluates the template below itself, and nothing else runs.
+A frame becomes a component when its file declares options and its record in `meta/canvas.json` registers a name. People adjust options in the properties panel; you create and change them. There is no JavaScript: Zeros evaluates the template below itself, and nothing else runs.
 
 Register the frame with a `component` field on its record. The name is the tag other frames use:
 

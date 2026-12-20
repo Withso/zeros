@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { clickFramePlay, openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
+import { clickFramePlay, editLayer, openLayersDrawer, waitForDesignInspectorSelection, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 /** A CSS-authored background and flow content must survive actual inspector
  * actions, source transactions, layer rename, history and whole-frame Play. */
@@ -22,7 +22,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   const heading = content.locator('[data-oid="home-heading"]');
   const layout = page.locator("[data-design-layout-section]");
   await expect(root).toBeAttached();
-  await frameRow.click();
+  await editLayer(page, frameRow);
   await waitForDesignInspectorSelection(page);
   // Use the user's actual frame dimensions through the real geometry fields.
   for (const [label, value] of [
@@ -98,6 +98,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     true,
   );
 
+  await openLayersDrawer(page);
   await frameRow.focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect
@@ -113,6 +114,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   // Undo pressed while the latest layout edit is still saving must not paint
   // a predicted inverse under that edit: the edit would record the predicted
   // pixels as its baseline and Undo would land on an older layout.
+  await showPropertiesTab(page);
   await layout.getByRole("button", { name: "Auto layout: None", exact: true }).click();
   await expect
     .poll(() => root.evaluate((element) => getComputedStyle(element).display))
@@ -124,6 +126,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   await expect
     .poll(() => root.evaluate((element) => getComputedStyle(element).display))
     .toBe("flex");
+  await openLayersDrawer(page);
   await frameRow.focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect
@@ -139,6 +142,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   await expect
     .poll(() => root.evaluate((element) => getComputedStyle(element).display))
     .toBe("flex");
+  await showPropertiesTab(page);
   await layout.getByRole("button", { name: "Auto layout: Grid", exact: true }).click();
   await expect
     .poll(() => root.evaluate((element) => getComputedStyle(element).display))
@@ -149,6 +153,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     true,
   );
 
+  await openLayersDrawer(page);
   if ((await frameRow.getAttribute("aria-expanded")) !== "true")
     await frameRow.locator("[data-layer-disclosure]").click();
   const backgroundRow = page.locator('[data-design-layer-id="home-field"]');
@@ -165,11 +170,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     true,
   );
 
-  const play = frame.getByRole("button", {
-    name: "Play Launch home",
-    exact: true,
-  });
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect
     .poll(() =>
       heading.evaluate((element) =>
@@ -179,7 +180,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
       ),
     )
     .toBe(true);
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect
     .poll(() =>
       heading.evaluate((element) => getComputedStyle(element).opacity),
@@ -194,6 +195,8 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   const before = await copy.evaluate((element) =>
     element.getBoundingClientRect().toJSON(),
   );
+  // Play left the Layers tab for the header's Play button.
+  await openLayersDrawer(page);
   // Renaming a second layer exercises the saved-generation path again.
   const copyRow = page.locator('[data-design-layer-id="home-hero"]');
   const displayedBuffer =

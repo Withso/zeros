@@ -65,7 +65,7 @@ export function createCloudGithubServices(
       },
     },
     () => Date.now(),
-    (workspace, sources) => identities.targets(workspace, sources),
+    (workspace, sources, tx) => identities.targets(workspace, sources, tx),
     verifications,
   );
   const token = createSelectedCloudGithubTokens(pool, connections, fetchImpl);
@@ -140,13 +140,16 @@ export function createCloudGithubServices(
   const refreshVerifiedBinding = async (workspace: CloudV2Workspace) => {
     requireWorkspaceCreator(workspace);
     const scope = { organizationId: workspace.organizationId, userId: workspace.creatorUserId };
-    const target = await identities.primary(workspace);
-    const fingerprint = await connections.fingerprintFor(scope);
-    const verified = await verifications.read({ ...scope, repositoryId: target.repositoryId, fingerprint });
-    if (!verified?.canonicalRepository || !verified.observedAt || verified.failure) return;
-    const saved = await metadata.context(workspace.id, workspace.creatorUserId);
-    await metadata.repository(saved, { repositoryId: target.repositoryId, repository: verified.canonicalRepository }, {
-      at: verified.observedAt, assertCurrent: tx => connections.store.lockCurrent(tx, scope, fingerprint),
+    // One transaction: the reads take no locks, and the write still locks and checks the connection before it.
+    await withSystemTx(pool, async tx => {
+      const target = await identities.primary(workspace, tx);
+      const fingerprint = await connections.store.fingerprint(scope, tx);
+      const verified = await verifications.read({ ...scope, repositoryId: target.repositoryId, fingerprint }, tx);
+      if (!verified?.canonicalRepository || !verified.observedAt || verified.failure) return;
+      const saved = await metadata.context(workspace.id, workspace.creatorUserId, tx);
+      await metadata.repository(saved, { repositoryId: target.repositoryId, repository: verified.canonicalRepository }, {
+        at: verified.observedAt, assertCurrent: tx => connections.store.lockCurrent(tx, scope, fingerprint),
+      }, tx);
     });
   };
   const continueSource = async (workspace: CloudV2Workspace, proof?: CloudSourceProof) => {
@@ -290,10 +293,16 @@ export function createCloudGithubServices(
     );
   };
   /** workspaceToken's common case for a worker, in two transactions that `fence` (its session) opens: the authority
-   * read and the recheck after GitHub confirmed access. Null when a renewal or source verification is due, which
-   * workspaceToken's own path performs. */
-  const workerToken = async (fence: CloudGithubRequestFence, purpose: "git" | "gh", holdMs?: number) => {
-    const opened = holdMs ? await open.current(fence, { checkout: false }, GITHUB_HELD_TOKEN_RENEW_MS) : await open.current(fence, { checkout: false });
+   * read and the recheck after GitHub confirmed access. When only the source verification is due, `continueSource`
+   * (the caller's own source lease, false to decline) runs and the authority read is retried once, as workspaceToken
+   * would have read it after the same lease. Null when a credential renewal or a source verification is still due,
+   * which workspaceToken's own path performs. */
+  const workerToken = async (fence: CloudGithubRequestFence, purpose: "git" | "gh", holdMs?: number, continueSource?: () => Promise<boolean>) => {
+    const renewBelowMs = holdMs ? GITHUB_HELD_TOKEN_RENEW_MS : undefined;
+    let due = false;
+    let opened = await open.current(fence, { checkout: false }, renewBelowMs, { due: () => { due = true; } });
+    if (!opened && due && continueSource && await continueSource())
+      opened = await open.current(fence, { checkout: false }, renewBelowMs, { continued: true });
     if (!opened) return null;
     const { context: value, access: grant } = opened;
     return token({ organizationId: value.organizationId, userId: value.creatorUserId },

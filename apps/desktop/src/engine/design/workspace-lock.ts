@@ -15,18 +15,10 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import {
-  designLockSupported,
-  unfenceDesignDirFiles,
-  unlockCodebase,
-  type DesignLockTurn,
-} from "../files/design-lock";
-import {
-  getWorkspaceByPath,
-  getWorkspaceMeta,
-  setWorkspaceMeta,
-} from "../git/state";
-import { runGit } from "../git/git-exec";
+import type { DesignLockTurn } from "../files/design-lock";
+import { designLockSupported, unfenceDesignDirFiles, unlockCodebase } from "./host/files-design-lock";
+import { runGit } from "./host/git-exec";
+import { getWorkspaceByPath, getWorkspaceMeta, setWorkspaceMeta } from "./host/git-state";
 import { discoverDesignDirectories } from "./directory";
 import { designDirectoryNameFor } from "./directory-registry";
 

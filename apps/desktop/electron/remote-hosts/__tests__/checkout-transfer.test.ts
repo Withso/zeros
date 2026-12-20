@@ -1,0 +1,180 @@
+import { createHash, randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { base64Bytes } from "../../../shared/remote-checkout-contract";
+import { downloadFile, TransferPacer, uploadFile, type DownloadCheckpoint, type UploadCheckpoint } from "../checkout-transfer";
+import type { RemoteCallResult } from "../controller";
+
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const destination = { kind: "workspace" as const, hostId: randomUUID(), workspaceId: randomUUID() };
+const bytesOf = (size: number) => Buffer.from(Array.from({ length: size }, (_, i) => (i * 7) & 0xff));
+
+/** A host that stages chunks as the real one does, with hooks to lose replies and drop uploads. */
+function fakeHost(file = Buffer.alloc(0)) {
+  const staged = new Map<string, { declared: string; bytes: Buffer }>();
+  const receipts = new Map<string, RemoteCallResult | "unknown">();
+  const unsent = new Map<string, unknown>();
+  const host = {
+    file, written: 0, sends: 0, reads: 0, dropNext: false, changeAfterReads: -1, replacement: Buffer.alloc(0),
+    /** Calls the host ran whose reply was lost, calls that never arrived, and calls whose outcome the host can't tell. */
+    lose: new Set<number>(), never: new Set<number>(), unknown: new Set<number>(),
+  };
+  type Upload = { uploadId: string; path: string; size: number; digest: string; offset: number; base64: string };
+  const session = {
+    async operate(operation: string, _destination: unknown, params: unknown) {
+      expect(operation).toBe("checkout.upload");
+      const call = ++host.sends;
+      const operationId = randomUUID();
+      if (host.never.has(call)) {
+        unsent.set(operationId, params);
+        return { ok: false, reason: "uncertain", operationId };
+      }
+      const result = receive(params as Upload);
+      receipts.set(operationId, host.unknown.has(call) ? "unknown" : result);
+      return host.lose.has(call) || host.unknown.has(call) ? { ok: false, reason: "uncertain", operationId } : { ...result, operationId };
+    },
+    async statusOf(operationId: string) {
+      const receipt = receipts.get(operationId);
+      if (receipt === "unknown") return { ok: true, result: { state: "unknown" } };
+      return receipt ? { ok: true, result: { state: "succeeded", result: receipt.result } }
+        : { ok: true, result: { state: "unconfirmed", operationId } };
+    },
+    async retry(operationId: string) {
+      const params = unsent.get(operationId);
+      if (!params) return { ok: false, reason: "not-unconfirmed" };
+      unsent.delete(operationId);
+      const result = receive(params as Upload);
+      receipts.set(operationId, result);
+      return { ...result, operationId };
+    },
+    async read(operation: string, _destination: unknown, params: Record<string, unknown>) {
+      expect(operation).toBe("checkout.read");
+      if (++host.reads === host.changeAfterReads) host.file = host.replacement;
+      const { offset, maxBytes } = params as { offset: number; maxBytes: number };
+      const chunk = host.file.subarray(offset, offset + maxBytes);
+      return { ok: true, result: { path: params.path, digest: sha256(host.file), size: host.file.length, offset, encoding: "base64",
+        base64: chunk.toString("base64") } };
+    },
+  };
+  function receive(input: Upload): RemoteCallResult {
+    const { uploadId, offset } = input;
+    const declared = JSON.stringify([input.path, input.size, input.digest]);
+    if (host.dropNext) {
+      host.dropNext = false;
+      staged.delete(uploadId);
+    }
+    let entry = staged.get(uploadId);
+    if (!entry) {
+      if (offset !== 0) return { ok: true, result: { uploadId, state: "restart" } };
+      entry = { declared, bytes: Buffer.alloc(0) };
+      staged.set(uploadId, entry);
+    }
+    if (entry.declared !== declared || offset > entry.bytes.length) return { ok: false, reason: "failed", error: { code: "x", message: "x" } };
+    const data = Buffer.from(input.base64, "base64");
+    const next = Buffer.alloc(Math.max(entry.bytes.length, offset + data.length));
+    entry.bytes.copy(next);
+    data.copy(next, offset);
+    entry.bytes = next;
+    if (next.length < input.size) return { ok: true, result: { uploadId, state: "receiving", received: next.length } };
+    staged.delete(uploadId);
+    if (sha256(next) !== input.digest) return { ok: true, result: { uploadId, state: "restart" } };
+    host.file = next;
+    host.written++;
+    return { ok: true, result: { uploadId, state: "written", path: input.path, digest: input.digest } };
+  }
+  return { host, session };
+}
+
+describe("resumable checkout transfers", () => {
+  it("uploads in chunks, looks up lost replies, resends only what never arrived, and resumes from a checkpoint", async () => {
+    const bytes = bytesOf(10_000);
+    const { host, session } = fakeHost();
+    host.lose.add(2);
+    host.never.add(3);
+    host.unknown.add(4);
+    const seen: UploadCheckpoint[] = [];
+    const first = await uploadFile(session, destination, { path: "a.bin", bytes }, { chunkBytes: 3000, onProgress: c => seen.push(c) });
+    expect(first).toMatchObject({ ok: false, reason: "uncertain", checkpoint: { received: 9000 } });
+    expect(seen.map(c => c.received)).toEqual([3000, 6000, 9000]);
+    // The host did place the file; only the reply to the last chunk was lost.
+    expect(host.written).toBe(1);
+    if (first.ok || !first.checkpoint) throw new Error("expected a checkpoint");
+    const resumed = await uploadFile(session, destination, { path: "a.bin", bytes }, { chunkBytes: 3000, checkpoint: first.checkpoint });
+    expect(resumed).toEqual({ ok: true, path: "a.bin", digest: sha256(bytes) });
+    expect(host.file.equals(bytes)).toBe(true);
+    expect(host.written).toBe(1);
+    expect(host.sends).toBe(5);
+    expect(await uploadFile(session, destination, { path: "a.bin", bytes: bytesOf(9) }, { checkpoint: first.checkpoint }))
+      .toEqual({ ok: false, reason: "checkpoint-mismatch" });
+  });
+
+  it("starts over once the host dropped the upload, and accepts a file a lost final reply already placed", async () => {
+    const bytes = bytesOf(5000);
+    const dropped = fakeHost();
+    const progress: number[] = [];
+    let sends = 0;
+    const original = dropped.session.operate;
+    dropped.session.operate = async (...args) => {
+      if (++sends === 2) dropped.host.dropNext = true;
+      return original(...args);
+    };
+    expect(await uploadFile(dropped.session, destination, { path: "b.bin", bytes }, { chunkBytes: 2000, onProgress: c => progress.push(c.received) }))
+      .toEqual({ ok: true, path: "b.bin", digest: sha256(bytes) });
+    expect(progress).toEqual([2000, 0, 2000, 4000]);
+
+    const placed = fakeHost(bytes);
+    const checkpoint: UploadCheckpoint = { uploadId: randomUUID(), path: "b.bin", size: bytes.length, digest: sha256(bytes), expectedDigest: null,
+      received: 4000 };
+    expect(await uploadFile(placed.session, destination, { path: "b.bin", bytes }, { chunkBytes: 2000, checkpoint }))
+      .toEqual({ ok: true, path: "b.bin", digest: sha256(bytes) });
+    expect(placed.host.written).toBe(0);
+  });
+
+  it("refuses an empty or oversized file and an invalid chunk size", async () => {
+    const { session } = fakeHost();
+    expect(await uploadFile(session, destination, { path: "c.bin", bytes: Buffer.alloc(0) })).toMatchObject({ ok: false, reason: "invalid-params" });
+    expect(await uploadFile(session, destination, { path: "c.bin", bytes: bytesOf(4) }, { chunkBytes: 3 * 1024 * 1024 }))
+      .toMatchObject({ ok: false, reason: "invalid-params" });
+    expect(await downloadFile(session, destination, "c.bin", { chunkBytes: 0 })).toMatchObject({ ok: false, reason: "invalid-params" });
+  });
+
+  it("downloads one version in chunks, resumes from a checkpoint and starts over when the file changes", async () => {
+    const bytes = bytesOf(7000);
+    const { host, session } = fakeHost(bytes);
+    const seen: DownloadCheckpoint[] = [];
+    expect(await downloadFile(session, destination, "d.bin", { chunkBytes: 3000, onProgress: c => seen.push(c) }))
+      .toEqual({ ok: true, bytes, digest: sha256(bytes) });
+    expect(seen.map(c => c.received)).toEqual([3000, 6000]);
+
+    host.reads = 0;
+    expect(await downloadFile(session, destination, "d.bin", { chunkBytes: 3000, checkpoint: seen[0] }))
+      .toEqual({ ok: true, bytes, digest: sha256(bytes) });
+    expect(host.reads).toBe(2);
+
+    host.reads = 0;
+    host.changeAfterReads = 2;
+    host.replacement = bytesOf(4000).reverse();
+    expect(await downloadFile(session, destination, "d.bin", { chunkBytes: 3000 }))
+      .toEqual({ ok: true, bytes: host.replacement, digest: sha256(host.replacement) });
+    expect(await downloadFile(session, destination, "d.bin", { checkpoint: { ...seen[0]!, received: 1 } }))
+      .toMatchObject({ ok: false, reason: "invalid-params" });
+  });
+
+  it("paces from an empty bucket at its rate and saves at most its burst", async () => {
+    let now = 0;
+    const waits: number[] = [];
+    const pacer = new TransferPacer({ bytesPerSecond: 1000, burstBytes: 4000 }, () => now, async ms => { waits.push(ms); now += ms; });
+    await pacer.take(1000);
+    expect(waits).toEqual([1000]);
+    now += 10_000;
+    await Promise.all([pacer.take(4000), pacer.take(1000)]);
+    expect(waits).toEqual([1000, 1000]);
+    await pacer.take(9000);
+    expect(waits).toEqual([1000, 1000, 4000]);
+  });
+
+  it("reads an empty file", async () => {
+    const { session } = fakeHost(Buffer.alloc(0));
+    expect(await downloadFile(session, destination, "e.bin")).toEqual({ ok: true, bytes: Buffer.alloc(0), digest: sha256(Buffer.alloc(0)) });
+    expect(base64Bytes("")).toBe(0);
+  });
+});

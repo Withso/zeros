@@ -108,6 +108,30 @@ export function joinBranchPrefix(
   return prefix ? `${prefix}${BRANCH_PREFIX_SEPARATOR}${name}` : name;
 }
 
+/** The namespace for a new workspace branch, from the Settings → Git type
+ *  (`branch_prefix_type`), its custom prefix and the connected GitHub login.
+ *  Null is the `none` setting. Anything unusable — an unknown type, a custom
+ *  prefix or login git would reject, no login — falls back to `zeros`. Local
+ *  creation and the cloud create request both answer with this. */
+export function branchPrefixFor(
+  type: unknown,
+  customPrefix: string | null | undefined,
+  githubLogin: string | null | undefined,
+): string | null {
+  switch (type) {
+    case "none":
+      return null;
+    case "custom":
+      return normalizeBranchPrefix(customPrefix ?? undefined) ?? DEFAULT_BRANCH_PREFIX;
+    case "zeros":
+      return DEFAULT_BRANCH_PREFIX;
+    case "github":
+    default:
+      // Unset means `github`, the default type.
+      return normalizeBranchPrefix(githubLogin ?? undefined) ?? DEFAULT_BRANCH_PREFIX;
+  }
+}
+
 /** The allocators' name shapes — a numbered workspace's `w-<n>` (with a
  *  `-<k>` variant when that name was taken), or a legacy capitalized colour,
  *  optionally `-vN`. Their distinctiveness is what lets branchDisplayName strip
@@ -173,4 +197,112 @@ export function branchDisplayName(branch: string): string {
   if (cut === -1) return branch;
   const tail = branch.slice(cut + 1);
   return ALLOCATED_NAME_RE.test(tail) ? tail : branch;
+}
+
+/** Accepts BOTH shapes that reach a branch: an allocated colour name
+ *  ("Cream", "Cream-v2") and a prompt-derived slug ("add-canvas-zoom").
+ *  Uppercase became legal on 2026-07-29 with the colour scheme — before
+ *  that this was `/^[a-z][a-z0-9-]{2,48}$/`. Still deliberately stricter
+ *  than git's own ref rules: no slashes, dots, or leading "-", so a branch
+ *  name can never read as a path or a flag. */
+const BRANCH_RE = /^[A-Za-z][A-Za-z0-9-]{2,48}$/;
+/** Branch refs reserved by tooling — never accept these as user-proposed
+ *  names. Compared case-insensitively (see isValidBranchName): "Main" must
+ *  be rejected as firmly as "main". */
+// prettier-ignore
+const RESERVED_BRANCHES = new Set([
+  "main", "master", "head", "trunk", "develop", "release", "staging",
+  "production", "prod", "dev", "default",
+]);
+
+/** Validate a branch name (allocated, user-proposed, or agent-proposed).
+ *  Stricter than git's own ref rules: letters, digits and hyphens only,
+ *  must start with a letter, length 3-49. That rules out the entire class
+ *  of "looks like a flag" / "looks like a path" ambiguities.
+ *
+ *  Letters are case-INSENSITIVE for acceptance but the reserved check folds
+ *  case: "Main" and "MAIN" are rejected exactly like "main", because git
+ *  would resolve them to the same ref on a case-insensitive filesystem. */
+export function isValidBranchName(name: string): boolean {
+  if (!BRANCH_RE.test(name)) return false;
+  if (RESERVED_BRANCHES.has(name.toLowerCase())) return false;
+  return true;
+}
+
+// ── Background-rename heuristic ─────────────────────────
+
+/** Stop words dropped from prompt-derived branch names. Pure
+ *  syntactic noise — keeping them would make branch names like
+ *  "add-the-canvas-zoom" instead of "add-canvas-zoom". Verbs are
+ *  preserved because "fix" / "add" / "implement" carry semantic
+ *  weight ("fix-auth" vs. just "auth"). */
+// prettier-ignore
+const STOP_WORDS = new Set([
+  "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+  "of", "to", "for", "in", "on", "at", "by", "as", "from", "with",
+  "and", "or", "but", "so", "if", "then", "than", "that", "this",
+  "these", "those", "it", "its", "i", "we", "you", "they", "them",
+  "he", "she", "his", "her", "their", "our", "my", "your", "me", "us",
+  "have", "has", "had", "having", "do", "does", "did", "doing", "done",
+  "should", "would", "could", "shall", "will", "may", "might", "must",
+  "can", "cannot", "please", "kindly", "let", "lets",
+]);
+
+const MAX_BRANCH_WORDS = 5;
+const MIN_WORD_LENGTH = 2;
+
+/** Derive a branch name from a free-form user prompt. Returns the
+ *  derived name (without the "zeros/" prefix) if a valid slug can be
+ *  produced; returns null if the prompt is too short / contains nothing
+ *  useful / generates a reserved name.
+ *
+ *  Algorithm:
+ *    1. Lowercase, strip non-alphanumerics → words separated by spaces.
+ *    2. Drop stop words and 1-character tokens.
+ *    3. Take the first `MAX_BRANCH_WORDS` significant words.
+ *    4. Hyphen-join, truncate to fit BRANCH_RE max length (49).
+ *    5. Validate; if it fails (reserved / too short), return null.
+ *
+ *  We intentionally don't dedupe words — repetition in a prompt
+ *  ("add the add button") signals emphasis and should survive. We do
+ *  cap the total token count.
+ *
+ *  Examples:
+ *    "Add canvas zoom support"     → "add-canvas-zoom-support"
+ *    "Fix the auth bug in login"   → "fix-auth-bug-login"
+ *    "Please refactor button"      → "refactor-button"
+ *    "?? ! ?"                      → null
+ *    "the the the"                 → null  (all stop words)
+ */
+export function deriveBranchNameFromPrompt(prompt: string): string | null {
+  if (typeof prompt !== "string" || prompt.trim().length === 0) {
+    return null;
+  }
+  const lowered = prompt.toLowerCase();
+  // Replace anything that isn't a-z, 0-9, or whitespace with a space.
+  const normalised = lowered.replace(/[^a-z0-9\s]+/g, " ");
+  const tokens = normalised
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((t) => t.length >= MIN_WORD_LENGTH)
+    .filter((t) => !STOP_WORDS.has(t));
+  if (tokens.length === 0) return null;
+  const significant = tokens.slice(0, MAX_BRANCH_WORDS);
+  // Hard-truncate so the joined string never exceeds the 49-char ceiling
+  // imposed by BRANCH_RE. Re-join, then if still over, drop trailing
+  // words until it fits.
+  let joined = significant.join("-");
+  while (joined.length > 49 && significant.length > 1) {
+    significant.pop();
+    joined = significant.join("-");
+  }
+  // If a single overlong word is still too big, hard-truncate it.
+  if (joined.length > 49) {
+    joined = joined.slice(0, 49);
+  }
+  // Strip trailing hyphens left over from truncation.
+  joined = joined.replace(/-+$/g, "");
+  if (joined.length < 3) return null;
+  if (!isValidBranchName(joined)) return null;
+  return joined;
 }

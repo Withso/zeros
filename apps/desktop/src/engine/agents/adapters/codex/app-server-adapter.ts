@@ -9,7 +9,7 @@ import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
   defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
-import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
@@ -26,6 +26,7 @@ import {
   type CodexMcpNames,
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
+import { codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
 // ──────────────────────────────────────────────────────────
 // Codex app-server adapter — AgentAdapter implementation.
 // ──────────────────────────────────────────────────────────
@@ -145,6 +146,7 @@ import {
   scopeNativeMcpSurface,
 } from "./native-mcp";
 import { mcpWorkingDirectory } from "../../mcp-working-directory";
+import { configuredMcpServerUrl } from "../../mcp-registration";
 import { CodexAppServerTranslator } from "./app-server-translator";
 import { CodexThreadNotifications } from "./thread-notifications";
 import { listCodexSessions } from "./history";
@@ -166,6 +168,7 @@ import type {
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
 import type { GetAccountResponse } from "./generated/v2/GetAccountResponse";
+import { withCodexEstimatedCost } from "./estimated-cost";
 import type { ConfigRequirementsReadResponse } from "./generated/v2/ConfigRequirementsReadResponse";
 import type { GetAccountParams } from "./generated/v2/GetAccountParams";
 import type { GetAccountRateLimitsResponse } from "./generated/v2/GetAccountRateLimitsResponse";
@@ -174,6 +177,7 @@ import type { ThreadClosedNotification } from "./generated/v2/ThreadClosedNotifi
 import type { ThreadDeletedNotification } from "./generated/v2/ThreadDeletedNotification";
 import type { ThreadForkResponse } from "./generated/v2/ThreadForkResponse";
 import type { ThreadBackgroundTerminalsTerminateResponse } from "./generated/v2/ThreadBackgroundTerminalsTerminateResponse";
+import type { CommandExecutionOutputDeltaNotification } from "./generated/v2/CommandExecutionOutputDeltaNotification";
 import type { ThreadGoal } from "./generated/v2/ThreadGoal";
 import type { ThreadGoalGetResponse } from "./generated/v2/ThreadGoalGetResponse";
 import type { ThreadGoalSetResponse } from "./generated/v2/ThreadGoalSetResponse";
@@ -187,6 +191,7 @@ import {
   MAX_CODEX_BACKGROUND_THREADS,
   reconcileBackgroundTerminals,
 } from "./background-terminals";
+import { CodexCommandOutputTails } from "./background-output";
 import {
   mergeCodexRateLimitSnapshot,
   normalizeCodexQuota,
@@ -351,6 +356,11 @@ export interface PendingApproval {
 
 type CodexAdvertisedModel = AdvertisedModel & { speedTiers?: CodexSpeedTiers };
 
+function nativeModelProvider(raw: unknown): string | null {
+  const provider = (raw as { modelProvider?: unknown } | null)?.modelProvider;
+  return typeof provider === "string" ? provider : null;
+}
+
 function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
   const mode = session.env?.ZEROS_FAST_MODE;
   const tiers = session.modelState.models?.find(entry => entry.value === model)?.speedTiers;
@@ -469,6 +479,10 @@ export interface CodexSession {
    *  reality without re-running `codex login status`. null until the
    *  server fires the first event (post-initialized + post-login). */
   authMode: string | null;
+  /** Signed in with an OpenAI API key, so a turn's tokens can be priced. */
+  apiKeyBilling: boolean;
+  /** The thread's native model provider id; "openai" for OpenAI's API. */
+  modelProvider: string | null;
   accountUserId?: string;
   accountCheck?: symbol;
   planType: string | null;
@@ -508,6 +522,8 @@ export interface CodexSession {
   backgroundTaskTargets: Map<string, { threadId: string; processId: string }>;
   /** Coalesces rapid repeated Stop gestures for one exact task. */
   backgroundStopOperations: Map<string, Promise<void>>;
+  /** Bounded newest output per command item, read by the output view. */
+  commandOutputTails: CodexCommandOutputTails;
   backgroundWaiting: boolean;
   /** Latest-wins invalidation for overlapping list/terminate refreshes. */
   backgroundRefreshEpoch: number;
@@ -1530,8 +1546,21 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Clock starts at the handoff to the app-server, so the number reported
     // is the provider's wait rather than our own dispatch above it.
     session.firstToken.beginTurn();
+    const settledUsage = () => {
+      const usage = session.translator.turnUsage;
+      if (!usage) return undefined;
+      return {
+        ...withCodexEstimatedCost(usage, {
+          model: dispatchModel,
+          apiKeyBilling: session.apiKeyBilling && session.modelProvider === "openai",
+          serviceTier: fastTier,
+        }),
+        accountingVersion: 1 as const,
+        revision: 1,
+      };
+    };
     const cancelledTurn = () => {
-      const usage = session.translator.turnUsage ? { ...session.translator.turnUsage, accountingVersion: 1 as const, revision: 1 } : undefined;
+      const usage = settledUsage();
       return {
         stopReason: "cancelled" as const,
         response: {
@@ -1588,10 +1617,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
               input,
               approvalPolicy,
               ...codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel),
-              ...codexTurnAuthority(
-                sandboxPolicy,
-                codexAdditionalWritableRoots(session.env, session.cwd),
-              ),
+              ...(this.ctx.hostSandboxDenied
+                ? { permissions: codexHostProfile(session.modeId) }
+                : codexTurnAuthority(
+                    sandboxPolicy,
+                    codexAdditionalWritableRoots(session.env, session.cwd),
+                  )),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
               // Use the per-turn override introduced in Codex 0.153.4 so
@@ -1617,11 +1648,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const runReview = async () => {
         const chatModel = model ?? session.threadModel ?? null;
         const configured = session.env?.ZEROS_REVIEW_MODEL?.trim();
-        const reviewModel = configured && !configured.startsWith("claude-") ? configured : chatModel;
+        const own = !!configured && !configured.startsWith("claude-");
+        const reviewModel = own ? configured : chatModel;
         const settings = { threadId: session.threadId, model: chatModel, effort: effort ?? null, serviceTier: fastTier };
-        await session.runtime.requestTyped("thread/settings/update", {
-          ...settings, model: reviewModel, serviceTier: reviewModel === chatModel ? fastTier : null,
-        });
+        // The repository's review effort and Fast ride with its review model; unset, the chat's apply.
+        const reviewEffort = own ? mapCodexEffortFromEnv(session.env?.ZEROS_REVIEW_EFFORT) : undefined;
+        const reviewFast = own && session.env?.ZEROS_REVIEW_FAST === "1"
+          ? serviceTierForSpeed(codexSpeedFromEnv("1", undefined),
+            session.modelState.models?.find(entry => entry.value === reviewModel)?.speedTiers)
+          : null;
+        const reviewSettings = {
+          ...settings, model: reviewModel, effort: reviewEffort ?? settings.effort,
+          serviceTier: reviewFast ?? (reviewModel === chatModel ? fastTier : null),
+        };
+        await session.runtime.requestTyped("thread/settings/update", reviewSettings);
         if (model) session.threadModel = model;
         try {
           return await session.runtime.runReview(
@@ -1629,7 +1669,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
             turnOptions,
           );
         } finally {
-          if (reviewModel !== chatModel) await session.runtime.requestTyped("thread/settings/update", settings);
+          if (reviewModel !== chatModel || reviewSettings.effort !== settings.effort || reviewSettings.serviceTier !== settings.serviceTier)
+            await session.runtime.requestTyped("thread/settings/update", settings);
         }
       };
       let result = await (nativeWorkingTreeReview ? runReview() : runTurn());
@@ -1707,9 +1748,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (!session.cancelRequested && session.sawCollabTurns) {
         await this.drainCollabTurns(session);
       }
-      // Surface this turn's token usage (Codex reports tokens,
-      // no cost over the app-server protocol) for LLM analytics.
-      const turnUsage = session.translator.turnUsage ? { ...session.translator.turnUsage, accountingVersion: 1 as const, revision: 1 } : undefined;
+      // Codex reports tokens but no cost; API-key turns carry an estimate.
+      const turnUsage = settledUsage();
       const stopReason = session.cancelRequested
         ? "cancelled"
         : mapStopReason(result.status, session.translator.stopReason);
@@ -1749,10 +1789,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       throw classifyThreadFailure(err, "prompt");
     } finally {
       if (nativeWorkingTreeReview) session.notifications.endRootReview();
-      if (opts.turnId && session.translator.turnUsage) this.ctx.emit.onSessionUpdate(this.agentId, {
+      const usage = opts.turnId ? settledUsage() : undefined;
+      if (opts.turnId && usage) this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: opts.sessionId,
-        update: { sessionUpdate: "turn_usage_update", turnId: opts.turnId,
-          usage: { ...session.translator.turnUsage, accountingVersion: 1, revision: 1 } },
+        update: { sessionUpdate: "turn_usage_update", turnId: opts.turnId, usage },
       });
       // The turn has settled (completed, failed, or threw) — a subsequent
       // child exit is now an idle crash, not a mid-turn one.
@@ -1989,6 +2029,55 @@ export class CodexAppServerAdapter implements AgentAdapter {
         session.backgroundStopOperations.delete(opts.taskId);
       }
     }
+  }
+
+  /** Read the newest output of one Codex background terminal. The app-server
+   * has no output read, so this is the bounded tail the adapter kept from the
+   * command's output deltas. Ended tasks stay readable for one last read. */
+  async readBackgroundTaskOutput(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<BackgroundTaskOutput> {
+    const tail = this.sessions
+      .get(opts.sessionId)
+      ?.commandOutputTails.read(opts.taskId);
+    if (!tail) {
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        message: "This task's output is no longer available.",
+        stage: "readBackgroundTaskOutput",
+        agentId: AGENT_ID,
+      });
+    }
+    return { taskId: opts.taskId, ...tail };
+  }
+
+  /** Keep the tail of a command item owned by this session's threads. The
+   * translator drops deltas once the item completes; a detached terminal keeps
+   * writing after that, so this reads the raw notification. */
+  private recordCommandOutput(
+    runtime: CodexAppServerHandle,
+    notifications: CodexThreadNotifications,
+    zerosSessionId: string,
+    params: unknown,
+  ): void {
+    const p = params as Partial<CommandExecutionOutputDeltaNotification> | null;
+    if (
+      typeof p?.threadId !== "string" ||
+      typeof p.itemId !== "string" ||
+      typeof p.delta !== "string"
+    ) {
+      return;
+    }
+    const session = this.sessions.get(zerosSessionId);
+    if (!session || session.runtime !== runtime) return;
+    if (
+      !notifications.hasThread(p.threadId) &&
+      !session.backgroundThreadIds.has(p.threadId)
+    ) {
+      return;
+    }
+    session.commandOutputTails.append(p.threadId, p.itemId, p.delta);
   }
 
   /** Change a live session's model without rebuilding it. runTurn reads
@@ -2386,6 +2475,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  auth). `planType` is sent raw; the renderer title-cases it. */
   private async readAccount(
     runtime: CodexAppServerHandle,
+    session?: CodexSession,
   ): Promise<{ userId?: string; details: AccountDetails } | null> {
     const resp = await runtime.requestTyped<"account/read", GetAccountResponse>(
       "account/read",
@@ -2393,6 +2483,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       { timeoutMs: 5_000 },
     );
     const account = resp?.account;
+    // A later account/updated notification owns the sign-in kind.
+    if (session && session.authMode === null && this.sessions.get(session.zerosSessionId) === session)
+      session.apiKeyBilling = account?.type === "apiKey";
     if (!account || account.type !== "chatgpt") return null;
     return {
       userId: typeof resp.userId === "string" && resp.userId.trim() ? resp.userId : undefined,
@@ -2552,6 +2645,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           executionBoundary: opts.executionBoundary,
           mcpServers,
           logTag: `codex-app-server:${zerosSessionId.slice(0, 8)}`,
+          ...(this.ctx.hostSandboxDenied
+            ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd) }
+            : {}),
           onApprovalRequest: (request) =>
             this.handleApprovalRequest(session, request),
           onApprovalSettled: (permissionId) =>
@@ -2683,6 +2779,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let threadId: string;
     let providerSessionId: string;
     let threadModel: string | null = null;
+    let modelProvider: string | null = null;
     // True when a `kind:"resume"` could not load the rollout and fell through to
     // a fresh thread below — the gateway re-injects the first-turn
     // <system_instruction> in that case (the fresh thread has no history).
@@ -2701,6 +2798,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           const result = await runtime.resumeThread({
             threadId: opts.resumeThreadId,
             cwd: opts.cwd,
+            ...(this.ctx.hostSandboxDenied ? { permissions: codexHostProfile(startMode) } : {}),
             ...(requireExplicitModel(opts.env, "OPENAI_MODEL") !== null
               ? { model: opts.env!.OPENAI_MODEL }
               : {}),
@@ -2716,6 +2814,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           threadId = result.threadId;
           providerSessionId = result.providerSessionId ?? result.threadId;
           threadModel = result.model ?? null;
+          modelProvider = nativeModelProvider(result.raw);
         } catch (resumeErr) {
           // 2026-05-28: when codex says "no rollout for this thread"
           // (typically because the previous turn/start failed and no
@@ -2742,11 +2841,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
               opts.systemInstruction,
               nativeMcpConfig,
               policyRequirements,
+              this.ctx.hostSandboxDenied ? codexHostProfile(startMode) : undefined,
             ),
           );
           threadId = fresh.threadId;
           providerSessionId = fresh.providerSessionId ?? fresh.threadId;
           threadModel = fresh.model ?? null;
+          modelProvider = nativeModelProvider(fresh.raw);
           resumedFresh = true;
         }
       } else {
@@ -2758,11 +2859,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
             opts.systemInstruction,
             nativeMcpConfig,
             policyRequirements,
+            this.ctx.hostSandboxDenied ? codexHostProfile(startMode) : undefined,
           ),
         );
         threadId = result.threadId;
         providerSessionId = result.providerSessionId ?? result.threadId;
         threadModel = result.model ?? null;
+        modelProvider = nativeModelProvider(result.raw);
       }
       const mismatch = exactModelFallbackError(opts.env, "OPENAI_MODEL", threadModel ?? "");
       if (mismatch) throw mismatch;
@@ -2897,6 +3000,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       pendingAsyncQuestions: new Map(),
       fileEditPathsByItemId: new Map(),
       authMode: null,
+      apiKeyBilling: false,
+      modelProvider,
       planType: null,
       latestRateLimits: null,
       quotaUpdatesSuppressed: false,
@@ -2909,6 +3014,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       backgroundTasks: new Map(),
       backgroundTaskTargets: new Map(),
       backgroundStopOperations: new Map(),
+      commandOutputTails: new CodexCommandOutputTails(),
       backgroundWaiting: false,
       backgroundRefreshEpoch: 0,
       backgroundPollTimer: null,
@@ -3223,7 +3329,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const profile = providerAccountProfile(this.agentId);
     const exactProfile = method === "cli" ||
       (method === "account" && !!profile?.configDir && profile.configDir === session.env?.CODEX_HOME);
-    const accountRead = confirmedAccount === undefined ? this.readAccount(runtime) : Promise.resolve(confirmedAccount);
+    const accountRead = confirmedAccount === undefined ? this.readAccount(runtime, session) : Promise.resolve(confirmedAccount);
     void accountRead.then(account => {
       if (!ownsQuota()) return;
       session.accountUserId = account?.userId;
@@ -3298,6 +3404,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       };
       const prevAuthMode = session.authMode;
       session.authMode = p.authMode ?? null;
+      session.apiKeyBilling = session.authMode === "apikey";
       session.planType = p.planType ?? null;
       if (session.authMode && session.accountUserId) {
         void this.confirmSessionQuotaAccount(session, runtime);
@@ -3536,6 +3643,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               threadId,
               processId: terminal.processId,
             });
+            session.commandOutputTails.route(taskId, threadId, terminal.itemId);
           }
           if (nextTasks.size >= MAX_CODEX_BACKGROUND_TERMINALS) break;
         }
@@ -3900,6 +4008,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const canonical = mapCodexQuestionToCanonical(
       session.zerosSessionId,
       request,
+      session.boot.mcpServers ?? this.ctx.mcpServers,
     );
     const translator = session.notifications.forThread(
       typeof request.params.threadId === "string" ? request.params.threadId : session.threadId,
@@ -4067,6 +4176,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       runtime.onNotification(m, (params) => {
         if (FIRST_OUTPUT_METHODS.has(m) && (params as { threadId?: string }).threadId === owner.threadId) {
           this.reportFirstOutput(owner.zerosSessionId);
+        }
+        if (m === "item/commandExecution/outputDelta") {
+          this.recordCommandOutput(runtime, notifications, owner.zerosSessionId, params);
         }
         notifications.handle(m, params);
       });
@@ -4335,13 +4447,16 @@ export function buildThreadStartParams(
    *  Merged UNDER the built-in plugin gates, which own the plugins' keys. */
   nativeMcpConfig?: CodexThreadStartParams["config"],
   requirements?: CodexPolicyRequirements | null,
+  /** A remote host's permission profile, which replaces the mode's sandbox (host-sandbox.ts). */
+  hostProfile?: string,
 ): CodexThreadStartParams {
   const model = env?.OPENAI_MODEL;
   const exact = requireExplicitModel(env, "OPENAI_MODEL");
   const { approvalPolicy, sandboxMode } = modePolicyFor(modeId);
   return {
     cwd,
-    sandbox: sandboxMode,
+    // Codex refuses a profile together with a sandbox mode.
+    ...(hostProfile ? { permissions: hostProfile } : { sandbox: sandboxMode }),
     // App-server applies this only to the Zeros-owned thread. Codex uses
     // Zeros computer use and the Zeros browser like every agent, so its
     // built-in plugins, with their skills and instructions, are off.
@@ -4577,6 +4692,8 @@ function mimeToExt(mime: string | undefined): string {
 export function mapCodexQuestionToCanonical(
   sessionId: string,
   request: CodexUserInputRequest,
+  /** This chat's registered servers: the asking server's site comes from here. */
+  mcpServers?: readonly McpServerRegistration[],
 ): QuestionRequest {
   if (request.method === "mcpServer/elicitation/request") {
     const params = request.params as McpElicitationRequestLike;
@@ -4591,6 +4708,12 @@ export function mapCodexQuestionToCanonical(
       request: params,
       expiresAt:
         request.expiresAt ?? Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+      // Look the name up among the servers Codex was given, under the
+      // names it gave them (codexMcpServers), as Codex reports them.
+      serverUrl: configuredMcpServerUrl(
+        mcpServers ? codexMcpServers(mcpServers).servers : undefined,
+        typeof params.serverName === "string" ? params.serverName : undefined,
+      ),
     });
   }
   return mapUserInputToQuestion(

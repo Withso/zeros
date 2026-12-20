@@ -24,7 +24,7 @@ function rootClasses(markup: string) {
 }
 
 describe("AgentControlBar", () => {
-  it("shows the agent, what it is doing, Stop and the Esc shortcut", () => {
+  it("shows the agent, what it is doing and Stop, announcing Esc without a keycap", () => {
     const markup = render({ detail: "Clicking…", escapeHint: true });
     expect(markup).toMatch(/^<div[^>]*role="toolbar"/);
     expect(markup).toContain('aria-label="Codex control"');
@@ -34,8 +34,8 @@ describe("AgentControlBar", () => {
       /<button[^>]*aria-label="Stop agent browser work"[^>]*>[\s\S]*Stop<\/button>/,
     );
     expect(markup).toContain('aria-keyshortcuts="Escape"');
-    expect(markup).toContain('data-slot="kbd"');
-    expect(markup).toContain(">esc</span>");
+    expect(markup).not.toContain('data-slot="kbd"');
+    expect(markup).not.toContain(">esc</span>");
   });
 
   it("floats on the shared dropdown elevation", () => {

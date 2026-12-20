@@ -46,6 +46,24 @@ export async function runSubscriptionSmoke({ page, check }) {
     "Disconnected providers never reappear as fallback composer models",
     true,
   );
+  // Chat-Pick-17: a signed-out favorite opens its sign-in in place.
+  await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
+  await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=codex`);
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  await page.locator("[cmdk-item][data-model-favorite]").filter({ hasText: "GPT-6.2 Sol" }).click();
+  const signInCard = page.locator('[data-model-signin-card="codex"]');
+  await expect(signInCard).toBeVisible();
+  await expect(page.locator("[data-model-picker]")).toHaveCount(0);
+  await expect(signInCard).toContainText("Codex");
+  await signInCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(signInCard.getByRole("alert")).toContainText("only in the Zeros Mac app");
+  await page.keyboard.press("Escape");
+  await expect(signInCard).toHaveCount(0);
+  await expect(page.locator("[data-model-pill-label]")).toHaveText(/^Opus 5\.5/);
+  check(
+    "A signed-out favorite opens its sign-in card in place; Esc keeps the current model",
+    true,
+  );
   await runLocalAgentAccessSmoke({ page, check });
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-subscription.html`,

@@ -14,6 +14,7 @@ const CODE_REVIEW_MUTATIONS = new Set([
   "codeReview.reply",
   "codeReview.setResolved",
   "codeReview.deleteComment",
+  "codeReview.editComment",
 ]);
 
 const PROJECT_MUTATIONS = new Set([
@@ -24,14 +25,18 @@ const PROJECT_MUTATIONS = new Set([
 ]);
 
 const SETTINGS_MUTATIONS = new Set([
-  "mcp.saveServer", "mcp.deleteServer", "mcp.restoreServer",
+  "mcp.saveServer", "mcp.deleteServer", "mcp.restoreServer", "mcp.moveToCloud", "mcp.account", "mcp.setUsedIn", "mcp.setLogo",
   "settings.syncPreferences",
   "settings.syncAgentPreferences",
   "skills.saveZeros",
   "skills.removeZeros",
+  "skills.setZerosEnabled",
+  "skills.renameZeros",
+  "skills.setZerosUsedIn",
   "settings.write",
   "settings.writeRaw",
   "settings.migrateLegacy",
+  "settings.notices.apply",
 ]);
 
 const WORKSPACE_MUTATIONS = new Set([
@@ -126,6 +131,7 @@ const WORKSPACE_MUTATIONS = new Set([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
   "gh.prSync",
 
   // Turn reset and undo emit a separate messages event scoped to the affected chat.

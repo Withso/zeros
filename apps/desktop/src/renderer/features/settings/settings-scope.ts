@@ -70,6 +70,21 @@ export function writeScopedSettingsSelection(
   );
 }
 
+/** The device owner's navigation becomes `owner`'s, unless it has its own. */
+export function adoptLocalSettingsSelections(owner: string): void {
+  const current = entries();
+  if (owner === "local" || current.some((entry) => entry.owner === owner)) return;
+  const section = getSetting<unknown>(legacyKeys.section, null);
+  const provider = getSetting<unknown>(legacyKeys.provider, null);
+  const entry: Entry = {
+    owner,
+    ...(typeof section === "string" && section.length <= 256 ? { section } : {}),
+    ...(typeof provider === "string" && provider.length <= 64 ? { provider } : {}),
+  };
+  if (entry.section === undefined && entry.provider === undefined) return;
+  setSetting(KEY, [...current, entry].slice(-MAX_OWNERS));
+}
+
 export function pruneScopedSettingsSelections(
   userId: string,
   organizationIds: readonly string[],

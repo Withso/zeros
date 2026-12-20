@@ -73,6 +73,7 @@ export interface RunEnvContext {
   workspaceId: string | null;
   repoRoot?: string | null;
   workspace?: Parameters<typeof buildRunCommandEnv>[0]["workspace"];
+  onNotice?: (text: string) => void;
 }
 
 /** One action's status, as the Run tab consumes it. */
@@ -451,6 +452,14 @@ export class RunManager {
     return false;
   }
 
+  /** A run action is starting or its process is still live. */
+  hasRunningAction(): boolean {
+    return (
+      [...this.starting.values()].some((pending) => !pending.cancelled) ||
+      [...this.entries.values()].some((entry) => entry.state === "running")
+    );
+  }
+
   hasRepositoryCodeAuthority(): boolean {
     return (
       this.starting.size > 0 ||
@@ -466,17 +475,22 @@ export class RunManager {
    *  which is still strictly better than not running at all. */
   private async buildEnv(
     args: RunStartArgs,
-  ): Promise<Record<string, string> | undefined> {
+  ): Promise<{ env?: Record<string, string>; notice?: string }> {
+    let notice: string | undefined;
     try {
       const workspace = args.workspaceId ? getWorkspaceById(args.workspaceId) : null;
-      return await this.envBuilder({
+      const env = await this.envBuilder({
         cwd: args.cwd,
         workspaceId: args.workspaceId,
         repoRoot: args.repoRoot ?? null,
         ...(workspace ? { workspace } : {}),
+        onNotice: (text) => {
+          notice = text;
+        },
       });
+      return { env, notice };
     } catch {
-      return undefined;
+      return { notice };
     }
   }
 
@@ -575,7 +589,7 @@ export class RunManager {
     // login-shell PATH probe, and an await between "running" is published and
     // the PTY exists would leave a window where stop() settles an entry whose
     // shell is still about to spawn (an unkillable orphan run).
-    const env = await this.buildEnv(args);
+    const { env, notice } = await this.buildEnv(args);
     // Stop / archive during either await above cancels the start. Without this
     // the spawn would land AFTER the user asked for it to go away — a dev
     // server appearing post-Stop, or worse, holding open a worktree the
@@ -636,6 +650,7 @@ export class RunManager {
         command: args.command,
         recoverShellPath: boundary.status?.backend === "none",
         env,
+        ...(notice ? { notice } : {}),
         // Behave exactly as if the command had been typed into the Terminal tab,
         // which means the user's ~/.zshrc toolchain — nvm/fnm/mise/volta all put
         // their PATH setup there and a login-but-not-interactive shell skips it.
@@ -644,6 +659,7 @@ export class RunManager {
         // narrow allowlist, deliberately does not opt in. Both are equally
         // repo-resident — see buildOneShotArgs for why that is not the reason.
         interactive: true,
+        repositoryScript: true,
         cols: 120,
         rows: 30,
         wrapSpawn: (request) => {
@@ -824,6 +840,11 @@ export class RunManager {
       return { log: "", truncated: false };
     }
     return { log: entry?.log ?? "", truncated: entry?.truncated ?? false };
+  }
+
+  /** When the run under `sessionId` ended; null while it runs or is unknown. */
+  endedAt(sessionId: string): number | null {
+    return this.entries.get(sessionId)?.endedAt ?? null;
   }
 
   /** Statuses for the given session ids, merged over the workspace's durable

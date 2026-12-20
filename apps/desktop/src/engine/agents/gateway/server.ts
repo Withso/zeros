@@ -38,6 +38,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   aggregateTools,
+  NS_DELIM,
+  sanitizeServerName,
   type BackendToolSet,
   type ToolRoute,
   type McpToolLike,
@@ -46,12 +48,17 @@ import { OAuthVault, ZerosOAuthProvider } from "./oauth-provider";
 import { canonicalResourceUri, parseAuthorizationCode } from "./oauth-url";
 import { safeAuthFetch } from "./safe-fetch";
 import { CatalogClient, ToolDiscoveryError } from "./list-tools";
-import { mcpResourceHeaders } from "./resource-headers";
+import { mcpResourceHeaders, resolveMcpUrl } from "./resource-headers";
 import { McpOAuthCallback } from "./oauth-callback";
+import { oauthSignInProblem, readOAuthRejection, type OAuthRejection } from "./sign-in-outcome";
 import { openExternalUrl } from "./open-url";
 import type { GatewayBackend } from "../mcp-registry";
 import type { McpSchemaDialect } from "./capability";
 import { re2CompatibleTools } from "./re2-schema";
+import { reportedServerIcons, type McpServerIcon } from "./server-icons";
+import { gatewayToolMode, isReadOnlyTool, type McpToolMode } from "./tool-permissions";
+import { McpGatewayCallers, type McpGatewayCaller } from "./callers";
+import { isLostMcpSession } from "./lost-session";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
 
@@ -71,10 +78,25 @@ const GATEWAY_VERSION = "0.1.0";
 
 class ConnectionTimeoutError extends Error {}
 
+function readOnlyToolNames(tools: readonly McpToolLike[]): { readOnlyTools?: string[] } {
+  const names = tools.filter(isReadOnlyTool).map((tool) => tool.name);
+  return names.length ? { readOnlyTools: names } : {};
+}
+
+function toolText(text: string) {
+  return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+function toolTitle(tool: McpToolLike): string | undefined {
+  const own = typeof tool.title === "string" && tool.title.trim() ? tool.title : undefined;
+  const annotations = tool.annotations as { title?: unknown } | undefined;
+  return own ?? (typeof annotations?.title === "string" && annotations.title.trim() ? annotations.title : undefined);
+}
+
 /** OAuth discovery/token fetches share the SDK's fetch callback. Resource
  * headers belong only on the MCP endpoint or its same-origin SSE RPC POSTs. */
-function isBackendMcpRequest(backend: GatewayBackend, input: string | URL | Request, init?: RequestInit): boolean {
-  const resource = new URL(backend.url);
+function isBackendMcpRequest(backend: GatewayBackend, endpoint: string, input: string | URL | Request, init?: RequestInit): boolean {
+  const resource = new URL(endpoint);
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
   if (url.origin !== resource.origin) return false;
   if (url.pathname === resource.pathname && url.search === resource.search) return true;
@@ -86,6 +108,13 @@ function isBackendMcpRequest(backend: GatewayBackend, input: string | URL | Requ
   } catch { return false; }
 }
 
+/** A header server's status once its key stopped working mid-chat. */
+const API_KEY_REJECTED = "API key was rejected. Edit the server to update its credentials.";
+/** What the agent hears when a header server refuses its key: not a sign-in. */
+const apiKeyRejectedMessage = (name: string) => `${name}'s API key was rejected. Update it in Zeros, then try again.`;
+/** A server that left with the account or organization (D91). */
+export const accountChangedMessage = (name: string) => `${name} stopped because your account or organization changed. Start a new chat to use it.`;
+
 function isUnauthorizedTransport(error: unknown): boolean {
   return error instanceof UnauthorizedError ||
     ((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401) ||
@@ -95,6 +124,12 @@ function isUnauthorizedTransport(error: unknown): boolean {
 }
 
 /** Per-backend connection state, for the Settings UI status pill. */
+/** Signs in one account of a This computer server: `credentialKey` is its vault entry, `siblings` the server's accounts. */
+export interface GatewayAccountSignIn {
+  credentialKey: string;
+  siblings: ReadonlySet<string>;
+}
+
 export interface GatewayBackendStatus {
   name: string;
   url: string;
@@ -103,8 +138,38 @@ export interface GatewayBackendStatus {
   toolCount: number;
   /** ALL tool names the backend exposes (pre-filter), for the allowlist UI. */
   tools?: string[];
+  /** The names in `tools` the backend marks read-only (`readOnlyHint`), for
+   * Customize's Read-only and Can make changes groups. */
+  readOnlyTools?: string[];
   detail?: string;
+  /** Icons the backend reported when it connected (`serverInfo.icons`). */
+  icons?: McpServerIcon[];
+  /** With "needs-auth": a saved sign-in stopped working ("expired"), or the
+   *  server needs its own OAuth app, registered with `callbackUrl` ("client",
+   *  D33). Absent: never signed in. */
+  reason?: "expired" | "client";
 }
+
+export interface McpGatewayOptions {
+  port: number;
+  /** Loopback port for the OAuth redirect (RFC 8252) — fixed + registered. */
+  callbackPort: number;
+  callback?: McpOAuthCallback;
+  /** Open a URL in the system browser (defaults to the OS opener). */
+  openBrowser?: (url: string) => void;
+  /** Token vault (pass a persisted one; defaults to in-memory). */
+  vault?: OAuthVault;
+  /** Allow loopback/private backend URLs (local-dev backends + tests). */
+  allowLoopback?: boolean;
+  clientMetadataOrigin?: string;
+  /** Shared per-chat capabilities and the Ask approver. */
+  callers?: McpGatewayCallers;
+  /** Save "Always allow" for a backend Zeros stores (`storeId`). */
+  saveAlwaysAllow?: (backend: GatewayBackend, tool: string) => Promise<void>;
+}
+/** The definition a sign-in problem belongs to: another address or client clears it. */
+const signInSignature = (backend: GatewayBackend) =>
+  JSON.stringify([backend.url, backend.clientId ?? "", backend.clientMode ?? "", [...(backend.scopes ?? [])].sort()]);
 
 export class McpGateway {
   private capability = randomBytes(32).toString("base64url");
@@ -134,16 +199,33 @@ export class McpGateway {
     reject: (error: Error) => void;
     headless: boolean;
     callbackAccepted: boolean;
+    /** The last OAuth error the provider answered during this sign-in. */
+    observed: { rejection?: OAuthRejection };
+    /** Settles when the code is exchanged (true) or the sign-in ends without it, for the browser page (D35). */
+    outcome: Promise<boolean>;
+    settle: (ok: boolean) => void;
   } | null = null;
+  /** Servers whose sign-in can't work as configured (D33), by backend name,
+   *  until it succeeds or the definition changes. */
+  private readonly signInProblems = new Map<string, string>();
   private connectionRevision = 0;
   private operationRevision = 0;
   private readonly connectionProviders = new Set<ZerosOAuthProvider>();
-  /** Live agent-facing sessions (the gateway's own MCP server transports). */
-  private readonly sessions = new Map<string, StreamableHTTPServerTransport>();
+  /** Live agent-facing sessions (the gateway's own MCP server transports),
+   * each with the chat whose capability opened it. */
+  private readonly sessions = new Map<string, { transport: StreamableHTTPServerTransport; caller?: string }>();
+  /** Per-chat capabilities and the approver for tools set to Ask. */
+  private readonly callers: McpGatewayCallers;
+  private readonly saveAlwaysAllow?: (backend: GatewayBackend, tool: string) => Promise<void>;
+  /** Tools answered "Always allow" since this backend set connected; the
+   * saved rule takes over when the set reloads. */
+  private alwaysAllowed = new Map<string, Set<string>>();
   private readonly readyServers = new Set<Server>();
   /** Backend MCP clients, keyed by backend name (the routing target). */
   private readonly backendClients = new Map<string, Client>();
   private readonly connectingClients = new Set<Client>();
+  /** One reconnect per lost backend session (reopenBackend). */
+  private readonly reopening = new Map<Client, Promise<Client | null>>();
   private backendCatalogs = new Map<string, BackendCatalog>();
   private connectionAbort: AbortController | null = null;
   /** Per-backend call serialization (single-flight). The SDK refreshes tokens
@@ -162,21 +244,14 @@ export class McpGateway {
   private readonly catalogGeneration = randomUUID();
   private catalogVersion = 0;
   private statuses: GatewayBackendStatus[] = [];
+  /** Servers that left this gateway when the account or organization changed
+   * (D91), by their tools' prefix: a chat that still calls one is told why. */
+  private readonly withdrawn = new Map<string, string>();
 
-  constructor(opts: {
-    port: number;
-    /** Loopback port for the OAuth redirect (RFC 8252) — fixed + registered. */
-    callbackPort: number;
-    callback?: McpOAuthCallback;
-    /** Open a URL in the system browser (defaults to the OS opener). */
-    openBrowser?: (url: string) => void;
-    /** Token vault (pass a persisted one; defaults to in-memory). */
-    vault?: OAuthVault;
-    /** Allow loopback/private backend URLs (local-dev backends + tests). */
-    allowLoopback?: boolean;
-    clientMetadataOrigin?: string;
-  }) {
+  constructor(opts: McpGatewayOptions) {
     this.clientMetadataOrigin = opts.clientMetadataOrigin;
+    this.callers = opts.callers ?? new McpGatewayCallers();
+    this.saveAlwaysAllow = opts.saveAlwaysAllow;
     this.port = opts.port;
     this.ownsCallback = !opts.callback;
     this.callback = opts.callback ?? new McpOAuthCallback(opts.callbackPort);
@@ -185,8 +260,9 @@ export class McpGateway {
     this.allowLoopback = opts.allowLoopback ?? false;
   }
 
-  /** The loopback callback URL the AS redirects to (the registered redirect_uri). */
-  private get callbackUrl(): string {
+  /** The loopback callback URL the AS redirects to (the registered redirect_uri),
+   *  shown to paste into a server's own OAuth app (D33). */
+  get callbackUrl(): string {
     return this.callback.url;
   }
 
@@ -221,8 +297,12 @@ export class McpGateway {
     backend: GatewayBackend,
     options: Pick<StreamableHTTPClientTransportOptions, "requestInit" | "authProvider">,
     signal?: AbortSignal,
+    /** Receives OAuth errors the authorization server answers (never the MCP endpoint's). */
+    observed?: { rejection?: OAuthRejection },
   ): BackendTransport {
     const credentialKey = backend.credentialKey ?? canonicalResourceUri(backend.url);
+    // A query parameter kept in the vault joins the URL only here, for this connection.
+    const endpoint = resolveMcpUrl(backend.url, this.vault.readEntry(credentialKey));
     const rawHeaders = new Headers(backend.headers);
     const credentialHeaders = backend.auth === "header" ? backend.headerNames ?? [backend.headerName ?? "Authorization"] : [];
     // Stored credentials win case-insensitively, then resolve configured
@@ -239,7 +319,7 @@ export class McpGateway {
       // resource headers at the final MCP request boundary instead.
       requestInit: { ...options.requestInit, headers: undefined },
       fetch: async (input: string | URL | Request, init?: RequestInit) => {
-        const resourceRequest = isBackendMcpRequest(backend, input, init);
+        const resourceRequest = isBackendMcpRequest(backend, endpoint, input, init);
         const requestSignal = signal && init?.signal ? AbortSignal.any([signal, init.signal]) : signal ?? init?.signal ?? undefined;
         let originalHeaders: Headers | undefined;
         if (resourceRequest) {
@@ -255,6 +335,10 @@ export class McpGateway {
         }
         const protectedHeaders = [...new Set([...sensitiveHeaders, ...new Headers(init?.headers).keys()])];
         const response = await this.guardedFetch(input, { ...init, signal: requestSignal }, protectedHeaders, allowLoopback);
+        if (observed && !resourceRequest && !response.ok) {
+          const rejection = await readOAuthRejection(init?.method, new Headers(init?.headers).get("content-type"), response);
+          if (rejection) observed.rejection = rejection;
+        }
         if (response.status !== 401 || !resourceRequest || !backend.authorization) return response;
         await response.body?.cancel();
         const headers = new Headers(originalHeaders);
@@ -263,8 +347,8 @@ export class McpGateway {
       },
     };
     return backend.transport === "sse"
-      ? new SSEClientTransport(new URL(backend.url), config)
-      : new StreamableHTTPClientTransport(new URL(backend.url), config);
+      ? new SSEClientTransport(new URL(endpoint), config)
+      : new StreamableHTTPClientTransport(new URL(endpoint), config);
   }
 
   private async connectBackend(client: Client, transport: BackendTransport): Promise<void> {
@@ -287,7 +371,7 @@ export class McpGateway {
   }
 
   /** Build an OAuth provider for a backend, keyed by its canonical resource URI. */
-  private providerFor(backend: GatewayBackend): ZerosOAuthProvider {
+  private providerFor(backend: GatewayBackend, openBrowser: (url: string) => void = this.openBrowser): ZerosOAuthProvider {
     return new ZerosOAuthProvider({
       vault: this.vault,
       resourceUri: canonicalResourceUri(backend.url),
@@ -296,10 +380,29 @@ export class McpGateway {
       clientMetadataOrigin: this.clientMetadataOrigin,
       redirectUrl: this.callbackUrl,
       clientName: "Zeros",
-      openBrowser: this.openBrowser,
+      openBrowser,
       ...(backend.clientId ? { staticClientId: backend.clientId } : {}),
       ...(backend.scopes?.length ? { scope: [...new Set(backend.scopes)].sort().join(" ") } : {}),
     });
+  }
+
+  /** Why a This computer server asks to sign in: it needs its own OAuth app,
+   *  or a sign-in saved here stopped working; undefined when never signed in. */
+  private signInReason(backend: GatewayBackend): GatewayBackendStatus["reason"] {
+    if (this.signInProblems.get(backend.name) === signInSignature(backend)) return "client";
+    let key: string;
+    try { key = backend.credentialKey ?? canonicalResourceUri(backend.url); } catch { return undefined; }
+    return this.vault.signInExpired(key) ? "expired" : undefined;
+  }
+
+  /** A sign-in that failed because the server can't sign in as configured:
+   *  its status says so until the definition changes (D33). */
+  private noteSignInFailure(flight: NonNullable<McpGateway["authFlight"]>, error: unknown, callbackError?: string | null): void {
+    if (!oauthSignInProblem(error, flight.observed.rejection, callbackError)) return;
+    this.signInProblems.set(flight.backend.name, signInSignature(flight.backend));
+    this.statuses = this.statuses.map((status) => status.name === flight.backend.name
+      ? { ...status, state: "needs-auth" as const, toolCount: 0, reason: "client" as const,
+        detail: "This server needs its own OAuth app. Add its client ID under Advanced client identity." } : status);
   }
 
   /** The URL agents connect to. Injected into each agent as one http server. */
@@ -315,6 +418,11 @@ export class McpGateway {
   }
   get backends(): readonly GatewayBackend[] {
     return this.backendList;
+  }
+  /** These servers left because the account or organization changed: until
+   * one comes back under its name, a call to it says so. */
+  withdrawForAccountChange(names: Iterable<string>): void {
+    for (const name of names) this.withdrawn.set(sanitizeServerName(name), name);
   }
 
   /** Changes only with a committed tool/schema change, including withdrawal.
@@ -334,7 +442,7 @@ export class McpGateway {
       if (!flight || flight.headless || flight.callbackAccepted || !flight.provider.expectedState || query.get("state") !== flight.provider.expectedState) return false;
       flight.callbackAccepted = true;
       flight.resolve(query);
-      return true;
+      return { name: flight.backend.name, done: flight.outcome };
     });
     await this.callback.start();
     if (operation !== this.operationRevision) return;
@@ -357,10 +465,11 @@ export class McpGateway {
 
   async stop(): Promise<void> {
     this.capability = randomBytes(32).toString("base64url");
+    if (this.httpServer) this.callers.forgetGateway(this.url);
     this.operationRevision++;
     await this.cancelAuthorization();
     await this.disconnectBackends();
-    for (const t of this.sessions.values()) {
+    for (const { transport: t } of this.sessions.values()) {
       try {
         await t.close();
       } catch {
@@ -389,15 +498,19 @@ export class McpGateway {
     backends: readonly GatewayBackend[],
   ): Promise<void> {
     this.backendList = backends;
+    this.alwaysAllowed = new Map();
     const revision = ++this.connectionRevision;
     this.connectionAbort?.abort();
     const abort = new AbortController();
     this.connectionAbort = abort;
     const catalogs = new Map<string, BackendCatalog>();
-    const statuses: GatewayBackendStatus[] = [];
-    for (const b of backends) {
+    // Every backend connects at once: one slow or silent server holds startup
+    // for its own timeout, not the sum of them all. Statuses keep their order.
+    const statuses: (GatewayBackendStatus | undefined)[] = [];
+    const connectOne = async (b: GatewayBackend, index: number): Promise<void> => {
       if (revision !== this.connectionRevision) return;
       let transport: BackendTransport | undefined;
+      const observed: { rejection?: OAuthRejection } = {};
       const client = new CatalogClient({ name: GATEWAY_NAME, version: GATEWAY_VERSION });
       const catalog: BackendCatalog = { backend: b, client, revision, signal: abort.signal,
         tools: [], available: true, dirty: false, refreshing: false };
@@ -418,14 +531,14 @@ export class McpGateway {
           const headers = this.vault.getHeaders(b.credentialKey ?? canonicalResourceUri(b.url));
           const required = b.headerNames ?? [b.headerName ?? "Authorization"];
           if (required.some(name => !Object.keys(headers).some(key => key.toLowerCase() === name.toLowerCase()))) {
-            statuses.push({
+            statuses[index] = {
               name: b.name,
               url: b.url,
               state: "error",
               toolCount: 0,
               detail: "API key not set — edit the server to add it",
-            });
-            continue;
+            };
+            return;
           }
           transport = this.backendTransport(b, {}, abort.signal);
         } else {
@@ -436,7 +549,7 @@ export class McpGateway {
           this.connectionProviders.add(provider);
           transport = this.backendTransport(b, {
             authProvider: provider,
-          }, abort.signal);
+          }, abort.signal, observed);
         }
         this.connectingClients.add(client);
         const activeTransport = transport;
@@ -455,29 +568,40 @@ export class McpGateway {
         const allNames = tools.map((t) => t.name);
         catalog.tools = tools;
         catalogs.set(b.name, catalog);
-        const enabled = tools.filter((t) => !b.disabledTools?.includes(t.name));
-        statuses.push({
+        const enabled = tools.filter((t) => this.toolMode(b, t) !== "off");
+        const icons = reportedServerIcons(client.getServerVersion());
+        this.signInProblems.delete(b.name);
+        statuses[index] = {
           name: b.name,
           url: b.url,
           state: "connected",
           toolCount: enabled.length,
           tools: allNames,
-        });
+          ...readOnlyToolNames(tools),
+          ...(icons ? { icons } : {}),
+        };
       } catch (err) {
         this.connectingClients.delete(client);
         const detail = err instanceof ConnectionTimeoutError || err instanceof ToolDiscoveryError
           ? err.message : "Could not connect. Check the server URL and authentication.";
         // No "needs-auth" for header backends — there's no interactive sign-in.
-        const needsAuth =
+        const unauthorized =
           b.auth !== "header" &&
           isUnauthorizedTransport(err);
-        statuses.push({
+        // A server this computer signs in to that needs its own OAuth app
+        // (D33) asks for one instead of reading as unreachable.
+        const ownSignIn = b.auth === "oauth" && !b.authorization;
+        if (ownSignIn && !unauthorized && oauthSignInProblem(err, observed.rejection)) this.signInProblems.set(b.name, signInSignature(b));
+        const reason = ownSignIn ? this.signInReason(b) : undefined;
+        const needsAuth = unauthorized || reason === "client";
+        statuses[index] = {
           name: b.name,
           url: b.url,
           state: needsAuth ? "needs-auth" : "error",
           toolCount: 0,
-          detail,
-        });
+          detail: reason === "client" ? "This server needs its own OAuth app. Add its client ID under Advanced client identity." : detail,
+          ...(needsAuth && reason ? { reason } : {}),
+        };
         console.warn(
           `[mcp-gateway] backend "${b.name}" ${needsAuth ? "needs auth" : "failed"}: ${detail}`,
         );
@@ -488,7 +612,8 @@ export class McpGateway {
           /* best-effort */
         }
       }
-    }
+    };
+    await Promise.all(backends.map(connectOne));
     if (revision !== this.connectionRevision) return;
     // Requests see either the retired generation (disconnected) or this whole
     // replacement. Never route old tool metadata into a newly staged client.
@@ -498,10 +623,74 @@ export class McpGateway {
       this.backendClients.set(catalog.backend.name, catalog.client);
     }
     this.backendCatalogs = catalogs;
-    this.statuses = statuses;
+    this.statuses = statuses.filter((status) => status !== undefined);
     this.publishCatalog();
     for (const catalog of catalogs.values()) {
       if (catalog.dirty) void this.refreshBackendCatalog(catalog);
+    }
+  }
+
+  /** A new session to one backend whose server lost the gateway's session,
+   * replacing `stale` in place: other backends, routes and this generation's
+   * Always allow answers stay. Calls that find the same stale client share
+   * one attempt. Null when the server still can't be reached. */
+  private reopenBackend(name: string, stale: Client): Promise<Client | null> {
+    const current = this.backendClients.get(name);
+    if (current && current !== stale) return Promise.resolve(current);
+    const inFlight = this.reopening.get(stale);
+    if (inFlight) return inFlight;
+    const attempt = this.openBackendAgain(name, stale).finally(() => this.reopening.delete(stale));
+    this.reopening.set(stale, attempt);
+    return attempt;
+  }
+
+  private async openBackendAgain(name: string, stale: Client): Promise<Client | null> {
+    const catalog = this.backendCatalogs.get(name);
+    if (!catalog || catalog.client !== stale || !this.catalogCurrent(catalog)) return null;
+    const b = catalog.backend;
+    const client = new CatalogClient({ name: GATEWAY_NAME, version: GATEWAY_VERSION });
+    const next: BackendCatalog = { ...catalog, client, dirty: false, refreshing: false };
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      next.dirty = true;
+      void this.refreshBackendCatalog(next);
+    });
+    const transport = b.authorization || b.auth === "header"
+      ? this.backendTransport(b, {}, catalog.signal)
+      : this.backendTransport(b, { authProvider: this.providerFor(b) }, catalog.signal);
+    this.connectingClients.add(client);
+    try {
+      const { tools } = await this.runOnBackend(name, async () => {
+        catalog.signal.throwIfAborted();
+        await this.connectBackend(client, transport);
+        return client.getServerCapabilities()?.tools ? client.listTools(undefined, { signal: catalog.signal, timeout: 12_000 }) : { tools: [] };
+      });
+      // A reload or sign-in replaced the backend meanwhile: that one wins.
+      if (this.backendCatalogs.get(name) !== catalog || this.backendClients.get(name) !== stale || !this.catalogCurrent(catalog)) {
+        this.connectingClients.delete(client);
+        await client.close().catch(() => {});
+        return this.backendClients.get(name) ?? null;
+      }
+      this.connectingClients.delete(client);
+      next.tools = tools;
+      next.available = true;
+      this.backendCatalogs.set(name, next);
+      this.backendClients.set(name, client);
+      this.statuses = this.statuses.map((status) => status.name === name ? {
+        name: status.name, url: status.url, state: "connected",
+        toolCount: tools.filter((tool) => this.toolMode(b, tool) !== "off").length,
+        tools: tools.map((tool) => tool.name),
+        ...readOnlyToolNames(tools),
+        ...(status.icons ? { icons: status.icons } : {}),
+      } : status);
+      this.publishCatalog();
+      void stale.close().catch(() => {});
+      console.warn(`[mcp-gateway] backend "${name}" lost its session; reconnected`);
+      return client;
+    } catch (error) {
+      this.connectingClients.delete(client);
+      await client.close().catch(() => {});
+      console.warn(`[mcp-gateway] backend "${name}" lost its session and could not reconnect: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
     }
   }
 
@@ -518,8 +707,7 @@ export class McpGateway {
     for (const backend of this.backendList) {
       const catalog = this.backendCatalogs.get(backend.name);
       if (!catalog?.available) continue;
-      const disabled = new Set(backend.disabledTools ?? []);
-      sets.push({ server: backend.name, tools: catalog.tools.filter((tool) => !disabled.has(tool.name)) });
+      sets.push({ server: backend.name, tools: catalog.tools.filter((tool) => this.toolMode(backend, tool) !== "off") });
     }
     const aggregate = aggregateTools(sets);
     for (const warning of aggregate.warnings) console.warn(`[mcp-gateway] ${warning}`);
@@ -556,8 +744,10 @@ export class McpGateway {
           const names = tools.map((tool) => tool.name);
           this.statuses = this.statuses.map((status) => status.name === catalog.backend.name ? {
             name: status.name, url: status.url, state: "connected",
-            toolCount: names.filter((name) => !catalog.backend.disabledTools?.includes(name)).length,
+            toolCount: tools.filter((tool) => this.toolMode(catalog.backend, tool) !== "off").length,
             tools: names,
+            ...readOnlyToolNames(tools),
+            ...(status.icons ? { icons: status.icons } : {}),
           } : status);
           this.publishCatalog();
         } catch (error) {
@@ -566,7 +756,8 @@ export class McpGateway {
           if (unauthorized) catalog.available = false;
           this.statuses = this.statuses.map((status) => status.name === catalog.backend.name ? {
             ...status,
-            ...(unauthorized ? { state: catalog.backend.auth === "oauth" ? "needs-auth" as const : "error" as const, toolCount: 0 } : {}),
+            ...(unauthorized ? { state: catalog.backend.auth === "oauth" ? "needs-auth" as const : "error" as const, toolCount: 0,
+              ...(catalog.backend.auth === "oauth" ? { reason: "expired" as const } : {}) } : {}),
             detail: `Could not refresh tools: ${error instanceof Error ? error.message : String(error)}`,
           } : status);
           // Transient refresh failures retain the last confirmed snapshot;
@@ -577,21 +768,30 @@ export class McpGateway {
     } finally { catalog.refreshing = false; }
   }
 
-  private startAuthorization(backendName: string, headless: boolean) {
+  private startAuthorization(backendName: string, headless: boolean, account?: GatewayAccountSignIn, openBrowser?: (url: string) => void) {
     if (this.authFlight) throw new Error("Another MCP sign-in is already in progress.");
-    const backend = this.backendList.find((b) => b.name === backendName);
-    if (!backend || backend.auth !== "oauth" || backend.authorization) throw new Error("Connect this server from its MCP settings page.");
-    const provider = this.providerFor(backend);
+    const running = this.backendList.find((b) => b.name === backendName);
+    if (!running || running.auth !== "oauth" || running.authorization) throw new Error("Connect this server from its MCP settings page.");
+    // Another account of the same server signs in under its own vault entry; the running backend's key must be one
+    // of that server's accounts, so a name never redirects a sign-in into another server's entry.
+    if (account && (!running.credentialKey || !account.siblings.has(running.credentialKey) || !account.siblings.has(account.credentialKey))) {
+      throw new Error("This account no longer belongs to this server. Reopen its settings and try again.");
+    }
+    const backend = account ? { ...running, credentialKey: account.credentialKey } : running;
+    const provider = this.providerFor(backend, openBrowser);
     provider.setInteractive(!headless);
     const abort = new AbortController();
-    const transport = this.backendTransport(backend, { authProvider: provider }, abort.signal);
+    const observed: { rejection?: OAuthRejection } = {};
+    const transport = this.backendTransport(backend, { authProvider: provider }, abort.signal, observed);
     const client = new Client({ name: GATEWAY_NAME, version: GATEWAY_VERSION });
     let resolve!: (query: URLSearchParams) => void;
     let reject!: (error: Error) => void;
     const callback = new Promise<URLSearchParams>((yes, no) => { resolve = yes; reject = no; });
     // Cancellation can arrive during discovery, before the callback is awaited.
     void callback.catch(() => {});
-    const flight = { backend, provider, transport, client, abort, callback, resolve, reject, headless, callbackAccepted: false,
+    let settle!: (ok: boolean) => void;
+    const outcome = new Promise<boolean>((done) => { settle = done; });
+    const flight = { backend, provider, transport, client, abort, callback, resolve, reject, headless, callbackAccepted: false, observed, outcome, settle,
       timer: setTimeout(() => { if (this.authFlight === flight) void this.cancelAuthorization(backendName); }, 5 * 60_000) };
     this.authFlight = flight;
     return flight;
@@ -606,6 +806,7 @@ export class McpGateway {
     clearTimeout(flight.timer);
     flight.provider.cancel();
     flight.abort.abort();
+    flight.settle(false);
     flight.reject(new Error("MCP sign-in cancelled. Start sign-in again."));
     await flight.transport.close().catch(() => {});
     await flight.client.close().catch(() => {});
@@ -634,21 +835,33 @@ export class McpGateway {
     };
   }
 
-  async authorize(backendName: string): Promise<GatewayBackendStatus> {
-    const flight = this.startAuthorization(backendName, false);
+  /** Sign-in flights lock their own vault entry: another account's flight runs beside the running backend. */
+  private runOnFlight<T>(flight: NonNullable<McpGateway["authFlight"]>, fn: () => Promise<T>): Promise<T> {
+    return this.vault.exclusive(flight.backend.credentialKey ?? canonicalResourceUri(flight.backend.url), fn);
+  }
+
+  async authorize(backendName: string, account?: GatewayAccountSignIn, openBrowser?: (url: string) => void): Promise<GatewayBackendStatus> {
+    const flight = this.startAuthorization(backendName, false, account, openBrowser);
+    let callbackError: string | null = null;
     try {
-      try { await this.runOnBackend(flight.backend.name, () => this.connectBackend(flight.client, flight.transport)); }
+      try { await this.runOnFlight(flight, () => this.connectBackend(flight.client, flight.transport)); }
       catch (error) {
         if (!(error instanceof UnauthorizedError)) throw error;
         const query = await flight.callback;
         this.assertFlight(flight);
-        if (query.get("error")) throw new Error("MCP authorization was denied.");
+        callbackError = query.get("error");
+        if (callbackError) throw new Error("MCP authorization was denied.");
         const code = query.get("code");
         if (!code || query.get("state") !== flight.provider.expectedState) throw new Error("Invalid MCP authorization callback.");
-        await this.runOnBackend(flight.backend.name, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
+        await this.runOnFlight(flight, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
       }
+      // The browser page can say it's signed in while the server reconnects (D35).
+      flight.settle(true);
+      this.signInProblems.delete(flight.backend.name);
       return await this.finishAuthorization(flight);
     } catch (error) {
+      flight.settle(false);
+      this.noteSignInFailure(flight, error, callbackError);
       if (this.authFlight === flight) await this.cancelAuthorization(backendName);
       throw error;
     }
@@ -665,11 +878,43 @@ export class McpGateway {
     await this.connectBackends(this.backendList);
   }
 
-  async beginAuthorize(backendName: string): Promise<{ authorizationUrl: string }> {
-    const flight = this.startAuthorization(backendName, true);
+  /** Whether a chat's Tools list can offer Sign in for `backendName`: one of
+   *  This computer's servers that signs in with OAuth through this gateway.
+   *  Organization and Myself servers sign in through the control plane, in
+   *  Customize. */
+  canSignInFromChat(backendName: string): boolean {
+    const backend = this.backendList.find((b) => b.name === backendName);
+    return backend?.auth === "oauth" && !backend.authorization;
+  }
+
+  /** The server a browser sign-in is waiting on, if any. */
+  signingIn(): string | null {
+    const flight = this.authFlight;
+    return flight && !flight.headless ? flight.backend.name : null;
+  }
+
+  /** Sign in from a chat's Tools list: the browser flow of `authorize`, except
+   *  the caller opens the link. Resolves with the link; the sign-in finishes in
+   *  the background when the browser comes back to the loopback callback. */
+  signInFromChat(backendName: string): Promise<{ authorizationUrl: string }> {
+    if (!this.canSignInFromChat(backendName)) return Promise.reject(new Error("Sign in to this server in Customize."));
+    return new Promise((resolve, reject) => {
+      let opened = false;
+      this.authorize(backendName, undefined, (authorizationUrl) => {
+        opened = true;
+        resolve({ authorizationUrl });
+      }).then(
+        () => { if (!opened) reject(new Error("This server is already signed in.")); },
+        (error: unknown) => { if (!opened) reject(error instanceof Error ? error : new Error(String(error))); },
+      );
+    });
+  }
+
+  async beginAuthorize(backendName: string, account?: GatewayAccountSignIn): Promise<{ authorizationUrl: string }> {
+    const flight = this.startAuthorization(backendName, true, account);
     try {
       try {
-        await this.runOnBackend(flight.backend.name, () => this.connectBackend(flight.client, flight.transport));
+        await this.runOnFlight(flight, () => this.connectBackend(flight.client, flight.transport));
         throw new Error("This server is already authorized.");
       } catch (error) { if (!(error instanceof UnauthorizedError)) throw error; }
       this.assertFlight(flight);
@@ -677,6 +922,7 @@ export class McpGateway {
       if (!authorizationUrl) throw new Error("Could not obtain an authorization URL for this server.");
       return { authorizationUrl };
     } catch (error) {
+      this.noteSignInFailure(flight, error);
       if (this.authFlight === flight) await this.cancelAuthorization(backendName);
       throw error;
     }
@@ -690,9 +936,11 @@ export class McpGateway {
     try {
       const { code, state } = parseAuthorizationCode(pasted);
       if (state && state !== flight.provider.expectedState) throw new Error("Authorization state mismatch — start sign-in again.");
-      await this.runOnBackend(flight.backend.name, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
+      await this.runOnFlight(flight, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
+      this.signInProblems.delete(flight.backend.name);
       return await this.finishAuthorization(flight);
     } catch (error) {
+      this.noteSignInFailure(flight, error);
       if (this.authFlight === flight) await this.cancelAuthorization(backendName);
       throw error;
     }
@@ -742,7 +990,59 @@ export class McpGateway {
 
   // ── agent-facing server ──────────────────────────────────
 
-  private makeServer(dialect: McpSchemaDialect | undefined): Server {
+  private toolMode(backend: GatewayBackend, tool: McpToolLike): McpToolMode {
+    const mode = gatewayToolMode(backend, tool);
+    return mode === "ask" && this.alwaysAllowed.get(backend.name)?.has(tool.name) ? "allow" : mode;
+  }
+
+  /** A tool set to Ask waits for the person in the chat that called it,
+   * whatever that chat's permission mode (D51). A call from no known chat,
+   * a denial or no answer returns a tool error, so the turn goes on. */
+  private async askBeforeCall(caller: McpGatewayCaller | undefined, route: ToolRoute, args: Record<string, unknown>, signal: AbortSignal): Promise<ReturnType<typeof toolText> | null> {
+    const catalog = this.backendCatalogs.get(route.server);
+    const backend = catalog?.backend ?? this.backendList.find((row) => row.name === route.server);
+    if (!backend) return null;
+    const tool = catalog?.tools.find((row) => row.name === route.tool) ?? { name: route.tool };
+    if (this.toolMode(backend, tool) !== "ask") return null;
+    if (!caller) return toolText(`${backend.name} needs your approval for ${route.tool}, and this call didn't come from a Zeros chat. It did not run.`);
+    // This computer servers save in zeros.db; Zeros servers in the control plane, only where the person may change them.
+    const canAlwaysAllow = Boolean(backend.alwaysAllow || (this.saveAlwaysAllow && backend.storeId));
+    const title = toolTitle(tool);
+    let decision: Awaited<ReturnType<McpGatewayCallers["approve"]>>;
+    try {
+      decision = await this.callers.approve({ caller, server: backend.name, tool: route.tool, ...(title ? { title } : {}), url: backend.url,
+        ...(backend.account ? { account: backend.account } : {}),
+        readOnly: isReadOnlyTool(tool), arguments: args, canAlwaysAllow, signal });
+    } catch {
+      decision = "deny";
+    }
+    // The card named an account. If the server now runs as another one (an
+    // account switch reloaded it), the answer was for a different call.
+    if (decision === "allow_once" || decision === "allow_always") {
+      const now = this.backendCatalogs.get(route.server)?.backend ?? this.backendList.find((row) => row.name === route.server);
+      if (now && now.account !== backend.account)
+        return toolText(`The account for ${backend.name} changed while you were deciding. ${route.tool} did not run. Try again.`);
+    }
+    if (decision === "allow_once") return null;
+    if (decision === "allow_always" && canAlwaysAllow) {
+      const allowed = this.alwaysAllowed.get(backend.name) ?? new Set<string>();
+      allowed.add(route.tool);
+      this.alwaysAllowed.set(backend.name, allowed);
+      // The chat keeps the tool allowed while it saves. The person allowed this call, so it runs even if saving
+      // fails; then nothing was saved, and the next call asks again.
+      const readOnly = isReadOnlyTool(tool);
+      void Promise.resolve().then(() => backend.alwaysAllow ? backend.alwaysAllow(route.tool, readOnly) : this.saveAlwaysAllow!(backend, route.tool)).catch((error: unknown) => {
+        if (this.alwaysAllowed.get(backend.name) === allowed) allowed.delete(route.tool);
+        console.warn(`[mcp-gateway] could not save Always allow for "${backend.name}": ${error instanceof Error ? error.message : String(error)}`);
+      });
+      return null;
+    }
+    if (decision === "allow_always") return null;
+    if (decision === "expired") return toolText(`${route.tool} on ${backend.name} waited for approval and got no answer. It did not run.`);
+    return toolText(`The person declined ${route.tool} on ${backend.name}. It did not run. Don't call it again unless they ask.`);
+  }
+
+  private makeServer(dialect: McpSchemaDialect | undefined, caller?: McpGatewayCaller): Server {
     const server = new Server(
       { name: GATEWAY_NAME, version: GATEWAY_VERSION },
       { capabilities: { tools: { listChanged: true } } },
@@ -750,30 +1050,68 @@ export class McpGateway {
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: (dialect === "re2" ? this.re2Aggregated : this.aggregated) as never,
     }));
-    server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+      const asked = this.route.get(req.params.name);
+      if (!asked) throw new Error(this.unroutedToolMessage(req.params.name));
+      const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+      const refused = await this.askBeforeCall(caller, asked, args, extra.signal);
+      if (refused) return refused as never;
+      // The backend set can change while a person answers; route again.
       const r = this.route.get(req.params.name);
-      if (!r) throw new Error(`unknown tool: ${req.params.name}`);
-      const client = this.backendClients.get(r.server);
+      if (!r || r.server !== asked.server || r.tool !== asked.tool) throw new Error(this.unroutedToolMessage(req.params.name));
+      let client = this.backendClients.get(r.server);
       if (!client) throw new Error(`backend "${r.server}" is not connected`);
       try {
-        return (await this.runOnBackend(r.server, () =>
-          client.callTool({ name: r.tool, arguments: (req.params.arguments ?? {}) as Record<string, unknown> }),
-        )) as never;
+        try {
+          return (await this.runOnBackend(r.server, () =>
+            client!.callTool({ name: r.tool, arguments: args }),
+          )) as never;
+        } catch (error) {
+          // The server restarted since this chat connected (task 9, 1.8):
+          // open a new session to it, then send the call once more.
+          if (!isLostMcpSession(error)) throw error;
+          const reopened = await this.reopenBackend(r.server, client);
+          if (!reopened) throw error;
+          client = reopened;
+          return (await this.runOnBackend(r.server, () =>
+            reopened.callTool({ name: r.tool, arguments: args }),
+          )) as never;
+        }
       } catch (error) {
         // A live token can be revoked after initial discovery. Retired clients
         // must not overwrite a newer authorized connection's status.
         if (this.backendClients.get(r.server) === client && isUnauthorizedTransport(error)) {
           const oauth = this.backendList.find((backend) => backend.name === r.server)?.auth === "oauth";
           this.statuses = this.statuses.map((status) => status.name === r.server
-            ? { ...status, state: oauth ? "needs-auth" : "error", toolCount: 0,
-              detail: oauth ? "Authorization expired or was revoked. Sign in to reconnect." : "API key was rejected. Edit the server to update its credentials." } : status);
+            ? { ...status, state: oauth ? "needs-auth" : "error", toolCount: 0, ...(oauth ? { reason: "expired" as const } : {}),
+              detail: oauth ? "Authorization expired or was revoked. Sign in to reconnect." : API_KEY_REJECTED } : status);
           const catalog = this.backendCatalogs.get(r.server);
           if (catalog) { catalog.available = false; this.publishCatalog(); }
+          if (oauth) throw new Error(`${r.server} needs sign-in. Sign in to it in Zeros, then try again.`);
+          // Not a sign-in: the chat's notice reads this (mcp-chat-notices.ts, B8).
+          throw new Error(apiKeyRejectedMessage(r.server));
         }
         throw error;
       }
     });
     return server;
+  }
+
+  /** A tool this gateway doesn't route. The chat's notices (mcp-chat-notices.ts)
+   * read this: a server still listed here needs sign-in or failed, and only a
+   * name no backend has is "unknown tool", that is, a removed server. */
+  private unroutedToolMessage(name: string): string {
+    const backend = this.backendList.find((row) => name.startsWith(`${sanitizeServerName(row.name)}${NS_DELIM}`));
+    if (!backend) {
+      const left = [...this.withdrawn].find(([prefix]) => name.startsWith(`${prefix}${NS_DELIM}`));
+      // The chat's notice reads this (mcp-chat-notices.ts, D91).
+      return left ? accountChangedMessage(left[1]) : `unknown tool: ${name}`;
+    }
+    const status = this.statuses.find((row) => row.name === backend.name);
+    if (status?.state === "needs-auth") return `${backend.name} needs sign-in. Sign in to it in Zeros, then try again.`;
+    if (status?.state === "error" && status.detail === API_KEY_REJECTED) return apiKeyRejectedMessage(backend.name);
+    if (status?.state === "error" || !status) return `${backend.name} is unavailable right now. Try again later.`;
+    return `${backend.name} doesn't offer ${name.slice(sanitizeServerName(backend.name).length + NS_DELIM.length)} in this chat.`;
   }
 
   private async bind(): Promise<void> {
@@ -832,8 +1170,10 @@ export class McpGateway {
       }
       const supplied = req.headers.authorization;
       const expected = this.authorization;
-      if (typeof supplied !== "string" || Buffer.byteLength(supplied) !== Buffer.byteLength(expected) ||
-          !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+      const own = typeof supplied === "string" && Buffer.byteLength(supplied) === Buffer.byteLength(expected) &&
+        timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
+      const caller = !own && typeof supplied === "string" ? this.callers.callerFor(this.url, supplied) : undefined;
+      if (!own && !caller) {
         res.statusCode = 401;
         res.end();
         return;
@@ -841,16 +1181,17 @@ export class McpGateway {
       const dialect = req.url === "/mcp" ? undefined : req.url === "/mcp?schema=re2" ? "re2" : null;
       if (dialect === null) { res.statusCode = 404; res.end(); return; }
       const sid = req.headers["mcp-session-id"];
-      let transport: StreamableHTTPServerTransport | undefined =
-        typeof sid === "string" ? this.sessions.get(sid) : undefined;
-      if (sid && !transport) { res.statusCode = 404; res.end(); return; }
+      const session = typeof sid === "string" ? this.sessions.get(sid) : undefined;
+      // A session answers only to the chat that opened it.
+      if (sid && (!session || session.caller !== caller?.executionId)) { res.statusCode = 404; res.end(); return; }
+      let transport = session?.transport;
       if (!transport) {
-        const server = this.makeServer(dialect);
+        const server = this.makeServer(dialect, caller);
         const t: StreamableHTTPServerTransport =
           new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
             onsessioninitialized: (id: string) => {
-              this.sessions.set(id, t);
+              this.sessions.set(id, { transport: t, ...(caller ? { caller: caller.executionId } : {}) });
             },
           });
         t.onclose = () => {

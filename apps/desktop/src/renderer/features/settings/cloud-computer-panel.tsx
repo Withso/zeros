@@ -7,10 +7,11 @@ import { Badge, CodeTextarea, Pill } from "../../shared/ui/primitives";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { assertComputerOwner, computerKey, computers, MAX_REPOSITORIES, message, publishRecipe, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { SettingsGroup, SettingsRow, SettingsSection } from "./settings-ui";
 import { BuildHistoryItem } from "./build-history";
+import { BuildLogDialog, buildHasLog } from "./build-log-dialog";
 import { readyCopyFailureLine } from "./ready-copy-copy";
 import { retryCloudReadyCopy } from "../../platform/cloud-github-levels";
 
@@ -59,6 +60,7 @@ function CloudComputerScope({ userId, organizationId, organizationName, canManag
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [logBuild, setLogBuild] = useState<CloudV2Build | null>(null);
   const draft = useRecipeDraft(organizationId, key, data, refresh, setError);
 
   const activeBuild = builds.find(build => build.id === data?.activeBuildId);
@@ -118,6 +120,7 @@ function CloudComputerScope({ userId, organizationId, organizationName, canManag
   if (!canManage)
     return <MemberComputer userId={userId} organizationId={organizationId} active={active} />;
   const locked = busy || running || data?.recipeNeedsRefresh === true;
+  const failedBuild = status.kind === "failed" && builds[0]?.state === "failed" ? builds[0] : null;
   const saveScript = (script: string) => run(async () => {
     await draft.settle();
     assertComputerOwner(key, organizationId);
@@ -138,6 +141,7 @@ function CloudComputerScope({ userId, organizationId, organizationName, canManag
             {status.kind === "unbuilt" && (
               <Button variant="ghost" onClick={() => void discard()} disabled={locked}>Discard</Button>
             )}
+            {failedBuild && <Button variant="ghost" onClick={() => setLogBuild(failedBuild)}>View log</Button>}
             <Button variant={status.kind === "unbuilt" ? "primary" : "secondary"} onClick={() => void build()}
               // With projects the Cloud Computer holds no repository: a build needs none.
               disabled={locked || (!data?.readyCopies && configured.length === 0) || data === undefined}>
@@ -156,13 +160,14 @@ function CloudComputerScope({ userId, organizationId, organizationName, canManag
               <ul className="divide-border1 flex flex-col divide-y" aria-label="Cloud Computer builds">
                 {builds.map(row => (
                   <HistoryRow key={row.id} build={row} active={row.id === data?.activeBuildId}
-                    disabled={locked} onActivate={() => void activate(row.id)} />
+                    disabled={locked} onActivate={() => void activate(row.id)} onViewLog={() => setLogBuild(row)} />
                 ))}
               </ul>
             )}
           </div>
         )}
       </SettingsGroup>
+      <BuildLogDialog ownerKey={key} organizationId={organizationId} build={active ? logBuild : null} onClose={() => setLogBuild(null)} />
 
       {data?.readyCopies && (data.readyCopyFailures?.length ?? 0) > 0 && (
         <SettingsGroup title="Project builds" description="A project whose build failed keeps its last build; new workspaces clone directly until one succeeds.">
@@ -260,18 +265,22 @@ function StatusSummary({ status }: { status: ComputerStatus }) {
   );
 }
 
-function HistoryRow({ build, active, disabled, onActivate }: {
-  build: CloudV2Build; active: boolean; disabled: boolean; onActivate(): void;
+function HistoryRow({ build, active, disabled, onActivate, onViewLog }: {
+  build: CloudV2Build; active: boolean; disabled: boolean; onActivate(): void; onViewLog(): void;
 }) {
   return (
     <BuildHistoryItem state={build.state} title={`Build #${build.version}`}
       details={[relativeAge(build.finishedAt ?? build.createdAt, Date.now()), historyNote(build)]}
-      action={active
-        ? <Badge variant="success">Active</Badge>
-        : build.state === "succeeded" && (
-          <Button variant="ghost" size="compact" onClick={onActivate} disabled={disabled}
-            title="Builds this version again at the same commits and makes it live">Activate</Button>
-        )} />
+      action={<span className="flex shrink-0 items-center gap-1">
+        {buildHasLog(build) && <Button variant="ghost" size="compact" className="text-fg2" onClick={onViewLog}
+          aria-label={`View log for build #${build.version}`}>View log</Button>}
+        {active
+          ? <Badge variant="success">Active</Badge>
+          : build.state === "succeeded" && (
+            <Button variant="ghost" size="compact" onClick={onActivate} disabled={disabled}
+              title="Builds this version again at the same commits and makes it live">Activate</Button>
+          )}
+      </span>} />
   );
 }
 

@@ -8,6 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
+import { teamSharingFixture } from "./team-sharing/test-fixture.js";
 import { ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL } from "./account-stream-contract.js";
 import { AccountStream } from "./account-stream.js";
 import { createDeviceTopic } from "./local-commands/device-topic.js";
@@ -17,8 +18,10 @@ import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { createCloudV2ProxyRoutes } from "./proxy.js";
 import { Hono } from "hono";
 import { ensureUser } from "../auth.js";
-import { createPool } from "../db.js";
+import { createPool, withSystemTx } from "../db.js";
 import { createSecurityEventRoutes, PostgresSecurityEventBroker } from "../security-events.js";
+import { McpStore } from "../mcp/store.js";
+import { sealMcpMaterial } from "../mcp/envelope.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
@@ -33,10 +36,18 @@ type Budget = { actions: Record<string, number>; turn: number; workerSessionCach
   creatorTurn: Record<string, number>; creatorTurnCached: Record<string, number>;
   /** A creator (legacy) workspace's worker GitHub credential: a repeat, and one minutes later once the source lease ran out. */
   creatorGithubToken: Record<string, number>;
+  /** The same request once its source verification is due (the in-memory lease ran out and the stored one is past its
+   * renewal age but inside its grace) or expired (past its grace): the request and every renewal it starts. */
+  creatorGithubTokenRenewal: Record<string, number>;
+  /** A worker's MCP sign-in for a server the workspace delivers, with a usable token (no provider call): on an active turn, and
+   * in a creator (legacy) workspace. Each is a gateway authorization cache miss or refresh. */
+  mcpAuthorization: Record<string, number>;
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
   idle: Record<string, { transactions: number; statements: number }>;
   /** One heartbeat of an idle /v1/auth/events stream, without AUTH_EVENTS_PUSH and with proven delivery. */
-  authEvents: Record<string, { transactions: number; statements: number }> };
+  authEvents: Record<string, { transactions: number; statements: number }>;
+  /** A Mac's `messages.since` through the history route on a 10,000-message chat: already current, and one message behind. */
+  history: Record<string, { transactions: number; statements: number }> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
 
 const scope = new AsyncLocalStorage<string>();
@@ -246,6 +257,81 @@ suite("cloud database budget per call", () => {
     }
   }, 60_000);
 
+  it.each([["worker.mcp-authorization(turn)", true], ["worker.mcp-authorization(creator)", false]] as const)("keeps %s within its ceiling", async (name, active) => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    let measured: number;
+    try {
+      const store = new McpStore(pool, f.keys, async () => []), id = randomUUID();
+      const server = await store.put(f.organizationId, f.creator.id, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null,
+        config: { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" } });
+      const binding = (await pool.query("SELECT oauth_binding FROM organization_extensions WHERE id=$1", [id])).rows[0].oauth_binding as string;
+      await pool.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable)
+        VALUES($1,$2,$3,$4,1,$5,$6,false)`, [id, f.creator.id, f.organizationId, binding, sealMcpMaterial({ tokens: { access_token: "synthetic-mcp-access", token_type: "Bearer" },
+        expiresAt: Date.now() + 3_600_000 }, { organizationId: f.organizationId, ownerUserId: f.creator.id, id, revision: 1, purpose: "oauth" }, f.keys),
+      new Date(Date.now() + 3_600_000)]);
+      expect(server.oauth.status).toBe("needs-auth");
+      let body: Record<string, unknown> = {}, features = f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+      if (active) {
+        await f.login(); await f.activate(); features = f.features;
+        expect((await f.hello()).status).toBe(200);
+        const turn = await f.dispatch(), lease = await f.worker("turn-lease", turn.lease);
+        expect(lease.status).toBe(200);
+        expect((await lease.json()).mcpServers).toMatchObject([{ id }]);
+        body = { contextId: turn.begun.contextId };
+      } else expect((await f.hello(features)).status).toBe(200);
+      counts.set(name, 0);
+      const response = await scope.run(name, () => f.worker(`mcp/${id}/authorization`, body, { features }));
+      expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+      expect((await response.json()).headers.Authorization).toBe("Bearer synthetic-mcp-access");
+      measured = counts.get(name)!;
+    } finally { await f.close(); }
+    expect(Object.keys(budget.mcpAuthorization).sort()).toEqual(["worker.mcp-authorization(creator)", "worker.mcp-authorization(turn)"]);
+    const ceiling = budget.mcpAuthorization[name]!, report = JSON.stringify({ [name]: measured });
+    expect(measured, `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+    expect(measured, `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+  }, 60_000);
+
+  it("keeps a held GitHub credential's renewal within its ceiling once its source verification is due or expired", async () => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    const measured: Record<string, number> = {};
+    try {
+      const features = `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},github-token-hold-v1,github-token-hold-v2`;
+      expect((await f.hello(features)).status).toBe(200);
+      const request = () => f.worker("github-token", { purpose: "git" }, { features });
+      expect((await request()).status).toBe(200);
+      const verification = async () => (await pool.query<{ verified_at: Date; repository_observed_at: Date | null }>(
+        `SELECT v.verified_at,g.repository_observed_at FROM cloud_github_source_verifications v
+         LEFT JOIN cloud_v2_github_workspaces g ON g.workspace_id=$2 WHERE v.owner_user_id=$1`, [f.creator.id, f.workspace.id])).rows[0]!;
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      // A two-hour hold renews on its worker's next Git request. `due`: the workspace's other source checks kept the stored
+      // verification inside its grace, so the request is served while a renewal (and the binding refresh after it) runs
+      // in the background. `expired`: nothing did, so the request verifies the source itself.
+      for (const [name, ageMinutes] of [["worker.github-token(due)", 9], ["worker.github-token(expired)", 122]] as const) {
+        await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-make_interval(mins=>$2)
+          WHERE owner_user_id=$1`, [f.creator.id, ageMinutes]);
+        const stale = (await verification()).verified_at.getTime();
+        vi.setSystemTime(Date.now() + ageMinutes * 60_000);
+        counts.set(name, 0);
+        const response = await scope.run(name, request);
+        expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+        // Every renewal the request started has written its outcome and the workspace's binding.
+        await vi.waitFor(async () => {
+          const current = await verification();
+          expect(current.verified_at.getTime()).toBeGreaterThan(stale);
+          expect(current.repository_observed_at?.getTime() ?? 0).toBeGreaterThanOrEqual(ageMinutes > 60 ? 0 : current.verified_at.getTime());
+        }, { timeout: 10_000 });
+        await new Promise(resolve => setTimeout(resolve, 250));
+        measured[name] = counts.get(name)!;
+      }
+    } finally { vi.useRealTimers(); await f.close(); }
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.creatorGithubTokenRenewal).sort());
+    for (const [name, ceiling] of Object.entries(budget.creatorGithubTokenRenewal)) {
+      expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+      expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+    }
+  }, 60_000);
+
   it("keeps an idle device stream's presence minute within its ceiling", async () => {
     const f = await localCommandsFixture(pool, { push: true });
     try {
@@ -425,5 +511,27 @@ suite("cloud database budget per call", () => {
     const report = JSON.stringify(measured);
     expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.authEvents).sort());
     for (const [name, ceiling] of Object.entries(budget.authEvents)) expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
+  }, 60_000);
+
+  it("keeps a long chat's messages.since within its ceiling, already current and one message behind", async () => {
+    const f = await teamSharingFixture(pool), measured: Record<string, { transactions: number; statements: number }> = {};
+    await f.store.writeHistory(f.workspace.id, { chats: [{ id: "chat" }] });
+    await withSystemTx(pool, tx => tx.query(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms)
+      SELECT $1,'chat','m'||lpad(n::text,6,'0'),'text',json_build_object('role','assistant','text',n)::text,n FROM generate_series(1,10000) n`, [f.workspace.id]));
+    const since = async (name: string, revision: number) => {
+      counts.set(name, 0); statements.set(name, 0);
+      const response = await scope.run(name, () => f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/history`, "POST",
+        { op: "messages.since", params: { chatId: "chat", revision } }));
+      expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+      measured[name] = { transactions: counts.get(name)!, statements: statements.get(name)! };
+      return (await response.json() as { result: { revision: number; rows: Array<{ index: number }> } }).result;
+    };
+    const current = (await f.store.messageRange(f.workspace.id, "chat", 0, 0)).revision;
+    expect((await since("mac.history-since(current)", current)).rows).toEqual([]);
+    await f.store.writeHistory(f.workspace.id, { messages: { chatId: "chat", rows: [{ msgId: "next", kind: "text", payload: "{}", createdAt: 1 }] } });
+    expect((await since("mac.history-since(one new)", current)).rows).toMatchObject([{ index: 10_000 }]);
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.history).sort());
+    for (const [name, ceiling] of Object.entries(budget.history)) expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
   }, 60_000);
 });

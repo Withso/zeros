@@ -1,7 +1,7 @@
 /* global window, document, MutationObserver, getComputedStyle */
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // How a field behaves in the awkward cases: a value CSS rejects is refused
 // and says why, an emptied field restores, Clear removes a value set on the
@@ -50,7 +50,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   // The panel takes edits again once an undo has landed.
   const editable = (property) => expect(input(property)).toBeEnabled();
 
-  await layer("home-drawn").click();
+  await editLayer(page, layer("home-drawn"));
   await input("width").waitFor();
   await expect(input("width")).toHaveValue("120");
 
@@ -112,7 +112,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   await undo();
   await expect.poll(() => inline("home-drawn", "width")).toBe("120px");
   await editable("width");
-  await layer("home-cancel").click();
+  await editLayer(page, layer("home-cancel"));
   await expect(input("padding-left")).toHaveValue("12");
   await input("padding-left").fill("50%/2");
   await input("padding-left").press("Enter");
@@ -132,7 +132,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   await page.keyboard.press("Escape");
 
   // The unit menu converts the value against what it is measured by.
-  await layer("home-note").click();
+  await editLayer(page, layer("home-note"));
   const size = field("font-size");
   await expect(size.locator("input")).toHaveValue("16");
   await size.getByLabel("Unit for Size").click();
@@ -147,8 +147,10 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
 
   // Mixed: two layers with different corner radii move by the same step,
   // the field keeps reading Mixed, and one undo restores both.
+  await openLayersDrawer(page);
   await layer("home-cancel").click();
   await layer("home-drawn").click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   await expect(input("border-radius")).toHaveAttribute("placeholder", "Mixed");
   const radii = async () => [await computed("home-cancel", "border-top-left-radius"), await computed("home-drawn", "border-top-left-radius")];
   const start = await radii();
@@ -250,7 +252,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   check("that scrub saves what it showed on the new generation", true);
 
   // The same holds for one layer's own scrub.
-  await layer("home-cancel").click();
+  await editLayer(page, layer("home-cancel"));
   await editable("border-radius");
   const single = async () => Number.parseFloat(await computed("home-cancel", "border-top-left-radius"));
   const singleStart = await single();
@@ -269,7 +271,9 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   check("a single layer's scrub keeps its preview across a new generation and saves it", true);
 
   // A Mixed size scrub previews through layout, which keeps it too.
+  await openLayersDrawer(page);
   await layer("home-drawn").click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   await expect(input("width")).toHaveAttribute("placeholder", "Mixed");
   const widthScrub = field("width").locator("button.zd-field-scrub");
   await expect(widthScrub).toBeEnabled();

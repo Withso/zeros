@@ -1,9 +1,9 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, rename, rm } from "node:fs/promises";
+import { link, mkdir, lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
-import { MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
+import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
 import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
 import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
@@ -16,15 +16,39 @@ const byBytes = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const FILE_CHANGED = "The file changed. Refresh it before saving; your draft is still available.";
 
 /** The target's text without following a final symlink, or null when absent. */
-async function currentText(path: string): Promise<string | null> {
+async function currentText(path: string, exact = false): Promise<string | null> {
   let handle;
-  try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > TEXT_LIMIT) return null;
+    if (exact) return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await handle.readFile());
     return await handle.readFile("utf8");
   } finally { await handle.close(); }
+}
+
+// A competing editor can replace the path during any awaited filesystem call.
+// Take possession of the actual previous entry before comparing. link() never
+// overwrites a third party's file. Preserve the displaced version if restoration
+// is unsafe, including a failed close, a second edit, or a lost race to restore.
+async function publishMirror(target: string, temporary: string, expected: string) {
+  const previous = temporary + ".previous";
+  await rename(target, previous);
+  let published = false;
+  try {
+    if (await currentText(previous, true) !== expected) return false;
+    await link(temporary, target);
+    published = true;
+    if (await currentText(previous, true) !== expected) return false;
+    await rm(previous);
+    return true;
+  } finally {
+    if (!published) {
+      await link(previous, target);
+      await rm(previous);
+    }
+  }
 }
 
 export class FileService {
@@ -38,9 +62,16 @@ export class FileService {
     this.scope.assertId(params.workspaceId);
     for (const name of ["cwd", "folder", "repoRoot"]) if (params[name] !== undefined) this.scope.folder(params[name]);
     switch (op) {
-      case "file.read": return this.read(typeof params.path === "string" ? params.path : "", params.includeVideo === true, params.streamMedia === true);
+      case "file.read":
+        if (params.blob !== undefined) return this.readBlob(params.path, params.blob);
+        return this.read(typeof params.path === "string" ? params.path : "", params.includeVideo === true, params.streamMedia === true, params.exactUtf8 === true);
       case "file.readRange": return this.readRange(params);
       case "file.write": {
+        // A dedicated field makes older workers reject the request before
+        // writing. Their ordinary editor write lacks a conditional publish.
+        if (typeof params.mirrorText === "string" && params.content === undefined &&
+            typeof params.expectedContent === "string" && typeof params.path === "string")
+          return this.write(params.path, params.mirrorText, params.expectedContent, true);
         if (typeof params.content !== "string") throw new WorkspaceError("VALIDATION_FAILED", "File content must be text.");
         if (params.expectedContent !== undefined && typeof params.expectedContent !== "string")
           throw new WorkspaceError("VALIDATION_FAILED", "Expected file content must be text.");
@@ -75,7 +106,113 @@ export class FileService {
 
   private isFilePath(path: string): boolean { try { this.scope.path(path); return true; } catch { return false; } }
 
-  private async read(input: string, includeVideo = false, streamMedia = false): Promise<unknown> {
+  /** An image as Git stored it (one side of a Changes comparison), by blob id. */
+  private async readBlob(input: unknown, blob: unknown): Promise<unknown> {
+    const path = this.scope.relative(input), mime = IMAGE_TYPES[extname(path).toLowerCase()];
+    if (!mime) throw new WorkspaceError("VALIDATION_FAILED", "Only an image can be read from Git.");
+    if (typeof blob !== "string" || !/^[0-9a-f]{7,64}$/.test(blob)) throw new WorkspaceError("VALIDATION_FAILED", "Invalid Git object.");
+    const object = `${blob}^{blob}`;
+    let size: number;
+    try { size = Number((await this.run("git", ["cat-file", "-s", object], { readOnly: true })).stdout.trim()); }
+    catch { return { kind: "error", path, bytes: 0, error: "This version isn't stored in Git." }; }
+    if (!Number.isSafeInteger(size)) return { kind: "error", path, bytes: 0, error: "This version isn't stored in Git." };
+    if (size > IMAGE_LIMIT) return { kind: "too-large", path, bytes: size };
+    const oid = (await this.run("git", ["rev-parse", "--verify", object], { readOnly: true })).stdout.trim();
+    const { bytes = Buffer.alloc(0) } = await this.run("git", ["cat-file", "blob", oid], { readOnly: true, binary: true, maxBuffer: IMAGE_LIMIT + 1 });
+    return { kind: "image", path, bytes: bytes.length, dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, blobId: oid };
+  }
+
+  async designDirectories(): Promise<string[]> {
+    const { stdout } = await this.run("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(glob)**/meta/design.toml"],
+      { readOnly: true, maxBuffer: 64 * 1024, timeout: 4000 });
+    const suffix = "/meta/design.toml";
+    const directories = new Set(stdout.split("\0").filter(path => path.endsWith(suffix)).map(path => path.slice(0, -suffix.length)));
+    if (directories.size > 32) throw new Error("Too many Design directories.");
+    return [...directories].sort(byBytes);
+  }
+
+  async readDesignText(path: string): Promise<string> {
+    const result = await this.read(path, false, false, false, true) as { kind: string; content?: string };
+    if (result.kind !== "text" || typeof result.content !== "string") throw new Error("Design file unavailable.");
+    return result.content;
+  }
+
+  async designConflicts(): Promise<string[]> {
+    const { stdout } = await this.run("git", ["ls-files", "--unmerged", "-z"], { readOnly: true, timeout: 4000 });
+    const paths = new Set<string>();
+    for (const entry of stdout.split("\0")) {
+      if (!entry) continue;
+      paths.add(this.scope.relative(entry.slice(entry.indexOf("\t") + 1)));
+      if (paths.size === 64) break;
+    }
+    return [...paths];
+  }
+
+  async reserveDesignFolder(name: string, live: () => boolean): Promise<boolean> {
+    if (basename(name) !== name || name.startsWith(".") || !live() || (await this.designConflicts()).length) return false;
+    const root = await this.checked.directory();
+    try {
+      await this.checked.assertExact(root, ".");
+      if (!live()) return false;
+      await mkdir(join(descriptorPath(root), name));
+      await root.sync();
+      return true;
+    } finally { await root.close(); }
+  }
+
+  async renameDesignFolder(name: string, destination: string, live: () => boolean): Promise<boolean> {
+    if ([name, destination].some(part => basename(part) !== part || part.startsWith(".")) ||
+        !live() || (await this.designConflicts()).length) return false;
+    const root = await this.checked.directory();
+    try {
+      const path = join(descriptorPath(root), name);
+      const next = join(descriptorPath(root), destination);
+      if (!(await lstat(path)).isDirectory()) return false;
+      if (await lstat(next).catch(error => { if (error.code !== "ENOENT") throw error; return null; })) return false;
+      await this.checked.assertExact(root, ".");
+      if (!live()) return false;
+      await rename(path, next);
+      await root.sync();
+      this.changed();
+      return true;
+    } finally { await root.close(); }
+  }
+
+  async changeDesignFrame(path: string, source: string, create: boolean, live: () => boolean): Promise<boolean> {
+    if (!live() || (await this.designConflicts()).length || !live()) return false;
+    const { parent, mode } = await this.checked.writeParent(path);
+    const temporary = `${descriptorPath(parent)}/.zeros-create-${randomUUID()}`;
+    const target = `${descriptorPath(parent)}/${basename(path)}`;
+    try {
+      if (create) {
+        const handle = await open(temporary, "wx", mode);
+        try { await handle.writeFile(source); await handle.sync(); } finally { await handle.close(); }
+      }
+      await this.checked.assertExact(parent, dirname(path));
+      if (!live()) return false;
+      if (create) await link(temporary, target);
+      else {
+        if (await currentText(target) !== source || !live()) return false;
+        await rm(target);
+      }
+      await parent.sync();
+      this.changed();
+      return true;
+    } catch { return false; }
+    finally {
+      if (create) await rm(temporary, { force: true }).catch(() => {});
+      await parent.close();
+    }
+  }
+
+  async replaceDesignText(path: string, expected: string, content: string, live: () => boolean): Promise<boolean> {
+    // A matching working-tree file can still have unresolved index stages.
+    if ((await this.designConflicts()).length || !live()) return false;
+    const result = await this.write(path, content, expected, false, live) as { kind: string };
+    return result.kind === "success";
+  }
+
+  private async read(input: string, includeVideo = false, streamMedia = false, exactUtf8 = false, exact = false): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -92,15 +229,24 @@ export class FileService {
           return { kind: documentMime ? "binary" : videoMime ? "video" : "image", path, bytes: info.size, media: { mimeType: mime, version: fileMediaVersion(info) } };
         }
         if (documentMime) return { kind: "binary", path, bytes: info.size };
+        // A file with no preview still streams, bounded, for download.
+        const download = <T extends object>(result: T) =>
+          streamMedia && info.size <= MAX_FILE_MEDIA_BYTES
+            ? { ...result, media: { mimeType: FILE_DOWNLOAD_MIME_TYPE, version: fileMediaVersion(info) } }
+            : result;
         const limit = mime ? IMAGE_LIMIT : TEXT_LIMIT;
-        if (info.size > limit) return { kind: "too-large", path, bytes: info.size };
+        if (info.size > limit) return mime ? { kind: "too-large", path, bytes: info.size } : download({ kind: "too-large", path, bytes: info.size });
         const buffer = Buffer.alloc(Math.min(info.size + 1, limit + 1));
         const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
         await this.checked.assertDescriptor(file);
+        if (exact) await this.checked.assertExact(file, path);
         if (bytesRead > limit) return { kind: "too-large", path, bytes: bytesRead };
         const data = buffer.subarray(0, bytesRead), bytes = data.length;
         if (mime) return { kind: videoMime ? "video" : "image", path, bytes, dataUrl: `data:${mime};base64,${data.toString("base64")}` };
-        if (data.subarray(0, 8000).includes(0)) return { kind: "binary", path, bytes };
+        if (data.subarray(0, 8000).includes(0)) return download({ kind: "binary", path, bytes });
+        if (exact && (!data.equals(Buffer.from(data.toString("utf8"))) || bytes !== info.size)) throw new Error("Invalid Design text.");
+        if (exactUtf8) return { kind: "text", path, bytes, exactUtf8, content:
+          new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data) };
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
     } catch (error) {
@@ -116,7 +262,6 @@ export class FileService {
 
   private async readRange(params: Record<string, unknown>): Promise<unknown> {
     const range = fileMediaRangeSchema.parse(params);
-    if (!fileMediaType(range.path)) throw new WorkspaceError("VALIDATION_FAILED", "This file is not previewable media.");
     const file = await this.checked.file(range.path);
     try {
       const info = await file.stat();
@@ -134,7 +279,7 @@ export class FileService {
     } finally { await file.close(); }
   }
 
-  private async write(input: string, content: string, expectedContent?: string): Promise<unknown> {
+  private async write(input: string, content: string, expectedContent?: string, mirror = false, designLive?: () => boolean): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -149,7 +294,7 @@ export class FileService {
       let releaseFile: (() => void) | undefined;
       try {
         if (expectedContent !== undefined) {
-          const current = await currentText(target);
+          const current = await currentText(target, mirror);
           if (current !== expectedContent && !(environment && current === content))
             return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         }
@@ -157,19 +302,24 @@ export class FileService {
         const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
         try { await handle.writeFile(content, "utf8"); await handle.chmod(mode); await handle.sync(); }
         finally { await handle.close(); }
-        if (environment) {
-          releaseFile = await tryFilePublication(parent, name, expectedContent === undefined ? undefined : content);
-          if (!releaseFile) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
-        }
+        releaseFile = await tryFilePublication(parent, name, environment && expectedContent !== undefined ? content : undefined);
+        if (!releaseFile) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         await this.checked.assertDescriptor(parent);
         if (expectedContent !== undefined) {
-          const current = await currentText(target);
+          const current = await currentText(target, mirror);
           if (current !== expectedContent) {
             if (environment && current === content) return { kind: "success", path, bytes };
             return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
           }
         }
-        await rename(temporary, target);
+        if (designLive) {
+          await this.checked.assertExact(parent, dirname(path));
+          if (!designLive()) throw new Error("Design session ended.");
+        }
+        if (mirror) {
+          if (environment || expectedContent === undefined || !await publishMirror(target, temporary, expectedContent))
+            return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        } else await rename(temporary, target);
         await parent.sync(); this.changed();
         return { kind: "success", path, bytes };
       } finally { releaseFile?.(); await rm(temporary, { force: true }).catch(() => {}); await parent.close(); }

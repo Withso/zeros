@@ -26,6 +26,8 @@ export type GitErrorCode =
   | "DETACH_NOT_ACTIVE"
   | "GIT_COMMAND_FAILED"
   | "GITHUB_API_ERROR"
+  /** A pull request write was fenced on a head that GitHub no longer has. Cloud uses the same code. */
+  | "PR_CHANGED"
   | "GITHUB_RATE_LIMITED"
   | "GITHUB_SSO_REQUIRED"
   | "GITHUB_FORBIDDEN_SCOPE"
@@ -49,6 +51,8 @@ export type GitErrorCode =
   // A This computer MCP server in zeros.db changed since the editor read it, or its name is taken in that scope.
   | "MCP_SERVER_CHANGED"
   | "MCP_SERVER_NAME_TAKEN"
+  // Removing a This computer server's only sign-in account: sign out of it instead.
+  | "MCP_ACCOUNT_ONLY"
   | "SETTINGS_REMOTE_SECRET_ENV";
 
 export interface GitErrorOptions {

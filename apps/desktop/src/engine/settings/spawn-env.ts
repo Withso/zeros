@@ -3,6 +3,7 @@ import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import path from "node:path";
 import { withoutLocalDevelopment } from "../env/local-development";
 import { withLoopbackProxyBypass } from "../env/launcher-env";
+import { loginShellEnv } from "../env/login-shell-env";
 import { zerosSkillInstructions } from "../agents/zeros-skills";
 import { spawnEnvNameHazard, type SpawnEnvHazard } from "./env-names";
 import { opSettingsResolve } from "./ops";
@@ -133,6 +134,10 @@ export function resolveSpawnEnv(
   // General preferences are instruction text under an engine-owned name; the gateway resolves the target branch from the workspace separately.
   if (isPlainObject(effective.models) && typeof effective.models.review === "string" && effective.models.review.trim()) {
     out.ZEROS_REVIEW_MODEL = effective.models.review.trim();
+    // Effort and Fast belong to the chosen review model, so they travel only with it.
+    const effort = effective.models.review_effort;
+    if (typeof effort === "string" && effort.trim()) out.ZEROS_REVIEW_EFFORT = effort.trim();
+    if (effective.models.review_fast === true) out.ZEROS_REVIEW_FAST = "1";
   }
   const promptsTable = effective.prompts;
   if (
@@ -217,15 +222,21 @@ export function resolveSpawnEnv(
   return { env: out, warnings };
 }
 
-/** Caller values override settings; strip the local-development admission flag from any returned environment. */
+/**
+ * Caller values override settings, which override login-shell variables; strip
+ * the local-development admission flag from any returned environment. Without
+ * `settings`, no repository or user settings layer is read (a remote host's
+ * sessions: a controller can edit the checkout's settings).
+ */
 export function mergeSpawnEnv(
   cwd: string,
   callerEnv: Record<string, string> | undefined,
   mainRepoRoot?: string,
+  settings = true,
 ): Record<string, string> | undefined {
-  const { env, warnings } = resolveSpawnEnv(cwd, mainRepoRoot);
+  const { env, warnings } = settings ? resolveSpawnEnv(cwd, mainRepoRoot) : { env: {}, warnings: [] };
   for (const w of warnings)
     console.warn(`[agents] settings env (${cwd}): ${w}`);
   if (!callerEnv && Object.keys(env).length === 0) return undefined;
-  return withLoopbackProxyBypass(withoutLocalDevelopment({ ...env, ...callerEnv }));
+  return withLoopbackProxyBypass(withoutLocalDevelopment({ ...loginShellEnv(), ...env, ...callerEnv }));
 }

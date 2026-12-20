@@ -119,6 +119,79 @@ d("ready copies: a safe switch-on", () => {
   } as unknown as CloudV2RouteDeps);
   const create = (computers: CloudV2Computers, user: string, body: { repository?: string; projectId?: string }) =>
     operations(computers).create(user, { organizationId: org, ...body }, { document: workspace => workspace as never, receiptDocument: workspace => workspace as never });
+  const createParent = (computers: CloudV2Computers) => operations(computers).create(member, { organizationId: org, name: "Bot" }, {
+    parent: async input => {
+      expect(input.repositories).toEqual([]);
+      expect(input.projectId).toBeUndefined();
+      const parent = await store.createWorkspace({ ...input, botParent: { id: randomUUID(), chatId: randomUUID(), agent: "cursor", fast: false } });
+      return { id: parent.id };
+    },
+  });
+
+  it("builds a preview Bot home on demand without starting ready copies or cloning source", async () => {
+    const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, { previewBotHomes: true });
+    expect(await computers.ensureBase(org)).toEqual({ state: "unavailable" });
+    await expect(create(computers, member, {})).rejects.toMatchObject({ code: "invalid_request" });
+    const { response: { id } } = await createParent(computers);
+    expect(await store.workspaceImage(String(id))).toBeNull();
+    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "development", runtime, logger,
+      owner: { kind: "preview", id: "ab12cd34", slot: "zd-1", lease: "0123456789ab", commit: "a".repeat(40) },
+      cloneToken: async () => { throw new Error("unexpected repository access"); }, now: () => clock }).tick();
+    expect(await store.workspaceImage(String(id))).toEqual({ from: expect.stringMatching(/^zeros-dev-ab12cd34-0123456789ab-/), prune: [], checkout: false });
+    const [claimed] = await store.claimPending(1, 30_000);
+    expect(claimed?.botParent?.projectless).toBe(true);
+    const second = await createParent(computers);
+    expect(await store.workspaceImage(String(second.response.id))).toEqual(await store.workspaceImage(String(id)));
+  });
+
+  it("does not run a configured install script when preparing a preview Bot", async () => {
+    await pool.query("INSERT INTO cloud_v2_computers (org_id, install_script) VALUES ($1, 'echo tools')", [org]);
+    const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, { previewBotHomes: true });
+    await expect(createParent(computers)).rejects.toMatchObject({ code: "cloud_unavailable" });
+    expect((await pool.query("SELECT id FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows).toEqual([]);
+  });
+
+  it("does not replace a preview's repository build or use a shared base for a Bot", async () => {
+    const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, { previewBotHomes: true });
+    const build = await preSwitchBuild();
+    await expect(createParent(computers)).rejects.toMatchObject({ code: "cloud_unavailable" });
+    expect((await store.activeComputer(org))?.buildId).toBe(build.id);
+    boat.snapshots.set(SHARED, new Map());
+    expect((await computersWith({ shared: true }).ensureBase(org)).state).toBe("ready");
+    await expect(createParent(computers)).rejects.toMatchObject({ code: "cloud_unavailable" });
+  });
+
+  it("pins a private projectless Bot to a clean shared base without any repository bindings", async () => {
+    boat.snapshots.set(SHARED, new Map());
+    const computers = computersWith({ shared: true });
+    const { response: { id } } = await createParent(computers);
+    const row = (await pool.query(`SELECT project_id,private_owner_user_id,source_repositories,source_pending,api_access,
+      repository,branch,base_branch,execution_mode,bot_parent->'projectless' AS projectless FROM cloud_v2_workspaces WHERE id=$1`, [id])).rows[0];
+    expect(row).toEqual({ project_id: null, private_owner_user_id: member, source_repositories: [], source_pending: false,
+      api_access: false, repository: "bot", branch: "bot", base_branch: "bot", execution_mode: "legacy", projectless: true });
+    expect((await pool.query(`SELECT workspace_id FROM cloud_v2_workspace_repositories WHERE workspace_id=$1
+      UNION ALL SELECT workspace_id FROM cloud_v2_github_sources WHERE workspace_id=$1
+      UNION ALL SELECT workspace_id FROM cloud_workspace_environment_pins WHERE workspace_id=$1`, [id])).rows).toEqual([]);
+    expect(await store.workspaceImage(String(id))).toEqual({ from: SHARED, prune: [], checkout: false });
+    const [claimed] = await store.claimPending(1, 30_000);
+    expect(claimed?.botParent?.projectless).toBe(true);
+    await expect(store.get(String(id), member)).rejects.toMatchObject({ status: 404 });
+    await expect(store.issueToken({ workspaceId: String(id), userId: member, kind: "proxy", ttlMs: 1000 })).rejects.toMatchObject({ status: 404 });
+    await expect(create(computers, member, {})).rejects.toMatchObject({ code: "invalid_request" });
+  });
+
+  it("waits for a clean base for a Bot even with a live source-bearing build", async () => {
+    const old = await preSwitchBuild();
+    const computers = computersWith();
+    const { response: { id } } = await createParent(computers);
+    const row = await workspaceRow(String(id));
+    expect(row.computer_build_id).not.toBe(old.id);
+    expect(row.waiting_for_base_at).not.toBeNull();
+    expect(await store.workspaceImage(String(id))).toBeNull();
+    await pool.query("UPDATE cloud_v2_workspaces SET computer_build_id=$2 WHERE id=$1", [id, old.id]);
+    expect(await store.workspaceImage(String(id))).toBeNull();
+  });
+
   const workspaceRow = async (id: string) => (await pool.query<{ project_id: string | null; waiting_for_base_at: Date | null; computer_build_id: string; state: string }>(
     "SELECT project_id, waiting_for_base_at, computer_build_id, state FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]!;
   const outcomeOf = async (id: string): Promise<Outcome> => {
@@ -204,7 +277,8 @@ d("ready copies: a safe switch-on", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [personal])).rows[0].n).toBe(0);
   });
 
-  const lifecycle = () => new CloudV2Lifecycle({ store, compute: boat, runtime,
+  const lifecycle = (authorizeWorkspace?: () => Promise<void>) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+    ...(authorizeWorkspace ? { authorizeWorkspace } : {}),
     publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
     sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
     sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock });
@@ -212,6 +286,31 @@ d("ready copies: a safe switch-on", () => {
   const creates = () => boat.calls.filter(call => call.op === "create").map(call => call.args[0] as { from?: string; name: string });
   /** Workspace machines only (the lifecycle names them zeros-fixture-…), not the builder that makes a base. */
   const workspaceMachines = () => creates().filter(call => call.name.startsWith("zeros-fixture-"));
+  it("boots from a newly prepared base without projects, then skips checkout backup retries", async () => {
+    const computers = computersWith(), { response } = await createParent(computers);
+    const id = String(response.id), authorize = vi.fn(async () => {});
+    await lifecycle(authorize).tick();
+    expect(workspaceMachines()).toEqual([]);
+    await builder(computers).tick();
+    const image = await store.workspaceImage(id);
+    expect(image?.from).toBeTruthy();
+    await due(id);
+    await lifecycle(authorize).tick();
+    expect(workspaceMachines()).toEqual([expect.objectContaining({ from: image!.from })]);
+    expect(tokens).toEqual([]);
+    expect((await pool.query(`SELECT worker_token_hash IS NOT NULL AS issued,waiting_for_base_at
+      FROM cloud_v2_workspaces WHERE id=$1`, [id])).rows[0]).toEqual({ issued: true, waiting_for_base_at: null });
+    await store.transition(id, ["creating"], "stopping");
+    await lifecycle(authorize).tick();
+    expect((await workspaceRow(id)).state).toBe("stopped");
+    expect(await store.claimCheckpointRetry({ leaseMs: 1000, firstDelayMs: 0, windowMs: 60_000 })).toBeNull();
+    await store.transition(id, ["stopped"], "starting");
+    await lifecycle(authorize).tick();
+    expect(workspaceMachines()).toHaveLength(1);
+    expect(boat.calls.some(call => call.op === "resume")).toBe(true);
+    expect(tokens).toEqual([]);
+  });
+
   /** A project workspace created while the organization's base is being prepared (no shared base). */
   async function waiting(installScript: string | null = null) {
     if (installScript) await pool.query("INSERT INTO cloud_v2_computers (org_id, recipe_revision, install_script) VALUES ($1, 1, $2)", [org, installScript]);

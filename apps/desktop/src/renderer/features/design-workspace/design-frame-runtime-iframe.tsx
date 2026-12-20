@@ -630,7 +630,7 @@ function DesignFrameDocumentBuffer({
       if (!controller.signal.aborted) setPlayingSessionId(playbackSessionId);
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) latestRef.current.onPlaybackStopped?.(
-        playbackSessionId, error instanceof Error ? error : new Error("Couldn't play this frame."),
+        playbackSessionId, error instanceof Error ? error : new Error("Couldn’t play this frame."),
       );
     });
     return () => {
@@ -810,7 +810,7 @@ function DesignFrameRuntimeSession({
       return;
     }
     setFailedSourceVersion(sourceVersion);
-    if (playbackSessionId) onPlaybackStopped?.(playbackSessionId, new Error("Couldn't load this frame for playback."));
+    if (playbackSessionId) onPlaybackStopped?.(playbackSessionId, new Error("Couldn’t load this frame for playback."));
   }, [onPlaybackStopped, playbackSessionId, reloadDocuments]);
   useEffect(() => () => {
     if (silentReloadTimerRef.current !== null) window.clearTimeout(silentReloadTimerRef.current);

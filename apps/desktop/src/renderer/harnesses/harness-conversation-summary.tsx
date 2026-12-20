@@ -15,6 +15,7 @@ import {
   type ContextGraphItemWire,
 } from "../platform/context-graph";
 import { TooltipProvider, Button } from "../shared/ui/primitives";
+import { Toaster } from "../shared/ui/primitives/elements/toast";
 import { listenForNativeSurfaceOverlayIntent } from "../shared/ui/native-surface-overlay";
 import {
   OPEN_OVERLAY_SELECTOR,
@@ -96,6 +97,7 @@ let failGit = false;
 let delayGit = false;
 let releaseGit: (() => void) | undefined;
 let holdMutation = false;
+let githubSshBlocked = false;
 let releaseMutation: (() => void) | undefined;
 let pullConflicts = false;
 let contextItems = [
@@ -149,6 +151,20 @@ RuntimeClient.prototype.request = async function <
   if (message.op === "git.changeCounts") result = workspaceFolder === folderB ? { all: 1, uncommitted: 1, staged: 0, unstaged: 1 } : { ...gitCountsA };
   if (message.op === "gh.prGet") result = prA;
   if (message.op === "gh.repoAccess") result = { state: "ok" };
+  if (message.op === "git.push" && githubSshBlocked) {
+    return {
+      type: "WORKSPACE_ERROR",
+      op: message.op,
+      code: "NETWORK_ERROR",
+      message: "git push failed",
+      remediation: "Couldn't reach the remote. Check your connection, then try again.",
+      context: { githubHttpsOffer: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+    } as unknown as T;
+  }
+  if (message.op === "git.githubHttps") {
+    githubSshBlocked = params.choice !== "https";
+    result = { ok: true };
+  }
   if (message.op === "git.push" || message.op === "git.pull" || message.op === "gh.prMarkReady") {
     if (holdMutation) await new Promise<void>(resolve => { releaseMutation = resolve; });
     if (message.op === "git.push") {
@@ -307,6 +323,7 @@ Object.assign(window, {
     holdMutation: () => { holdMutation = true; },
     releaseMutation: () => { holdMutation = false; releaseMutation?.(); },
     pullConflicts: (value: boolean) => { pullConflicts = value; },
+    blockGithubSsh: () => { githubSshBlocked = true; },
     setRuns: (count: number) => {
       runCount = count;
       emit("DB_CHANGED", { kinds: ["settings"] });
@@ -479,6 +496,7 @@ createRoot(document.getElementById("root")!).render(
   <BridgeProvider>
     <TooltipProvider>
       <Harness />
+      <Toaster />
     </TooltipProvider>
   </BridgeProvider>,
 );

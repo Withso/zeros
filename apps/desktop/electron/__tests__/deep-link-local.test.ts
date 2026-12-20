@@ -119,6 +119,34 @@ describe("Local chat/workspace links", () => {
     expect(state.emit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "zeros://chat/remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat",
+    "zeros://workspace/remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:ws",
+    "zeros://chat/REMOTE:broken",
+    "zeros://remote/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002",
+    "zeros://open?path=remote%3A%2F%2F00000000-0000-4000-8000-000000000001%2F00000000-0000-4000-8000-000000000002",
+  ])("refuses a remote workspace link instead of opening it on this Mac: %s", async (url) => {
+    await handleUrl(url);
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+    expect(state.emit).not.toHaveBeenCalledWith("deep-link", expect.anything());
+    expect(state.emit).not.toHaveBeenCalledWith("project-changed", expect.anything());
+  });
+
+  it("still opens a numbered link for an organization named remote", async () => {
+    for (const path of ["remote/w/7", "remote/w/7?session=7e2b720c-ab56-441d-b189-6e7d1eb7a628"]) {
+      await handleUrl(`zeros://${path}`);
+      expect(state.navigate).toHaveBeenLastCalledWith(`zeros://${path}`);
+    }
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it("refuses a numbered link whose session is a remote host's chat", async () => {
+    await handleUrl("zeros://local/w/7?session=remote%3A00000000-0000-4000-8000-000000000001%3A00000000-0000-4000-8000-000000000002%3Achat");
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.emit).not.toHaveBeenCalled();
+  });
+
   it("never logs a raw malformed URL", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await handleUrl("not a URL with private content");

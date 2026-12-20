@@ -33,6 +33,18 @@ export const GIT_LFS_INSTALL_COMMAND = [
   "fi",
   "sudo -n git lfs install --system --skip-repo",
 ].join("\n");
+/** Only on a clean image builder, before any checkout or organization script.
+ * Keep the browser outside the runtime pin directory across in-place updates. */
+export const DESIGN_BROWSER_INSTALL_COMMAND = [
+  "set -eu",
+  "cd /opt/zeros/worker",
+  "test -f node_modules/playwright-core/cli.js",
+  "sudo -n env PLAYWRIGHT_BROWSERS_PATH=/opt/zeros/design-browser node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium",
+  'browser=$(find /opt/zeros/design-browser -type f -name chrome-headless-shell -print -quit)',
+  'test -x "$browser"',
+  `node -e 'require("playwright-core").chromium.launch({ executablePath: process.argv[1], chromiumSandbox: true }).then(browser => browser.close())' "$browser"`,
+  'sudo -n ln -sfn "$browser" /opt/zeros/design-chromium',
+].join("\n");
 const HEARTBEAT_MS = 60_000;
 /** A build whose server stopped (a deploy, a crash) is failed after this. */
 const INTERRUPTED_AFTER = "5 minutes";
@@ -128,6 +140,8 @@ export const CloudV2InstallScriptSchema = z.string().max(CLOUD_V2_INSTALL_SCRIPT
 export type CloudV2ComputerOptions = {
   /** CloudV2Config.readyCopies: builds make the base only. */
   readyCopies?: boolean;
+  /** Leased Dev only. A projectless parent may request a clean base on first send. */
+  previewBotHomes?: boolean;
   /** CloudV2Config.sharedBaseSnapshot: the base of organizations without an install script (a pinned name; the
    * resolver below supersedes it). */
   sharedBaseSnapshot?: string;
@@ -519,13 +533,13 @@ export class CloudV2Computers {
    * The organization's base, made sure of: ready, preparing, failed (still in its backoff), or unavailable (no cloud).
    * With no base and nothing building, an organization without an install script gets the shared base at once, in
    * this transaction and with no machine; any other gets an automatic build queued. One base per organization: the
-   * organization row is locked first, as every Cloud Computer path does. With ready copies off: unavailable.
+   * organization row is locked first, as every Cloud Computer path does. Preview Bot homes are the only exception with ready copies off.
    */
-  async ensureBase(organizationId: string, now: Date = new Date(), options: { create?: boolean } = {}): Promise<CloudV2BaseState> {
-    if (!this.options.readyCopies) return { state: "unavailable" };
+  async ensureBase(organizationId: string, now: Date = new Date(), options: { create?: boolean; botHome?: true } = {}): Promise<CloudV2BaseState> {
+    if (!this.options.readyCopies && !(this.options.previewBotHomes && options.botHome)) return { state: "unavailable" };
     // The shared base and Boat are asked before any lock is taken. One still being built is waited for: the base queued
     // below for an organization without an install script is held by claim() until it is ready (or 30 minutes pass).
-    const { name: shared } = await this.sharedBaseNow();
+    const { name: shared } = this.options.previewBotHomes ? { name: null } : await this.sharedBaseNow();
     const sharedAvailable = shared !== null;
     let activated = false;
     const state = await withSystemTx(this.pool, async (tx): Promise<CloudV2BaseState> => {
@@ -574,14 +588,20 @@ export class CloudV2Computers {
     const org = (await tx.query<{ enabled: boolean }>(`SELECT cloud_organization_enabled(o) AS enabled FROM organizations o
       WHERE o.id=$1 AND o.deleted_at IS NULL AND o.lifecycle_status='active'${lock ? " FOR UPDATE" : ""}`, [organizationId])).rows[0];
     if (!org?.enabled) return { kind: "known", state: { state: "unavailable" } };
-    const computer = (await tx.query<{ snapshot_name: string | null; install_script: string | null; active_build_id: string | null; active_base: boolean | null }>(
-      `SELECT c.snapshot_name, c.install_script, c.active_build_id, b.base_only AS active_base FROM cloud_v2_computers c
+    const computer = (await tx.query<{ snapshot_name: string | null; install_script: string | null; active_build_id: string | null; active_base: boolean | null; private_base: boolean | null }>(
+      `SELECT c.snapshot_name, c.install_script, c.active_build_id, b.base_only AS active_base,
+        (b.automatic AND NOT b.base_shared AND b.install_script IS NULL) AS private_base FROM cloud_v2_computers c
        LEFT JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded'
        WHERE c.org_id=$1${lock ? " FOR UPDATE OF c" : ""}`, [organizationId])).rows[0];
+    // Preview Bots can reuse only a private automatic build without an install script.
+    if (this.options.previewBotHomes && (computer?.install_script || (computer?.active_build_id && !(computer.active_base && computer.private_base))))
+      return { kind: "known", state: { state: "unavailable" } };
     if (computer?.active_base && computer.snapshot_name && computer.active_build_id) return { kind: "known", state: { state: "ready", buildId: computer.active_build_id } };
-    const busy = (await tx.query<{ id: string; base_only: boolean }>(
-      `SELECT id, base_only FROM cloud_v2_computer_builds WHERE org_id=$1 AND state IN ('queued','building') ORDER BY version DESC LIMIT 1`,
+    const busy = (await tx.query<{ id: string; base_only: boolean; private_base: boolean }>(
+      `SELECT id, base_only, (automatic AND NOT base_shared AND install_script IS NULL) AS private_base
+       FROM cloud_v2_computer_builds WHERE org_id=$1 AND state IN ('queued','building') ORDER BY version DESC LIMIT 1`,
       [organizationId])).rows[0];
+    if (this.options.previewBotHomes && busy && !busy.private_base) return { kind: "known", state: { state: "unavailable" } };
     if (busy) return { kind: "known", state: { state: "preparing", buildId: busy.base_only ? busy.id : null } };
     // Base builds that failed in a row since the last one that went live: the latest says why, and when to try again.
     // The database's clock, as the sweep's own exclusion uses (sweepCandidates): one rule, one clock.
@@ -1290,16 +1310,23 @@ export type InstallBaseHooks = {
  * files) and, for an organization's own base, its install script. Returns false when the build stopped before the script.
  */
 export async function installBase(compute: CloudV2Compute, sandboxId: string,
-  input: { runtime: { sha256: string; url: string }; publicKeys?: readonly string[]; installScript?: string | null },
+  input: { runtime: { sha256: string; url: string }; publicKeys?: readonly string[]; workerWatchdog?: boolean; designPreview?: boolean; installScript?: string | null },
   hooks: InstallBaseHooks): Promise<boolean> {
   const { sha256, url } = input.runtime;
-  const installed = await compute.exec(sandboxId, installRuntimeCommand({ sha256, url, ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) }), 300);
+  const installed = await compute.exec(sandboxId, installRuntimeCommand({ sha256, url, ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) },
+    { watchdog: input.workerWatchdog === true }), 300);
   if (installed.exitCode !== 0 || installed.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
   await hooks.runtimeInstalled?.(sha256);
   await hooks.log(`[zeros] runtime ${sha256.slice(0, 12)} installed\n`);
   const lfs = await compute.exec(sandboxId, GIT_LFS_INSTALL_COMMAND, 300);
   await hooks.log(lfs.exitCode === 0 && !lfs.timedOut ? "[zeros] git-lfs installed\n"
     : "[zeros] git-lfs could not be installed; Git LFS files stay placeholders until a later build adds it\n");
+  if (input.designPreview) {
+    hooks.assertHeld();
+    const browser = await compute.exec(sandboxId, DESIGN_BROWSER_INSTALL_COMMAND, 300).catch(() => undefined);
+    await hooks.log(browser?.exitCode === 0 && !browser.timedOut ? "[zeros] Design browser ready\n"
+      : "[zeros] Design preview unavailable on this image. Check Chromium and sandbox support.\n");
+  }
   if (input.installScript) {
     hooks.assertHeld();
     if (hooks.running && !await hooks.running()) return false;
@@ -1434,6 +1461,9 @@ export class CloudV2ComputerBuilder {
     /** The worker's grant verification keys, installed as workspace creation
      * installs them, so a VM from this image passes the runtime fast path. */
     publicKeys?: readonly string[];
+    /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, installed as workspace wakes install it. */
+    workerWatchdog?: boolean;
+    designPreview?: boolean;
     /** A short-lived GitHub token able to clone one repository. */
     cloneToken(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
     /** A Dev preview's assigned fixture: its broker Git URL and the run's
@@ -1726,7 +1756,7 @@ export class CloudV2ComputerBuilder {
     // The one definition (installBase): runtime, Git LFS, then the organization's install script; the shared base runs the same.
     const base = await computers.buildBase(job.id);
     if (!await installBase(compute, sandboxId, { runtime: { sha256, url: await this.deps.runtime.url(sha256) },
-      ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), installScript: base.installScript },
+      ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), workerWatchdog: this.deps.workerWatchdog === true, designPreview: this.deps.designPreview === true, installScript: base.installScript },
       { log, assertHeld, runtimeInstalled: installed => computers.setRuntime(job.id, installed), running: () => computers.running(job.id) })) return;
     const policy = await computers.sourcePolicy(job.id);
     const name = cloudV2SnapshotName(this.deps.channel, job.organizationId, job.version, this.deps.owner);

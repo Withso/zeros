@@ -1,8 +1,8 @@
-import { BoatBootPendingError } from "./boat-client.js";
+import { BoatApiClient, BoatBootPendingError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { GithubTemporaryError } from "../github-availability.js";
-import type { CloudV2Compute } from "./boat.js";
+import { BoatCloudV2Compute, type CloudV2Compute } from "./boat.js";
 import { cloudV2SandboxName } from "./resource-names.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointRetry, CloudV2Workspace, CloudV2LifecycleWorkspace } from "./store.js";
@@ -61,7 +61,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; logs?: true;
   readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
   checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
-  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"] } = {}) {
+  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"]; workerWatchdog?: true } = {}) {
   const retries = [...options.retries ?? []];
   const compute: CloudV2Compute = {
     create: vi.fn(async () => ({ sandboxId: "bx_new1" })),
@@ -167,6 +167,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     ...(options.submoduleToken ? { submoduleToken: options.submoduleToken } : {}),
     ...(options.claimExecutionRestore ? { claimExecutionRestore: options.claimExecutionRestore } : {}),
     ...(options.wakeBreaker ? { wakeBreaker: true } : {}),
+    ...(options.workerWatchdog ? { workerWatchdog: true } : {}),
   });
   return { lifecycle, compute, store, stopWorker, logs };
 }
@@ -274,6 +275,38 @@ it("ends a clone failure with its typed cause before worker hello instead of ret
   expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
   expect(f.store.defer).not.toHaveBeenCalledWith(w.id, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
   expect(f.compute.delete).not.toHaveBeenCalled();
+});
+
+describe("a first create Boat answers with an error", () => {
+  /** The real Boat boundary over the Dev Boat gateway, answering POST /sandboxes with `status`. */
+  const boatAnswering = (status: number, code: string) => new BoatCloudV2Compute(new BoatApiClient({
+    preview: { id: "abcd1234", proof: "a".repeat(64) }, timeoutMs: 1000,
+    fetch: vi.fn<typeof fetch>(async () => Response.json({ ok: false, code, error: { code, message: "synthetic-vendor-text" } }, { status })),
+  }));
+
+  it.each([[400, "request_body_invalid"], [422, "validation_failed"]])("fails at once on a %i refusal, with no retry and no VM", async (status, code) => {
+    const w = workspace("creating");
+    const f = setup([w], { logs: true, wakeBreaker: true });
+    const boat = boatAnswering(status, code);
+    vi.mocked(f.compute.create).mockImplementation(input => boat.create(input));
+    await f.lifecycle.tick();
+    expect(f.compute.create).toHaveBeenCalledOnce();
+    expect(f.store.transition).toHaveBeenCalledExactlyOnceWith(w.id, ["creating"], "failed", { errorCode: "cloud_create_refused" });
+    expect(f.store.defer).not.toHaveBeenCalledWith(w.id, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
+    expect(f.store.recordInitialSandbox).not.toHaveBeenCalled();
+    expect(f.logs.warn).toEqual([`[cloud-v2] creating step failed (provider_request_failed status=${status})`]);
+    expect(JSON.stringify(f.logs)).not.toContain("synthetic-vendor-text");
+  });
+
+  it.each([[503, "unavailable"], [429, "rate_limited"]])("keeps retrying a %i with backoff", async (status, code) => {
+    const w = workspace("creating");
+    const f = setup([w]);
+    const boat = boatAnswering(status, code);
+    vi.mocked(f.compute.create).mockImplementation(input => boat.create(input));
+    await f.lifecycle.tick();
+    expect(f.store.transition).not.toHaveBeenCalled();
+    expect(f.store.defer).toHaveBeenCalledWith(w.id, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
+  });
 });
 
 describe("ready copies at create", () => {
@@ -1015,6 +1048,16 @@ describe("cloud v2 lifecycle", () => {
       expect(f.compute.execLong).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])("installs the worker watchdog only when it is enabled (enabled=%s), on kept and installed runtimes alike", async enabled => {
+      for (const stdout of ["runtime-kept\n", "runtime-changed\n"]) {
+        const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv, ...(enabled ? { workerWatchdog: true } : {}) });
+        vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout, timedOut: false });
+        await f.lifecycle.tick();
+        expect(command(f, 0).includes("enable --now zeros-worker-watchdog.timer")).toBe(enabled);
+        expect(command(f, 0).includes("disable --now zeros-worker-watchdog.timer")).toBe(!enabled);
+      }
+    });
+
     it.each([
       ["no previous pin is configured", {}, {}],
       ["the workspace runs its own pin", { previousRuntimeSha256: PREVIOUS, runtimeForWorkspace: async () => ({ sha256: "d".repeat(64), url: async () => "https://r2.example.test/d" }) }, {}],
@@ -1584,6 +1627,12 @@ describe("cloud v2 lifecycle", () => {
     expect(() => deliverWorkerTokenCommand("zw2w_'; rm -rf / #")).toThrow();
   });
 
+  it("writes the link scheme beside the other boot settings and refuses an unknown setting", () => {
+    const command = deliverWorkerTokenCommand(token, { ZEROS_WORKSPACE_ID: "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", CLOUD_V2_LINK_SCHEME: "zeros-alpha" });
+    expect(command).toContain(Buffer.from("ZEROS_WORKSPACE_ID=6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11\nCLOUD_V2_LINK_SCHEME=zeros-alpha\n").toString("base64"));
+    expect(() => deliverWorkerTokenCommand(token, { ZEROS_WORKSPACE_URL: "zeros-alpha://cloud-workspace/a/b" })).toThrow("Invalid worker boot setting");
+  });
+
   it("re-enables the worker that stop disabled before restarting it with the delivered token", () => {
     const command = deliverWorkerTokenCommand(token);
     expect(command).toMatch(/systemctl is-enabled --quiet zeros-worker\.service \|\| sudo -n systemctl enable zeros-worker\.service[^)]*\) && \(sudo -n systemctl reset-failed zeros-worker\.service[^)]*\) && \(sudo -n systemctl restart zeros-worker\.service/);
@@ -2141,5 +2190,75 @@ describe("a wake failure every workspace shares", () => {
     expect(failed(f, ids[3]!)).toEqual([]);
     expect(vi.mocked(f.compute.create).mock.calls.map(([input]) => input.key)).toEqual([ids[3], ids[3]]);
     expect(f.compute.fork).not.toHaveBeenCalled();
+  });
+});
+
+describe("project-independent Bot parent", () => {
+  const home = (state: CloudV2Workspace["state"], extra: Partial<CloudV2LifecycleWorkspace> = {}) =>
+    workspace(state, { botParent: { id: WS, chatId: PENDING, agent: "cursor", fast: false, projectless: true },
+      privateOwnerUserId: "u", computerBuildId: "base", repository: "bot", branch: "bot", baseBranch: "bot", ...extra });
+
+  it("authorizes the private binding and boots the clean base without requesting any repository material", async () => {
+    const row = home("creating"), authorizeWorkspace = vi.fn(async () => {});
+    const prepare = vi.fn(async () => null), remoteHead = vi.fn(async () => "c".repeat(40)), prepareRepository = vi.fn();
+    const f = setup([row], { authorizeWorkspace, remoteHead, prepareRepository, readyCopies: { prepare, fetchBase: vi.fn() } });
+    await f.lifecycle.tick();
+    expect(authorizeWorkspace.mock.calls).toEqual([[row], [row]]);
+    expect(f.compute.create).toHaveBeenCalledWith(expect.objectContaining({ from: "cv2-alpha-org-1", key: WS }));
+    expect(prepare).not.toHaveBeenCalled();
+    expect(remoteHead).not.toHaveBeenCalled();
+    expect(prepareRepository).not.toHaveBeenCalled();
+    expect(f.store.setBaseCommit).not.toHaveBeenCalled();
+    expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+  });
+
+  it("refuses a mixed source binding before creating a machine", async () => {
+    const f = setup([home("creating", { projectId: WS })], { authorizeWorkspace: vi.fn() });
+    await f.lifecycle.tick();
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+  });
+
+  it("resumes with the channel pin and rechecks the Bot assignment", async () => {
+    const row = home("starting", { boatSandboxId: "bx_home" });
+    const authorizeWorkspace = vi.fn(), previousRuntimeSha256 = "c".repeat(64);
+    const f = setup([row], { authorizeWorkspace, previousRuntimeSha256 });
+    await f.lifecycle.tick();
+    expect(authorizeWorkspace.mock.calls).toEqual([[row], [row]]);
+    expect(f.compute.resume).toHaveBeenCalledWith("bx_home");
+    const install = vi.mocked(f.compute.exec).mock.calls[0]![1];
+    expect(install).toContain(runtime);
+    expect(install).not.toContain(previousRuntimeSha256);
+    expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+  });
+
+  it("does not deliver credentials if the binding is revoked during boot", async () => {
+    const authorizeWorkspace = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("revoked"));
+    const f = setup([home("creating")], { authorizeWorkspace });
+    await f.lifecycle.tick();
+    expect(f.compute.create).toHaveBeenCalledOnce();
+    expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+  });
+
+  it("leaves confirmed disk loss to Bot recovery without fetching a repository or silently replacing a session", async () => {
+    const f = setup([home("starting", { boatSandboxId: "bx_home" })], { authorizeWorkspace: vi.fn(), checkpoints: checkpointsFake() });
+    const missing = new CloudProviderError("provider_not_found", "gone", false, { httpStatus: 404 });
+    vi.mocked(f.compute.resume).mockRejectedValue(missing);
+    vi.mocked(f.compute.inspect).mockRejectedValue(missing);
+    await f.lifecycle.tick();
+    expect(f.compute.inspect).toHaveBeenCalledTimes(2);
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["starting"], "failed", { errorCode: "sandbox_missing", revoke: true,
+      expectedSandboxId: "bx_home", stopGeneration: "2" });
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.compute.fork).not.toHaveBeenCalled();
+  });
+
+  it("stops and revokes without building a repository checkpoint", async () => {
+    const checkpoints = checkpointsFake();
+    const f = setup([home("stopping", { boatSandboxId: "bx_home" })], { checkpoints });
+    await f.lifecycle.tick();
+    expect(f.stopWorker).toHaveBeenCalledOnce();
+    expect(checkpoints.storage.uploadUrl).not.toHaveBeenCalled();
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["stopping"], "stopped", expect.objectContaining({ revoke: true }));
   });
 });

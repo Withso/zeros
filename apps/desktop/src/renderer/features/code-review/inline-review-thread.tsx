@@ -1,6 +1,5 @@
 import {
   memo,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,6 +15,7 @@ import {
   CircleX,
   Info,
   MessageSquare,
+  Pencil,
   RotateCcw,
   Trash2,
   TriangleAlert,
@@ -38,12 +38,13 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import { GithubIcon } from "@/renderer/shared/ui/github-icon";
 import { initialsOf } from "@/renderer/shared/lib/initials";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
+import { ReviewMarkdown } from "./review-suggestion";
 import { AgentIcon } from "@/renderer/features/agent/agent-icon";
 import {
   getTeamStoreState,
   subscribeOrganizationSnapshots,
 } from "@/renderer/features/team/team-store";
+import { ReviewEditedMark } from "./review-edited-mark";
 import { ReviewComposer } from "./review-composer";
 import type { ReviewDraftStore } from "./review-draft-store";
 import type { ReviewAnchorState } from "./review-anchors";
@@ -160,10 +161,12 @@ function useViewerIdentity(): { name: string; avatarUrl?: string | null } {
 
 const ReviewCommentBody = memo(function ReviewCommentBody({
   body,
+  replaces,
 }: {
   body: string;
+  /** The thread's anchored source, so a suggested change shows what it replaces. */
+  replaces?: string | undefined;
 }) {
-  const html = useMemo(() => renderMarkdown(body), [body]);
   return (
     <div
       data-review-comment-body
@@ -173,10 +176,7 @@ const ReviewCommentBody = memo(function ReviewCommentBody({
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      <div
-        className="zeros-md-prose"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      <ReviewMarkdown body={body} replaces={replaces} />
     </div>
   );
 });
@@ -199,6 +199,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   active,
   viewerActorId,
   localViewerActorId,
+  mentionCwd,
 }: {
   thread: CodeReviewThreadItem;
   state?: ReviewAnchorState;
@@ -209,6 +210,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   active: boolean;
   viewerActorId?: string;
   localViewerActorId?: string;
+  /** The workspace whose files @ lists in a reply. */
+  mentionCwd?: string;
 }) {
   const [expandedResolved, setExpandedResolved] = useState(false);
   const draftKey = `reply:${reviewThreadKey(thread)}`;
@@ -216,6 +219,11 @@ export const InlineReviewThread = memo(function InlineReviewThread({
     const draft = drafts.getSnapshot(draftKey);
     return !!draft.body || draft.busy || !!draft.error;
   });
+  const editKey = (commentId: string) => `edit:${reviewThreadKey(thread)}:${commentId}`;
+  // An unsent edit survives a slot remount or restart like a reply does.
+  const [editing, setEditing] = useState<string | null>(
+    () => thread.comments.find((comment) => drafts.hasDraft(editKey(comment.id)))?.id ?? null,
+  );
   const [busy, setBusy] = useState<"resolve" | "delete" | null>(null);
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -279,6 +287,27 @@ export const InlineReviewThread = memo(function InlineReviewThread({
       </Tooltip>
     );
   };
+  const editButton = (comment: CodeReviewThreadComment, size: "inline" | "compact") => {
+    if (!operations.editComment || !thread.canResolve || !isViewer(comment)) return null;
+    return (
+      <Tooltip label="Edit comment">
+        <IconButton
+          size={size}
+          label="Edit comment"
+          aria-pressed={editing === comment.id}
+          disabled={!active || busy !== null}
+          onClick={() => {
+            const key = editKey(comment.id);
+            if (!drafts.hasDraft(key)) drafts.setBody(key, comment.body);
+            drafts.requestFocus(key);
+            setEditing(comment.id);
+          }}
+        >
+          <Pencil />
+        </IconButton>
+      </Tooltip>
+    );
+  };
   const headIcon =
     thread.source === "github" ? (
       <GithubIcon className="text-fg3 size-3.5 shrink-0" />
@@ -335,16 +364,19 @@ export const InlineReviewThread = memo(function InlineReviewThread({
     // An out-of-range stored time would make toISOString throw during render.
     if (!(comment.createdAt > 0) || Number.isNaN(at.getTime())) return null;
     return (
-      <time
-        dateTime={at.toISOString()}
-        className="text-fg3 shrink-0 text-3xxs leading-4"
-        title={at.toLocaleString()}
-      >
-        {at.toLocaleDateString(undefined, {
-          month: "short",
-          day: "numeric",
-        })}
-      </time>
+      <>
+        <time
+          dateTime={at.toISOString()}
+          className="text-fg3 shrink-0 text-3xxs leading-4"
+          title={at.toLocaleString()}
+        >
+          {at.toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+          })}
+        </time>
+        <ReviewEditedMark createdAt={comment.createdAt} editedAt={comment.editedAt} className="text-3xxs leading-4" />
+      </>
     );
   };
 
@@ -389,7 +421,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                   <div className="flex-1" />
                   {openButton}
                 </div>
-                <ReviewCommentBody body={comment.body} />
+                <ReviewCommentBody body={comment.body} replaces={thread.anchor.context} />
               </div>
             </article>
           ))}
@@ -473,6 +505,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
             {busy === "resolve" ? "Updating…" : thread.resolved ? "Reopen" : "Resolve"}
           </Button>
         )}
+        {first && editButton(first, "compact")}
         {first && deleteButton(first, "compact")}
       </div>
       {open && !thread.deleted && (
@@ -512,9 +545,28 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                 <div className="flex min-h-5 min-w-0 items-center gap-1.5">
                   {meta(comment)}
                   {time(comment)}
+                  {comment !== first && editButton(comment, "inline")}
                   {comment !== first && deleteButton(comment, "inline")}
                 </div>
-                <ReviewCommentBody body={comment.body} />
+                {editing === comment.id && operations.editComment ? (
+                  <div className="mt-1.5">
+                    <ReviewComposer
+                      store={drafts}
+                      draftKey={editKey(comment.id)}
+                      label="Edit comment"
+                      showLabel={false}
+                      variant="reply"
+                      submitLabel="Save"
+                      active={active}
+                      mentionCwd={mentionCwd}
+                      onSubmit={(body) => operations.editComment!(thread, comment.id, body)}
+                      onCancel={() => setEditing(null)}
+                      onSubmitted={() => setEditing(null)}
+                    />
+                  </div>
+                ) : (
+                  <ReviewCommentBody body={comment.body} replaces={thread.anchor.context} />
+                )}
               </div>
             </article>
           ))}
@@ -579,13 +631,11 @@ export const InlineReviewThread = memo(function InlineReviewThread({
               }
               active={active}
               readOnly={thread.deleted}
+              mentionCwd={mentionCwd}
               onSubmit={(body, requestId) =>
                 operations.reply(thread, body, requestId)
               }
-              onCancel={() => {
-                if (thread.deleted) drafts.setBody(draftKey, "");
-                setReplying(false);
-              }}
+              onCancel={() => setReplying(false)}
               onSubmitted={() => setReplying(false)}
             />
           ) : (

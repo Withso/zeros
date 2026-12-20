@@ -365,6 +365,12 @@ it("runs the packaged zeros CLI from PATH against the API it was given, without 
     expect(JSON.parse(result.stdout)).toMatchObject({ workspaceId: WORKSPACE_ID, status: "ready" });
     expect(result.stdout + result.stderr).not.toContain(token);
     expect(seen).toEqual([{ url: `/api/v0/workspaces/${WORKSPACE_ID}/status`, authorization: `Bearer ${token}`, session: "chat-fixture" }]);
+    const tools = await exec("zeros", ["cloud", "tools", "catalog", "--input", '{"name":"session.create"}'], {
+      cwd: directory, timeout: 10_000,
+      env: { ...base, ZEROS_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v0`, ZEROS_API_TOKEN: token },
+    });
+    expect(JSON.parse(tools.stdout)).toMatchObject({ placement: "cloud", data: { operations: [{ name: "session.create" }] } });
+    expect(tools.stdout + tools.stderr).not.toContain(token);
     const local = await exec("zeros", ["local", "workspace", "list"], { cwd: directory, env: base, timeout: 10_000 }).catch(error => error);
     expect(local.code).toBe(2);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }

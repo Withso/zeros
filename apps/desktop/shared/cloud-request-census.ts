@@ -8,8 +8,9 @@ export type CloudWorkspaceDetailReason =
  * `declined`: Electron main declined just now (a token connection, no GitHub App credential here, an inexact reply);
  * `declined_recently`: within the minute after such a decline or a GitHub error; `not_readable`: this Mac cannot look here
  * at all (outside Electron, no catalog pin, the bare key of a workspace of several); `github_error`: this Mac's GitHub
- * read failed (GITHUB_API_ERROR), so that part was read once through Zeros. */
-export type CloudPrLookupReason = "declined" | "declined_recently" | "not_readable" | "github_error";
+ * read failed (GITHUB_API_ERROR), so that part was read once through Zeros. `permanent` (Review diff only): GitHub cannot
+ * produce this revision's diff (406), so the read was answered without the control plane; it counts the reads saved. */
+export type CloudPrLookupReason = "declined" | "declined_recently" | "not_readable" | "github_error" | "permanent";
 /** A Mac-first cloud PR read (`status`: details and checks; `sources`: a cloud create's branches or open PRs) that went to
  * the control plane instead, with the same reasons. */
 export type CloudPrReadPart = "status" | "commits" | "timeline" | "inline" | "diff" | "sources";
@@ -29,11 +30,12 @@ export type CloudPrDeclineReason = "no_session" | "not_app_connection" | "no_pin
 export type CloudControlRoute =
   | "device_register" | "device_unregister" | "device_heartbeat" | "device_events" | "device_connections"
   | "command_get" | "command_received" | "command_claim" | "command_result" | "command_ack"
-  | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "terminal_grant" | "read_grant"
+  | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "sync_repositories" | "terminal_grant" | "read_grant" | "design_grant"
   | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events"
   | "auth_events_resume"
   | "github_oauth_refresh" | "github_account_token" | "account_me" | "org_settings" | "catalog_list" | "relay_connect" | "workspace_events"
-  | "computer_repositories" | "computer_repositories_warm";
+  | "computer_repositories" | "computer_repositories_warm" | "environment_copy" | "device_pairing"
+  | "device_approval";
 
 export const CLOUD_REQUEST_WINDOW_MS = 60_000;
 export interface CloudRequestWindow {

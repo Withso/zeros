@@ -19,6 +19,13 @@ describe("design workspace UI memory", () => {
     for (const selectedFrame of ["page-1/sub/home.html", "meta/home.html", "page-1%2fhome.html"])
       expect(normalizeDesignWorkspaceView({ selectedFrame }).selectedFrame).toBeNull();
   });
+  it("starts with the properties panel closed, whatever an older view stored", () => {
+    const view = normalizeDesignWorkspaceView({ inspectorVisible: true } as never);
+    expect(view.propertiesOpen).toBe(false);
+    expect(view).not.toHaveProperty("inspectorVisible");
+    expect(normalizeDesignWorkspaceView({ propertiesOpen: "yes" } as never).propertiesOpen).toBe(false);
+    expect(normalizeDesignWorkspaceView({ propertiesOpen: true }).propertiesOpen).toBe(true);
+  });
   beforeEach(() => {
     resetDesignWorkspaceUiForTests();
     vi.restoreAllMocks();
@@ -129,7 +136,7 @@ describe("design workspace UI memory", () => {
     ).toEqual({
       layersVisible: true,
       layersDrawerOpen: false,
-      inspectorVisible: true,
+      propertiesOpen: false,
       selectedFrame: null,
       frameSelected: false,
       selectedNodeId: null,
@@ -335,10 +342,10 @@ describe("design workspace UI memory", () => {
     const store = useDesignWorkspaceUiStore.getState();
     store.setSelection("workspace-a", "home.html", "hero");
     store.bindDirectory("workspace-a", "design_first");
-    store.setPanels("workspace-a", { layersVisible: false, inspectorVisible: false });
+    store.setPanels("workspace-a", { layersVisible: false, propertiesOpen: true });
     store.setViewport("workspace-a", { zoom: 0.5, panX: 20, panY: 40 });
     store.bindDirectory("workspace-a", "design_first");
-    expect(designWorkspaceView("workspace-a")).toMatchObject({ selectedNodeId: "hero", layersVisible: false, inspectorVisible: false, zoom: 0.5 });
+    expect(designWorkspaceView("workspace-a")).toMatchObject({ selectedNodeId: "hero", layersVisible: false, propertiesOpen: true, zoom: 0.5 });
     store.bindDirectory("workspace-b", "design_second");
     expect(designWorkspaceView("workspace-b").selectedFrame).toBeNull();
     expect(designWorkspaceView("workspace-a").selectedFrame).toBe("home.html");

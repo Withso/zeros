@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +65,19 @@ describe("sync root", () => {
     const planted = join(s.base, "planted"); await mkdir(planted); await symlink(s.outside, join(planted, ".zeros-sync"));
     await expect(open(planted)).rejects.toMatchObject({ code: "unsafe_root" });
     expect(await readdir(s.outside)).toEqual(["secret.txt"]);
+  });
+  it("keeps a repository's folder of a workspace of several for that repository only, and a single one for none", async () => {
+    const s = await sandbox();
+    const repository = { ...identity, repositoryId: "43" };
+    await SyncEngine.open(s.root, repository);
+    expect(JSON.parse(await readFile(join(s.root, ".zeros-sync", "root.json"), "utf8"))).toMatchObject({ repositoryId: "43" });
+    expect((await SyncEngine.open(s.root, repository)).root).toBe(s.root);
+    for (const other of [{ ...identity, repositoryId: "44" }, identity])
+      await expect(SyncEngine.open(s.root, other)).rejects.toMatchObject({ code: "other_workspace" });
+    const single = join(s.base, "single"); await mkdir(single);
+    await open(single);
+    expect(JSON.parse(await readFile(join(single, ".zeros-sync", "root.json"), "utf8"))).not.toHaveProperty("repositoryId");
+    await expect(SyncEngine.open(single, repository)).rejects.toMatchObject({ code: "other_workspace" });
   });
 });
 
@@ -333,6 +346,43 @@ describe("sync engine", () => {
     expect(await readFile(join(s.root, "4.txt"), "utf8")).toBe("4");
   });
 
+  it("never reads metadata it may not open as a fresh state, and skips an entry it may not reach, keeping it", async () => {
+    const s = await sandbox(), c = cloud({ "a.txt": "a", "sub/b.txt": "b" });
+    expect((await (await open(s.root)).pull(c.source)).state).toBe("in_sync");
+    const state = join(s.root, ".zeros-sync", "state.json"), sub = join(s.root, "sub");
+    await chmod(state, 0);
+    try {
+      // With a capability that bypasses permissions (root), there is nothing to prove.
+      if (await readFile(state).then(() => true, () => false)) return;
+      // An empty state would download over every file as if they were new.
+      await expect(open(s.root)).rejects.toMatchObject({ code: "EACCES" });
+    } finally { await chmod(state, 0o600); }
+    const engine = await open(s.root);
+    const asked: SyncSnapshotRequest[] = [], snapshot = c.source.snapshot;
+    c.source.snapshot = async request => { asked.push(request); return snapshot(request); };
+    // The cloud deletes sub/b.txt as a change from the first view, and edits a.txt.
+    c.set({ "a.txt": "a2" });
+    c.replies.push({ epoch: EPOCH, seq: 1, changes: [c.entry("a.txt")], deletes: ["sub/b.txt"] });
+    await chmod(sub, 0);
+    try {
+      const result = await engine.pull(c.source);
+      expect(result).toMatchObject({ state: "in_sync", problems: [{ path: "sub/b.txt", reason: "permission_denied" }] });
+      expect(await readFile(join(s.root, "a.txt"), "utf8")).toBe("a2");
+      const saved = JSON.parse(await readFile(state, "utf8"));
+      expect(saved.files).toHaveProperty(["sub/b.txt"]);
+      // The cursor stays at the first view, so the next pull asks for the delete again.
+      expect(saved.seq).toBe(0);
+    } finally { await chmod(sub, 0o700); }
+    c.replies.push({ epoch: EPOCH, seq: 1, changes: [c.entry("a.txt")], deletes: ["sub/b.txt"] });
+    expect((await engine.pull(c.source)).problems).toEqual([]);
+    expect(asked.map(request => request.seq)).toEqual([0, 0]);
+    await expect(lstat(join(sub, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    // The folder itself unreadable stops the pull instead.
+    await chmod(s.root, 0);
+    try { await expect(engine.pull(c.source)).rejects.toMatchObject({ code: "EACCES", path: s.root }); }
+    finally { await chmod(s.root, 0o700); }
+  });
+
   it("puts nothing in place when the cloud changes mid-download or a chunk does not match its sha256", async () => {
     const s = await sandbox(), c = cloud({ "a.txt": "a" });
     c.changeOn("a.txt");
@@ -472,4 +522,70 @@ describe("sync engine", () => {
     expect(peak).toBeLessThanOrEqual(2 * 1024 * 1024);
     expect(await readFile(join(s.root, "big.bin"), "utf8")).toHaveLength(5 * 1024 * 1024);
   });
+});
+
+describe("connected device access during a pull", () => {
+  it("keeps the earlier inventory when a full snapshot arrives after access ended", async () => {
+    const { root } = await sandbox();
+    const first = cloud({ "doc.txt": "confirmed" });
+    const engine = await SyncEngine.open(root, identity);
+    await engine.pull(first.source);
+    let current = true;
+    const next = await SyncEngine.open(root, identity, { isCurrent: () => current });
+    await expect(next.pull({
+      ...first.source, snapshot: async () => {
+        current = false;
+        return { epoch: EPOCH, seq: 42, full: [] };
+      },
+    })).rejects.toThrow();
+    expect(await readFile(join(root, "doc.txt"), "utf8")).toBe("confirmed");
+    expect((await SyncEngine.open(root, identity)).position.seq).toBe(0);
+  });
+
+  it("withdraws an in-flight chunk before replacing a local edit", async () => {
+    const { root } = await sandbox();
+    const signal = new AbortController();
+    const engine = await SyncEngine.open(root, identity, { signal: signal.signal });
+    const data = cloud({ "doc.txt": "initial" });
+    await engine.pull(data.source);
+    await writeFile(join(root, "doc.txt"), "edit from this device");
+    data.set({ "doc.txt": "new cloud version" });
+    await expect(engine.pull({ ...data.source, read: async request => {
+      const result = await data.source.read(request);
+      signal.abort();
+      return result;
+    } })).rejects.toThrow();
+    expect(await readFile(join(root, "doc.txt"), "utf8")).toBe("edit from this device");
+    expect(await readdir(join(root, ".zeros-sync", "overwritten"))).toEqual([]);
+  });
+
+  it("drops a batch when the current account changes before delivery", async () => {
+    const { root } = await sandbox();
+    let current = true;
+    const engine = await SyncEngine.open(root, identity, { isCurrent: () => current });
+    const data = cloud({ "next.txt": "not for the new account" });
+    await expect(engine.pull({ ...data.source, batching: () => true, readBatch: async () => {
+      current = false;
+      const bytes = Buffer.from("not for the new account");
+      return { entries: [{ path: "next.txt", bytes: bytes.length, base64: bytes.toString("base64") }] };
+    } })).rejects.toThrow();
+    expect(await readdir(root)).toEqual([".zeros-sync"]);
+  });
+});
+
+it("keeps the last saved cursor when a pull cannot publish its new state", async () => {
+  const { root } = await sandbox();
+  const engine = await open(root);
+  const data = cloud();
+  await engine.pull(data.source);
+  const file = join(root, ".zeros-sync", "state.json");
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  data.replies.push({ epoch: EPOCH, seq: 4, full: [] });
+  await expect(engine.pull(data.source)).rejects.toThrow();
+  await rmdir(file);
+  await rename(file + ".saved", file);
+  const snapshot = vi.fn(data.source.snapshot);
+  await engine.pull({ ...data.source, snapshot });
+  expect(snapshot.mock.calls[0]?.[0]).toEqual({ epoch: EPOCH, seq: 0 });
 });

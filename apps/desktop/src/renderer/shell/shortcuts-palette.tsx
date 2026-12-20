@@ -12,6 +12,8 @@
 //     category label, so rows carry no tag).
 //   • Search (query typed) — tabs hide; every matching shortcut is listed flat,
 //     each row tagged with its category. cmdk does the filtering + nav.
+//     Pressing a ⌘ or ⌃ chord in the box records it as the query (see
+//     shortcut-chord.ts); a chord query matches exactly instead of fuzzily.
 //
 // The rows are VIEW-ONLY: no hover / selected highlight (the shared cmdk
 // CommandItem's data-[selected] fill is overridden to transparent) and nothing
@@ -38,6 +40,11 @@ import { Kbd } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 
 import { SHORTCUT_CATEGORIES, shortcutSearchValue } from "./shortcuts-catalog";
+import {
+  isShortcutChordQuery,
+  matchesShortcutChord,
+  registerShortcutChordRecorder,
+} from "./shortcut-chord";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 
 export interface ShortcutsPaletteProps {
@@ -55,6 +62,12 @@ export function ShortcutsPalette({
     SHORTCUT_CATEGORIES[0].id,
   );
   const searching = query.trim().length > 0;
+  const chordQuery = isShortcutChordQuery(query);
+
+  React.useEffect(
+    () => (open ? registerShortcutChordRecorder(setQuery) : undefined),
+    [open],
+  );
 
   // Fresh state each time it opens: cleared search, first tab selected.
   React.useEffect(() => {
@@ -72,7 +85,12 @@ export function ShortcutsPalette({
   // every shortcut, flat, each carrying its category tag (cmdk filters them).
   const rows = searching
     ? SHORTCUT_CATEGORIES.flatMap((category) =>
-        category.shortcuts.map((shortcut) => ({ shortcut, category })),
+        category.shortcuts
+          .filter(
+            (shortcut) =>
+              !chordQuery || matchesShortcutChord(shortcut.keys, query),
+          )
+          .map((shortcut) => ({ shortcut, category })),
       )
     : activeCategory.shortcuts.map((shortcut) => ({
         shortcut,
@@ -86,8 +104,9 @@ export function ShortcutsPalette({
       title="Keyboard shortcuts"
       description="Search and browse every keyboard shortcut."
     >
-      <PaletteCommand>
+      <PaletteCommand shouldFilter={!chordQuery}>
         <CommandInput
+          data-shortcut-chord-input=""
           ref={searchRef}
           autoFocus
           showSearchIcon={false}

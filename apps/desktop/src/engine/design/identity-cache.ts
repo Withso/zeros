@@ -5,7 +5,7 @@ import path from "node:path";
 import type { DesignSurfaceCost } from "@zeros/protocol/design-surface";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { designComponentIdentitySchema, designFrameComponentSchema, designFrameInstancesSchema, type DesignComponentIdentity, type DesignFrameComponent, type DesignFrameInstances } from "@zeros/protocol/design-catalog";
-import { isDevRuntime } from "../runtime";
+import { isDevRuntime } from "./host/runtime";
 import { durableDesignDependenciesCurrent, type DurableDesignDependency } from "./dependency-read-set";
 import type { CanvasDocument } from "./document-model";
 import { designPrivateStorageDirectory } from "./metadata-storage";

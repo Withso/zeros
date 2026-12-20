@@ -33,7 +33,7 @@ export class CloudTeamAuthority {
   async isCreator(id: string, userId: string): Promise<boolean> {
     // A routing hint only: the Creator handler must authorize again after this read.
     const result = await withSystemStatement(this.pool,sql`SELECT 1 FROM cloud_v2_workspaces
-      WHERE id=${SqlFragment.uuid(id.toLowerCase())} AND creator_user_id=${SqlFragment.uuid(userId.toLowerCase())}`);
+      WHERE id=${SqlFragment.uuid(id.toLowerCase())} AND bot_parent IS NULL AND creator_user_id=${SqlFragment.uuid(userId.toLowerCase())}`);
     return result.rowCount === 1;
   }
 
@@ -53,7 +53,7 @@ export class CloudTeamAuthority {
       WHERE w.id=ANY($7::uuid[]) AND w.state<>'deleted' AND ${CLOUD_V2_LIVE_ACCESS} AND ${SECURITY_STREAM_AUTHORITY}
         AND (NOT w.source_pending OR w.creator_user_id=$1)
         -- A private repository's workspace exists for its member only, admins included.
-        AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=$1)`, [...securityStreamParameters(user),ids])).rows;
+        AND w.bot_parent IS NULL AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=$1)`, [...securityStreamParameters(user),ids])).rows;
     if (!rows.length && !await securityStreamAuthority(tx,user)) throw new HttpError(401,"session_revoked","Authentication is no longer current");
     // A Personal organization's workspace: the creator routes answer. Unadmitted (its owner's Pro may have
     // ended), only for the caller's own, so anyone else gets this path's ordinary not-found.

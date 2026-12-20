@@ -2,7 +2,6 @@ import * as React from "react";
 import { ArrowLeft, X } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
-import { Button } from "./button";
 import { IconButton } from "./icon-button";
 import { PanelHeader, PanelHeaderActions } from "./panel-header";
 
@@ -37,7 +36,7 @@ function useSideDrawer(): SideDrawerContextValue {
 
 export interface SideDrawerProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "role" | "title"> {
   open: boolean;
-  /** `side`: 520px against the host's right edge, the host's content stays
+  /** `side`: half the host's width against its right edge, the host's content stays
    * put and interactive. `full`: fills the host with a Back control; the
    * caller makes what it covers `inert`. */
   mode: SideDrawerMode;
@@ -50,7 +49,13 @@ export interface SideDrawerProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   /** False while a retained surface is hidden: the drawer stays as it was
    * but takes no focus and handles no Escape. */
   active?: boolean;
+  /** Where focus lands on open: the title, or the body's first switch, else
+   * its first control (falling back to the title when the body has none). */
+  initialFocus?: "title" | "first-control";
 }
+
+const FIRST_CONTROL =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([aria-disabled="true"]), [tabindex="0"]';
 
 /** A non-modal panel inside its positioned host, with no scrim: the content
  * behind it keeps its layout, and opening another item swaps the drawer's
@@ -62,6 +67,7 @@ export function SideDrawer({
   returnFocusTo,
   escapeScope,
   active = true,
+  initialFocus = "title",
   className,
   children,
   ...props
@@ -79,12 +85,17 @@ export function SideDrawer({
     const closed = !open && wasOpen.current;
     wasOpen.current = open;
     if (!active) return;
-    if (opened) document.getElementById(titleId)?.focus({ preventScroll: true });
+    if (opened) {
+      const body = initialFocus === "first-control" ? drawerRef.current?.querySelector("[data-side-drawer-body]") : null;
+      const control = body?.querySelector<HTMLElement>('[role="switch"]:not([disabled])')
+        ?? body?.querySelector<HTMLElement>(`:is(${FIRST_CONTROL})`);
+      (control ?? document.getElementById(titleId))?.focus({ preventScroll: true });
+    }
     // Closing from inside drops focus to the body; return it to the invoker
     // without stealing focus that has already moved elsewhere.
     if (closed && (!document.activeElement || document.activeElement === document.body))
       returnFocus.current?.()?.focus({ preventScroll: true });
-  }, [open, titleId, active]);
+  }, [open, titleId, active, initialFocus]);
 
   // The full mode covers what had focus, which the caller makes inert.
   React.useEffect(() => {
@@ -125,7 +136,8 @@ export function SideDrawer({
         data-side-drawer={mode}
         className={cn(
           "bg-bg1 absolute z-2 flex min-h-0 flex-col",
-          mode === "side" ? "border-border1 inset-y-0 right-0 w-130 max-w-full border-l" : "inset-0",
+          // Half the island at the side (Arun, 15 Dec): never wider or narrower.
+          mode === "side" ? "border-border1 inset-y-0 right-0 w-1/2 border-l" : "inset-0",
           "animate-in fade-in-0 slide-in-from-right-3 duration-base ease-standard motion-reduce:animate-none",
           className,
         )}
@@ -136,39 +148,40 @@ export function SideDrawer({
   );
 }
 
-/** The drawer's 40px header: its title (focused on open), the caller's
- * actions, and × at the side or Back when it fills the host. */
-export function SideDrawerHeader({ title, actions }: { title: React.ReactNode; actions?: React.ReactNode }) {
+/** The drawer's 40px header: ← when it fills the host or shows a second
+ * step, its title (focused on open), an optional status right after it
+ * (outside the title, so it never joins the dialog's name), the caller's
+ * actions, and ×. A second step passes `onBack`, so ← returns to the first
+ * step; otherwise ← closes, like ×. */
+export function SideDrawerHeader({ title, status, actions, onBack }: { title: React.ReactNode; status?: React.ReactNode; actions?: React.ReactNode; onBack?: () => void }) {
   const { mode, titleId, onClose } = useSideDrawer();
   return (
-    <PanelHeader as="header" size="panel" className={mode === "full" ? "pl-1.5" : undefined}>
-      {mode === "full" ? (
-        <Button variant="ghost" size="compact" onClick={onClose}>
-          <ArrowLeft aria-hidden="true" />
-          Back
-        </Button>
+    <PanelHeader as="header" size="panel" className={mode === "full" || onBack ? "pl-1.5" : undefined}>
+      {mode === "full" || onBack ? (
+        <IconButton label="Back" onClick={onBack ?? onClose}>
+          <ArrowLeft />
+        </IconButton>
       ) : null}
-      <h2 id={titleId} tabIndex={-1} className="text-fg1 m-0 min-w-0 flex-1 truncate text-sm leading-5 font-semibold outline-none">
+      <h2 id={titleId} tabIndex={-1} className={cn("text-fg1 m-0 min-w-0 truncate text-sm leading-5 font-semibold outline-none", status ? "shrink" : "flex-1")}>
         {title}
       </h2>
+      {status ? <div data-side-drawer-status="" className="flex min-w-0 flex-1 items-center">{status}</div> : null}
       <PanelHeaderActions>
         {actions}
-        {mode === "side" ? (
-          <IconButton label="Close" onClick={onClose}>
-            <X />
-          </IconButton>
-        ) : null}
+        <IconButton label="Close" onClick={onClose}>
+          <X />
+        </IconButton>
       </PanelHeaderActions>
     </PanelHeader>
   );
 }
 
-/** The scrolling content. In full mode it keeps the page's 640px column. */
+/** The scrolling content. In full mode it fills the island, as the frames show. */
 export function SideDrawerBody({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   const { mode } = useSideDrawer();
   return (
     <div {...props} data-side-drawer-body="" className="min-h-0 flex-1 overflow-y-auto">
-      <div className={cn("flex flex-col gap-6 px-4 py-4", mode === "full" && "mx-auto w-full max-w-160 px-6", className)}>
+      <div className={cn("flex flex-col gap-6 px-4 py-4", mode === "full" && "px-6", className)}>
         {children}
       </div>
     </div>

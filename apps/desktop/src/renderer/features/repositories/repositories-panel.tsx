@@ -1,7 +1,6 @@
 // Repository settings sections on the repo page; `RepoDetail` renders one at a
-// time. Values live in the engine-owned, personal
-// `<repo>/.zeros/settings.local.toml` (Environment is Keychain-backed,
-// env-vault.ts). Each section reads the resolved tree (effective value plus
+// time. Values live in this Mac's engine-owned settings database, personal to
+// the repository (Environment is Keychain-backed, env-vault.ts). Each section reads the resolved tree (effective value plus
 // per-leaf provenance) and the raw repo layer, so it can show inheritance and
 // offer Override / Reset; external edits arrive via DB_CHANGED { kinds:
 // ["settings"] }.
@@ -36,7 +35,6 @@ import {
 import { Button, Input, Textarea } from "../../shared/ui";
 import { CodeTextarea, Tooltip } from "@/renderer/shared/ui/primitives";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
-import { HighlightedCode } from "../agent/renderers/highlighted-code";
 import { toast } from "../../shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { removeProject, type Project } from "../../state/projects-store";
@@ -51,10 +49,7 @@ import {
   useSettingsLayer,
   useSyncedDraft,
 } from "../settings/use-settings";
-import type {
-  ResolvedSettingsWire,
-  SettingsLayer,
-} from "../../platform/bridge/workspace-bridge";
+import type { ResolvedSettingsWire } from "../../platform/bridge/workspace-bridge";
 
 /** Mask the engine sends for a secret-shaped env value over the relay. */
 const REDACTED = "<redacted>";
@@ -114,7 +109,10 @@ import {
   peekWorkspacesFor,
   useProjects,
 } from "../../state/use-projects";
-import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import {
+  isLocalMainWorkspace,
+  localMainWorkspaceId,
+} from "../../state/local-main-workspace";
 import {
   CHATS_BACKUP_KEY,
   CHATS_TOMBSTONE_KEY,
@@ -125,6 +123,7 @@ import { clearChangesFilters } from "../../shell/workbench/tabs/changes-filter-s
 import { forgetChangesSnapshots } from "../../shell/workbench/tabs/changes-snapshot-cache";
 import { forgetPrCachesForWorkspace } from "../../shell/pr/pr-cache-forget";
 import { forgetViewedWorkspaces } from "../../shell/workbench/tabs/use-viewed-files";
+import { forgetLastRunActions } from "../../shell/terminal/last-run-action";
 import { forgetReviewCachesForFolders } from "../code-review/review-cache-forget";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
@@ -138,6 +137,7 @@ import {
   SettingsActions,
   SettingsEmptyCard,
   SettingsField,
+  SettingsGroup,
   SettingsList,
   SettingsRow,
   SettingsSection,
@@ -149,6 +149,7 @@ import { CloudBehaviorSettings } from "../settings/cloud-behavior-settings";
 import { parseRemote } from "../../shell/pr/github-url";
 import { parseCloudWorkspaceKey, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { RepositoryBehaviorSettings } from "./repository-behavior-settings";
+import { ACTION_PROMPTS, type ActionPromptKey } from "./action-prompt-fields";
 import { FetchSubmodulesSetting } from "./fetch-submodules-setting";
 import { FilesToCopySection } from "./files-to-copy-section";
 import { AddEnvVariableDialog } from "./add-env-variable-dialog";
@@ -235,144 +236,11 @@ async function resetKey(
   }
 }
 
-/** Repository forms all edit the main checkout's personal, ignored file. */
+/** Repository forms all edit this Mac's personal settings for the repository. */
 export type EditableRepoLayer = "repo-local";
 
-/** A highlighted TOML editor: a transparent textarea over a Shiki layer, with
- *  a line-number gutter. Auto-height, so the pane scrolls and no scroll sync can
- *  drift; all three layers share font, leading and padding so the caret sits
- *  over the glyphs (mirrors CodeWithGutter). */
-function TomlSourceEditor({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-}) {
-  const lines = value.length === 0 ? 1 : value.split("\n").length;
-  const TEXT = "font-mono text-sm leading-[1.6]";
-  return (
-    <div className="border-border1 bg-bg2/60 flex min-h-[360px] overflow-hidden rounded-lg border">
-      <div
-        aria-hidden
-        className={cn(
-          "border-border1 text-fg3 shrink-0 border-r px-2 py-2 text-right tabular-nums select-none",
-          TEXT,
-        )}
-      >
-        {Array.from({ length: lines }, (_, i) => (
-          <div key={i}>{i + 1}</div>
-        ))}
-      </div>
-      <div className="relative min-w-0 flex-1">
-        <HighlightedCode
-          code={value.length ? value : " "}
-          lang="toml"
-          className={cn(
-            "text-fg1 px-3 py-2",
-            TEXT,
-            "[&_.line]:!leading-[1.6] [&_code]:!whitespace-pre-wrap [&_pre]:!leading-[1.6] [&_pre]:!break-words [&_pre]:!whitespace-pre-wrap",
-          )}
-        />
-        <textarea
-          aria-label="settings.toml"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="off"
-          placeholder={placeholder}
-          className={cn(
-            "caret-fg1 placeholder:text-fg3 absolute inset-0 resize-none overflow-hidden border-0 bg-transparent px-3 py-2 break-words whitespace-pre-wrap text-transparent outline-none",
-            TEXT,
-          )}
-        />
-      </div>
-    </div>
-  );
-}
-
-/** Basename of a settings-file path, for the raw editor header. */
-function settingsFileName(path?: string): string {
-  if (!path) return "settings.toml";
-  return path.split("/").pop() || "settings.toml";
-}
-
-/** Full-file raw TOML editor for one layer ("Edit settings.toml"). The textarea
- *  is the source of truth; Save validates server-side (an unparseable file is
- *  rejected with a banner, never written) and writes the bytes verbatim — so
- *  comments + layout survive. Each retained repo/layer view owns its own editor
- *  instance. Desktop-only (the engine refuses raw writes from a remote client). */
-export function RawTomlEditor({
-  layer,
-  root,
-}: {
-  layer: SettingsLayer;
-  root?: string;
-}) {
-  const { layer: read, loading, writeRaw } = useSettingsLayer(layer, root);
-  const savedText = read?.text ?? "";
-  const [draft, setDraft] = useSyncedDraft(savedText);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const dirty = draft !== savedText;
-
-  const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      await writeRaw(draft);
-      toast.success(`${settingsFileName(read?.path)} saved`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      toast.error("Couldn't save — check the TOML");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col">
-          <p className="text-fg1 truncate text-xs leading-4.5 font-medium">
-            {settingsFileName(read?.path)}
-          </p>
-          <Tooltip label={read?.path}>
-            <p className="text-fg2 min-w-0 truncate font-mono text-xs">
-              {read?.path ?? ""}
-            </p>
-          </Tooltip>
-        </div>
-        <Button
-          variant="secondary"
-          onClick={() => void handleSave()}
-          disabled={loading || saving || !dirty}
-        >
-          {saving ? "Saving…" : "Save"}
-        </Button>
-      </div>
-      {error && (
-        <div className="bg-red-bg text-red-on-bg rounded-md px-3 py-2 font-mono text-xs">
-          {error}
-        </div>
-      )}
-      <TomlSourceEditor
-        value={draft}
-        onChange={setDraft}
-        placeholder={
-          '# Edit this layer\'s settings.toml directly.\n# Comments and formatting are preserved.\n\n[env]\n# MY_VAR = "value"\n'
-        }
-      />
-    </div>
-  );
-}
-
-/** The body of one repo settings section against `layer` (the personal
- *  `.zeros/settings.local.toml`); the settings-page shell owns the nav and the
- *  raw toggle. Paths manages its own scope and ignores `layer`. */
+/** The body of one repo settings section against `layer` (this Mac's personal
+ *  repository settings); the settings-page shell owns the nav. Paths manages its own scope and ignores `layer`. */
 export function RepoDetail({
   project,
   section,
@@ -390,14 +258,16 @@ export function RepoDetail({
   const cloud = parseCloudWorkspaceKey(root);
   if (cloud && (section === "git" || section === "actions")) {
     const remote = parseRemote(project.originUrl);
-    return remote && remote.host === "github.com" ? <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
-      expectedOrganization={cloud.organizationId} active={surfaceActive} part={section} /> : null;
+    if (!remote || remote.host !== "github.com") return null;
+    const settings = (part: "git" | "actions" | "prompts") => <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
+      expectedOrganization={cloud.organizationId} active={surfaceActive} part={part} />;
+    return section === "git" ? settings("git") : <div className="flex flex-col gap-8">{settings("prompts")}{settings("actions")}</div>;
   }
   switch (section) {
     case "paths":
       return <PathsSection project={project} />;
     case "files":
-      // Saves only this project's `.zeros/settings.local.toml`. Gated on
+      // Saves only this project's personal settings. Gated on
       // surfaceActive so a retained hidden copy never scans the repo.
       return (
         <FilesToCopySection
@@ -416,7 +286,11 @@ export function RepoDetail({
           {project.isGitRepository !== false && (
             <ScriptsSection project={project} layer="repo-local" root={root} />
           )}
-          <RunActionsSection project={project} layer="repo-local" root={root} />
+          <RunActionsSection project={project} layer="repo-local" root={root}>
+            <SettingsGroup>
+              <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+            </SettingsGroup>
+          </RunActionsSection>
         </div>
       );
     case "git":
@@ -455,7 +329,13 @@ export function ProjectLocalPart({
     case "environment":
       return <EnvironmentSection project={project} layer="repo-local" root={root} />;
     case "run-actions":
-      return <RunActionsSection project={project} layer="repo-local" root={root} />;
+      return (
+        <RunActionsSection project={project} layer="repo-local" root={root}>
+          <SettingsGroup>
+            <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+          </SettingsGroup>
+        </RunActionsSection>
+      );
     case "actions":
       return <ActionsSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "files":
@@ -523,7 +403,7 @@ function OverrideField({
 interface RepoSharedDoc {
   git?: { remote?: string; base_branch?: string };
   scripts?: { setup?: string; run?: string; archive?: string };
-  prompts?: { general?: string };
+  prompts?: Partial<Record<ActionPromptKey, string>>;
 }
 
 /** The card every variable list renders in: lifted `bg1-raised` fill, `border1`
@@ -1016,7 +896,7 @@ export function EnvironmentSection({
 }
 
 /** The User-scope Environment section (Settings → Environment) — the same editor
- *  as the per-repo layers, bound to the global user layer (~/.zeros/settings.local.toml)
+ *  as the per-repo layers, bound to this Mac's user layer
  *  that every project inherits. A no-props Panel for the Settings page. */
 export function UserEnvironmentPanel({ ownerOrganizationId }: { ownerOrganizationId?: string } = {}) {
   return <EnvironmentSection layer="user" ownerOrganizationId={ownerOrganizationId} />;
@@ -1616,9 +1496,6 @@ function ScriptsSection({
   );
 }
 
-// "General preferences" is the repo's `[prompts] general`; spawn-env passes it
-// as ZEROS_PROMPTS_GENERAL and the gateway folds it into the first-turn
-// <system_instruction> (system-instructions/).
 function ActionsSection({
   project,
   layer,
@@ -1635,25 +1512,23 @@ function ActionsSection({
   const resolved = useResolvedSettings(root, mainRepoRoot, surfaceActive);
   const repo = useSettingsLayer(layer, root, surfaceActive);
   const saved = ((repo.layer?.doc ?? {}) as RepoSharedDoc).prompts ?? {};
-  const [generalDraft, setGeneralDraft] = useSyncedDraft(saved.general ?? "");
-  const dirty = generalDraft.trim() !== (saved.general ?? "");
+  const drafts: Record<ActionPromptKey, [string, (value: string) => void]> = {
+    general: useSyncedDraft(saved.general ?? ""),
+    create_pr: useSyncedDraft(saved.create_pr ?? ""),
+    code_review: useSyncedDraft(saved.code_review ?? ""),
+    fix_errors: useSyncedDraft(saved.fix_errors ?? ""),
+    resolve_merge_conflicts: useSyncedDraft(saved.resolve_merge_conflicts ?? ""),
+  };
+  const changed = ACTION_PROMPTS.filter(({ key }) => drafts[key][0].trim() !== (saved[key] ?? ""));
 
   const handleSave = async () => {
     try {
-      await repo.write({ prompts: { general: generalDraft.trim() || null } });
+      await repo.write({ prompts: Object.fromEntries(changed.map(({ key }) => [key, drafts[key][0].trim() || null])) });
       toast.success("Preferences saved");
     } catch {
       toast.error("Couldn't save preferences");
     }
   };
-
-  const general = pick(resolved.resolved, "prompts.general");
-  const inherited =
-    general.source !== undefined &&
-    general.source !== layer &&
-    generalDraft.trim() === "";
-  const overridden = general.source === layer && generalDraft.trim() !== "";
-  const id = `prompts-general-${project.id}`;
 
   return (
     <SettingsSection
@@ -1661,54 +1536,51 @@ function ActionsSection({
       description="Configure action-specific instructions for this repository."
     >
       <SettingsList>
-        <SettingsField
-          htmlFor={id}
-          label={
-            <span className="flex items-start justify-between gap-2">
-              <span className="flex flex-col gap-0.5">
-                <span className="flex items-center gap-2">
-                  General preferences
-                  {inherited && <SourceTag source={general.source} />}
+        {ACTION_PROMPTS.map(({ key, label, hint, placeholder, rows }) => {
+          const [draft, setDraft] = drafts[key];
+          const effective = pick(resolved.resolved, `prompts.${key}`);
+          const inherited = effective.source !== undefined && effective.source !== layer && draft.trim() === "";
+          const overridden = effective.source === layer && draft.trim() !== "";
+          const id = `prompts-${key}-${project.id}`;
+          return (
+            <SettingsField
+              key={key}
+              htmlFor={id}
+              label={
+                <span className="flex items-start justify-between gap-2">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="flex items-center gap-2">
+                      {label}
+                      {inherited && <SourceTag source={effective.source} />}
+                    </span>
+                    <span className="text-fg2 text-xs font-normal">{hint}</span>
+                  </span>
+                  {overridden && (
+                    <ResetToInherited
+                      onReset={() => void resetKey(repo, { prompts: { [key]: null } }, setDraft)}
+                    />
+                  )}
                 </span>
-                <span className="text-fg2 text-xs font-normal">
-                  Custom instructions sent to the agent at the start of every
-                  new chat.
-                </span>
-              </span>
-              {overridden && (
-                <ResetToInherited
-                  onReset={() =>
-                    void resetKey(
-                      repo,
-                      { prompts: { general: null } },
-                      setGeneralDraft,
-                    )
-                  }
-                />
-              )}
-            </span>
-          }
-        >
-          <Textarea
-            id={id}
-            value={generalDraft}
-            onChange={(e) => setGeneralDraft(e.target.value)}
-            placeholder={
-              asString(general.value) ||
-              "Add custom instructions for all agents working in this repo."
-            }
-            rows={6}
-            spellCheck={false}
-            className="font-mono"
-          />
-        </SettingsField>
-        <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+              }
+            >
+              <Textarea
+                id={id}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={asString(effective.value) || placeholder}
+                rows={rows}
+                spellCheck={false}
+                className="font-mono"
+              />
+            </SettingsField>
+          );
+        })}
       </SettingsList>
       <SettingsActions>
         <Button
           variant="secondary"
           onClick={() => void handleSave()}
-          disabled={repo.loading || !dirty}
+          disabled={repo.loading || changed.length === 0}
         >
           Save
         </Button>
@@ -1793,7 +1665,7 @@ function PathsSection({ project }: { project: Project }) {
       {project.isGitRepository !== false && !isCloudWorkspace(project.repoRoot) && (
         <SettingsSection
           title="Workspaces"
-          description="Where new worktrees are created. Personal to this Mac (.zeros/settings.local.toml, kept out of git)."
+          description="Where new worktrees are created. Personal to this Mac and never committed to Git."
         >
           <SettingsField
             htmlFor={`workspaces-${project.id}`}
@@ -1973,11 +1845,13 @@ export function RemoveRepositoryDialog({
       //    so one stuck worktree doesn't abort the rest.
       const failed: string[] = [];
       const deletedWorkspaces = [project.repoRoot];
+      const deletedWorkspaceIds = [localMainWorkspaceId(project.repoSlug)];
       for (const ws of workspaces) {
         if (isLocalMainWorkspace(ws.id)) continue; // never the source checkout
         try {
           await workspaceDelete({ workspaceId: ws.id, includeBranch: false });
           deletedWorkspaces.push(ws.id);
+          deletedWorkspaceIds.push(ws.id);
         } catch (err) {
           failed.push(ws.branch || ws.id);
           console.warn(
@@ -1988,6 +1862,7 @@ export function RemoveRepositoryDialog({
         }
       }
       forgetViewedWorkspaces(deletedWorkspaces);
+      forgetLastRunActions(deletedWorkspaceIds);
 
       // 4. Delete this repo's chats — from the renderer store, the engine DB,
       //    and the localStorage cache. The user expects a removed repo's data

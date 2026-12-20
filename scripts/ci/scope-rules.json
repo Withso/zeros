@@ -186,9 +186,27 @@
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
     },
     {
+      "id": "desktop-pr-deployments",
+      "include": ["apps/desktop/shared/pr-deployments.ts"],
+      "lanes": ["desktop-engine", "electron", "cloud-runtime"]
+    },
+    {
       "id": "desktop-base-url",
       "include": ["apps/desktop/shared/base-url.ts"],
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
+    },
+    {
+      "id": "desktop-check-run-log",
+      "include": ["apps/desktop/shared/check-run-log.ts"],
+      "lanes": ["desktop-engine", "electron", "cloud-runtime"]
+    },
+    {
+      "id": "desktop-remote-host-contracts",
+      "include": [
+        "apps/desktop/shared/remote-checkout-contract.ts",
+        "apps/desktop/shared/remote-terminal-contract.ts"
+      ],
+      "lanes": ["desktop-engine", "electron", "desktop-renderer"]
     },
     {
       "id": "renderer-sources-imported-by-electron",
@@ -203,7 +221,8 @@
       "include": [
         "apps/desktop/src/engine/runtime.ts",
         "apps/desktop/src/engine/git/branch-naming.ts",
-        "apps/desktop/src/engine/settings/env-names.ts"
+        "apps/desktop/src/engine/settings/env-names.ts",
+        "apps/desktop/src/engine/settings/remote-identity-key.ts"
       ],
       "lanes": ["desktop-renderer"]
     },
@@ -234,6 +253,11 @@
       ]
     },
     {
+      "id": "relay-worker",
+      "include": ["apps/relay/**"],
+      "lanes": ["protocol", "repository-contracts"]
+    },
+    {
       "id": "protocol-package",
       "include": ["packages/protocol/**"],
       "lanes": [
@@ -247,7 +271,7 @@
     },
     {
       "id": "design-packages",
-      "include": ["packages/design-core/**", "packages/design-web/**"],
+      "include": ["packages/design-core/**", "packages/design-web/**", "packages/design-runtime/**"],
       "lanes": [
         "design-containment",
         "desktop-renderer",
@@ -938,7 +962,9 @@
       "commands": [
         "pnpm build:engine",
         "pnpm electron:compile",
-        "bun build apps/desktop/src/cli.ts --compile --target=bun-darwin-arm64 --outfile <binary>"
+        "bun build apps/desktop/src/cli.ts --compile --target=bun-darwin-arm64 --outfile <binary>",
+        "node scripts/build-internal-host.mjs <new-directory>",
+        "node scripts/check-internal-host.mjs <directory>"
       ]
     },
     "web-and-marketing-build": {

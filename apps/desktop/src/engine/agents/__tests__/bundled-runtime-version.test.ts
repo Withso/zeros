@@ -49,11 +49,12 @@ describe("bundledRuntimeVersion", () => {
     expect(v).toMatch(SEMVER);
   });
 
-  it("returns null for cursor (no bundled-CLI version source)", () => {
-    // The @cursor/sdk ships its own runtime; bundledRuntimeVersion has no
-    // `case "cursor"`, so the gateway falls through to the PATH `--version`
-    // probe for the displayed version rather than a bundled one.
-    expect(bundledRuntimeVersion("cursor")).toBeNull();
+  it("reports the bundled @cursor/sdk version for cursor, not a global cursor-agent", () => {
+    // Cursor runs the bundled SDK, so Settings and About show its version.
+    const v = bundledRuntimeVersion("cursor");
+    expect(v).not.toBeNull();
+    expect(v).toMatch(SEMVER);
+    expect(cloudAgentManifest().find(row => row.id === "cursor")?.installedVersion).toBe(v);
   });
 
   it("returns null for an unknown agent id", () => {

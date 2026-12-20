@@ -45,6 +45,15 @@ const VARIANT = {
     chevron:
       "border-green-text border-l-[color-mix(in_srgb,var(--pr-status-merge-fg)_20%,transparent)] bg-green-text text-[var(--pr-status-merge-fg)] enabled:hover:opacity-90 data-[state=open]:opacity-90 focus-visible:border-l-accent",
   },
+  // A mode's own send action on its accent row (Annotate's Send): the filled
+  // accent button, deeper on hover. White edge for focus, since the accent
+  // focus edge would vanish into the fill.
+  accent: {
+    action:
+      "border-r-0 border-accent-button-bg bg-accent-button-bg text-accent-fg enabled:hover:border-accent-button-hover enabled:hover:bg-accent-button-hover focus-visible:-mr-px focus-visible:border-r focus-visible:border-accent-fg",
+    chevron:
+      "border-accent-button-bg border-l-accent-fg/15 bg-accent-button-bg text-accent-fg enabled:hover:border-accent-button-hover enabled:hover:border-l-accent-fg/15 enabled:hover:bg-accent-button-hover data-[state=open]:bg-accent-button-hover focus-visible:border-accent-fg",
+  },
 } as const;
 
 export type SplitButtonVariant = keyof typeof VARIANT;
@@ -119,7 +128,7 @@ export function SplitButton({
           {loading ? (
             <ZerosSpinner
               size={size === "compact" ? 16 : 18}
-              tone={variant === "primary" ? "inverted" : variant === "merge" ? "inherit" : "default"}
+              tone={variant === "primary" || variant === "accent" ? "inverted" : variant === "merge" ? "inherit" : "default"}
               label="Working"
             />
           ) : null}

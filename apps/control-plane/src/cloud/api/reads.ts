@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
+import type { ActivityQuery } from "./activity.js";
 import type pg from "pg";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { CloudV2PromptIdSchema } from "../prompt-contract.js";
+import { sessionRecords, type RecordQuery } from "./session-records.js";
 import type { ApiMessageList, ApiSessionList } from "./contract.js";
 
 export type ApiScope = { userId: string; organizationId: string };
@@ -26,7 +29,7 @@ export class CloudApiReads {
   execution?: CloudExecutionContexts;
   constructor(private readonly pool: pg.Pool) {}
 
-  private async read<T>(scope: ApiScope, workspaceId: string, action: (tx: Tx) => Promise<T>) {
+  private async withAccess<T>(scope: ApiScope, workspaceId: string, action: (tx: Tx) => Promise<T>, write = false) {
     const proof = await this.execution?.active(workspaceId) ? await this.execution!.deps.authority.admit(workspaceId, scope.userId) : undefined;
     if (proof && proof.person.organizationId !== scope.organizationId) throw notFound();
     const result = await withSystemTx(this.pool, async tx => {
@@ -34,9 +37,54 @@ export class CloudApiReads {
       const value = await action(tx);
       if (proof) await this.execution!.deps.authority.assert(proof, tx);
       return value;
-    }, { consistentRead: !proof });
+    }, { consistentRead: !proof && !write });
     if (proof) await this.execution!.deps.authority.assert(proof);
     return result;
+  }
+
+  activity(scope: ApiScope, workspaceId: string, chatId: string, query: ActivityQuery, authorize: (tx: Tx) => Promise<void>) {
+    return this.withAccess(scope, workspaceId, async tx => {
+      await this.owned(tx, scope, workspaceId, chatId);
+      const { rows } = await tx.query<{ state: string; revision: string; messages: boolean; missing: boolean }>(`
+        WITH anchor AS (SELECT ord FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND msg_id=$3)
+        SELECT CASE WHEN c.row->>'archived'='true' THEN 'archived'
+          WHEN live.state='waiting' THEN 'needs_answer' WHEN live.state='failed' THEN 'error'
+          WHEN live.state IN ('queued','working','stopping') THEN 'working' ELSE 'idle' END AS state,
+          coalesce(live.revision,0)::text AS revision,
+          $4::boolean AND EXISTS (SELECT 1 FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2
+            AND ord>coalesce((SELECT ord FROM anchor),-1)) AS messages,
+          $3::text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM anchor) AS missing
+        FROM cloud_v2_chats c LEFT JOIN cloud_v2_chat_live live USING(workspace_id,chat_id)
+        WHERE c.workspace_id=$1 AND c.chat_id=$2 AND c.deleted_at IS NULL`,
+      [workspaceId, chatId, query.after ?? null, query.revision !== undefined]);
+      const row = rows[0];
+      if (!row || row.missing) throw notFound();
+      const changes = query.revision === undefined ? [] : await sessionRecords(tx, workspaceId, chatId, scope.userId, { type: "events", after: query.sequence });
+      await authorize(tx);
+      const stream = createHash("sha256").update(JSON.stringify([scope.organizationId, scope.userId, workspaceId, chatId])).digest("hex");
+      return { status: { sessionId: chatId, stream, state: row.state, revision: row.revision + "/" + row.state }, hasMessages: row.messages, changes };
+    });
+  }
+
+  records(scope: ApiScope, workspace: string, chat: string, query: RecordQuery,
+    authorize: (tx: Tx) => Promise<void>, ensure: (tx: Tx) => Promise<unknown>) {
+    return this.withAccess(scope, workspace, async tx => {
+      if (query.type === "write") {
+        // Serialize the cursor and first answer with Stop, chat deletion and archive.
+        const locked = await tx.query(`SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.org_id=$2
+          AND ${cloudV2ActorAccess("$3")} AND ${CLOUD_V2_LIVE_ACCESS}
+          AND w.state NOT IN ('deleting','deleted') AND w.archived_at IS NULL FOR UPDATE OF w`,
+        [workspace, scope.organizationId, scope.userId]);
+        if (!locked.rowCount) throw notFound();
+        const target = await tx.query(`SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$2 AND deleted_at IS NULL
+          AND row->>'archived' IS DISTINCT FROM 'true' AND row->>'kind' IS DISTINCT FROM 'terminal' FOR UPDATE`, [workspace, chat]);
+        if (!target.rowCount) throw notFound();
+        await ensure(tx);
+      } else await this.owned(tx, scope, workspace, chat);
+      const result = await sessionRecords(tx, workspace, chat, scope.userId, query);
+      await authorize(tx);
+      return result;
+    }, query.type === "write");
   }
 
   async attribution(scope: ApiScope & { workspaceId?: string }, id: string | undefined): Promise<string | null> {
@@ -66,11 +114,11 @@ export class CloudApiReads {
       if (rows.length !== 1) throw notFound();
       return chat(rows[0]!);
     });
-    return this.read(scope, saved.workspaceId, async tx => { await this.owned(tx, scope, saved.workspaceId, saved.id); return saved; });
+    return this.withAccess(scope, saved.workspaceId, async tx => { await this.owned(tx, scope, saved.workspaceId, saved.id); return saved; });
   }
 
   sessions(scope: ApiScope, workspaceId: string, page: ApiSessionList) {
-    return this.read(scope, workspaceId, async tx => {
+    return this.withAccess(scope, workspaceId, async tx => {
       await this.owned(tx, scope, workspaceId);
       const { rows } = await tx.query<ChatRow>(`SELECT workspace_id,chat_id,row,updated_at,created_by_session_id FROM cloud_v2_chats
         WHERE workspace_id=$1 AND deleted_at IS NULL AND coalesce(row->>'kind','')<>'terminal'
@@ -81,24 +129,27 @@ export class CloudApiReads {
   }
 
   status(scope: ApiScope, workspaceId: string, id: string) {
-    return this.read(scope, workspaceId, async tx => {
+    return this.withAccess(scope, workspaceId, async tx => {
       await this.owned(tx, scope, workspaceId, id);
-      const { rows } = await tx.query<{ working: boolean; latest_state: string | null; epoch: string; updated_at: Date }>(`SELECT
+      const { rows } = await tx.query<{ working: boolean; running: boolean; latest_state: string | null; epoch: string; updated_at: Date }>(`SELECT
         EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
           WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id AND p.epoch=c.epoch
             AND p.state IN ('queued','inboxed','dispatching','accepted')) AS working,
+        EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
+          WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id AND p.epoch=c.epoch
+            AND p.state IN ('dispatching','accepted')) AS running,
         (SELECT state FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id ORDER BY sequence DESC LIMIT 1) AS latest_state,
         coalesce((SELECT epoch::text FROM cloud_v2_prompt_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id),'0') AS epoch,
         greatest(h.updated_at,(SELECT max(updated_at) FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id)) AS updated_at
         FROM cloud_v2_chats h WHERE workspace_id=$1 AND chat_id=$2`, [workspaceId, id]);
       const row = rows[0]!;
       return { epoch: row.epoch, status: row.working ? "working" as const : row.latest_state === "failed" ? "error" as const : "idle" as const,
-        updatedAt: row.updated_at.toISOString() };
+        running: row.running, updatedAt: row.updated_at.toISOString() };
     });
   }
 
   messages(scope: ApiScope, workspaceId: string, id: string, page: ApiMessageList) {
-    return this.read(scope, workspaceId, async tx => {
+    return this.withAccess(scope, workspaceId, async tx => {
       await this.owned(tx, scope, workspaceId, id);
       let after: string | null = null, index = page.offset;
       if (page.after !== undefined) {
@@ -133,7 +184,7 @@ export class CloudApiReads {
   }
 
   message(scope: ApiScope, workspaceId: string, id: string, messageId: string) {
-    return this.read(scope, workspaceId, async tx => {
+    return this.withAccess(scope, workspaceId, async tx => {
       await this.owned(tx, scope, workspaceId, id);
       const { rows } = await tx.query<MessageRow & { position: string }>(`SELECT m.msg_id,m.ord,m.kind,m.payload,m.created_at_ms,p.created_by_session_id,
         (SELECT count(*) FROM cloud_v2_messages earlier WHERE earlier.workspace_id=m.workspace_id AND earlier.chat_id=m.chat_id AND earlier.ord<=m.ord) AS position

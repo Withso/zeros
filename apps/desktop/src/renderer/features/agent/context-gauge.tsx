@@ -23,8 +23,9 @@
 // The ring is ALWAYS present: before the first
 // message it renders the empty track with "Send a message to see context
 // usage." as tooltip + popover body — it never pops in and out of the
-// toolbar. The no-data popover (pre-first-message) shows ONLY the
-// message, no "Context" title and no footer.
+// toolbar. The no-data popover (pre-first-message) shows the message, no
+// "Context" title and no footer, then the plan block (plan-usage.tsx), which
+// never waits for a first message.
 // ──────────────────────────────────────────────────────────
 
 import { memo, useId, useMemo, useState } from "react";
@@ -40,6 +41,7 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import type { AgentUsage } from "./use-agent-session";
 import { contextGaugeData, type ContextGaugeRow, type ContextGaugeServer } from "./context-usage";
+import { PlanUsage } from "./plan-usage";
 
 const RADIUS = 6;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS; // ≈ 37.70
@@ -191,13 +193,18 @@ export interface ContextGaugeProps {
   /** Disable the Compact-now action (e.g. while a turn is streaming — the
    *  gate mirrors the composer's own canSend). */
   compactDisabled?: boolean;
+  /** The chat's agent: its plan block sits below Context (a local chat only;
+   *  a cloud workspace runs on its own account, so it shows none). */
+  planAgentId?: string | null;
 }
 
 export const ContextGauge = memo(function ContextGauge({
   usage,
   onCompactNow,
   compactDisabled,
+  planAgentId,
 }: ContextGaugeProps) {
+  const [open, setOpen] = useState(false);
   const data = useMemo(() => contextGaugeData(usage), [usage]);
 
   // No usage yet (no message sent, or a freshly swapped session) invites
@@ -213,7 +220,7 @@ export const ContextGauge = memo(function ContextGauge({
     : usedOnly !== null ? `Context · ${formatTokens(usedOnly)} used` : noDataMessage;
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip label={tooltip}>
         <PopoverTrigger asChild>
           <button
@@ -229,8 +236,8 @@ export const ContextGauge = memo(function ContextGauge({
         </PopoverTrigger>
       </Tooltip>
       {/* The shared 12px popover inset; every row's text starts 6px in. */}
-      <PopoverContent align="end" side="top">
-        {/* The pre-first-message popover carries ONLY the message — no
+      <PopoverContent align="end" side="top" className="w-75">
+        {/* The pre-first-message popover carries the message and the plan — no
         "Context" title, no bar, no footer. */}
         {usedOnly !== null ? (
           <>
@@ -238,6 +245,7 @@ export const ContextGauge = memo(function ContextGauge({
               <span className="text-fg1 text-xs leading-4.5 font-medium">Context</span>
               <span className="text-fg2 font-mono text-xs tabular-nums">{formatTokens(usedOnly)} used</span>
             </div>
+            <PlanUsage agentId={planAgentId} open={open} />
             {onCompactNow && <CompactFooter onCompactNow={onCompactNow} disabled={compactDisabled} />}
           </>
         ) : data ? (
@@ -290,10 +298,14 @@ export const ContextGauge = memo(function ContextGauge({
                 <span className="text-fg2 font-mono text-xs tabular-nums">{formatTokens(data.autoCompactAt)}</span>
               </div>
             )}
+            <PlanUsage agentId={planAgentId} open={open} />
             {onCompactNow && <CompactFooter onCompactNow={onCompactNow} disabled={compactDisabled} />}
           </>
         ) : (
-          <p className="text-fg2 text-xs leading-4.5">{noDataMessage}</p>
+          <>
+            <p className="text-fg2 text-xs leading-4.5">{noDataMessage}</p>
+            <PlanUsage agentId={planAgentId} open={open} />
+          </>
         )}
       </PopoverContent>
     </Popover>

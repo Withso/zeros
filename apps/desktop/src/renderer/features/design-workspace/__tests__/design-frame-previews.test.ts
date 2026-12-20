@@ -276,11 +276,11 @@ it("chooses each unknown-generation cover's level from its painted size, never a
   expect(designPreviewCovers({ frames: frames.slice(1), zoom: 1, devicePixelRatio: 2 })).toEqual([{ file: "big.html", level: "overview" }]);
 });
 
-it("discards opaque legacy previews on restart without discarding current-format pictures", async () => {
+it.each([1, 2])("discards legacy v%i previews on restart without discarding current-format pictures", async format => {
   const store = memoryStore();
   const legacy = { owner: local, file: "transparent.html", sourceVersion: version(1), theme: "dark", level: "overview" as const };
   const current = { ...legacy, file: "current.html" };
-  const legacyKey = JSON.stringify([1, local.scope, local.workspaceId, local.directoryId,
+  const legacyKey = JSON.stringify([format, local.scope, local.workspaceId, local.directoryId,
     legacy.file, legacy.theme, legacy.level, legacy.sourceVersion]);
   for (const [target, key] of [[legacy, legacyKey], [current, designPreviewKey(current)]] as const) {
     const blob = new Blob([PNG], { type: "image/png" });
@@ -1004,4 +1004,45 @@ it("captures a live frame in its own document only while it is selected or has n
   // frame's last pixels meanwhile, so the in-frame copy would be redundant.
   expect(designFrameAutoCapture(false, picture)).toBe(false);
   expect(designFrameAutoCapture(false, { ...picture, current: false })).toBe(false);
+});
+
+it("does not evict requested miniatures for speculative zoom levels under encoded memory pressure", async () => {
+  const h = harness({ memoryBytes: 300, pictureBytes: 180, downscale: async () => new Blob([new Uint8Array(80)]) });
+  const items = ["a.html", "b.html", "c.html"].map(file => ({ file, sourceVersion: version(1), level: "mini" as const, live: false }));
+  h.previews.setDemand(h.token, { owner: local, theme: "dark", items });
+  for (const _item of items) await h.settle();
+  expect(h.renders).toHaveLength(3);
+  expect(items.map(item => h.previews.picture({ owner: local, theme: "dark", ...item })?.level))
+    .toEqual(["mini", "mini", "mini"]);
+  expect(h.previews.usage().memoryBytes).toBeLessThanOrEqual(300);
+});
+
+it("recovers a requested picture denied by a pinned old view without another render or camera event", async () => {
+  const store = memoryStore();
+  const { previews, settle, token, renders } = harness({ store, memoryBytes: 150, pictureBytes: 100 });
+  const target = (file: string) => ({ owner: local, file, theme: "dark", sourceVersion: version(1), level: "overview" as const });
+  previews.setDemand(token, demand(local, [["a.html", 1]]));
+  await settle();
+  const release = previews.pin(previews.picture(target("a.html"))!.key);
+  previews.setDemand(token, demand(local, [["b.html", 1]]));
+  await settle();
+  expect(previews.picture(target("b.html"))).toBeNull();
+  release();
+  await settle();
+  expect(previews.picture(target("b.html"))?.current).toBe(true);
+  expect(renders).toHaveLength(2);
+  expect(store.reads).toBe(1);
+});
+
+it("replaces a lost disk record when a previously rendered picture returns", async () => {
+  const store = memoryStore();
+  const { previews, settle, token, renders } = harness({ store, memoryBytes: 150, pictureBytes: 100 });
+  for (const file of ["a.html", "b.html"]) {
+    previews.setDemand(token, demand(local, [[file, 1]]));
+    await settle();
+  }
+  store.pictures.clear();
+  previews.setDemand(token, demand(local, [["a.html", 1]]));
+  await settle();
+  expect(renders.map(item => item.file)).toEqual(["a.html", "b.html", "a.html"]);
 });

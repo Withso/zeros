@@ -26,6 +26,7 @@ function fakePty() {
   const created: string[] = [];
   const killed: string[] = [];
   const wrapped: boolean[] = [];
+  const scripts: boolean[] = [];
   const svc = {
     has: (id: string) => live.has(id),
     kill: (id: string) => {
@@ -35,11 +36,13 @@ function fakePty() {
     create: (opts: {
       sessionId: string;
       resolvedCwd?: string;
+      repositoryScript?: boolean;
       wrapSpawn?: (request: unknown) => unknown;
     }) => {
       live.add(opts.sessionId);
       created.push(opts.sessionId);
       wrapped.push(typeof opts.wrapSpawn === "function");
+      scripts.push(opts.repositoryScript === true);
       return {
         sessionId: opts.sessionId,
         pid: 1,
@@ -49,7 +52,7 @@ function fakePty() {
       };
     },
   };
-  return { svc: svc as unknown as PtyService, created, killed, wrapped };
+  return { svc: svc as unknown as PtyService, created, killed, wrapped, scripts };
 }
 
 function sampleWorkspace(
@@ -123,23 +126,24 @@ describe("SetupManager", () => {
       async () => ({ ...preparedTestBoundary(), stopAndProve: () => retired }),
     );
     workspace.setSetupActivityGetter(() => manager.hasRepositoryCodeAuthority());
+    workspace.setRunActivityGetter(() => false);
     expect(workspace.isRemoteAllowed(op)).toBe(false);
     const read = () => workspace.handle(op, {});
-    await expect(read()).resolves.toEqual({ running: false });
+    await expect(read()).resolves.toEqual({ running: false, runActions: false });
     const started = manager.start({
       workspaceId,
       command: "true",
       target: { cwd: stateRoot, repoRoot: stateRoot, baseBranch: "main" },
     });
-    await expect(read()).resolves.toEqual({ running: true });
+    await expect(read()).resolves.toEqual({ running: true, runActions: false });
     finishAdmission({ PATH: "/usr/bin:/bin" });
     await started;
-    await expect(read()).resolves.toEqual({ running: true });
+    await expect(read()).resolves.toEqual({ running: true, runActions: false });
     manager.handleExit(setupSessionId(workspaceId, 1), 0);
-    await expect(read()).resolves.toEqual({ running: true });
+    await expect(read()).resolves.toEqual({ running: true, runActions: false });
     finishRetirement();
     await manager.proveWorkspaceBoundaryStopped(workspaceId);
-    await expect(read()).resolves.toEqual({ running: false });
+    await expect(read()).resolves.toEqual({ running: false, runActions: false });
   });
 
   it("a superseded run's late exit/data can't clobber the new run (rerun race)", async () => {
@@ -208,7 +212,7 @@ describe("SetupManager", () => {
   it("prepares and applies a repo-code-task boundary before spawning setup", async () => {
     const wsId = "ws_bound1-cedar";
     insertWorkspace(sampleWorkspace(wsId));
-    const { svc, wrapped } = fakePty();
+    const { svc, wrapped, scripts } = fakePty();
     const requests: Array<{
       executionId: string;
       cwd: string;
@@ -240,6 +244,8 @@ describe("SetupManager", () => {
     });
     expect(requests[0]!.executionId).toMatch(/^repo-setup-/);
     expect(wrapped).toEqual([true]);
+    // Setup scripts use sh syntax, so a fish or nushell login shell must not run them.
+    expect(scripts).toEqual([true]);
   });
 
   it("publishes a starting setup's resolved authority before boundary admission finishes", async () => {

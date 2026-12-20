@@ -55,3 +55,9 @@ it("keeps native iOS sources and existing app builds independent in both directi
   expect(existsSync("apps/ios/Package.swift")).toBe(true);
   expect(existsSync("apps/ios/project.yml")).toBe(true);
 });
+
+it("ships the control plane's agent options contract fixture unchanged to the iOS tests", () => {
+  expect(read("apps/ios/Tests/ZerosCoreTests/Fixtures/workspace-agent-options-response.json")).toBe(
+    read("apps/control-plane/src/cloud/__fixtures__/agent-options-response.json"),
+  );
+});

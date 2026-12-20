@@ -13,7 +13,8 @@ import type { PostgresGithubVerificationStore } from "./github-verification-stor
 const expired = () => new HttpError(503, "github_verification_expired", "Repository verification took too long. Try again.");
 const authorityChanged = () => new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
 
-/** The caller's own authority (a worker session), read as the first statement of the opening read and of every recheck.
+/** The caller's own authority (a worker session), read as the first statement of the opening read and as the first and
+ * last statements of every recheck.
  * It names the workspace and person the request acts for; null on the opening read declines the one-transaction open. */
 export type CloudGithubRequestFence = (tx: Tx) => Promise<{ workspaceId: string; userId: string } | null>;
 
@@ -57,6 +58,10 @@ export function cloudGithubRequestContext(deps: {
       }
       if (expected) assertCloudGithubPrContext(expected.context, context, options.checkout);
       await deps.actions.assertCurrent(workspaceId, tx);
+      // Read committed: a drain or revocation that committed after the first fence read is seen only by a later
+      // statement, and the reads above do not compare the caller's access epoch or transition. The last statement
+      // fences again, as the route's own session read after the credential did.
+      if (expected && recheck) await recheck(tx);
       return { context, scope, credential, admission };
     };
     return { read, bind: (initial: Awaited<ReturnType<typeof read>>) => bind(read, workspaceId, initial) };
@@ -118,8 +123,12 @@ export function cloudGithubRequestContext(deps: {
 
   /** open() in one transaction that `fence` opens, as it opens every recheck. Null, granting nothing, when the fence
    * declines or the request needs work outside a transaction now or soon: a credential renewal, or a source
-   * verification that is missing, failed or due for renewal (open() and the source lease do that work). */
-  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }, renewBelowMs?: number) => {
+   * verification that is missing, failed or due for renewal (open() and the source lease do that work).
+   * `source.due`: called when only the source verification declined it. `source.continued`: the caller consulted the
+   * source lease since, which renews a due verification in the background, so (as open() does) the admission serves
+   * until its deadline rather than its renewal time. */
+  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }, renewBelowMs?: number,
+    source: { due?: () => void; continued?: boolean } = {}) => {
     let subject: { workspaceId: string; userId: string } | null = null;
     const recheck = async (tx: Tx) => {
       const again = await fence(tx);
@@ -131,7 +140,12 @@ export function cloudGithubRequestContext(deps: {
       const started = request(subject.workspaceId, subject.userId, options, undefined, recheck);
       return { started, initial: await started.read(tx, undefined, renewBelowMs) };
     });
-    if (!opened || !opened.initial.credential || !opened.initial.admission || Date.now() >= opened.initial.admission.refreshAt) return null;
+    if (!opened || !opened.initial.credential) return null;
+    const { admission } = opened.initial;
+    if (!admission || Date.now() >= (source.continued ? admission.until : admission.refreshAt)) {
+      source.due?.();
+      return null;
+    }
     return opened.started.bind(opened.initial);
   };
   return Object.assign(open, { current });

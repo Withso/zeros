@@ -231,12 +231,18 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
       await toggle("Git blame");
       await toggle("Diff view");
       await expect(diff()).toBeVisible();
+      // Diff view follows the shared unified/split choice; split edits the
+      // new side only.
+      const splitRows = fixture.locator("[data-editable-diff] [data-diff-type=split]:visible");
+      await expect(splitRows).toHaveCount(0);
+      await fixture.getByRole("tab", { name: "Split view", exact: true }).click();
+      await expect(splitRows).not.toHaveCount(0);
       await expect(
-        fixture.getByRole("tab", { name: "Split view", exact: true }),
+        fixture.locator("[data-editable-diff] [data-deletions] [contenteditable=true]"),
       ).toHaveCount(0);
-      await expect(
-        fixture.locator("[data-diffs-type=split]:visible"),
-      ).toHaveCount(0);
+      await expect(diff()).toBeVisible();
+      await fixture.getByRole("tab", { name: "Unified view", exact: true }).click();
+      await expect(splitRows).toHaveCount(0);
       await prepend(diff(), "// diff draft\n");
       await expect(dirty()).toHaveCount(1);
       await diff().press("ControlOrMeta+z");

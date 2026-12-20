@@ -12,6 +12,7 @@ import type {
   PrCheck,
   PrChecksResult,
   PrCommitSummary,
+  PrDeployment,
   PrTimelineItem,
 } from "../../../platform/git";
 import {
@@ -102,11 +103,14 @@ export function commitAuthorsLabel(c: PrCommitSummary): string {
 
 // ── checks: buckets + summary ────────────────────────────────
 
-export type CheckOutcome = "passed" | "failed" | "pending";
+export type CheckOutcome = "passed" | "failed" | "pending" | "waiting";
 
 /** One check's terminal bucket. Mirrors the engine's counting rules
  *  (success/neutral/skipped pass; failure/cancelled/timed_out/error fail;
- *  everything still running is pending). */
+ *  everything still running is pending), except that a run waiting for
+ *  someone's approval — GitHub's `waiting` status (an environment's required
+ *  reviewers) or `action_required` conclusion (an outside contributor's
+ *  workflow) — is `waiting`, neither running nor failed. */
 export function checkOutcome(c: Pick<PrCheck, "conclusion" | "status">): CheckOutcome {
   if (
     c.conclusion === "success" ||
@@ -114,12 +118,13 @@ export function checkOutcome(c: Pick<PrCheck, "conclusion" | "status">): CheckOu
     c.conclusion === "skipped"
   )
     return "passed";
+  if (c.conclusion === "action_required" || (c.conclusion == null && c.status === "waiting"))
+    return "waiting";
   if (
     c.conclusion === "failure" ||
     c.conclusion === "cancelled" ||
     c.conclusion === "timed_out" ||
     c.conclusion === "startup_failure" ||
-    c.conclusion === "action_required" ||
     c.conclusion === "stale" ||
     c.conclusion === "error" ||
     c.status === "failure"
@@ -130,17 +135,44 @@ export function checkOutcome(c: Pick<PrCheck, "conclusion" | "status">): CheckOu
 
 export interface CheckBuckets {
   failed: PrCheck[];
+  waiting: PrCheck[];
   pending: PrCheck[];
   passed: PrCheck[];
 }
 
 export function bucketChecks(checks: PrCheck[]): CheckBuckets {
-  const buckets: CheckBuckets = { failed: [], pending: [], passed: [] };
+  const buckets: CheckBuckets = { failed: [], waiting: [], pending: [], passed: [] };
   for (const c of checks) buckets[checkOutcome(c)].push(c);
   return buckets;
 }
 
-export type ChecksTone = "success" | "failure" | "pending" | "none";
+export interface CheckCounts {
+  failed: number;
+  waiting: number;
+  pending: number;
+}
+
+/** Counts per outcome. Engines and control planes count a run waiting for
+ *  approval as running or failed, so the rows decide whenever the reply holds
+ *  all of them; otherwise its own counts stand. */
+export function checkCounts(data: {
+  total: number;
+  failed: number;
+  pending: number;
+  checks?: readonly Pick<PrCheck, "status" | "conclusion">[];
+}): CheckCounts {
+  const rows = data.checks;
+  if (!rows || rows.length !== data.total)
+    return { failed: data.failed, waiting: 0, pending: data.pending };
+  const counts: CheckCounts = { failed: 0, waiting: 0, pending: 0 };
+  for (const row of rows) {
+    const outcome = checkOutcome(row);
+    if (outcome !== "passed") counts[outcome] += 1;
+  }
+  return counts;
+}
+
+export type ChecksTone = "success" | "failure" | "pending" | "waiting" | "none";
 
 export interface ChecksSummary {
   tone: ChecksTone;
@@ -154,15 +186,41 @@ export function summarizeChecks(data: PrChecksResult | null): ChecksSummary {
   if (!data || data.total === 0)
     return { tone: "none", label: "No checks", fraction: "" };
   const fraction = `${data.passed}/${data.total}`;
-  if (data.failed > 0)
+  const counts = checkCounts(data);
+  if (counts.failed > 0)
     return {
       tone: "failure",
-      label: `${data.failed} ${data.failed === 1 ? "check" : "checks"} failing`,
+      label: `${counts.failed} ${counts.failed === 1 ? "check" : "checks"} failing`,
       fraction,
     };
-  if (data.pending > 0)
+  if (counts.pending > 0)
     return { tone: "pending", label: "Checks running", fraction };
+  if (counts.waiting > 0)
+    return { tone: "waiting", label: "Waiting for approval", fraction };
   return { tone: "success", label: "All checks passed", fraction };
+}
+
+const DEPLOYMENT_STATE: Record<string, { label: string; variant: "success" | "failure" | "neutral" }> = {
+  success: { label: "Ready", variant: "success" },
+  failure: { label: "Failed", variant: "failure" },
+  error: { label: "Failed", variant: "failure" },
+  inactive: { label: "Inactive", variant: "neutral" },
+  waiting: { label: "Waiting", variant: "neutral" },
+};
+
+/** A deployment's state as its card and the header's menu name it. */
+export function deploymentState(d: PrDeployment): { label: string; variant: "success" | "failure" | "neutral" } {
+  return DEPLOYMENT_STATE[d.state] ?? { label: "Deploying", variant: "neutral" };
+}
+
+/** The deployments View deployment opens: one per web address, in the Checks tab's order. */
+export function viewableDeployments(deployments: readonly PrDeployment[] | undefined): PrDeployment[] {
+  const seen = new Set<string>();
+  return (deployments ?? []).filter((d) => {
+    if (!d.url || !/^https?:\/\//i.test(d.url) || seen.has(d.url)) return false;
+    seen.add(d.url);
+    return true;
+  });
 }
 
 // ── shared PR action gates ──────────────────────────────────
@@ -203,6 +261,12 @@ export function reviewActionBlockReason(
         : null;
     case "checks-pending":
       return "Wait for the required checks to finish.";
+    case "checks-waiting":
+      return "Checks are waiting for approval on GitHub.";
+    case "review-required":
+      return "Wait for an approving review.";
+    case "merge-queue":
+      return "This pull request is already in the merge queue.";
     case "unable-to-merge":
       return "Fix the failing checks before merging.";
     case "behind-base":
@@ -345,12 +409,10 @@ function isEmptyCommentReview(item: PrTimelineItem): boolean {
 export const CHECKS_POLL_ACTIVE_MS = 12_000;
 export const FULL_POLL_MS = 60_000;
 
-/** True while any check is still running — the fast checks lane's gate. */
+/** True while any check is still running — the fast checks lane's gate. A run
+ *  waiting for approval can wait for hours, so it rides the slow lane. */
 export function hasPendingChecks(data: PrChecksResult | null): boolean {
-  return (
-    !!data &&
-    (data.pending > 0 || data.checks.some((c) => checkOutcome(c) === "pending"))
-  );
+  return !!data && checkCounts(data).pending > 0;
 }
 
 // ── Overview · PR status ─────────────────────────────────────
@@ -373,9 +435,22 @@ export function latestReviewsByAuthor(items: readonly PrTimelineItem[]): PrTimel
   return [...byAuthor.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
+/** The login Approve acts as, or null: only an open, ready PR someone else opened, that this viewer has not approved. */
+export function approvingViewer(
+  pr: Pick<PR, "state" | "authorLogin"> | null,
+  viewerLogin: string | null,
+  timeline: readonly PrTimelineItem[] | null,
+): string | null {
+  if (!pr || !viewerLogin || pr.state !== "ready") return null;
+  const viewer = viewerLogin.toLowerCase();
+  if (pr.authorLogin.toLowerCase() === viewer) return null;
+  const own = latestReviewsByAuthor(timeline ?? []).find((item) => item.author.toLowerCase() === viewer);
+  return own?.state === "APPROVED" ? null : viewerLogin;
+}
+
 export interface PrStatusBlocker {
   id: string;
-  kind: "check" | "review" | "conflicts" | "behind" | "requirements";
+  kind: "check" | "review" | "awaiting-review" | "conflicts" | "behind" | "requirements";
   title: string;
   /** What Add to chat drops in the composer; absent when the row has none. */
   chatText?: string;
@@ -413,6 +488,10 @@ export function derivePrStatusView(args: {
   branch: string;
   checks: PrChecksResult | null;
   timeline: readonly PrTimelineItem[] | null;
+  /** The repository's Fix errors prompt, appended to each failing check's brief. */
+  fixInstructions?: string;
+  /** Settings › Git & PR › Wait for every check: optional checks hold Merge too. */
+  waitForAllChecks?: boolean;
   now?: number;
 }): PrStatusView {
   const { pr, branch, checks, timeline } = args;
@@ -433,7 +512,7 @@ export function derivePrStatusView(args: {
   const mergeable = pr.mergeableState.toLowerCase();
   const allowsOptionalFailures = pr.isMergeable === true &&
     ["clean", "has_hooks", "unstable"].includes(mergeable);
-  const blockingChecks = allowsOptionalFailures
+  const blockingChecks = allowsOptionalFailures && !args.waitForAllChecks
     ? buckets.failed.filter((check) =>
         check.required === true || (mergeable !== "unstable" && check.required !== false))
     : buckets.failed;
@@ -442,7 +521,7 @@ export function derivePrStatusView(args: {
     id: `check:${c.name}`,
     kind: "check",
     title: `${c.name} failed`,
-    chatText: buildFixCheckPrompt({ checkName: c.name, prNumber: pr.number, branch: branch || pr.headBranch, detailsUrl: c.detailsUrl }),
+    chatText: buildFixCheckPrompt({ checkName: c.name, prNumber: pr.number, branch: branch || pr.headBranch, detailsUrl: c.detailsUrl, instructions: args.fixInstructions }),
   }));
   const changesRequested = reviews.filter((r) => r.state === "CHANGES_REQUESTED");
   for (const r of changesRequested) {
@@ -455,22 +534,48 @@ export function derivePrStatusView(args: {
   }
   if (mergeable === "dirty") blockers.push({ id: "conflicts", kind: "conflicts", title: `Conflicts with ${pr.baseBranch}` });
   if (mergeable === "behind") blockers.push({ id: "behind", kind: "behind", title: `Behind ${pr.baseBranch}` });
-  if (mergeable === "blocked" && blockers.length === 0) {
+  const awaitingReview = mergeable === "blocked" && blockers.length === 0 && pr.reviewDecision === "review_required";
+  if (awaitingReview) {
+    const reviewers = (pr.requestedReviewers ?? []).map((person) => person.login);
+    blockers.push({
+      id: "awaiting-review",
+      kind: "awaiting-review",
+      title: reviewers.length > 0 ? `Review requested from ${joinPhrases(reviewers)}` : "An approving review is required",
+    });
+  } else if (mergeable === "blocked" && blockers.length === 0 && buckets.waiting.length === 0) {
+    // A run waiting for approval is what blocks it; the verdict below says so.
     blockers.push({ id: "requirements", kind: "requirements", title: "Repository merge requirements aren’t met" });
   }
 
   const passed = buckets.passed.length;
   const pending = buckets.pending.length;
+  const waiting = buckets.waiting.length;
   const approvedBy = reviews.filter((r) => r.state === "APPROVED").map((r) => r.author);
   const doneParts = [
     passed > 0 ? plural(passed, "check") + " passed" : null,
     pending > 0 && blockers.length > 0 ? `${pending} running` : null,
+    waiting > 0 && blockers.length > 0 ? `${waiting} waiting for approval` : null,
     approvedBy.length > 0 ? `Approved by ${joinPhrases(approvedBy)}` : null,
   ].filter((part): part is string => part !== null);
   const done = doneParts.length > 0 ? doneParts.join(" · ") : null;
 
   if (pr.state === "draft" || mergeable === "draft") {
     return { title: "Draft", detail: "Mark it ready for review to merge", tone: "neutral", action: "ready", blockers, done };
+  }
+  // GitHub merges a queued pull request itself, so Merge has nothing to do.
+  if (pr.mergeQueue) {
+    const position = pr.mergeQueue.position;
+    return {
+      title: "In merge queue",
+      detail: position != null && position > 0 ? `Position ${position}` : null,
+      tone: "neutral",
+      action: null,
+      blockers: [],
+      done,
+    };
+  }
+  if (awaitingReview) {
+    return { title: "Waiting for review", detail: null, tone: "neutral", action: "merge", blockers, done };
   }
   if (blockers.length > 0) {
     const reasons = [
@@ -482,13 +587,26 @@ export function derivePrStatusView(args: {
     ].filter((part): part is string => part !== null);
     return { title: "Merge blocked", detail: joinPhrases(reasons), tone: "danger", action: "merge", blockers, done };
   }
+  const requiredWaiting = buckets.waiting.some((check) => check.required === true);
   const requiredPending = buckets.pending.some((check) => check.required === true) ||
     (checks?.expected?.length ?? 0) > 0;
   const gitHubAllowsMerge = mergeable === "unstable" && pr.isMergeable === true ||
     (mergeable === "clean" || mergeable === "has_hooks") && pr.isMergeable !== false &&
-    (pending === 0 || buckets.failed.length > 0 && allowsOptionalFailures);
-  if (gitHubAllowsMerge && !requiredPending) {
+    (pending + waiting === 0 || buckets.failed.length > 0 && allowsOptionalFailures);
+  const optionalRunning = args.waitForAllChecks === true && pending + waiting > 0;
+  if (gitHubAllowsMerge && !requiredPending && !requiredWaiting && !optionalRunning) {
     return { title: "Ready to merge", detail: null, tone: "success", action: "merge", blockers, done };
+  }
+  if (waiting > 0) {
+    const total = checks?.checks.length ?? waiting;
+    return {
+      title: "Waiting for approval",
+      detail: `${waiting} of ${total} ${total === 1 ? "check" : "checks"} waiting for approval`,
+      tone: "neutral",
+      action: "merge",
+      blockers,
+      done,
+    };
   }
   if (pending > 0 || requiredPending) {
     const total = checks?.checks.length ?? pending;

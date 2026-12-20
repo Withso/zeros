@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { DEFAULT_SETTINGS } from "./resolve";
 import { RETIRED_BROWSER_KEYS, RETIRED_COMPUTER_USE_KEYS } from "./retired-agent-control";
@@ -31,6 +32,8 @@ export interface SettingKey {
   page: SettingsPage;
   default?: unknown;
   deprecated?: true;
+  /** Stored by Electron's main process, which never opens zeros.db; listed here so Settings can still find it. */
+  owner?: "electron";
 }
 
 /** Residual document content without a registered row: unknown keys, wrong types and disallowed layers. */
@@ -60,6 +63,7 @@ const SPECS: readonly Spec[] = [
   ["git.base_branch", "string", REPOSITORY, "repo", "git"],
   ["git.branch_prefix_type", "string", REPOSITORY, "account", "git"],
   ["git.branch_prefix", "string", REPOSITORY, "account", "git"],
+  ["git.name_branch_from_first_message", "boolean", REPOSITORY, "account", "git"],
   ["git.delete_branch_on_archive", "boolean", REPOSITORY, "repo", "git"],
   ["git.archive_on_merge", "boolean", REPOSITORY, "repo", "git"],
   ["git.fetch_submodules", "boolean", REPOSITORY, "repo", "git"],
@@ -80,6 +84,8 @@ const SPECS: readonly Spec[] = [
   ["models.default", "string", PERSONAL, "account", "models"],
   ["models.default_agent", "string", PERSONAL, "account", "models"],
   ["models.review", "string", REPOSITORY, "account", "models"],
+  ["models.review_effort", "string", REPOSITORY, "account", "models"],
+  ["models.review_fast", "boolean", REPOSITORY, "account", "models"],
   ["models.default_fast_mode", "boolean", PERSONAL, "account", "models"],
   ["models.default_plan_mode", "boolean", PERSONAL, "account", "models"],
   ["models.favorites", "json", PERSONAL, "account", "models"],
@@ -93,6 +99,7 @@ const SPECS: readonly Spec[] = [
   ["models.claude_code.auto_memory_enabled", "boolean", PERSONAL, "account", "models"],
   ["models.claude_code.idle_compaction_enabled", "boolean", PERSONAL, "account", "models"],
   ["models.claude_code.output_style", "string", PERSONAL, "account", "models"],
+  ["models.claude_code.auto_compact_window", "number", PERSONAL, "account", "models"],
   ["models.codex.default_thinking_level", "string", PERSONAL, "account", "models"],
 
   ["workspaces.path", "string", USER_AND_REPO, "mac", "general"],
@@ -128,6 +135,11 @@ const SPECS: readonly Spec[] = [
   ["preferences.follow_up_behavior", "string", PERSONAL, "account", "general"],
   ["preferences.restart_automatically_on_update", "boolean", PERSONAL, "mac", "general"],
   ["preferences.show_in_between_messages", "boolean", PERSONAL, "account", "general"],
+  ["preferences.show_all_steps", "boolean", PERSONAL, "account", "general"],
+  ["preferences.terminal_scrollback_bytes", "number", PERSONAL, "mac", "general"],
+  ["preferences.wait_for_all_checks", "boolean", PERSONAL, "account", "git"],
+  ["preferences.delete_branch_after_merge", "boolean", PERSONAL, "account", "git"],
+  ["preferences.auto_merge_when_ready", "boolean", PERSONAL, "account", "git"],
   ["preferences.internal", "json", PERSONAL, "account", "internal"],
   ["preferences.enabled_agents", "json", PERSONAL, "account", "agents"],
   ["preferences.terminal_agents", "json", PERSONAL, "mac", "agents"],
@@ -135,12 +147,65 @@ const SPECS: readonly Spec[] = [
   ["preferences.removed_terminal_agents", "json", PERSONAL, "mac", "agents"],
   ["preferences.analytics_opt_out", "boolean", PERSONAL, "account", "general"],
   ["preferences.analytics_notice_seen", "boolean", PERSONAL, "account", "general"],
+  ["preferences.color_theme", "json", PERSONAL, "mac", "appearance"],
+  ["preferences.model_favorites", "json", PERSONAL, "mac", "models"],
 
   // Renderer sync markers: losing them would re-seed preferences from stale localStorage.
   ["preferences_version", "number", PERSONAL, "mac", "internal"],
   ["agent_preferences_version", "number", PERSONAL, "mac", "internal"],
   ["settings_migration_notes", "json", ["repo-local", "workspace-local"], "repo", "internal"],
 ];
+
+/**
+ * Settings that have no screen yet (D62), per layer: zeros.db does not hold a key in the layers listed for it. Like
+ * MCP servers and literal env values, the TOML file of that layer (settings.toml, the repository's or the workspace's
+ * personal file) stays its live source, read on every resolve and written by `settings.write`, so a person keeps
+ * editing it there. A screen writes one layer: Repository settings write the repository layer, Git defaults write
+ * `git.branch_prefix*` and `git.name_branch_from_first_message` in the user layer, the Design directory menu writes `design.directory*` in the workspace layer
+ * (and Design's adopt, rename and remove in the repository layer), and the personal panels and preference syncs write
+ * their user-layer keys. Every other key/layer pair is listed. A key/layer leaves the list when it gets a screen; its
+ * file value is then imported once like every other setting. Internal, Electron-owned and deprecated keys are never
+ * listed, and `mcp.servers` and `env` keep their own rules.
+ */
+export const FILE_HELD_UNTIL_SCREEN: Readonly<Record<string, readonly StoredSettingsLayer[]>> = {
+  "scripts.setup": ["user", "workspace-local"],
+  "scripts.run": ["user", "workspace-local"],
+  "scripts.run_actions": ["user", "workspace-local"],
+  "scripts.archive": ["user", "workspace-local"],
+  "scripts.archive_required": ["user", "repo-local", "workspace-local"],
+  "scripts.archive_timeout_seconds": ["user", "repo-local", "workspace-local"],
+  "scripts.run_mode": ["user", "workspace-local"],
+  "scripts.auto_run_after_setup": ["user", "workspace-local"],
+
+  "git.remote": ["user", "workspace-local"],
+  "git.base_branch": ["user", "workspace-local"],
+  "git.branch_prefix_type": ["repo-local", "workspace-local"],
+  "git.branch_prefix": ["repo-local", "workspace-local"],
+  "git.name_branch_from_first_message": ["repo-local", "workspace-local"],
+  "git.delete_branch_on_archive": ["user", "workspace-local"],
+  "git.archive_on_merge": ["user", "workspace-local"],
+  "git.fetch_submodules": ["user", "workspace-local"],
+
+  "prompts.general": ["user", "workspace-local"],
+  "prompts.code_review": ["user", "repo-local", "workspace-local"],
+  "prompts.create_pr": ["user", "repo-local", "workspace-local"],
+  "prompts.fix_errors": ["user", "repo-local", "workspace-local"],
+  "prompts.rename_branch": ["user", "repo-local", "workspace-local"],
+  "prompts.resolve_merge_conflicts": ["user", "repo-local", "workspace-local"],
+
+  "design.directory": ["user"],
+  "design.directory_id": ["user"],
+  "design.repository_style_builds": ["user", "repo-local", "workspace-local"],
+  "design.style_builds": ["user", "repo-local", "workspace-local"],
+
+  "models.review": ["user", "workspace-local"],
+  "models.review_effort": ["user", "workspace-local"],
+  "models.review_fast": ["user", "workspace-local"],
+  "workspaces.path": ["user"],
+  "env_files": ["user"],
+  "file_include_globs": ["user"],
+  "tool_approvals_enabled": ["user"],
+};
 
 function lookupDefault(path: readonly string[]): unknown {
   let node: unknown = DEFAULT_SETTINGS;
@@ -163,10 +228,98 @@ export const SETTINGS_REGISTRY: readonly SettingKey[] = SPECS.map(([dotted, kind
     page,
     ...(fallback !== undefined ? { default: fallback } : {}),
     ...(deprecated ? { deprecated } : {}),
+    ...(path[0] === "github" ? { owner: "electron" as const } : {}),
   };
 });
 
 const BY_KEY = new Map(SETTINGS_REGISTRY.map((entry) => [entry.key, entry]));
+
+const FILE_HELD_PATHS: Readonly<Record<StoredSettingsLayer, ReadonlyArray<readonly string[]>>> = (() => {
+  const out: Record<StoredSettingsLayer, Array<readonly string[]>> = { user: [], "repo-local": [], "workspace-local": [] };
+  for (const [dotted, layers] of Object.entries(FILE_HELD_UNTIL_SCREEN)) {
+    const entry = SETTINGS_REGISTRY.find((candidate) => candidate.path.join(".") === dotted);
+    if (!entry) throw new Error(`FILE_HELD_UNTIL_SCREEN names an unregistered setting: ${dotted}`);
+    for (const layer of layers) {
+      if (!entry.layers.includes(layer)) throw new Error(`FILE_HELD_UNTIL_SCREEN names ${dotted} in a layer it is not stored in: ${layer}`);
+      out[layer].push(entry.path);
+    }
+  }
+  return out;
+})();
+
+/** The values of `doc` that live in its `layer` file because they have no screen there yet; empty when it has none. */
+export function settingsHeldUntilScreen(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out: RawSettingsDoc = {};
+  for (const path of FILE_HELD_PATHS[layer]) {
+    const value = readPath(doc, path);
+    if (value === undefined || value === null) continue;
+    writePath(out, path, cloneSettingsValue(value, false));
+  }
+  return out;
+}
+
+/** `doc` without the values that have no screen yet in `layer`, for zeros.db. */
+export function withoutSettingsHeldUntilScreen(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = cloneSettingsDoc(doc);
+  for (const path of FILE_HELD_PATHS[layer]) if (readPath(out, path) !== undefined) removePath(out, path);
+  return out;
+}
+
+/**
+ * `stored` with every value that has no screen yet in `layer` taken from `file` alone: a copy zeros.db kept from an
+ * earlier import is ignored, so removing a value from the file removes it.
+ */
+export function withSettingsHeldUntilScreen(stored: RawSettingsDoc, file: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = withoutSettingsHeldUntilScreen(stored, layer);
+  for (const path of FILE_HELD_PATHS[layer]) {
+    const value = readPath(file, path);
+    if (value !== undefined && value !== null) writePath(out, path, cloneSettingsValue(value, false));
+  }
+  return out;
+}
+
+/**
+ * A file patch turning `before`'s values that have no screen yet in `layer` into `after`'s; null when they are the same.
+ * A removed value is a `null` leaf; a table value is replaced, not merged, so its removed keys go too.
+ */
+export function settingsHeldUntilScreenPatch(
+  before: RawSettingsDoc,
+  after: RawSettingsDoc,
+  layer: StoredSettingsLayer,
+): RawSettingsDoc | null {
+  const patch: RawSettingsDoc = {};
+  let changed = false;
+  for (const path of FILE_HELD_PATHS[layer]) {
+    const from = readPath(before, path) ?? null;
+    const to = readPath(after, path) ?? null;
+    if (isDeepStrictEqual(from, to)) continue;
+    writePath(patch, path, replacementPatch(from, to));
+    changed = true;
+  }
+  return changed ? patch : null;
+}
+
+function replacementPatch(previous: unknown, next: unknown): unknown {
+  if (!isPlainObject(next)) return cloneSettingsValue(next, false);
+  const old = isPlainObject(previous) ? previous : {};
+  const out: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    out[key] = Object.hasOwn(next, key) ? replacementPatch(old[key], next[key]) : null;
+  }
+  // A table that was not one before replaces the old value wholesale.
+  return isPlainObject(previous) ? out : cloneSettingsValue(next, false);
+}
+
+/** Set a leaf, creating the tables on its path; a non-table in the way is replaced. */
+function writePath(doc: RawSettingsDoc, path: readonly string[], value: unknown): void {
+  let node: Record<string, unknown> = doc;
+  for (const part of path.slice(0, -1)) {
+    if (!isPlainObject(node[part])) node[part] = {};
+    node = node[part] as Record<string, unknown>;
+  }
+  node[path[path.length - 1]!] = value;
+}
 
 export function settingKey(key: string): SettingKey | undefined {
   return BY_KEY.get(key);

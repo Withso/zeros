@@ -79,6 +79,23 @@ function tableColumnsForTest(
 }
 
 describe("Zeros DB — migration ladder data safety (forward-only)", () => {
+  it("v52 adds an empty workspaces.pr_title and keeps existing rows", () => {
+    const db = new Database(":memory:");
+    try {
+      applyUpTo(db, 51);
+      db.prepare(`INSERT INTO workspaces (id, repo_slug, repo_root, branch, base_branch, path, status, created_at, pr_number, pr_state, pr_url)
+        VALUES ('ws-1', 'acme/web', '/r', 'b', 'main', '/w', 'in-review', 1, 7, 'ready', 'https://github.com/acme/web/pull/7')`).run();
+      runMigrations(db);
+      expect(appliedVersions(db)).toContain(52);
+      expect(tableColumnsForTest(db, "workspaces").has("pr_title")).toBe(true);
+      expect(db.prepare("SELECT pr_number, pr_url, pr_title FROM workspaces WHERE id = 'ws-1'").get()).toEqual({
+        pr_number: 7, pr_url: "https://github.com/acme/web/pull/7", pr_title: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it("v51 adds the This computer MCP tables without touching existing rows or cascading from repos", () => {
     const db = new Database(":memory:");
     try {
@@ -112,6 +129,9 @@ describe("Zeros DB — migration ladder data safety (forward-only)", () => {
       db.prepare("INSERT INTO mcp_accounts (id, server_id, is_default) VALUES ('acct', ?, 1)").run(server);
       db.prepare("INSERT INTO mcp_account_repos (server_id, repo_id, account_id) VALUES (?, 'proj_x', 'acct')").run(server);
       db.prepare("INSERT INTO mcp_server_repo_exclusions (server_id, repo_id) VALUES (?, 'proj_y')").run(server);
+      db.prepare("INSERT INTO mcp_server_new_repos_off (server_id) VALUES (?)").run(server);
+      db.prepare("INSERT INTO mcp_server_repo_inclusions (server_id, repo_id) VALUES (?, 'proj_x')").run(server);
+      db.prepare("INSERT INTO mcp_server_checks (server_id, connection, status) VALUES (?, '[]', 'needs-auth')").run(server);
       db.prepare("INSERT INTO mcp_chat_notices (chat_id, server_key, reason) VALUES ('chat-1', ?, 'failed')").run(server);
       // A pruned repos row keeps its repository-only servers and choices.
       db.prepare("DELETE FROM repos WHERE id = 'proj_x'").run();
@@ -122,7 +142,7 @@ describe("Zeros DB — migration ladder data safety (forward-only)", () => {
       expect(db.prepare("SELECT COUNT(*) AS c FROM mcp_chat_notices").get()).toEqual({ c: 0 });
       // A hard delete of a server cascades to its accounts, choices and exclusions.
       db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(server);
-      for (const table of ["mcp_accounts", "mcp_account_repos", "mcp_server_repo_exclusions"]) {
+      for (const table of ["mcp_accounts", "mcp_account_repos", "mcp_server_repo_exclusions", "mcp_server_new_repos_off", "mcp_server_repo_inclusions", "mcp_server_checks"]) {
         expect(db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get()).toEqual({ c: 0 });
       }
       // Shape checks: a remote server needs a URL and no command.

@@ -99,7 +99,7 @@ describe("an instance whose component is gone", () => {
     expect(source).toContain("data-design-component-missing=");
   });
 
-  it("is named zd-<name> in Layers and in the selection path, not Frame", () => {
+  it("is named zd-<name> in Layers, not Frame", () => {
     const node = (oid: string, tag: string, name = tag) => ({ oid, tag, name, children: [] });
     expect(designLayerDisplayName(frame, node("gone", "zd-chip"))).toBe("zd-chip");
     expect(designLayerDisplayName(frame, { ...node("gone", "zd-chip"), layerName: "Status" })).toBe("zd-chip");
@@ -112,7 +112,6 @@ describe("an instance whose component is gone", () => {
     const panels = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-workspace-sidebar-panels.tsx"), "utf8");
     // Names follow the subscribed snapshot, so renaming a main renames its instances' rows.
     expect(panels).toContain("displayName={designLayerDisplayName(frame, layer.node, mainTitle)}");
-    expect(panels).toContain("designLayerDisplayName(selectedFrame, node, mainTitle)");
     expect(panels).toContain("designPresentedFrame(row.frame)");
     expect(panels).toContain("designComponentIdentityLabel(presentation.label, shownVariant)");
     expect(panels).not.toContain("peekSnapshot(workspaceId).data?.frames");
@@ -222,7 +221,10 @@ describe("a frame whose source cannot be read", () => {
     expect(labelled).not.toContain('data-design-frame-problem="load-error"');
     const mark = renderToStaticMarkup(createElement(DesignFrameProblemMark, { message: "The registered Design source is unavailable." }));
     expect(mark).toContain('data-design-frame-problem="load-error"');
-    expect(mark).toContain('title="The registered Design source is unavailable."');
+    // The app Tooltip offers the reason (D8): no native title chip.
+    expect(mark).toContain('aria-label="Couldn’t load this frame. The registered Design source is unavailable."');
+    expect(mark).not.toContain("title=");
+    expect(html).not.toContain("title=");
     const label = renderToStaticMarkup(createElement(DesignFrameProblemLabel, { title: "QA Chip", message: "gone" }));
     expect(label).toContain("QA Chip");
     expect(label).toContain('data-design-frame-problem="load-error"');
@@ -267,11 +269,11 @@ describe("a component whose options do not apply", () => {
     expect(designFrameOptionsProblem(frame)).toBe(designFrameOptionsProblem(frame));
   });
 
-  it("is a closed mark kind carrying the reason as its title and accessible name", () => {
+  it("is a closed mark kind carrying the reason as its accessible name, with no native title", () => {
     const message = "These controls could not be applied. The frame shows its last good render.";
     const mark = renderToStaticMarkup(createElement(DesignFrameProblemMark, { kind: "options-not-applied", message }));
     expect(mark).toContain('data-design-frame-problem="options-not-applied"');
-    expect(mark).toContain(`title="${message}"`);
+    expect(mark).not.toContain("title=");
     expect(mark).toContain(`aria-label="${message}"`);
     expect(mark).toContain("text-red-text");
   });

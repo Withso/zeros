@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { appDocumentPolicy } from "../app-document-security";
+import { expect, it, vi } from "vitest";
+import { appDocumentPolicy, installAppDocumentPermissions } from "../app-document-security";
 
 it("uses exact development origins and native main-frame ownership", () => {
   const policy = appDocumentPolicy({ devUrl: "http://localhost:5193", documentUrl: "file:///app/dist/index.html" });
@@ -22,4 +22,49 @@ it("accepts only the packaged document with proven frame identity", () => {
   }
   expect(policy.request({ ...request, currentUrl: "file:///tmp/other.html" })).toBe(false);
   expect(policy.request({ ...request, isMainFrame: undefined })).toBe(false);
+});
+
+// The default session outlives the main window: Electron still consults its permission handlers while the app quits,
+// after the window is destroyed, when reading `win.webContents` throws "Object has been destroyed".
+function fakeMainWindow() {
+  let destroyed = false;
+  const contents = {
+    isDestroyed: () => destroyed,
+    mainFrame: { url: "file:///app/dist/index.html" },
+    session: {
+      request: null as null | ((...args: unknown[]) => void),
+      check: null as null | ((...args: unknown[]) => boolean),
+      setPermissionRequestHandler(handler: (...args: unknown[]) => void) { this.request = handler; },
+      setPermissionCheckHandler(handler: (...args: unknown[]) => boolean) { this.check = handler; },
+    },
+  };
+  const win = {
+    isDestroyed: () => destroyed,
+    get webContents() {
+      if (destroyed) throw new TypeError("Object has been destroyed");
+      return contents;
+    },
+  };
+  return { win, contents, destroy: () => { destroyed = true; } };
+}
+
+it("denies, without throwing, permission asks that arrive after the main window is destroyed", () => {
+  const policy = appDocumentPolicy({ documentUrl: "file:///app/dist/index.html" });
+  const frameAsks = { request: vi.fn(() => false), check: vi.fn(() => false), popup: vi.fn() };
+  const { win, contents, destroy } = fakeMainWindow();
+  installAppDocumentPermissions(win as never, policy, frameAsks);
+  const details = { isMainFrame: true, requestingUrl: "file:///app/dist/index.html" };
+
+  const live = vi.fn();
+  contents.session.request!(contents, "fullscreen", live, details);
+  expect(live).toHaveBeenCalledWith(true);
+  expect(contents.session.check!(contents, "fullscreen", "file://", details)).toBe(true);
+
+  destroy();
+  const late = vi.fn();
+  expect(() => contents.session.request!(contents, "fullscreen", late, details)).not.toThrow();
+  expect(late).toHaveBeenCalledWith(false);
+  expect(contents.session.check!(contents, "fullscreen", "file://", details)).toBe(false);
+  expect(contents.session.check!(null, "fullscreen", "file://", details)).toBe(false);
+  expect(frameAsks.request).not.toHaveBeenCalled();
 });

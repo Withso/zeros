@@ -155,7 +155,11 @@ export async function runSimulatorTabSmoke({ page, check, harnessBase }) {
   await expect(agentBar).toBeVisible();
   await expect(agentBar).toContainText("Codex");
   await expect(agentBar).toContainText("is using iPad Air 11-inch (M3)");
-  await expect(agentBar).toContainText("esc");
+  // Esc is announced on Stop, never drawn as a keycap.
+  await expect(agentBar).not.toContainText("esc");
+  await expect(
+    agentBar.getByRole("button", { name: "Stop Codex" }),
+  ).toHaveAttribute("aria-keyshortcuts", "Escape");
   for (const control of [home, rotate, dark]) await expect(control).toBeDisabled();
   expect(await harness("reveals")).toBe(1);
   expect(await harness("simulatorTabs")).toEqual([{ deviceId: IPAD, active: true }]);

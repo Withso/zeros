@@ -1,0 +1,99 @@
+// The tab store follows the app: ordinary navigation lands in the tab on
+// screen, and only a boot or an organization switch brings an open tab forward.
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const stubStore = new Map<string, string>();
+(globalThis as Record<string, unknown>).localStorage = {
+  getItem: (key: string) => stubStore.get(key) ?? null,
+  setItem: (key: string, value: string) => void stubStore.set(key, value),
+  removeItem: (key: string) => void stubStore.delete(key),
+  clear: () => stubStore.clear(),
+};
+(globalThis as Record<string, unknown>).window = {
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  addEventListener: () => {},
+  localStorage: globalThis.localStorage,
+};
+
+import { setActiveOrganizationSelection } from "../../features/team/active-team";
+import { useWorkspaceStore } from "../../state/workspace-store";
+import { leaveSettingsInShellTab } from "../shell-tabs-actions";
+import { connectShellTabs, getShellTabs, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
+import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
+import type { SidebarHistoryScope } from "../sidebar-navigation-history";
+
+const scope: SidebarHistoryScope = { projects: [], workspaces: [], pendingCreates: [] };
+const dispatch = (action: Parameters<ReturnType<typeof useWorkspaceStore.getState>["dispatch"]>[0]) =>
+  useWorkspaceStore.getState().dispatch(action);
+const navigator = { dispatch, openWorkspace: () => {} };
+const strip = () => {
+  const { tabs, activeId } = getShellTabs();
+  return { kinds: tabs.map((tab) => tab.destination.kind), active: tabs.findIndex((tab) => tab.id === activeId) };
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+  resetShellTabsForTests();
+});
+afterEach(() => {
+  setActiveOrganizationSelection(null, null);
+  resetShellTabsForTests();
+  vi.useRealTimers();
+});
+
+it("ends an organization switch's sync even when its restore changes nothing", () => {
+  stubStore.set(SHELL_TABS_STORAGE_PREFIX + "org-b", JSON.stringify({
+    tabs: [
+      { id: "c", destination: { kind: "customize" } },
+      { id: "d", destination: { kind: "dashboard" } },
+    ],
+    activeId: "d",
+  }));
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  setActiveOrganizationSelection("org-b", false);
+  // Home was already on screen: the restore leaves the store as it was.
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+  vi.runAllTimers();
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
+  // Customize lands in the Home tab on screen, not in the other Customize tab.
+  expect(strip()).toEqual({ kinds: ["customize", "customize"], active: 1 });
+});
+
+it("Back on a Settings tab returns that tab to its own page", () => {
+  stubStore.set(SHELL_TABS_STORAGE_PREFIX + "personal", JSON.stringify({
+    tabs: [
+      { id: "t1", destination: { kind: "dashboard" } },
+      { id: "t2", destination: { kind: "customize" } },
+    ],
+    activeId: "t1",
+  }));
+  resetShellTabsForTests();
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  showShellTab("t2");
+  expect(useWorkspaceStore.getState().activePage).toBe("customize");
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  expect(strip()).toEqual({ kinds: ["settings", "settings"], active: 1 });
+
+  // The store's one return origin is now t2's Customize; t1 came from Home.
+  showShellTab("t1");
+  expect(leaveSettingsInShellTab()).toBe(true);
+  expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+  expect(strip()).toEqual({ kinds: ["dashboard", "settings"], active: 0 });
+
+  // Showing t2 again captured Home as the store's origin; t2 still goes back
+  // to its own Customize.
+  showShellTab("t2");
+  expect(leaveSettingsInShellTab()).toBe(true);
+  expect(useWorkspaceStore.getState().activePage).toBe("customize");
+});
+
+it("leaves Settings to the store when the tab opened Settings itself", () => {
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  // The store's own origin keeps the chat, repository and organization checks.
+  expect(leaveSettingsInShellTab()).toBe(false);
+});

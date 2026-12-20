@@ -13,6 +13,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { COMPOSER_SURFACE_CLS } from "@/renderer/features/agent/composer-shell";
 import type { ReviewDraftStore } from "./review-draft-store";
 import { revealBottomSoon } from "./review-composer-reveal";
+import { useReviewMentions } from "./review-composer-mentions";
 
 /** The agent composer's look for review drafts: its surface with an edge
  *  that stays put on focus, the range as its title, a borderless 13/20
@@ -32,6 +33,7 @@ export function ReviewComposer({
   destination,
   notice,
   variant = "card",
+  mentionCwd,
 }: {
   store: ReviewDraftStore;
   draftKey: string;
@@ -51,6 +53,8 @@ export function ReviewComposer({
   /** A reply box takes the reply field's place beside your avatar: 6px
    *  corners, a two-line area and a tighter footer. */
   variant?: "card" | "reply";
+  /** The workspace whose files @ lists; none turns the list off. */
+  mentionCwd?: string | null;
 }) {
   const reply = variant === "reply";
   const id = useId();
@@ -86,12 +90,26 @@ export function ReviewComposer({
     cancelReveal.current = revealBottomSoon(footer.current, form.current);
   }, [draft.body]);
   useEffect(() => () => cancelReveal.current(), []);
+  const mentions = useReviewMentions({
+    cwd: mentionCwd,
+    active: active && !readOnly,
+    body: draft.body,
+    textarea,
+    setBody: (body) => {
+      typed.current = true;
+      store.setBody(draftKey, body);
+    },
+  });
   const submit = useCallback(() => {
     if (!active || readOnly) return;
     void store.submit(draftKey, onSubmit).then((result) => {
       if (result === "submitted") onSubmitted?.();
     });
   }, [active, readOnly, store, draftKey, onSubmit, onSubmitted]);
+  const cancel = () => {
+    store.discard(draftKey);
+    onCancel();
+  };
 
   return (
     <form
@@ -101,7 +119,7 @@ export function ReviewComposer({
       aria-busy={draft.busy || undefined}
       className={cn(
         COMPOSER_SURFACE_CLS,
-        "flex min-w-0 flex-col border font-sans",
+        "relative flex min-w-0 flex-col border font-sans",
         reply ? "rounded-md" : "rounded-lg",
       )}
       onSubmit={(event) => {
@@ -113,7 +131,7 @@ export function ReviewComposer({
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!draft.busy) onCancel();
+          if (!draft.busy) cancel();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           event.stopPropagation();
@@ -149,11 +167,18 @@ export function ReviewComposer({
         )}
         disabled={!active}
         readOnly={readOnly}
+        {...mentions.textareaProps}
         onChange={(event) => {
           typed.current = true;
           store.setBody(draftKey, event.target.value);
+          mentions.track(event.currentTarget);
+        }}
+        onSelect={(event) => mentions.track(event.currentTarget)}
+        onKeyDown={(event) => {
+          mentions.onKeyDown(event);
         }}
       />
+      {mentions.popover}
       {draft.error && (
         <p
           id={`${id}-error`}
@@ -179,7 +204,7 @@ export function ReviewComposer({
           type="button"
           variant="ghost"
           disabled={draft.busy || !active}
-          onClick={onCancel}
+          onClick={cancel}
         >
           Cancel
         </Button>

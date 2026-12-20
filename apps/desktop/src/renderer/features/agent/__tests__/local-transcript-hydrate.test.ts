@@ -24,6 +24,7 @@ import {
   LocalTranscriptPerformanceTracker,
   LOCAL_TRANSCRIPT_PERFORMANCE_MARKS,
 } from "../local-transcript-performance";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let hydrateSource = "", reconcileSource = "", resetContextSource = "", prepareSource = "", cacheSubscriptionSource = "";
@@ -92,6 +93,7 @@ function harness(connected = true, benchmarkEnabled = false) {
     "flushBubbleRef", "authPromptsRef", "turnProducedOutputRef", "announcedDirsRef", "promptActivityRef", "conversationResetFlightsRef"];
   const refs = Object.fromEntries(resetMaps.map(name => [name, { current: new Map() }]));
   Object.assign(context, refs);
+  Object.assign(context, remoteGuardGlobals(context));
   vm.runInNewContext(code, context);
   Object.assign(context, {
     useSessionsStore, rememberLocalTranscript, rememberTranscript, isLocalTranscriptChat, rememberEmptyLocalChat, forgetEmptyLocalChat,

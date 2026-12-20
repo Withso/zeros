@@ -17,7 +17,6 @@ import {
   type DesignWorkspaceSnapshotWire,
   type Workspace,
 } from "../../platform/git";
-import { type DesignMotionPropertyRequest } from "./design-motion-timeline";
 import type { DesignAgentBrief } from "./design-agent-brief";
 
 
@@ -53,13 +52,10 @@ export interface DesignCanvasProps {
   allowPassiveSelection: boolean;
   /** Concrete workspace-owned color, or the resolved --design-canvas-bg default. */
   canvasBackground: string;
-  motionTimelineOpen: boolean;
-  motionPropertyRequest: DesignMotionPropertyRequest | null;
-  onMotionTimelineOpenChange: (open: boolean) => void;
-  onMotionPropertyRequestHandled: (id: number) => void;
-  onMotionPropertiesChange: (properties: readonly string[]) => void;
   onDeleteFrame: (frame: DesignCanvasFrameWire) => Promise<void>;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
+  /** The Design toolbar slot for tools whose state the canvas owns. */
+  headerActions?: HTMLElement | null;
   /** Open a workspace file in Files; a link card's only destination. */
   onOpenFile?: (path: string) => void;
 }
@@ -68,7 +64,6 @@ export interface DesignInspectorProps {
   workspaceId: string | null;
   pages?: DesignPageSummary[];
   activePageId?: string;
-  pageFrames?: readonly Pick<DesignCanvasFrameWire, "file" | "frameId">[];
   folder: string | null;
   /** Selected frame document, or null for an empty canvas selection. */
   frame: DesignCanvasFrameWire | null;
@@ -87,15 +82,15 @@ export interface DesignInspectorProps {
   active: boolean;
   canvasBackground: string;
   onCanvasBackgroundChange: (value: string) => void;
-  motionTimelineOpen: boolean;
-  motionProperties: readonly string[];
-  onOpenMotionTimeline: (property?: string, value?: string) => void;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** Sends a brief to a new agent chat ("Ask agent to change"); absent
    * where no agent chat is available. */
   onAskAgent?: (brief: DesignAgentBrief) => void;
   /** The side panel is shown; a hidden one mounts no Options rows. */
   panelVisible?: boolean;
+  /** The panel shows its Layers tab in place of the inspector's own. */
+  layersShown?: boolean;
+  onLayersShownChange?: (shown: boolean) => void;
   /** True while the selection changed and the panel still shows the previous
    * one; its edits must not write to a layer the user has left. A ref, read
    * at edit time, so the hold costs the panel no render. */

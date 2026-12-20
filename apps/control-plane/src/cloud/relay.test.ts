@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { EventEmitter } from "node:events";
@@ -14,6 +15,8 @@ import { newCloudV2Token } from "./tokens.js";
 import { HttpError } from "../authz.js";
 import { APP_ACCESS_SAFETY_MS } from "./app-access-cache.js";
 import { WorkerSessionCache } from "./worker-session-cache.js";
+import { WorkerDialBackoff } from "./worker-dial-backoff.js";
+import { DeployDrain } from "./deploy-drain.js";
 
 const workspaceId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const ticket = newCloudV2Token("connect").token;
@@ -193,6 +196,173 @@ describe("cloud v2 relay", () => {
     expect(deps.workerRoute).toHaveBeenCalledTimes(2);
   });
 
+  describe("a boot that has been replaced, or a workspace that is stopping", () => {
+    const oldBoot = "11111111-1111-4111-8111-111111111111", newBoot = "22222222-2222-4222-8222-222222222222";
+    /** A server that answers every upgrade with `status` after `delayMs`, counting what it was asked. */
+    const answering = async (status: number, delayMs: number) => {
+      const server = createServer();
+      let dials = 0;
+      server.on("upgrade", (_request, socket) => {
+        dials++;
+        const timer = setTimeout(() => socket.end(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`), delayMs);
+        socket.on("close", () => clearTimeout(timer)); socket.on("error", () => {});
+      });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, dials: () => dials,
+        close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
+    };
+
+    it("stops dialing a boot whose worker refused its grant, and dials the new boot once its hello lands", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+      // The VM's worker restarted: it refuses the old boot's grant until the control plane learns the new boot.
+      let current = oldBoot;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl,
+        token: "synthetic-port-token", bootId: current }));
+      deps.mintWorkerToken = (_id, boot) => boot === newBoot ? "synthetic-grant" : "synthetic-old-boot";
+      let stale = 0;
+      workerServer.options.verifyClient = ({ req }) => {
+        if (req.headers["x-zeros-worker-auth"] === "synthetic-grant") return true;
+        stale++; return false;
+      };
+      deps.logger = { warn: vi.fn() };
+      await app();
+      await expect.poll(() => stale).toBe(1);
+      // The route is read again at once and still names the old boot: no further dial to it, never the worker's 429.
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(stale).toBe(1);
+      expect(connectedWorkers).toHaveLength(0);
+      current = newBoot;
+      relay.hintBoot(workspaceId);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 500 });
+      expect(stale).toBe(1);
+      expect(deps.logger.warn).toHaveBeenCalledExactlyOnceWith("[cloud-v2] carrier dial", expect.objectContaining({ reason: "refused", status: 401, bootId: oldBoot }));
+    });
+
+    it("stops dialing for an app once a failed dial finds the workspace stopping", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+      const gateway = await answering(502, 2_100);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const client = await app();
+        const closed = new Promise<number>(resolve => client.once("close", code => resolve(code)));
+        await expect.poll(() => gateway.dials()).toBe(1);
+        state = "stopping";
+        expect(await closed).toBe(1013);
+        expect(gateway.dials()).toBe(1);
+        expect(deps.workerRoute).toHaveBeenCalledTimes(2);
+      } finally { await gateway.close(); }
+    }, 10_000);
+
+    it("keeps a stopping workspace's Stop through a brief gateway 502, so its worker can still flush and ack it", async () => {
+      // A worker restarting inside its VM answers 502 for a few seconds; its Stop flushes the turn's final rows.
+      state = "stopping";
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      let dials = 0;
+      workerServer.options.verifyClient = (_info, done) => { if (++dials === 1) done(false, 502); else done(true); };
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw)) as { t?: string; id?: string };
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(true);
+      expect(dials).toBe(2);
+    });
+
+    it("ends a stopping workspace's Stop once its machine has refused it for the bounded time", async () => {
+      state = "stopping"; deps.stopUnreachableMs = 300;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 20);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(false);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(gateway.dials()).toBeGreaterThan(2);
+      } finally { await gateway.close(); }
+    });
+
+    it("ends a stopping workspace's Stop after one dial that alone took the bounded time", async () => {
+      state = "stopping"; deps.stopUnreachableMs = 300;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 400);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(false);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(gateway.dials()).toBe(1);
+      } finally { await gateway.close(); }
+    });
+
+    it("keeps its route and dials on when a reread fails, and connects once the worker answers", async () => {
+      // A transient database error is no evidence the workspace stopped or its boot was replaced.
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), routeRefreshMs: 50 });
+      relay.close(); relay = new CloudV2Relay(deps);
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        if (++reads === 2) throw new Error("synthetic database outage");
+        return { workspace: workspace(state), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId };
+      });
+      const until = Date.now() + 400;
+      workerServer.options.verifyClient = (_info, done) => { if (Date.now() < until) done(false, 502); else done(true); };
+      const client = await app();
+      let closed: number | undefined;
+      client.once("close", code => { closed = code; });
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 3_000 });
+      expect(reads).toBeGreaterThanOrEqual(3);
+      expect(closed).toBeUndefined();
+    });
+
+    it("still closes the app 1013 after one read when the connect's first route read throws", async () => {
+      // With no route read yet there is nothing to keep: the room is revoked, as before.
+      Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+      relay.close(); relay = new CloudV2Relay(deps);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => { throw new Error("synthetic database outage"); });
+      const client = await app();
+      const closed = new Promise<[number, string]>(resolve => client.once("close", (code, reason) => resolve([code, String(reason)])));
+      expect(await closed).toEqual([1013, "workspace_verification_unavailable"]);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(deps.workerRoute).toHaveBeenCalledTimes(1);
+      expect(connectedWorkers).toHaveLength(0);
+    });
+
+    it("ends a stopping workspace's Stop within its bound plus two retry delays, at the production retry delays", async () => {
+      // The bound is when a failure may first spend the route; the Stop ends at the next attempt after that failure.
+      delete deps.retryBaseMs; delete deps.retryMaxMs;
+      state = "stopping"; deps.stopUnreachableMs = 1_000;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 0);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 10_000)).toBe(false);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+        expect(Date.now() - started).toBeLessThan(1_000 + 2 * 2_000 + 500);
+      } finally { await gateway.close(); }
+    }, 10_000);
+
+    it("reads the route a few times, backing off, while its worker fails fast for a whole window", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), routeRefreshMs: 100, connectWindowMs: 2_000 });
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 0);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const client = await app();
+        const closed = new Promise<number>(resolve => client.once("close", code => resolve(code)));
+        expect(await closed).toBe(1013);
+        // Refreshed after 100, 200, 400 and 800 ms of failures (then capped), not every 100 ms.
+        expect(gateway.dials()).toBeGreaterThan(20);
+        expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeLessThanOrEqual(7);
+      } finally { await gateway.close(); }
+    }, 10_000);
+  });
+
   it("reports a closed gateway failure to recovery, then clears it on a successful carrier", async () => {
     const refused = createServer();
     refused.on("upgrade", (_request, socket) => socket.end("HTTP/1.1 502 Bad Gateway\r\nX-Private: synthetic-private-canary\r\nContent-Length: 0\r\n\r\n"));
@@ -209,6 +379,384 @@ describe("cloud v2 relay", () => {
       expect(deps.logger.warn).toHaveBeenCalledWith("[cloud-v2] carrier dial", expect.objectContaining({ reason: "gateway", statusClass: "5xx", status: 502, responseBodyClass: "empty" }));
       expect(JSON.stringify(vi.mocked(deps.logger.warn).mock.calls)).not.toMatch(/synthetic-private|synthetic-port|synthetic-grant/);
     } finally { await new Promise<void>(resolve => refused.close(() => resolve())); }
+  });
+
+  describe("dial backoff across opens of a dead worker", () => {
+    let dead: { url: string; dials: () => number; close: () => Promise<void> };
+    let now: number;
+    // A route that accepts TCP and never answers: each dial waits out its whole connect window.
+    const hanging = async () => {
+      const accepted: Socket[] = [];
+      const tcp = createTcpServer(socket => { accepted.push(socket); socket.on("error", () => {}); });
+      await new Promise<void>(resolve => tcp.listen(0, "127.0.0.1", resolve));
+      return { url: `http://127.0.0.1:${(tcp.address() as AddressInfo).port}`, dials: () => accepted.length,
+        close: () => new Promise<void>(resolve => { for (const socket of accepted) socket.destroy(); tcp.close(() => resolve()); }) };
+    };
+    const closed = (ws: WebSocket) => new Promise<[number, string]>(resolve => {
+      if (ws.readyState === WebSocket.CLOSED) resolve([0, "already closed"]);
+      ws.once("close", (code, reason) => resolve([code, String(reason)]));
+    });
+    const open = async (explicit: boolean) => { ticketWake = explicit; const ws = await app(); return closed(ws); };
+    let bootId: string;
+
+    beforeEach(async () => {
+      dead = await hanging(); now = 1_000_000; bootId = workspaceId; deps.timing = vi.fn();
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId }));
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 200, dialBackoff: new WorkerDialBackoff({ now: () => now, random: () => 1 }) });
+    });
+    afterEach(async () => { await dead.close(); });
+
+    it("shares one dial among concurrent opens", async () => {
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: new WorkerDialBackoff({ now: () => now }) });
+      ticketWake = false;
+      const clients = await Promise.all([app(), app(), app()]);
+      expect(await Promise.all(clients.map(closed))).toEqual(Array(3).fill([1013, "workspace_starting"]));
+      expect(dead.dials()).toBe(1);
+    });
+
+    it("fails passive opens inside the window without dialing, with the same close, and grows the window", async () => {
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(1);
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(1);
+      now += 2_000;
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      now += 2_000;
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      relay.close();
+      expect(deps.timing).toHaveBeenCalledWith(expect.objectContaining({ phase: "relay_window", counters: expect.objectContaining({ dialsHeldBack: 2 }) }));
+    });
+
+    it("dials again at once after worker activity, a ready hint or a new boot", async () => {
+      await open(false);
+      relay.workerActive(workspaceId);
+      await open(false);
+      expect(dead.dials()).toBe(2);
+      relay.hintReady(workspaceId);
+      await open(false);
+      expect(dead.dials()).toBe(3);
+      bootId = "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
+      await open(false);
+      expect(dead.dials()).toBe(4);
+      await open(false);
+      expect(dead.dials()).toBe(4);
+    });
+
+    it("lets one explicit open through the window, and its failure keeps passive opens held back", async () => {
+      await open(false);
+      expect(await open(true)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+    });
+
+    it("still dials for Stop inside the window", async () => {
+      await open(false);
+      expect(await relay.stopWorkspace(workspace("running"), 400)).toBe(false);
+      expect(dead.dials()).toBe(2);
+    });
+
+    it("gives an open that joins a connect its own deadline", async () => {
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: new WorkerDialBackoff({ now: () => now }) });
+      ticketWake = false;
+      const started = Date.now();
+      const first = closed(await app());
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 250 - Date.now())));
+      const joined = Date.now();
+      const late = closed(await app());
+      expect(await first).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - started).toBeLessThan(800);
+      expect(await late).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - joined).toBeGreaterThanOrEqual(550);
+    });
+
+    it("bounds each shared connect window while passive opens keep arriving, carrying later opens with their own deadlines", async () => {
+      const backoff = new WorkerDialBackoff();
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      relay.close(); relay = new CloudV2Relay({ ...deps, liveRecovery: recovery, connectWindowMs: 300, dialBackoff: backoff });
+      ticketWake = false;
+      const lives: Array<Promise<[number, string, number]>> = [];
+      const started = Date.now();
+      while (Date.now() - started < 1_200) {
+        const at = Date.now();
+        const ws = await app();
+        lives.push(closed(ws).then(([code, reason]) => [code, reason, Date.now() - at]));
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(backoff.blocked({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId })).toBe(true);
+      expect(recovery.exhausted).toHaveBeenCalledOnce();
+      expect(dead.dials()).toBe(1);
+      expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThan(1);
+      const ended = await Promise.all(lives);
+      expect(ended.length).toBeGreaterThanOrEqual(8);
+      for (const [code, reason, lived] of ended) {
+        expect([code, reason]).toEqual([1013, "workspace_starting"]);
+        expect(lived).toBeGreaterThanOrEqual(280);
+        expect(lived).toBeLessThan(700);
+      }
+    });
+
+    it("bounds a carried open's readiness wait by the time left in its window", async () => {
+      // The first wait finds the worker ready; a later boot has said hello but not applied its configuration.
+      let waits = 0;
+      const waitReady = vi.fn((_workspace: CloudV2Workspace, signal: AbortSignal, ms: number) => waits++ === 0 ? Promise.resolve()
+        : new Promise<void>(resolve => { const timer = setTimeout(resolve, Math.min(ms, 2_000)); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }); }));
+      relay.close(); relay = new CloudV2Relay({ ...deps, waitReady, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const first = closed(await app());
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const joined = Date.now();
+      const carried = closed(await app());
+      expect(await first).toEqual([1013, "workspace_starting"]);
+      expect(await carried).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - joined).toBeLessThan(700);
+      expect(waitReady).toHaveBeenCalledTimes(2);
+      expect(waitReady.mock.calls[1]![2]).toBeLessThanOrEqual(300);
+    });
+
+    it("lets only the first joining Stop extend a window, ending each later Stop at its own deadline", async () => {
+      const waitReady = vi.fn(async () => {});
+      relay.close(); relay = new CloudV2Relay({ ...deps, waitReady, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const passive = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      const stops: Array<Promise<[boolean, number]>> = [];
+      const started = Date.now();
+      while (Date.now() - started < 1_000) {
+        const at = Date.now();
+        stops.push(relay.stopWorkspace(workspace("running"), 5_000).then(ok => [ok, Date.now() - at]));
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(await passive).toEqual([1013, "workspace_starting"]);
+      const ended = await Promise.all(stops);
+      expect(ended.length).toBeGreaterThanOrEqual(8);
+      for (const [ok, lived] of ended) {
+        expect(ok).toBe(false);
+        expect(lived).toBeLessThan(650);
+      }
+      // The open's window ended once its first Stop's deadline passed; later windows read the route again.
+      expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThan(2);
+    });
+
+    it("keeps an explicit open's dial through the hold when it joins a failing dial and is carried", async () => {
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const passive = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      ticketWake = true;
+      const explicit = closed(await app());
+      expect(await passive).toEqual([1013, "workspace_starting"]);
+      await expect.poll(() => dead.dials(), { timeout: 250, interval: 10 }).toBe(2);
+      expect(await explicit).toEqual([1013, "workspace_starting"]);
+    });
+
+    it("keeps proof of life that arrived during the failing dial, however many other workspaces prove themselves", async () => {
+      const backoff = new WorkerDialBackoff({ now: () => now });
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 300, dialBackoff: backoff });
+      ticketWake = false;
+      const client = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      relay.workerActive(workspaceId);
+      for (let i = 0; i < 2_000; i++) relay.workerActive(`other-${i}`);
+      expect(await client).toEqual([1013, "workspace_starting"]);
+      expect(backoff.blocked({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId })).toBe(false);
+    });
+
+    it("does not hold back a route whose connect was abandoned before its window ended", async () => {
+      const port = await new Promise<number>(resolve => {
+        const tcp = createTcpServer().listen(0, "127.0.0.1", () => { const { port } = tcp.address() as AddressInfo; tcp.close(() => resolve(port)); });
+      });
+      const route = { workspace: workspace(state), accessEpoch, url: `http://127.0.0.1:${port}`, token: "synthetic-port-token", bootId };
+      vi.mocked(deps.workerRoute).mockImplementation(async () => route);
+      const backoff = new WorkerDialBackoff();
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      ticketWake = false;
+      const client = await app();
+      await expect.poll(() => vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThanOrEqual(2);
+      client.close();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(backoff.blocked(route)).toBe(false);
+    });
+  });
+
+  describe("passive opens during a dial hold", () => {
+    let healthy: boolean, dials: number;
+    const unanswered: Array<(ok: boolean, status?: number) => void> = [];
+    const route = () => ({ workspace: workspace(state), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId });
+    const closes = (ws: WebSocket) => { const seen: number[] = []; ws.on("close", code => seen.push(code)); return seen; };
+    beforeEach(() => {
+      healthy = false; dials = 0; ticketWake = false;
+      // An unhealthy worker never answers its upgrade, so each dial waits out its connect window.
+      workerServer.options.verifyClient = (_info, done) => { dials++; if (healthy) done(true); else unanswered.push(done); };
+      vi.mocked(deps.workerRoute).mockImplementation(async () => route());
+    });
+    afterEach(() => { for (const done of unanswered.splice(0)) done(false, 503); });
+
+    it("keeps an open made during a hold and connects when the hold ends, inside the Mac's deadline", async () => {
+      // A reported timeline at 1/100 scale: a 60 s connect window fails after four earlier failures and holds the
+      // route for 27 s; the worker recovers; the Mac retries 20 s later and gives up at 120 s.
+      const backoff = new WorkerDialBackoff({ baseMs: 20, maxMs: 300, random: () => 0.5 });
+      for (let i = 0; i < 4; i++) backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: backoff });
+      const started = Date.now();
+      const first = await app();
+      await new Promise<void>(resolve => first.once("close", () => resolve()));
+      expect(backoff.blocked(route())).toBe(true);
+      healthy = true;
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 800 - Date.now())));
+      const retry = await app(), seen = closes(retry);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
+      expect(Date.now() - started).toBeLessThan(1_200);
+      expect(seen).toEqual([]);
+      expect(dials).toBe(2);
+    });
+
+    it("lets Stop end a hold that opens are already waiting on", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw));
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      await app();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      expect(await relay.stopWorkspace(workspace("running"), 1_000)).toBe(true);
+      expect(dials).toBe(1);
+    });
+
+    it("keeps Stop's own deadline when Stop moves the workspace to stopping and closes the Mac waiting on a hold", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw));
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      // The Mac negotiates explicit wake; a passive reopen of it waits on the hold.
+      const mac = await app(true);
+      expect(mac.protocol).toBe(explicitWakeProtocol);
+      const macClosed = new Promise<number>(resolve => mac.once("close", code => resolve(code)));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      state = "stopping";
+      expect(await relay.stopWorkspace(workspace("stopping"), 1_000)).toBe(true);
+      expect(dials).toBe(1);
+      expect(await macClosed).toBe(4009);
+    });
+
+    it("ends a hold once its last open leaves", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, idleMs: 10_000, connectWindowMs: 5_000, dialBackoff: backoff });
+      const rooms = (relay as unknown as { rooms: Map<string, { dialing?: Promise<void> }> }).rooms;
+      const passive = await app();
+      await expect.poll(() => !!rooms.get(workspaceId)?.dialing).toBe(true);
+      passive.close();
+      await expect.poll(() => !!rooms.get(workspaceId)?.dialing, { timeout: 300 }).toBe(false);
+      expect(dials).toBe(0);
+    });
+
+    // A replacement boot ends the hold by itself; on the same boot only the carried explicit dial gets through it.
+    it.each([["a replacement boot", "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11"], ["the same boot", workspaceId]])(
+      "keeps an explicit open's dial and records nothing when the route refresh after its hold crosses the deadline (%s)", async (_case, bootId) => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      // The refresh that first returns this route finishes after the window's deadline.
+      const replacement = () => ({ ...route(), bootId });
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        reads++;
+        if (reads === 1) return route();
+        if (reads === 2) await new Promise(resolve => setTimeout(resolve, 250));
+        return replacement();
+      });
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, waitReady: vi.fn(async () => {}), liveRecovery: recovery, connectWindowMs: 300, dialBackoff: backoff });
+      healthy = true;
+      await app();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(dials).toBe(0);
+      ticketWake = true;
+      await app();
+      // The worker server sees the connection before the relay's dial resolves; the relay clears the hold, then
+      // reports the carrier to live recovery, in one step once its own dial resolves.
+      await vi.waitFor(() => expect(recovery.connected).toHaveBeenCalledWith(replacement()), { timeout: 1_000, interval: 10 });
+      expect(backoff.blocked(replacement())).toBe(false);
+      expect(connectedWorkers).toHaveLength(1);
+      expect(dials).toBe(1);
+      expect(recovery.failed).not.toHaveBeenCalled();
+      expect(recovery.exhausted).not.toHaveBeenCalled();
+    });
+
+    it("holds again when the explicit open that ended a hold leaves during the route refresh", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      workerServer.options.verifyClient = (_info, done) => { dials++; done(false, 503); };
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        reads++;
+        if (reads === 2) await new Promise(resolve => setTimeout(resolve, 250));
+        return route();
+      });
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, waitReady: vi.fn(async () => {}), liveRecovery: recovery, connectWindowMs: 500, dialBackoff: backoff });
+      const passive = await app();
+      const passiveClosed = new Promise<[number, string]>(resolve => passive.once("close", (code, reason) => resolve([code, String(reason)])));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      ticketWake = true;
+      const explicit = await app();
+      await expect.poll(() => reads).toBe(2);
+      explicit.close();
+      expect(await passiveClosed).toEqual([1013, "workspace_starting"]);
+      expect(dials).toBe(0);
+      expect(recovery.exhausted).not.toHaveBeenCalled();
+      expect(backoff.blocked(route())).toBe(true);
+    });
+
+    it("ends a hold for an explicit open that joins it", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      const passive = await app(), seen = closes(passive);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      ticketWake = true;
+      const joined = Date.now();
+      await app();
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
+      expect(Date.now() - joined).toBeLessThan(1_000);
+      expect(dials).toBe(1);
+      expect(seen).toEqual([]);
+    });
+
+    it.each(["workerActive", "hintReady"] as const)("dials at once on %s during a hold, sharing one dial among waiting opens", async proof => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      const opens = await Promise.all([app(), app(), app()]), seen = opens.map(closes);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      const proved = Date.now();
+      relay[proof](workspaceId);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
+      expect(Date.now() - proved).toBeLessThan(1_000);
+      expect(dials).toBe(1);
+      expect(seen.flat()).toEqual([]);
+    });
   });
 
   it("logs each app bridge close with its code and a closed reason, never a free-text one", async () => {
@@ -730,7 +1278,8 @@ describe("cloud v2 relay", () => {
     it("retries a running worker still initializing at sub-second intervals", async () => {
       delete deps.retryBaseMs; delete deps.retryMaxMs;
       let dials = 0;
-      workerServer.options.verifyClient = () => ++dials >= 5;
+      // Not yet serving: a 503, retried. (A refused grant is another boot answering; see the stale boot tests.)
+      workerServer.options.verifyClient = (_info, done) => { if (++dials >= 5) done(true); else done(false, 503); };
       const waits: number[] = [], target = relay as unknown as { retryWait(room: unknown, ms: number): Promise<boolean> };
       vi.spyOn(target, "retryWait").mockImplementation(async (_room, ms) => { waits.push(ms); return false; });
       await app();
@@ -1211,6 +1760,78 @@ describe("cloud v2 relay", () => {
     else expect(frames.find(frame => frame.t === "config")).not.toHaveProperty("mcpServers");
   });
 
+  it.each(["mcp-v1", "mcp-v1,mcp-tool-permissions-v1"])("delivers tool rules only to a worker that enforces them (%s, B16)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const ask = { id: workspaceId, name: "ask", transport: "http" as const, url: "https://mcp.example.test", disabled_tools: ["write"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+    const process = { id: "6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c", name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } };
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers: [ask, process] });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const { tool_permissions: _permissions, ...legacy } = ask;
+    expect(frames.find(frame => frame.t === "config").mcpServers).toEqual(features.includes("mcp-tool-permissions-v1") ? [ask, process] : [legacy]);
+  });
+
+  it.each(["mcp-v1,mcp-tool-permissions-v1", "mcp-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1"])("delivers a member's own tool rules only to a worker that applies them (%s, U9)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const linear = { id: workspaceId, name: "linear", transport: "http" as const, url: "https://mcp.example.test",
+      tool_permissions: { v: 1 as const }, member_tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers: [linear] });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const { member_tool_permissions: _member, ...admin } = linear;
+    expect(frames.find(frame => frame.t === "config").mcpServers).toEqual(features.includes("mcp-member-tool-rules-v1") ? [linear]
+      : [{ ...admin, disabled_tools: ["write"], tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+  });
+
+  it.each(["mcp-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1", "mcp-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-tool-account-v1"])("names each server's account only to a worker that reads it (%s)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const linear = { id: workspaceId, name: "linear", transport: "http" as const, url: "https://mcp.example.test", auth: "oauth" as const,
+      tool_permissions: { v: 1 as const, tools: { write: "ask" as const } }, account: "ada@acme.example" };
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers: [linear] });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const { account: _account, ...unnamed } = linear;
+    expect(frames.find(frame => frame.t === "config").mcpServers).toEqual([features.includes("mcp-tool-account-v1") ? linear : unnamed]);
+  });
+
+  it.each(["mcp-v1", "mcp-v1,mcp-keep-running-v1"])("delivers the servers a running turn may keep only to a worker that supports it (%s, D87)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = ["6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c"];
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers, mcpKeepRunning });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const config = frames.find(frame => frame.t === "config");
+    expect(config.mcpServers).toEqual(mcpServers);
+    if (features.includes("mcp-keep-running-v1")) expect(config.mcpKeepRunning).toEqual(mcpKeepRunning);
+    else expect(config).not.toHaveProperty("mcpKeepRunning");
+  });
+
+  it.each(["mcp-v1", "mcp-v1,mcp-off-here-v1"])("names servers off for this repository only to a worker that supports it (%s, U6)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpOffHere = ["Notion"];
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers, mcpOffHere });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const config = frames.find(frame => frame.t === "config");
+    if (features.includes("mcp-off-here-v1")) expect(config.mcpOffHere).toEqual(mcpOffHere);
+    else expect(config).not.toHaveProperty("mcpOffHere");
+  });
+
   it.each([false, true])("negotiates Creator availability on active config and replaces it after a refresh (supported=%s)", async supported => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1${supported ? ",creator-agent-logins-v1" : ""}`); });
     const original = deps.config;
@@ -1628,6 +2249,40 @@ describe("cloud v2 relay", () => {
       if (supportsBehavior) expect(frame.workspace.behavior).toEqual(behavior);
       else expect(frame.workspace).not.toHaveProperty("behavior");
     }
+  });
+
+  it.each([false, true])("sends the review effort only to a worker that parses it (review-effort=%s)", async supportsEffort => {
+    workerServer.on("headers", headers => {
+      headers.push("X-Zeros-Worker-Features: repository-behavior-v1" + (supportsEffort ? ",review-effort-v1" : ""));
+    });
+    const original = deps.config;
+    const behavior = { review: "gpt-5.6-terra", review_effort: "high", review_fast: true };
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, behavior } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").workspace.behavior)
+      .toEqual(supportsEffort ? behavior : { review: "gpt-5.6-terra" });
+  });
+
+  it.each(["repository-behavior-v1", "repository-behavior-v1,repository-run-actions-v1"])("sends repository run actions only to a worker that layers them: %s", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const original = deps.config;
+    const run_actions = [{ id: "dev", name: "Dev", command: "pnpm dev" }];
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, behavior: { archive_on_merge: true, run_actions } } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").workspace.behavior).toEqual(features.includes("repository-run-actions-v1")
+      ? { archive_on_merge: true, run_actions } : { archive_on_merge: true });
   });
 
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {
@@ -2149,6 +2804,73 @@ describe("cloud v2 relay", () => {
     }));
     expect(await relay.stopWorkspace(workspace(state), 1000)).toBe(true);
     expect(frames.some(frame => frame.t === "stop")).toBe(true);
+  });
+
+  it("closes each attached room 1013 relay_restarting at its own point of a deploy drain, and waits for a Stop to finish", async () => {
+    const ids = Array.from({ length: 8 }, (_, index) => `6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d2${index}`), stopId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d30";
+    vi.mocked(deps.store.consumeConnectTicket).mockImplementation(async (value, id) =>
+      value === ticket && ids.includes(id) ? { userId: workspaceId, accessEpoch, wake: true, sessionId: ticketSession } : null);
+    vi.mocked(deps.workerRoute).mockImplementation(async id => ({ workspace: { ...workspace(id === stopId ? "stopping" : state), id }, accessEpoch,
+      url: workerUrl, token: "synthetic-port-token", bootId: workspaceId }));
+    vi.mocked(deps.store.get).mockImplementation(async id => ({ ...workspace(state), id }));
+    relay.close();
+    const drain = new DeployDrain();
+    relay = new CloudV2Relay({ ...deps, idleMs: 60_000, drain });
+    const closes: Array<{ id: string; code: number; reason: string; at: number }> = [];
+    await Promise.all(ids.map(async id => {
+      const ws = new WebSocket(`${url}/v2/cloud/workspaces/${id}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+      sockets.push(ws);
+      ws.on("close", (code, reason) => closes.push({ id, code, reason: String(reason), at: Date.now() }));
+      await opened(ws);
+    }));
+    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(8));
+    // A Stop's room without a Mac: the drain leaves it to finish.
+    let stopFrame!: (id: string) => void;
+    workerServer.once("connection", socket => socket.on("message", raw => { const frame = JSON.parse(String(raw)); if (frame.t === "stop") stopFrame(frame.id); }));
+    const stopping = relay.stopWorkspace({ ...workspace("stopping"), id: stopId }, 5_000);
+    const stopSent = new Promise<string>(resolve => { stopFrame = resolve; });
+    await stopSent;
+    const started = Date.now();
+    let drained = false;
+    const draining = drain.start(1_600).then(() => { drained = true; });
+    await vi.waitFor(() => expect(closes).toHaveLength(8), { timeout: 2_500 });
+    expect(closes.map(close => [close.code, close.reason])).toEqual(Array(8).fill([1013, "relay_restarting"]));
+    // Eight slots of 200 ms each, one room in each: never all in one batch.
+    const at = closes.map(close => close.at - started).sort((a, b) => a - b);
+    expect(at.at(-1)! - at[0]!).toBeGreaterThanOrEqual(1_000);
+    expect(at.at(-1)!).toBeLessThan(1_600 + 300);
+    for (let slot = 0; slot < 4; slot++) expect(at.filter(ms => ms >= slot * 400 && ms < (slot + 1) * 400).length, `${slot}`).toBeLessThanOrEqual(3);
+    // The Stop flushes its worker's final history before it acks: the drain, and the shutdown after it, wait for it.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(drained).toBe(false);
+    const ack = connectedWorkers.at(-1)!;
+    ack.send(JSON.stringify({ t: "stop-ack", id: await stopSent }));
+    expect(await stopping).toBe(true);
+    await draining;
+    expect(Date.now() - started).toBeLessThan(1_600 + 1_000);
+  }, 10_000);
+
+  it("closes a drained room's Mac but keeps its worker for a Stop in flight, and the drain waits for that Stop", async () => {
+    relay.close();
+    const drain = new DeployDrain();
+    relay = new CloudV2Relay({ ...deps, idleMs: 60_000, drain });
+    const w = await worker(), client = sockets.at(-1)!;
+    const closed = new Promise<[number, string]>(resolve => client.once("close", (code, reason) => resolve([code, String(reason)])));
+    const stopSent = new Promise<string>(resolve => w.on("message", raw => {
+      const frame = JSON.parse(String(raw)) as { t?: string; id?: string };
+      if (frame.t === "stop") resolve(frame.id!);
+    }));
+    const stopping = relay.stopWorkspace(workspace(state), 5_000);
+    const id = await stopSent;
+    let drained = false;
+    const draining = drain.start(200).then(() => { drained = true; });
+    expect(await closed).toEqual([1013, "relay_restarting"]);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(drained).toBe(false);
+    expect(w.readyState).toBe(WebSocket.OPEN);
+    w.send(JSON.stringify({ t: "stop-ack", id }));
+    expect(await stopping).toBe(true);
+    await draining;
   });
 
   it("releases an idle connection after Stop cancels its previous idle timer", async () => {

@@ -250,4 +250,46 @@ describe("hidden comments", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("show again once the comment is edited, and keep one entry per comment", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        get length() { return storage.size; },
+        key: (index: number) => [...storage.keys()][index] ?? null,
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => void storage.set(key, value),
+        removeItem: (key: string) => void storage.delete(key),
+      },
+    });
+    try {
+      const { hiddenReviewCommentKey, setReviewCommentHidden } = await import("../review-comment-hidden");
+      const [item] = timelineCommentItems([{ kind: "comment", id: 9, author: "x", authorAvatarUrl: null, state: "", body: "Note", url: null, createdAt: 1 }], 3);
+      const unedited = item!.reference;
+      // A key saved before edit times were read still matches the unedited comment.
+      expect(hiddenReviewCommentKey(unedited)).toBe("comment:9");
+      setReviewCommentHidden("ws-edit", 3, hiddenReviewCommentKey(unedited), true);
+      const edited = { ...unedited, editedAt: 50 };
+      expect(hiddenReviewCommentKey(edited)).not.toBe(hiddenReviewCommentKey(unedited));
+      setReviewCommentHidden("ws-edit", 3, hiddenReviewCommentKey(edited), true);
+      const stored = JSON.parse([...storage.values()].at(-1)!) as string[];
+      expect(stored).toEqual([hiddenReviewCommentKey(edited)]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("edited comments", () => {
+  it("carry an edit time only when it is later than the comment", () => {
+    const base = { kind: "comment" as const, id: 1, author: "x", authorAvatarUrl: null, state: "", body: "Note", url: null, createdAt: 10 };
+    const items = timelineCommentItems([{ ...base, editedAt: 20 }, { ...base, id: 2, editedAt: 10 }, { ...base, id: 3, editedAt: null }, { ...base, id: 4 }], 1);
+    expect(items.map((item) => item.reference.editedAt)).toEqual([20, undefined, undefined, undefined]);
+    const thread = {
+      id: "T1", source: "github", workspaceId: "w", resolved: false, version: "1", createdAt: 1, updatedAt: 1,
+      anchor: { path: "a.ts", side: "new", startLine: 1, endLine: 1, revision: "r" },
+      comments: [{ id: "c", author: { id: "github:x", name: "x", kind: "human" }, body: "Fix", createdAt: 10, editedAt: 30 }],
+    } as CodeReviewThreadItem;
+    expect(threadCommentItems([thread], 1)[0]!.reference.editedAt).toBe(30);
+  });
 });

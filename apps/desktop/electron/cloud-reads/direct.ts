@@ -1,3 +1,5 @@
+import { DESIGN_EDIT_FEATURE, DESIGN_APP_FEATURE, DESIGN_INTERACTION_FEATURE, DESIGN_BOARD_FEATURE, DESIGN_STRUCTURE_FEATURE, DESIGN_COMPACT_TOOLS_FEATURE, DESIGN_TOOLS_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
+import { DESIGN_ENGINE_FEATURE, DESIGN_ENGINE_LIMITS, DesignEngineRequestSchema, designEngineCapabilitiesSchema } from "@zeros/protocol/cloud-design-engine";
 import { randomUUID } from "node:crypto";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, isDirectGithubFrame, isDirectReadFrame,
   READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
@@ -44,6 +46,8 @@ export interface ReadSocket {
   ping?(): void;
 }
 export interface DirectReadDeps {
+  /** A separate instance with its own grants, links and allowlist. */
+  design?: boolean;
   /** A fresh single-use read grant (POST …/read/grant with this Mac's device headers); throws the route's refusal. */
   grant(workspaceId: string): Promise<DirectGrantLifeReply>;
   dial(url: string, protocol: string, headers: Record<string, string>): ReadSocket;
@@ -62,6 +66,18 @@ interface Link {
   instanceId?: string;
   /** Its ENGINE_READY listed DIRECT_GITHUB_CAPABILITY: the worker answers github.prRead on it. */
   github?: boolean;
+  preview?: boolean;
+  canvas?: boolean;
+  sheets?: boolean;
+  layers?: boolean;
+  layout?: boolean;
+  board?: boolean;
+  interaction?: boolean;
+  editing?: boolean;
+  liveApp?: boolean;
+  tools?: boolean | 2 | 3;
+  /** direct-design-engine-v1: the desktop Design capabilities the VM serves; the desktop's own design.* requests ride this socket. */
+  engine?: string[];
   connecting?: Promise<CloudReadDialReply>;
   pending: Map<string, (reply: CloudReadRequestReply) => void>;
   sentAt: Map<string, number>;
@@ -109,10 +125,18 @@ export class DirectReads {
   private now(): number { return this.deps.now?.() ?? Date.now(); }
 
   /** Open (or reuse) this workspace's read socket. Never throws: a refusal holds the workspace and answers closed. */
-  dial(input: { workspaceId: string; revision?: string }): Promise<CloudReadDialReply> {
+  dial(input: { workspaceId: string; revision?: string; retry?: boolean }): Promise<CloudReadDialReply> {
     const { workspaceId, revision } = input;
+    if (this.deps.design) {
+      // The Design tab's Retry is a person asking for this socket now, so it passes a failed dial's hold.
+      if (input.retry) this.holds.delete(workspaceId);
+      for (const existing of this.links.values()) {
+        if (existing.workspaceId !== workspaceId || existing.revision !== revision) this.end(existing, undefined);
+        else if (existing.socket && !existing.renewing && this.now() >= existing.deadlineAt - EXPIRY_MARGIN_MS) this.retire(existing);
+      }
+    }
     const link = this.links.get(workspaceId);
-    if (link?.socket && link.instanceId) return Promise.resolve({ open: true, instanceId: link.instanceId });
+    if (link?.socket && link.instanceId) return Promise.resolve({ open: true, instanceId: link.instanceId, ...(link.engine ? { engine: link.engine } : {}) });
     if (link?.connecting) return link.connecting;
     if (this.held(workspaceId, revision)) return Promise.resolve({ open: false });
     const next: Link = { workspaceId, ...(revision !== undefined ? { revision } : {}), pending: new Map(), sentAt: new Map(), grantedAt: 0, deadlineAt: 0,
@@ -127,10 +151,54 @@ export class DirectReads {
     const { workspaceId, frame } = input;
     const relay = (reason: CloudReadRelayReason) => Promise.resolve({ relay: reason } as const);
     const id = frame.id;
-    if (typeof id !== "string" || !MAC_DIRECT_READ_OPS.has(String(frame.op)) || !isDirectReadFrame(frame)) return relay("invalid");
+    if (typeof id !== "string") return relay("invalid");
+    if (this.deps.design && frame.type === "DESIGN_ENGINE_REQUEST") {
+      const parsed = DesignEngineRequestSchema.safeParse(frame);
+      if (!parsed.success || String(parsed.data.params.workspaceId).split("/")[3] !== workspaceId || this.byRequest.size >= DESIGN_ENGINE_LIMITS.pending) return relay("invalid");
+      const link = this.links.get(workspaceId), socket = link?.socket;
+      if (!link || !socket || socket.readyState !== 1 || !link.instanceId) return relay("not_open");
+      if (!link.engine) return relay("invalid");
+      if (link.instanceId !== input.instanceId) return relay("instance");
+      return this.send(link, socket, id, frame, input.keep);
+    }
+    if (this.deps.design) {
+      const parsed = DesignRequestSchema.safeParse(frame);
+      if (!parsed.success || parsed.data.params.workspaceId !== workspaceId || this.byRequest.size >= DESIGN_LIMITS.pending) return relay("invalid");
+    } else if (!MAC_DIRECT_READ_OPS.has(String(frame.op)) || !isDirectReadFrame(frame)) return relay("invalid");
     const link = this.links.get(workspaceId), socket = link?.socket;
     if (!link || !socket || socket.readyState !== 1 || !link.instanceId) return relay("not_open");
+    if (this.deps.design && String(frame.op).startsWith("design.preview.") && !link.preview) return relay("invalid");
     if (link.instanceId !== input.instanceId) return relay("instance");
+    // Old workers reject unknown fields and old desktops reject extra response fields.
+    if (this.deps.design) {
+      const params = frame.params as Record<string, unknown>;
+      if ((!link.preview || !link.canvas || !link.layers) && (String(frame.op).startsWith("design.layers.") || "layers" in params))
+        return relay("invalid");
+      if ((frame.op === "design.canvas.apply" || frame.op === "design.preview.live" || "board" in params) && !link.board) return relay("invalid");
+      if (frame.op === "design.library" && (!link.editing || !link.board)) return relay("invalid");
+      const operation = (params.action as { kind?: string } | undefined)?.kind;
+      if (!link.editing && ("editing" in params || "inspect" in params || operation === "frames" || operation === "page")) return relay("invalid");
+      const command = params.input as { kind?: string; app?: boolean } | undefined;
+      if (command?.kind === "watch" && (!link.editing || !link.liveApp)) return relay("invalid");
+      if (!link.liveApp && (command?.kind === "next" || command?.app || "playback" in params || "liveApp" in params)) return relay("invalid");
+      if (!link.interaction && ("interaction" in params || "input" in params ||
+          (frame.op === "design.canvas.apply" && (params.action as { fragment?: string })?.fragment !== undefined))) return relay("invalid");
+      if (("tools" in params && !link.tools) || (typeof params.tools === "number" && params.tools !== link.tools)) return relay("invalid");
+      if (frame.op === "design.layers.read" || frame.op === "design.layers.apply") {
+        const patch = params.patch as Record<string, unknown> | undefined;
+        if (!link.editing && patch && ("name" in patch || "variant" in patch || "slot" in patch)) return relay("invalid");
+        if (patch?.structure && (link.tools !== 3 || !link.layout)) return relay("invalid");
+        if ((!link.tools || !link.layout) && (params.tools || patch?.updates || patch?.transfer)) return relay("invalid");
+        if (link.layout) return this.send(link, socket, id,
+          { ...frame, params: { ...params, layout: true, ...(link.editing ? { editing: true } : {}), ...(link.tools ? { tools: link.tools } : {}) } }, input.keep);
+        if (params.layout || patch?.restore || patch?.move || patch?.options) return relay("invalid");
+      }
+      if (!link.sheets && (frame.op === "design.preview.sheet" || "sheets" in params || params.maxDimension === 32))
+        return relay("invalid");
+      if (!link.canvas && ("canvas" in params || "maxDimension" in params)) return relay("invalid");
+      if (frame.op === "design.preview.catalog" && link.canvas)
+        return this.send(link, socket, id, { ...frame, params: { ...params, canvas: true, ...(link.board ? { board: true, ...(link.editing ? { editing: true } : {}), ...(link.interaction ? { interaction: true, ...(link.liveApp ? { liveApp: true } : {}) } : {}) } : {}), ...(link.tools ? { tools: true } : {}), ...(link.sheets ? { sheets: true } : {}), ...(link.layers ? { layers: true } : {}) } }, input.keep);
+    }
     return this.send(link, socket, id, frame, input.keep);
   }
 
@@ -175,7 +243,8 @@ export class DirectReads {
     if (this.now() >= link.deadlineAt - EXPIRY_MARGIN_MS && !link.renewing) { this.retire(link); return relay("expiring"); }
     if (link.pending.has(id)) return relay("invalid");
     const raw = JSON.stringify(frame);
-    if (raw.length > MAX_FRAME_CHARS) return relay("invalid");
+    if (this.deps.design ? Buffer.byteLength(raw) > (frame.type === "DESIGN_ENGINE_REQUEST" ? DESIGN_ENGINE_LIMITS.requestBytes : DESIGN_LIMITS.bytes)
+      : raw.length > MAX_FRAME_CHARS) return relay("invalid");
     return new Promise<CloudReadRequestReply>(resolve => {
       link.pending.set(id, resolve);
       this.byRequest.set(requestKey(link.workspaceId, id), link);
@@ -194,6 +263,9 @@ export class DirectReads {
   cancel(input: { workspaceId: string; id: string }): void {
     const link = this.byRequest.get(requestKey(input.workspaceId, input.id));
     if (!link) return;
+    if (this.deps.design) {
+      try { link.socket?.send(JSON.stringify({ type: "DESIGN_CANCEL", id: input.id })); } catch { this.end(link, undefined); }
+    }
     this.settle(link, input.id, { relay: "closed" });
     // A read its caller gave up on is itself a sign of silence: prove the socket alive before it is used again.
     this.probe(link);
@@ -253,15 +325,18 @@ export class DirectReads {
       catch (error) { const refusal = grantRefusal(error); this.countGrantRefused(refusal.code); return { reason: refusal.code, status: refusal.status }; }
       this.passed(); this.countGrant();
       if (link.ended) return { reason: "ended" };
-      const url = new URL(grant.url); url.protocol = "wss:"; url.pathname = READ_BRIDGE_PATH;
+      const url = new URL(grant.url); url.protocol = "wss:"; url.pathname = this.deps.design ? DESIGN_BRIDGE_PATH : READ_BRIDGE_PATH;
       link.grantedAt = this.now(); link.deadlineAt = link.grantedAt + grantLife(grant);
-      const opened = this.deps.dial(url.toString(), READ_BRIDGE_PROTOCOL, { Cookie: `_port_auth=${grant.portAuth}`, "X-Zeros-Worker-Auth": grant.grant });
+      const opened = this.deps.dial(url.toString(), this.deps.design ? DESIGN_BRIDGE_PROTOCOL : READ_BRIDGE_PROTOCOL, { Cookie: `_port_auth=${grant.portAuth}`, "X-Zeros-Worker-Auth": grant.grant });
       socket = opened;
       return new Promise(resolve => {
         opened.on("message", (data, binary) => {
           if (binary || link.instanceId) return;
-          const ready = readyFrame(String(data));
-          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; resolve({ instanceId: ready.instanceId }); }
+          const ready = readyFrame(String(data), this.deps.design);
+          if (this.deps.design && !ready) { resolve({ reason: "protocol" }); return; }
+          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; link.layers = ready.layers; link.layout = ready.layout; link.tools = ready.tools; link.board = ready.board; link.interaction = ready.interaction; link.editing = ready.editing; link.liveApp = ready.liveApp;
+            if (ready.engine) link.engine = ready.engine;
+            resolve({ instanceId: ready.instanceId }); }
         });
         opened.on("error", () => resolve({ reason: "dial_failed" }));
         opened.on("close", code => resolve({ reason: code === 4003 ? "protocol" : "dial_failed" }));
@@ -282,7 +357,7 @@ export class DirectReads {
     }
     this.holds.delete(link.workspaceId);
     this.attach(link, socket!);
-    return { open: true, instanceId: result.instanceId };
+    return { open: true, instanceId: result.instanceId, ...(link.engine ? { engine: link.engine } : {}) };
   }
 
   private attach(link: Link, socket: ReadSocket): void {
@@ -305,8 +380,9 @@ export class DirectReads {
     try { frame = JSON.parse(raw); } catch { return; }
     if (!frame || typeof frame !== "object") return;
     if (frame.type === "ENGINE_READY") {
+      if (this.deps.design) { this.end(link, undefined); return; }
       const ready = readyFrame(raw);
-      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; }
+      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; link.layers = ready.layers; link.layout = ready.layout; link.tools = ready.tools; link.board = ready.board; link.interaction = ready.interaction; link.editing = ready.editing; link.liveApp = ready.liveApp; }
       return;
     }
     if (frame.type === "CONNECTION_REJECTED") {
@@ -314,7 +390,8 @@ export class DirectReads {
       link.socket?.close(1000);
       return;
     }
-    if (frame.type !== "WORKSPACE_RESPONSE" && frame.type !== "WORKSPACE_ERROR") return;
+    if (frame.type !== "WORKSPACE_RESPONSE" && frame.type !== "WORKSPACE_ERROR" &&
+        !(link.engine && (frame.type === "DESIGN_ENGINE_RESPONSE" || frame.type === "DESIGN_ENGINE_ERROR"))) return;
     const id = frame.requestId;
     if (typeof id !== "string" || !link.pending.has(id)) return;
     this.bump();
@@ -366,6 +443,9 @@ export class DirectReads {
   private maybeRenew(link: Link): void {
     const socket = link.socket;
     if (!socket || link.ended || link.retired || link.renewing || link.renewGaveUp || !link.requested || this.now() < link.renewNextAt) return;
+    // A completed Design request must never cause a later background grant transaction.
+    // A new request re-enters here after it joins the pending set.
+    if (this.deps.design && !link.pending.size) return;
     link.renewing = true; link.requested = false;
     void this.deps.grant(link.workspaceId).then(next => {
       this.passed(); this.countGrant();
@@ -511,10 +591,24 @@ function grantRefusal(error: unknown): { code: string; status?: number } {
   return { code, ...(status !== undefined ? { status } : {}) };
 }
 
-function readyFrame(raw: string): { instanceId: string; github: boolean } | undefined {
+/** A Design socket's desktop Design capabilities, when its VM serves the desktop Design engine. */
+function designEngine(features: unknown[]): { engine?: string[] } {
+  if (!features.includes(DESIGN_ENGINE_FEATURE)) return {};
+  const parsed = designEngineCapabilitiesSchema.safeParse(features.filter(feature => typeof feature === "string" && feature.startsWith("design.")));
+  return parsed.success ? { engine: parsed.data } : {};
+}
+
+function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean; canvas: boolean; sheets: boolean; layers: boolean; layout: boolean; board: boolean; interaction: boolean; editing: boolean; liveApp: boolean; tools: boolean | 2 | 3; engine?: string[] } | undefined {
   try {
     const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown; capabilities?: unknown };
     if (frame?.type !== "ENGINE_READY" || typeof frame.instanceId !== "string" || !frame.instanceId) return undefined;
-    return { instanceId: frame.instanceId, github: Array.isArray(frame.capabilities) && frame.capabilities.includes(DIRECT_GITHUB_CAPABILITY) };
+    if (design && (!Array.isArray(frame.capabilities) || !frame.capabilities.includes(DIRECT_DESIGN_FEATURE))) return undefined;
+    const features = Array.isArray(frame.capabilities) ? frame.capabilities : [];
+    return { instanceId: frame.instanceId, canvas: features.includes(DESIGN_CANVAS_FEATURE),
+      editing: features.includes(DESIGN_EDIT_FEATURE),
+      liveApp: features.includes(DESIGN_APP_FEATURE),
+      interaction: features.includes(DESIGN_INTERACTION_FEATURE),
+      board: features.includes(DESIGN_BOARD_FEATURE), tools: features.includes(DESIGN_STRUCTURE_FEATURE) ? 3 : features.includes(DESIGN_COMPACT_TOOLS_FEATURE) ? 2 : features.includes(DESIGN_TOOLS_FEATURE), layout: features.includes(DESIGN_LAYOUT_FEATURE), layers: features.includes(DESIGN_LAYER_FEATURE), sheets: features.includes(DESIGN_SHEET_FEATURE), preview: features.includes(DESIGN_PREVIEW_FEATURE),
+      github: features.includes(DIRECT_GITHUB_CAPABILITY), ...(design ? designEngine(features) : {}) };
   } catch { return undefined; }
 }

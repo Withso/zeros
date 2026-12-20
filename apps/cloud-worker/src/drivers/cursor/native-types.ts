@@ -1,3 +1,4 @@
+import type { BotMode } from "../bot-parent";
 import type { AgentOptions, SDKUserMessage, SteerAckOutcome } from "@cursor/sdk";
 import type { DriverMcpServers } from "../../mcp/gateway";
 import type { CursorModelRecord, CursorModelSelection } from "./model-selection";
@@ -32,7 +33,7 @@ export interface NativeSDK {
   create(options: AgentOptions, native?: NativeCallOptions): Promise<NativeAgent>;
   resume(id: string, options: AgentOptions, native?: NativeCallOptions): Promise<NativeAgent>;
 }
-export interface OpenParams { cwd: string; nativeSessionId?: string; model: string; effort?: string; fast?: boolean; context?: string; mcpServers?: DriverMcpServers; modeId?: "agent" | "plan" }
+export interface OpenParams { botParent?: BotMode; cwd: string; nativeSessionId?: string; model: string; effort?: string; fast?: boolean; context?: string; mcpServers?: DriverMcpServers; modeId?: "agent" | "plan" }
 export interface PromptParams { turnId: string; content: SDKUserMessage; model: string; effort?: string; fast?: boolean; context?: string; modeId?: "agent" | "plan" }
 export type HostEvent = { t: "event"; turnId: string; kind: "started" | "delta" | "step" | "message" | "connection" | "result" | "error"; value: unknown };
 export type HostRequest = { id: number; method: string; params: unknown };

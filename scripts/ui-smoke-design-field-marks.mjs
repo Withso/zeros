@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // What a field shows when the panel cannot edit its value, or the value
 // differs by theme, and the keys every field shares: a computed value shows
@@ -43,7 +43,7 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
 
   // Computed: shown as written and dimmed, read only, and a press opens the
   // card at once (the clock is paused: no hover delay ran).
-  await layer("home-calc").click();
+  await editLayer(page, layer("home-calc"));
   await expect(input("width")).toHaveValue("calc(100% - 48px)");
   const before = await writes();
   check(
@@ -61,9 +61,9 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await card.waitFor();
   const computedCard = (await card.textContent()) ?? "";
   check(
-    "a press on a computed field opens its card at once, saying why, with Edit in CSS only",
+    "a press on a computed field opens its card at once, saying why, with Edit in Code only",
     computedCard.includes("Uses calc().") &&
-      (await card.locator("[data-design-card-action]").evaluateAll((actions) => actions.map((action) => action.textContent?.trim()).join(","))) === "Edit in CSS",
+      (await card.locator("[data-design-card-action]").evaluateAll((actions) => actions.map((action) => action.textContent?.trim()).join(","))) === "Edit in Code",
     computedCard,
   );
   await page.keyboard.press("Escape");
@@ -79,12 +79,12 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await page.keyboard.press("Enter");
   await card.waitFor();
   await card.locator('[data-design-card-action="css"]').click();
-  await expect(page.getByRole("tab", { name: "CSS", exact: true })).toHaveAttribute("aria-selected", "true");
-  check("Edit in CSS shows the CSS tab", (await card.count()) === 0);
-  await page.getByRole("tab", { name: "Style", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Code", exact: true })).toHaveAttribute("aria-selected", "true");
+  check("Edit in Code shows the Code tab", (await card.count()) === 0);
+  await page.locator("[data-design-inspector]").getByRole("tab", { name: "Design", exact: true }).click();
 
   // Forced: a lock, Forced by the rule, and the agent.
-  await layer("home-legacy").click();
+  await editLayer(page, layer("home-legacy"));
   await expect(input("border-radius")).toHaveValue("4");
   const lock = await field("border-radius").evaluate((element) => getComputedStyle(element, "::after").maskImage);
   check(
@@ -105,8 +105,10 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   check("a forced field writes nothing when pressed", (await writes()) === before);
 
   // Several layers, one computed: read only, and the card names it.
+  await openLayersDrawer(page);
   await layer("home-drawn").click();
   await layer("home-calc").click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   await expect(field("width")).toHaveAttribute("data-design-origin", "computed");
   await field("width").locator("button.zd-field-scrub").click();
   await card.waitFor();
@@ -123,7 +125,7 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await page.keyboard.press("Escape");
 
   // Hidden: by itself, with Show; inside a hidden layer, with no action.
-  await layer("home-hidden").click();
+  await editLayer(page, layer("home-hidden"));
   await expect(header.locator('[data-design-hidden="self"]')).toHaveText("Hidden");
   const showWrites = await writes();
   await header.locator("[data-design-hidden-show]").click();
@@ -132,19 +134,23 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   // Show is the Layers eye's own canvas visibility: no source write, and the
   // eye hides it again.
   check("Show reveals a hidden layer the way the Layers eye does, writing no source", (await writes()) === showWrites);
+  await openLayersDrawer(page);
   await layer("home-hidden").hover();
   await page.getByRole("button", { name: /^Hide /, exact: false }).and(layer("home-hidden").locator("..").getByRole("button", { name: /^Hide / })).click();
   await expect.poll(() => computed("home-hidden", "display")).toBe("none");
+  // The selection header shows under Design, not above the Layers tree (S4).
+  await showPropertiesTab(page);
   await expect(header.locator('[data-design-hidden="self"]')).toHaveText("Hidden");
+  await openLayersDrawer(page);
   await layer("home-veiled").click();
   await layer("home-veiled").locator("[data-layer-disclosure]").click();
-  await layer("home-veiled-label").click();
+  await editLayer(page, layer("home-veiled-label"));
   await expect(header.locator('[data-design-hidden="ancestor"]')).toHaveText("In a hidden layer");
   check("a layer inside a hidden one says so with no action", (await header.locator("[data-design-hidden-show]").count()) === 0);
 
   // A plain fill that differs by theme: a mark, the other theme's value,
   // and an edit says it changes both.
-  await layer("home-themed").click();
+  await editLayer(page, layer("home-themed"));
   const fill = field("background-color");
   await expect(fill).toHaveAttribute("data-design-theme-mark", "");
   await page.mouse.move(1, 1);
@@ -185,7 +191,7 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await expect(input("width")).toBeEnabled();
 
   // The keys every field shares.
-  await layer("home-note").click();
+  await editLayer(page, layer("home-note"));
   const size = input("font-size");
   await expect(size).toHaveValue("16");
   // The panel takes edits again once the undo before has landed.
@@ -236,7 +242,7 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
 
   // A token the frame no longer declares: the name truncates, that it is
   // missing always shows, with Pick another and Detach.
-  await layer("home-badge").click();
+  await editLayer(page, layer("home-badge"));
   const pill = field("border-radius").locator("[data-design-token-missing]");
   await pill.waitFor();
   const spans = await pill.evaluate((element) => {

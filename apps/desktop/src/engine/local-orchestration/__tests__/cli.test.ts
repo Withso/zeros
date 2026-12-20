@@ -375,3 +375,16 @@ describe("Local CLI", () => {
     expect(h.stderr.join("")).toContain("[redacted]");
   });
 });
+
+it("reads shared tool input from stdin and returns just the cross-placement envelope", async () => {
+  const h = harness();
+  const input = { sessionId: "other", text: "Use the new fixture" };
+  const receipt = { version: 1, ok: true, placement: "local", operation: "message.send", data: { delivery: "new_turn" } };
+  h.io.stdin = (async function* () { yield JSON.stringify(input); })();
+  h.fetch.mockResolvedValueOnce(response(localOk(receipt, { engine: "fixture" })));
+  expect(await runLocalCli(["tools", "message.send", "--input", "-", "--request-id", "test", "--json"], h.io)).toBe(0);
+  expect(JSON.parse(h.fetch.mock.calls[0]![1]!.body as string)).toEqual({
+    protocol: 1, command: "tools", args: { operation: "message.send", input }, requestId: "test",
+  });
+  expect(h.envelope()).toEqual(receipt);
+});

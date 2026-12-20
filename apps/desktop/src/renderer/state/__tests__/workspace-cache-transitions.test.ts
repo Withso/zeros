@@ -12,6 +12,7 @@ import {
 } from "../../features/design-workspace/state/design-workspace-cache";
 import { setActiveBridge } from "../../platform/bridge/active-bridge";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
+import { peekLastRunAction, recordLastRunAction } from "../../shell/terminal/last-run-action";
 import type { RuntimeClient } from "../../platform/bridge/ws-client";
 import {
   classifyTimedOutBranchWorkspaceCreate,
@@ -68,6 +69,18 @@ describe("confirmed workspace cache transitions", () => {
     commitWorkspaceDeleted(local);
     expect(isFileViewed(local.id, "file.md")).toBe(false);
     expect(isFileViewed(retained.id, "file.md")).toBe(true);
+  });
+  it("forgets the last run script when a workspace is archived or deleted", () => {
+    const archived = workspace("ws_last_run_a", "cache-last-run");
+    const deleted = workspace("ws_last_run_b", "cache-last-run");
+    const retained = workspace("ws_last_run_c", "cache-last-run");
+    setWorkspaceRowsForTesting(archived.repoSlug, [archived, deleted, retained]);
+    for (const row of [archived, deleted, retained]) recordLastRunAction(row.id, "test");
+    commitWorkspaceArchived({ ...archived, archivedAt: 1 });
+    commitWorkspaceDeleted(deleted);
+    expect(peekLastRunAction(archived.id)).toBeNull();
+    expect(peekLastRunAction(deleted.id)).toBeNull();
+    expect(peekLastRunAction(retained.id)).toBe("test");
   });
   it("exposes one synchronous deduplicated union for cross-repository navigation", () => {
     const a = workspace("ws_union_a", "cache-union-a");

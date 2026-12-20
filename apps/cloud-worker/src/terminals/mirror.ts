@@ -8,31 +8,23 @@ import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
+import {
+  terminalScrollbackBytes,
+  terminalScrollbackLines,
+  terminalSnapshotLadder,
+  terminalSnapshotMaxBytes,
+} from "@zeros/protocol/terminal-scrollback";
 
-// Bound retained history per PTY and on reattach; live clients may keep deeper scrollback.
-const MIRROR_SCROLLBACK_LINES = 2000;
-
-// Dense styling can exceed a line-based cap, so reduce scrollback to a UTF-8 byte budget.
-const MIRROR_SNAPSHOT_MAX_BYTES = 256 * 1024;
-
-// Scrollback rungs snapshot() tries (most → least) to fit the byte budget. The
-// final rung (0) is the visible screen only — inherently bounded — so it's the
-// floor we ship even if still over budget.
-const SNAPSHOT_SCROLLBACK_LADDER = [
-  MIRROR_SCROLLBACK_LINES,
-  1000,
-  500,
-  200,
-  50,
-  0,
-];
+// History per PTY follows the client's scrollback size as rows from the width.
+// Dense styling can exceed a line-based cap, so a reattach reduces scrollback to
+// a UTF-8 byte budget; the visible screen alone is the floor even if over it.
 
 export interface TerminalSnapshot {
   /** Serialized escape-sequence blob to write verbatim into a fresh, same-size
    *  xterm to reproduce the resolved screen + scrollback. */
   data: string;
   /** True when scrollback was reduced below the full cap to fit
-   *  MIRROR_SNAPSHOT_MAX_BYTES. The visible screen is always intact. */
+   *  the byte budget. The visible screen is always intact. */
   truncated: boolean;
   /** UTF-8 byte length of `data` — what actually rides the wire. */
   bytes: number;
@@ -42,12 +34,14 @@ export class TerminalMirror {
   private readonly term: Terminal;
   private readonly serializer: SerializeAddon;
   private readonly keyboard: ReturnType<typeof registerTerminalKeyboard>;
+  private scrollbackBytes: number;
 
-  constructor(cols: number, rows: number) {
+  constructor(cols: number, rows: number, scrollbackBytes?: number) {
+    this.scrollbackBytes = terminalScrollbackBytes(scrollbackBytes);
     this.term = new Terminal({
       cols,
       rows,
-      scrollback: MIRROR_SCROLLBACK_LINES,
+      scrollback: terminalScrollbackLines(this.scrollbackBytes, cols),
       // Match the renderer's xterm so any proposed-API-gated escape handling
       // resolves identically here.
       allowProposedApi: true,
@@ -83,13 +77,25 @@ export class TerminalMirror {
     } catch {
       /* invalid dims — leave the grid as-is */
     }
+    this.applyScrollback();
+  }
+
+  /** The latest client's size; rows follow the width so memory stays bounded. */
+  setScrollbackBytes(bytes: number | undefined): void {
+    this.scrollbackBytes = terminalScrollbackBytes(bytes);
+    this.applyScrollback();
+  }
+
+  private applyScrollback(): void {
+    const lines = terminalScrollbackLines(this.scrollbackBytes, this.term.cols);
+    if (this.term.options.scrollback !== lines) this.term.options.scrollback = lines;
   }
 
   /** Drain writes before restoring the screen, modes and cursor into a same-size
    * xterm. Reduce scrollback to fit the byte budget while retaining the visible
    * screen even if it exceeds that budget; serializer failure keeps the last blob. */
   async snapshot(
-    maxBytes: number = MIRROR_SNAPSHOT_MAX_BYTES,
+    maxBytes: number = terminalSnapshotMaxBytes(this.scrollbackBytes),
     /** For a shell that will be restored after its process is gone: only the
      * normal buffer, without a full-screen program's screen or modes. */
     options: { restore?: boolean } = {},
@@ -98,11 +104,12 @@ export class TerminalMirror {
     let data = "";
     let bytes = 0;
     const keyboard = options.restore ? "" : this.keyboard.serialize();
-    for (let rung = 0; rung < SNAPSHOT_SCROLLBACK_LADDER.length; rung++) {
+    const ladder = terminalSnapshotLadder(this.term.options.scrollback ?? 0);
+    for (let rung = 0; rung < ladder.length; rung++) {
       let blob: string;
       try {
         blob = keyboard + this.serializer.serialize({
-          scrollback: SNAPSHOT_SCROLLBACK_LADDER[rung],
+          scrollback: ladder[rung],
           ...(options.restore ? { excludeAltBuffer: true, excludeModes: true } : {}),
         });
       } catch {

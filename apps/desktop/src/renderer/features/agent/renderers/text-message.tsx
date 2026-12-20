@@ -31,27 +31,31 @@ import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
 // to bind.
 // ──────────────────────────────────────────────────────────
 
-import { memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight } from "lucide-react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
+import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight, Play } from "lucide-react";
 import type { Renderer, RendererContext } from "./types";
 import type {
   AgentTextMessage,
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "../use-agent-session";
-import { createStreamingMarkdownRenderer, renderMarkdownSegments, fileRefPath } from "../markdown";
+import { createStreamingMarkdownRenderer, renderMarkdownSegments, fileRefLocation, fileRefPath } from "../markdown";
+import type { FileRefLocation } from "../markdown-file-path";
 import { iconForFile } from "../agent-attachments";
 // Direct path (not the barrel) so the message renderer doesn't pull in the
 // whole TipTap editor — just the static pill views.
 import {
   MentionPillView,
   AttachmentPillView,
+  SkillPillView,
 } from "../composer-editor/pill-views";
+import { SLASH_COMMAND_ACCENT, sentCommandRuns } from "../composer-editor/slash-command-match";
+import type { AvailableCommand } from "../../../platform/bridge/agent-events";
 import {
   Message,
   MessageContent,
 } from "@/renderer/shared/ui/primitives/elements";
-import { Tooltip } from "@/renderer/shared/ui/primitives";
+import { Badge, Tooltip } from "@/renderer/shared/ui/primitives";
 import { trimTrailingSegments } from "./trim-trailing-segments";
 import { groupMessageSegments, type GroupedMessageSegment } from "../composer-editor/attachment-group";
 import { openFileGroup } from "@/renderer/shell/workbench/file-group-navigation";
@@ -63,6 +67,7 @@ import { COMPOSER_PILL_SPACING, PILL_HOVER, PILL_SHELL } from "../composer-edito
 import { cn } from "@/renderer/shared/ui/cn";
 import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
+import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from "../image-preview-gallery";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
@@ -71,9 +76,14 @@ import { LocalNoteRow } from "../local-links/note-row";
 import { parseReply, previewText } from "../chat-selection";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { MessageHoverActions } from "../message-hover-actions";
-import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder } from "@/renderer/platform/app";
+import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder, shellOpenUrl } from "@/renderer/platform/app";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { isContextMenuKey, useChatFileLinkMenu } from "../chat-file-link-menu";
+import { ImageHoverCard, imagePreviewMimeType } from "../image-hover-card";
+import { isVideoFile } from "../composer-editor/video-key-frames";
+import { useVideoPoster } from "../video-poster";
 
 type ChatRole = "user" | "assistant" | "system";
 
@@ -88,15 +98,24 @@ function mapRole(role: AgentTextMessage["role"]): ChatRole {
  *  workspace-relative file path. Returns null for anything else (external
  *  links, plain prose) so the default behaviour is left untouched. */
 function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
+  return fileRefFromMarkdownTarget(target)?.path ?? null;
+}
+
+function fileRefFromMarkdownTarget(target: EventTarget | null): { path: string; location?: FileRefLocation; element: HTMLElement } | null {
   if (!(target instanceof HTMLElement)) return null;
   const chip = target.closest<HTMLElement>("[data-file-path]");
   if (chip) {
-    const p = chip.getAttribute("data-file-path");
-    return p && p.length > 0 ? p : null;
+    const path = chip.getAttribute("data-file-path");
+    if (!path) return null;
+    const line = Number(chip.getAttribute("data-file-line"));
+    const column = Number(chip.getAttribute("data-file-column"));
+    if (!Number.isSafeInteger(line) || line < 1) return { path, element: chip };
+    return { path, element: chip, location: Number.isSafeInteger(column) && column > 0 ? { line, column } : { line } };
   }
   const anchor = target.closest("a");
-  if (anchor) return fileRefPath(anchor.getAttribute("href") ?? "", true, { allowHome: true });
-  return null;
+  const href = anchor?.getAttribute("href") ?? "";
+  const path = anchor ? fileRefPath(href, true, { allowHome: true }) : null;
+  return anchor && path ? { path, element: anchor, location: fileRefLocation(href) } : null;
 }
 
 function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
@@ -116,8 +135,9 @@ function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
  *  PR tab; otherwise let the event proceed (text selection, other external
  *  links, in-page anchors). */
 export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): Promise<void> {
-  const path = filePathFromMarkdownTarget(e.target);
-  if (path) {
+  const reference = fileRefFromMarkdownTarget(e.target);
+  if (reference) {
+    const { path, location } = reference;
     e.preventDefault();
     if (ctx.attachmentImagesActive === false) return;
     const local = canOpenPathLocally(ctx.attachmentCwd);
@@ -128,7 +148,10 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
       if (element instanceof Element && (!element.isConnected || element.closest("[inert]"))) return;
     }
     const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, local, home);
-    if (target?.kind === "workspace") ctx.openFile?.(target.path);
+    if (target?.kind === "workspace") {
+      if (location) ctx.openFile?.(target.path, location);
+      else ctx.openFile?.(target.path);
+    }
     if (target?.kind === "finder") {
       await revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
     }
@@ -140,6 +163,14 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
   const href = anchor?.getAttribute("href") ?? "";
   if (href && ctx.attachmentImagesActive !== false && (ctx.openPreviewUrl?.(href) || ctx.openPrUrl?.(href))) {
     e.preventDefault();
+    return;
+  }
+  // A bare remote image opens in the person's browser through the validated shell command.
+  const image = !anchor && e.target instanceof HTMLImageElement
+    ? normalizeExternalHttpUrl(e.target.getAttribute("src") ?? "") : null;
+  if (image && ctx.attachmentImagesActive !== false) {
+    e.preventDefault();
+    if (!ctx.openPreviewUrl?.(image)) void shellOpenUrl(image).catch(() => {});
   }
 }
 
@@ -205,6 +236,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     const useMarkdown = message.role === "agent" && !message.modelFallback && !message.wakeupNotice;
     const text = message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text;
     const proseRef = useRef<HTMLDivElement>(null);
+    const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, ctx.attachmentImagesActive !== false);
     const reportHeld = useContext(RevealHeldContext);
     // The live tail message renders everything received and is revealed unit
     // by unit (render first, then reveal); an in-between one appears whole.
@@ -231,6 +263,12 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
         message.segments ? groupDesignFrames(groupMessageSegments(trimTrailingSegments(message.segments))) : undefined,
       [message.segments],
     );
+    const sentImages = useMemo(() => message.role !== "user" ? [] : sentMessageImages(
+      message.segments?.length
+        ? message.segments.filter((segment): segment is Extract<MessageContentSegment, { type: "attachment" }> => segment.type === "attachment")
+        : message.attachments,
+      ctx.attachmentCwd,
+    ), [message.role, message.segments, message.attachments, ctx.attachmentCwd]);
     // A reply to selected transcript text: a Markdown quote, a blank line, then
     // the reply, with no pills in between.
     const reply = useMemo(() => {
@@ -275,6 +313,13 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                 : undefined
             }
           >
+            {sentImages.length > 0 && (
+              <SentImageThumbnails
+                images={sentImages}
+                active={ctx.attachmentImagesActive !== false}
+                onPreview={ctx.previewImages}
+              />
+            )}
             {reply && !message.attachments?.length ? (
               <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} />
             ) : message.role === "user" &&
@@ -295,6 +340,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     onOpenPreview={onOpenPreview}
                     attachmentCwd={ctx.attachmentCwd}
                     attachmentImagesActive={ctx.attachmentImagesActive}
+                    commands={message.autoAction ? undefined : ctx.slashCommands}
                   />
                 ))}
               </div>
@@ -330,10 +376,20 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   <div
                     ref={proseRef}
                     className="zeros-agent-md"
+                    data-opens-images=""
                     onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
                     onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
+                    onContextMenu={(e) => {
+                      const reference = fileRefFromMarkdownTarget(e.target);
+                      if (reference) fileMenu.open(e, reference.path, reference.element);
+                    }}
                     onKeyDown={(e) => {
+                      if (isContextMenuKey(e)) {
+                        const reference = fileRefFromMarkdownTarget(e.target);
+                        if (reference) fileMenu.open(e, reference.path, reference.element);
+                        return;
+                      }
                       if (e.key !== "Enter" && e.key !== " ") return;
                       handleMarkdownActivate(e, ctx);
                     }}
@@ -352,6 +408,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           html={seg.html}
                           workspaceCwd={ctx.attachmentCwd ?? null}
                           workspaceActive={ctx.attachmentImagesActive !== false}
+                          openImages
                         />
                       ),
                     )}
@@ -365,9 +422,9 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   // wrap-anywhere: see the segments branch above.
                   reply ? <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} /> : (
                     <div className={cn(message.role === "system" ? "leading-5" : "text-reading", "wrap-anywhere whitespace-pre-wrap")}>
-                      <LocalLinkText text={message.role === "user"
-                        ? text.trimEnd()
-                        : text} webLinks={message.role === "user"} onOpenPreview={onOpenPreview} />
+                      {message.role === "user"
+                        ? <SentText text={text.trimEnd()} commands={message.autoAction ? undefined : ctx.slashCommands} onOpenPreview={onOpenPreview} />
+                        : <LocalLinkText text={text} webLinks={false} onOpenPreview={onOpenPreview} />}
                     </div>
                   )
                 )}
@@ -375,6 +432,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             )}
           </MessageContent>
         </Message>
+        {fileMenu.menu}
         {/* No "Summary" divider: summaryBoundary still cuts the replay preamble
           (replay.ts), but compaction points get no visible boundary UI in the
           timeline. */}
@@ -449,6 +507,85 @@ function ReplyMessageText({ quote, reply, active, onOpenPreview }: {
   );
 }
 
+/** Each thumbnail keeps its image's shape at 64px tall, between 40 and 128px
+ *  wide; in a narrow bubble they shrink, cropped, so the row stays one row. */
+const SENT_IMAGE_THUMB = "relative h-16 max-w-32 min-w-10 shrink overflow-hidden rounded-lg p-0";
+
+/** A sent message's images as one row of thumbnails above its text; its
+ *  pills stay as they are. Past four, the last thumbnail shows "+N". A click
+ *  opens the full-screen preview there, with ← → through every image of the
+ *  message. An image that cannot be read gets no thumbnail and no stop. */
+function SentImageThumbnails({ images, active, onPreview }: {
+  images: readonly ImagePreviewItem[];
+  active: boolean;
+  onPreview?: RendererContext["previewImages"];
+}) {
+  const leading = images.slice(0, SENT_IMAGE_THUMBNAILS);
+  const [sources, setSources] = useState<ReadonlyMap<ImagePreviewItem, string | null>>(new Map());
+  const report = useCallback((item: ImagePreviewItem, source: string | null) => setSources(current => {
+    if (current.get(item) === source) return current;
+    const next = new Map(current);
+    next.set(item, source);
+    return next;
+  }), []);
+  // Images past the thumbnails are read only when the preview reaches them.
+  const gallery = images.filter((item, index) => index >= SENT_IMAGE_THUMBNAILS || sources.get(item));
+  const shown = leading.filter(item => sources.get(item));
+  const more = gallery.length - shown.length;
+  return (
+    <>
+      {leading.map((item, index) => (
+        <SentImageSource key={index} item={item} active={active} onSource={report} />
+      ))}
+      {shown.length > 0 && (
+        <div data-sent-images="" className="flex max-w-full min-w-0 gap-1 overflow-hidden">
+          {shown.map((item, index) => {
+            const last = index === shown.length - 1 && more > 0;
+            const content = (
+              <>
+                <img src={sources.get(item)!} alt="" decoding="async" className="h-full w-full object-cover" />
+                {last && <Badge className="absolute right-1 bottom-1">+{more}</Badge>}
+              </>
+            );
+            if (!onPreview) return <span key={index} className={cn(SENT_IMAGE_THUMB, "inline-flex")}>{content}</span>;
+            return (
+              <Tooltip key={index} label={item.name}>
+                <Button
+                  variant="ghost"
+                  aria-label={last ? `Preview ${item.name} and ${more} more` : `Preview ${item.name}`}
+                  className={SENT_IMAGE_THUMB}
+                  onClick={event => {
+                    event.stopPropagation();
+                    onPreview(gallery, gallery.indexOf(item));
+                  }}
+                >
+                  {content}
+                </Button>
+              </Tooltip>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SentImageSource({ item, active, onSource }: {
+  item: ImagePreviewItem;
+  active: boolean;
+  onSource: (item: ImagePreviewItem, source: string | null) => void;
+}) {
+  const source = useAttachmentImageSource({
+    cwd: item.cwd,
+    diskPath: item.diskPath,
+    attachmentId: item.attachmentId,
+    legacyUri: item.src,
+    enabled: active,
+  });
+  useEffect(() => onSource(item, source), [item, source, onSource]);
+  return null;
+}
+
 /** Single chip on a user bubble showing an attached file. Same
  *  pill shape as the composer's chips so the UI reads as one
  *  system across staging (composer chip strip) and history
@@ -465,6 +602,20 @@ const MSG_CHIP_ICON =
   "inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-fg2";
 const MSG_CHIP_LABEL = "overflow-hidden text-ellipsis whitespace-nowrap";
 
+/** A sent prompt's text with its commands tinted and skills as chips, as the
+ *  composer showed them. The text itself is what was sent. */
+function SentText({ text, commands, onOpenPreview }: {
+  text: string;
+  commands?: readonly AvailableCommand[];
+  onOpenPreview?: RendererContext["openPreviewUrl"];
+}) {
+  const runs = useMemo(() => commands?.length ? sentCommandRuns(text, commands) : null, [text, commands]);
+  if (!runs) return <LocalLinkText text={text} webLinks onOpenPreview={onOpenPreview} />;
+  return runs.map((run, index) => run.type === "skill" ? <SkillPillView key={index} name={run.name} />
+    : run.type === "command" ? <span key={index} data-slash-command="" className={SLASH_COMMAND_ACCENT}>{run.text}</span>
+    : <LocalLinkText key={index} text={run.text} webLinks onOpenPreview={onOpenPreview} />);
+}
+
 /** One inline piece of a sent user message — plain text, a mention pill, or
  *  an attachment pill — rendered with the same components the composer uses. */
 function MessageSegmentView({
@@ -473,14 +624,16 @@ function MessageSegmentView({
   onOpenPreview,
   attachmentCwd,
   attachmentImagesActive,
+  commands,
 }: {
   seg: DisplaySegment;
   onPreviewImage?: (src: string) => void;
   onOpenPreview?: RendererContext["openPreviewUrl"];
   attachmentCwd?: string | null;
   attachmentImagesActive?: boolean;
+  commands?: readonly AvailableCommand[];
 }) {
-  if (seg.type === "text") return <LocalLinkText text={seg.text} webLinks onOpenPreview={onOpenPreview} />;
+  if (seg.type === "text") return <SentText text={seg.text} commands={commands} onOpenPreview={onOpenPreview} />;
   if (seg.type === "design-frames") return <DesignFramePill items={seg.items} cwd={attachmentImagesActive === false ? null : attachmentCwd} />;
   if (seg.type === "attachment-group") {
     const available = !!attachmentCwd && attachmentImagesActive !== false && seg.files.every(file => !!file.diskPath);
@@ -528,13 +681,23 @@ function MessageAttachmentPill({
     legacyUri: seg.thumbnailUri,
     enabled: active !== false && seg.kind === "image",
   });
-  if (saved.path && cwd) return <Tooltip label={seg.name}><Button variant="ghost" data-attachment-pill=""
-    disabled={active === false || saved.resolving} aria-label={`Open ${seg.name}`} className={cn(PILL_SHELL, PILL_HOVER, COMPOSER_PILL_SPACING)}
-    onPointerEnter={() => warmFilePill(cwd, saved.path!)} onFocus={() => warmFilePill(cwd, saved.path!)}
-    onClick={event => { event.stopPropagation(); openFilePill(cwd, saved.path!); }}>
-    {seg.kind === "image" && source ? <img src={source} alt="" loading="lazy" decoding="async" className="size-4 shrink-0 rounded-sm object-cover" />
-      : <FileTypeIcon name={seg.name} kind="file" size={13} />}<span className="max-w-[16rem] truncate">{seg.name}</span>
-  </Button></Tooltip>;
+  const video = seg.kind !== "image" && isVideoFile({ name: seg.name, mimeType: seg.mimeType ?? "" });
+  const poster = useVideoPoster({ cwd, path: saved.path, enabled: active !== false && video && !saved.resolving });
+  if (saved.path && cwd) {
+    const pill = <Button variant="ghost" data-attachment-pill=""
+      disabled={active === false || saved.resolving} aria-label={`Open ${seg.name}`} className={cn(PILL_SHELL, PILL_HOVER, COMPOSER_PILL_SPACING)}
+      onPointerEnter={() => warmFilePill(cwd, saved.path!)} onFocus={() => warmFilePill(cwd, saved.path!)}
+      onClick={event => { event.stopPropagation(); openFilePill(cwd, saved.path!); }}>
+      {seg.kind === "image" && source ? <img src={source} alt="" loading="lazy" decoding="async" className="size-4 shrink-0 rounded-sm object-cover" />
+        : poster ? <VideoPoster source={poster} />
+        : <FileTypeIcon name={seg.name} kind="file" size={13} />}<span className="max-w-[16rem] truncate">{seg.name}</span>
+    </Button>;
+    const imageMime = seg.kind === "image" ? imagePreviewMimeType(seg.name, seg.mimeType) : null;
+    // The composer's hover card, reading the saved file as the composer does.
+    if (imageMime) return <ImageHoverCard name={seg.name} mimeType={imageMime} cwd={cwd} path={saved.path}
+      enabled={active !== false && !saved.resolving}>{pill}</ImageHoverCard>;
+    return <Tooltip label={seg.name}>{pill}</Tooltip>;
+  }
   return (
     <AttachmentPillView
       name={seg.name}
@@ -542,6 +705,18 @@ function MessageAttachmentPill({
       thumbnailUri={source ?? undefined}
       onPreview={onPreview}
     />
+  );
+}
+
+/** A video's first frame at the pill's 16px, with a small play mark. */
+function VideoPoster({ source }: { source: string }) {
+  return (
+    <span data-video-poster="" className="relative inline-flex size-4 shrink-0 overflow-hidden rounded-sm">
+      <img src={source} alt="" decoding="async" className="size-full object-cover" />
+      <span aria-hidden="true" className="bg-scrim absolute inset-0 flex items-center justify-center">
+        <Play className="fill-accent-fg text-accent-fg size-2" strokeWidth={0} />
+      </span>
+    </span>
   );
 }
 
@@ -630,6 +805,8 @@ function AgentMessageHover({ message, ctx, wrap, enabled, children }: {
         timeLabel="Received"
         onSideChat={ctx.openSideChat ? () => ctx.openSideChat?.(from) : undefined}
         onSideChatIntent={ctx.warmSideChat ? () => ctx.warmSideChat?.(from) : undefined}
+        onImplementPlan={message.codexPlanReady && !message.retracted && ctx.implementPlanInNewChat
+          ? () => ctx.implementPlanInNewChat?.(message.text) : undefined}
         revealClassName="group-focus-within/agentmsg:pointer-events-auto group-focus-within/agentmsg:opacity-100 group-hover/agentmsg:pointer-events-auto group-hover/agentmsg:opacity-100"
       />}
       </div>

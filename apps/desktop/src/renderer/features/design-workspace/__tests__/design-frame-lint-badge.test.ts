@@ -28,7 +28,7 @@ const markup = (element: ReturnType<typeof createElement>) => {
   return html;
 };
 
-describe("a frame's findings on its title", () => {
+describe("a frame's findings under the panel header", () => {
   it("shows nothing on a frame without findings", () => {
     expect(markup(createElement(DesignFrameLintBadge, { title: "Home", violations: [], onSelectLayer: () => {} }))).toBe("");
   });
@@ -40,7 +40,8 @@ describe("a frame's findings on its title", () => {
     expect(warnings).toContain("data-design-frame-lint=\"\"");
     expect(warnings).toContain("data-severity=\"warning\"");
     expect(warnings).toContain("aria-label=\"2 warnings to review in Home\"");
-    expect(warnings).toContain(">2</span>");
+    // One quiet row: the count in words, not a chip number.
+    expect(warnings).toContain(">2 warnings to review</span>");
     const mixed = markup(createElement(DesignFrameLintBadge, {
       title: "Home", violations: [at("no-script", 1, { severity: "error" }), at("contrast", 2)], onSelectLayer: () => {},
     }));
@@ -102,9 +103,11 @@ describe("a frame's findings on its title", () => {
     act(() => root.unmount());
   });
 
-  it("is drawn beside every frame's title from the page's lint report", () => {
-    const canvasSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx"), "utf8");
-    expect(canvasSource).toContain("designLintFindingsByFrame(snapshot?.lint.violations");
-    expect(canvasSource).toMatch(/<DesignFrameLintBadge\s/);
+  it("is drawn in the panel header for the selection's frame, not on the canvas", () => {
+    const read = (file: string) => readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace", file), "utf8");
+    const header = read("design-inspector.tsx").match(/const inspectorSelectionHeader = \([\s\S]*?\n {2}\);/)?.[0];
+    expect(header).toMatch(/<DesignFrameLintBadge\s/);
+    expect(read("design-inspector.tsx")).toContain("designLintFindingsByFrame(lint?.violations");
+    expect(read("design-canvas.tsx")).not.toContain("DesignFrameLintBadge");
   });
 });

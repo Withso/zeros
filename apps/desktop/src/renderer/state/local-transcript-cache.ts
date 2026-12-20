@@ -25,6 +25,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "./remote-destination";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import {
@@ -103,13 +104,14 @@ export interface LocalTranscriptWindow {
   cloudCache?: CloudTranscriptCachePresentation;
 }
 
-/** Local Personal and organization-local chats only. A cloud-scoped id or a
- * `cloud://` folder is never cached here, whatever its slot says. */
+/** Local Personal and organization-local chats only. A cloud- or remote-scoped
+ * id or folder is never cached here, whatever its slot says. */
 export function isLocalTranscriptChat(
   chatId: string,
   folder?: string | null,
 ): boolean {
-  return !!chatId && !parseCloudScopedId(chatId) && !isCloudWorkspace(folder);
+  return !!chatId && !isRemoteDestinationValue(chatId) && !isRemoteDestinationValue(folder) &&
+    !parseCloudScopedId(chatId) && !isCloudWorkspace(folder);
 }
 
 export function isCloudTranscriptChat(chatId: string, folder?: string | null): boolean {

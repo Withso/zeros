@@ -2,7 +2,7 @@ import { workspaceReassignLocalOrganization } from "../../platform/git";
 import { isExpectedElectron, isNativeRuntime } from "../../platform/runtime";
 import { getSetting, setSetting } from "../../platform/settings";
 import type { Me } from "./control-plane";
-import { PERSONAL_ORGANIZATION_ID } from "./personal-organization";
+import { accountDefaultOrganization, accountDefaultOrganizations, PERSONAL_ORGANIZATION_ID } from "./personal-organization";
 
 const HISTORY_KEY = "organization:membership-history-v1";
 const HIERARCHY_SEEN_KEY = "organization:hierarchy-seen-v1";
@@ -111,18 +111,16 @@ function samePersonalIds(a: readonly string[], b: readonly string[]): boolean {
 export function rememberPersonalOrganizationOwnership(me: Me): void {
   const previous = getKnownPersonalOrganizationIds();
   const organizations = me.organizations ?? me.teams;
+  // Only the account's own default organization ever owned this device's
+  // Local rows; another person's default organization is an ordinary one.
+  const own = accountDefaultOrganizations(me);
   const collaborativeIds = new Set(
     organizations
-      .filter((organization) => !organization.isPersonal)
+      .filter((organization) => !own.includes(organization))
       .map((organization) => organization.id),
   );
   const ids = [
-    ...new Set([
-      ...previous,
-      ...organizations
-        .filter((organization) => organization.isPersonal)
-        .map((organization) => organization.id),
-    ]),
+    ...new Set([...previous, ...own.map((organization) => organization.id)]),
   ]
     .filter(
       (id) =>
@@ -194,15 +192,27 @@ export function hasRecordedOrganizationOwnership(
   );
 }
 
+/** Whether `organizationId` is the default organization last confirmed for
+ * `userId`. Known default ids alone span every account on this device. */
+export function isRecordedDefaultOrganizationOf(
+  userId: string,
+  organizationId: string | null,
+): boolean {
+  return Boolean(
+    organizationId &&
+    readHistory().accounts.some(
+      (account) => account.userId === userId && account.personalId === organizationId,
+    ),
+  );
+}
+
 function currentSnapshot(me: Me): OrganizationMembershipSnapshot | null {
   const organizations = me.organizations ?? me.teams ?? [];
   // Every hierarchy-aware account has Personal. An empty response is therefore
   // a rollout/provisioning gap, not an authoritative membership deletion; keep
   // the last confirmed ownership snapshot until a non-empty response arrives.
   if (organizations.length === 0) return null;
-  const personal = organizations.find(
-    (organization) => organization.isPersonal,
-  );
+  const personal = accountDefaultOrganization(me);
   const organizationIds = Array.from(
     new Set(organizations.map((organization) => organization.id)),
   );

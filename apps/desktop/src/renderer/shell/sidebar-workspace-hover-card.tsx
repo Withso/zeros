@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { Cloud, FolderOpen, GitCommitVertical, Laptop } from "lucide-react";
+import { Cloud, FolderOpen, GitCommitVertical, GitPullRequest, Laptop } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { PrPill } from "./pr/pr-pill";
@@ -106,6 +106,7 @@ export function SidebarWorkspaceHoverCard({
   const prUrl = workspace.prUrl && parsePrUrl(workspace.prUrl)?.number === workspace.prNumber
     ? workspace.prUrl : null;
   const prTone = workspacePrTone(workspace, usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber));
+  const prTitle = workspace.prNumber != null ? workspace.prTitle?.trim() || null : null;
   // A continued branch needs its publish destination in the prompt; read it
   // while the card is open so the click doesn't start the read.
   const statusRead = useMemo(
@@ -153,6 +154,12 @@ export function SidebarWorkspaceHoverCard({
       <div className="text-fg3 truncate text-xs" title={preview || branch}>
         {preview || branch}
       </div>
+      {prTitle && (
+        <div className="text-fg2 flex min-w-0 items-center gap-1.5 text-xs" data-workspace-preview-pr-title="">
+          <GitPullRequest className="text-fg3 size-3.5 shrink-0" aria-hidden />
+          <span className="truncate" title={prTitle}>{prTitle}</span>
+        </div>
+      )}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
         {action === "archive" ? (
           <Button onClick={onArchive} className="bg-violet-bg text-violet-on-bg hover:bg-violet-bg border-transparent">
@@ -181,7 +188,7 @@ export function SidebarWorkspaceHoverCard({
           <Button onClick={onSelect}><FolderOpen />Open workspace</Button>
         )}
         {workspace.prNumber != null && prUrl && (
-          <PrPill number={workspace.prNumber} url={prUrl} tone={prTone ?? "open"} />
+          <PrPill number={workspace.prNumber} url={prUrl} tone={prTone ?? "open"} onMenuOpenChange={onMenuOpenChange} />
         )}
         {age && <time className="text-fg3 ml-auto shrink-0 text-xs tabular-nums" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()}>
           {age === "now" ? age : `${age} ago`}

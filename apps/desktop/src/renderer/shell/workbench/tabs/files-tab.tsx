@@ -67,6 +67,7 @@ import {
 import { treeSelectionMirrorTarget } from "./tree-paths";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { WorkbenchTabToolbar } from "../tab-status";
+import { SeamLine } from "../../seam-line";
 
 // The workspace whose workbench scope holds this tab. The active chat's row can lag its id (an unloaded cloud chat)
 // while a previous new-agent folder lingers; reading that folder showed another workspace's tree and file.
@@ -428,6 +429,12 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
             isNewFile={tab.isNewFile ?? false}
             contentRevision={tab.contentRevision ?? 0}
             viewerMode={tab.viewerMode}
+            diffView={tab.diffView === true}
+            onDiffViewChange={() => {
+              if (tab.diffView)
+                dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, scope, updates: { diffView: undefined } });
+            }}
+            fileReveal={tab.fileReveal}
             headerBorder
             denseHeader
             headerTrailing={sidebarActions}
@@ -443,11 +450,13 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
                       role="separator"
                       aria-orientation="vertical"
                       aria-label="Resize files sidebar"
-                      className="absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
+                      className="group/seam absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
                       onPointerDown={onResizePointerDown}
                       onMouseDown={(e) => e.preventDefault()}
                       {...hintHandlers}
-                    />
+                    >
+                      <SeamLine orientation="vertical" className="inset-y-0 left-[3px]" />
+                    </div>
                     {hint}
                   </div>
                   {sidebarPane}

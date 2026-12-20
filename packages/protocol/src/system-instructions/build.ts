@@ -8,11 +8,21 @@ import {
   SYSTEM_INSTRUCTION_CLOSE,
   SYSTEM_INSTRUCTION_OPEN,
   WORKSPACE_PREAMBLE,
+  WORKSPACE_REPOSITORIES_TARGET_LINE,
+  WORKSPACE_TARGET_BRANCH_LINE,
 } from "./templates";
+
+export interface WorkspaceRepositoryTarget {
+  /** Relative to the workspace folder. */
+  folder: string;
+  targetBranch: string;
+}
 
 export interface FirstTurnInstructionInput {
   workspaceDir: string;
   targetBranch?: string | null;
+  /** Two or more replace the single target branch (a cloud workspace of several repositories). */
+  repositories?: readonly WorkspaceRepositoryTarget[];
   /** /add-dir grants additional directories separately from this awareness notice. */
   additionalDirectories?: readonly string[];
   /** Read from [prompts] general through the send path. */
@@ -47,13 +57,26 @@ function buildDesignAgentContextNotice(dirs?: readonly string[]): string {
 export function buildWorkspacePreamble(input: {
   workspaceDir: string;
   targetBranch?: string | null;
+  repositories?: readonly WorkspaceRepositoryTarget[];
 }): string {
   const branch = input.targetBranch?.trim() || "origin/main";
+  const repositories = input.repositories ?? [];
   // tsconfig.build.json targets ES2020, so do not use replaceAll.
-  return WORKSPACE_PREAMBLE.split("{WORKSPACE_DIR}")
-    .join(input.workspaceDir)
-    .split("{TARGET_BRANCH}")
-    .join(branch);
+  const targetLine =
+    repositories.length > 1
+      ? WORKSPACE_REPOSITORIES_TARGET_LINE.split("{REPOSITORIES}").join(
+          repositories
+            .map(
+              (entry) =>
+                `\`${entry.folder}/\` targets ${entry.targetBranch}`,
+            )
+            .join(", "),
+        )
+      : WORKSPACE_TARGET_BRANCH_LINE.split("{TARGET_BRANCH}").join(branch);
+  return WORKSPACE_PREAMBLE.split("{TARGET_BRANCH_LINE}")
+    .join(targetLine)
+    .split("{WORKSPACE_DIR}")
+    .join(input.workspaceDir);
 }
 
 export function buildAdditionalDirsNotice(dirs?: readonly string[]): string {

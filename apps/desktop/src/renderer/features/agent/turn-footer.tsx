@@ -1,7 +1,7 @@
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { CloudTurnEnding } from "./cloud-turn-presentation";
+import type { CloudTurnEnding, CloudTurnStopCause } from "./cloud-turn-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 // ──────────────────────────────────────────────────────────
 // TurnFooter — the footer below a settled turn's answer
@@ -31,6 +31,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogBody,
@@ -62,9 +63,11 @@ import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
 import { TurnFailureCard } from "./turn-failure-card";
+import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
+import { filesFromTurnOnward } from "./turn-reset-files";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -97,6 +100,13 @@ const TURN_ROW_MAX_AGE_MS = 30_000;
 // Presentation only: inert and out of the accessibility tree until the engine
 // copy confirms the turn, so a cached row exposes no usage or action controls.
 const PROVISIONAL_FOOTER_ATTRIBUTES = { inert: "", "aria-hidden": "true", "data-turn-footer-provisional": "true" } as Record<string, string>;
+/** Older turns keep duration, Copy, Side chat and more actions transparent
+ * until their turn (TurnContainer's `group/turn`) is hovered, tapped or holds
+ * focus, like the message hover bar. An open usage card or menu keeps its
+ * trigger in view. Hidden actions take no pointer events, so a first tap
+ * reveals the row instead of acting. Keyboard focus reveals without a fade. */
+const OLDER_TURN_ACTIONS_REVEAL =
+  "pointer-events-none opacity-0 transition-opacity duration-fast ease-standard motion-reduce:transition-none group-hover/turn:pointer-events-auto group-hover/turn:opacity-100 group-focus-within/turn:pointer-events-auto group-focus-within/turn:opacity-100 group-focus-within/turn:transition-none has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100";
 
 export function isInterruptedTurn(
   turn: Pick<TurnInfo, "status" | "stopReason"> | null,
@@ -108,6 +118,12 @@ export function isInterruptedTurn(
     turn?.stopReason === "cancelled"
   );
 }
+
+/** A cloud turn the control plane stopped on its own names why, never a person's Stop. */
+const CLOUD_STOP_CAUSE_LABELS: Record<CloudTurnStopCause, string> = {
+  worker_silent: "CLOUD COMPUTER STOPPED RESPONDING",
+  idle_stop: "CLOUD COMPUTER WENT TO SLEEP",
+};
 
 // Named endings use text-only pills with no severity dot, so every terminal
 // state reads in one glance from the label alone.
@@ -171,6 +187,7 @@ export function settledTurnFailurePresentation(
 ): { card: TurnFailure | null; label: string | null } {
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
+  if (failure.contextFull) return { card: null, label: "PROMPT TOO LONG" };
   if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
@@ -179,6 +196,15 @@ export function settledTurnFailurePresentation(
     ...(failure.cloud ? { cloud: failure.cloud } : {}),
   });
   return { card: null, label: label ?? "AGENT STOPPED" };
+}
+
+/** The turn ended because the conversation no longer fits the model's
+ *  context: Claude's prompt_too_long stop or Codex's contextWindowExceeded. */
+export function contextFullEnding(
+  stopReasons: readonly (string | null | undefined)[],
+  failure: TurnFailure | null,
+): boolean {
+  return stopReasons.includes("prompt_too_long") || !!failure?.contextFull;
 }
 
 /** Recoverable endings that get a one-click Continue on
@@ -195,13 +221,14 @@ export function continuableStopReason(
 }
 
 export function turnFooterStatusLabel(
-  turn: Pick<TurnInfo, "status" | "stopReason"> | null,
+  turn: (Pick<TurnInfo, "status" | "stopReason"> & { stopCause?: CloudTurnStopCause }) | null,
   fallbackStopReason?: string | null,
   fallbackStatusLabel?: string | null,
   retrying?: boolean,
   recovered?: boolean,
 ): string | null {
-  if (isInterruptedTurn(turn, fallbackStopReason)) return "STOPPED BY USER";
+  if (isInterruptedTurn(turn, fallbackStopReason))
+    return turn?.stopCause ? CLOUD_STOP_CAUSE_LABELS[turn.stopCause] : "STOPPED BY USER";
   // A named stop reason beats the generic failure labels: these
   // turns SETTLED (with a named cause), they didn't fail.
   const named =
@@ -459,6 +486,9 @@ interface TurnFooterProps {
   receiptState?: CloudV2PromptState;
   presentation?: CloudTurnEnding;
   onRetry?: () => Promise<void>;
+  /** Compacts the provider's context, then retries this turn. Absent when the
+   *  agent has no compaction; a full-context ending then offers Retry. */
+  onCompactAndRetry?: () => Promise<void>;
   onRetryNewChat?: () => Promise<void>;
   onRetryNewChatIntent?: () => void;
   onReconnect?: (provider?: string) => void;
@@ -505,6 +535,7 @@ export const TurnFooter = memo(function TurnFooter({
   receiptState,
   presentation,
   onRetry,
+  onCompactAndRetry,
   onRetryNewChat,
   onRetryNewChatIntent,
   onReconnect,
@@ -525,6 +556,9 @@ export const TurnFooter = memo(function TurnFooter({
   const [copied, setCopied] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Resetting rewinds the chat only, unless files are asked for each time.
+  const [resetFiles, setResetFiles] = useState(false);
+  const [resetFileCount, setResetFileCount] = useState(0);
   const forkSelectedRef = useRef(false);
   const changesId = useId();
   const changesKey = JSON.stringify([chatId, folder, turnId, threadTailKey]);
@@ -619,7 +653,12 @@ export const TurnFooter = memo(function TurnFooter({
           kept > 0
             ? ` ${kept} file${kept === 1 ? "" : "s"} left as-is (edited after the reset).`
             : "";
-        if (res.transcriptRestored) {
+        if (res.transcriptRestored && n === 0 && kept === 0) {
+          await sessions.hydrateChat(chatId);
+          toast.success("Undid reset — conversation restored", {
+            description: `${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.`,
+          });
+        } else if (res.transcriptRestored) {
           await sessions.hydrateChat(chatId);
           toast.success("Undid reset — files + conversation restored", {
             description: `${n} file${n === 1 ? "" : "s"} restored, ${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.${keptNote}`,
@@ -666,7 +705,7 @@ export const TurnFooter = memo(function TurnFooter({
           /* best-effort — proceed with the reset regardless */
         }
       }
-      const res = await turnReset({ chatId, turnId });
+      const res = await turnReset({ chatId, turnId, mode: resetFiles ? "filesAndTranscript" : "transcriptOnly" });
       if (!action.isCurrent()) return;
       if (!res) {
         toast.error("Couldn’t reset — engine unavailable.");
@@ -706,21 +745,21 @@ export const TurnFooter = memo(function TurnFooter({
       } else {
         toast.success(
           restored > 0
-            ? `Reset changes — ${restored} file${restored === 1 ? "" : "s"} restored`
-            : "Reset changes",
+            ? `Reset chat — ${restored} file${restored === 1 ? "" : "s"} restored`
+            : "Reset chat",
           { action: undo },
         );
       }
     } catch (err) {
       if (!action.isCurrent()) return;
-      toast.error("Couldn’t reset changes", {
+      toast.error("Couldn’t reset the chat", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
       action.dispose();
       setResetting(false);
     }
-  }, [chatId, turnId, folder, resetting, readOnly, doUndo, sessions]);
+  }, [chatId, turnId, folder, resetting, readOnly, resetFiles, doUndo, sessions]);
 
   // While the turn is still streaming, render nothing: the working group's
   // ActivityShimmer already shows the live elapsed timer (grey, text-fg2) at the
@@ -749,7 +788,7 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null, stopCause: presentation.stopCause } : turn;
   const commandCompletionLabel = !retrying && !turn?.usage &&
     (!turn?.agentId || turn.agentId === "opencode") &&
     (!footerTurn || footerTurn.status === "completed" && (!footerTurn.stopReason || footerTurn.stopReason === "end_turn")) &&
@@ -770,6 +809,10 @@ export const TurnFooter = memo(function TurnFooter({
   // follows a turn that already did work; other providers resend.
   const continueTurn = !!settledFailure.card && agentFamily(turn?.agentId ?? provider ?? null) === "cursor" &&
     !isCloudWorkspace(folder ?? undefined) && turnProducedWork(events);
+  // A full context ends the last turn with one recovery card instead of the
+  // failure card or the PROMPT TOO LONG pill.
+  const contextFull = !readOnly && !!isLastTurn && !retrying && (!!onCompactAndRetry || !!onRetry) &&
+    contextFullEnding([footerTurn?.stopReason, fallbackStopReason], cardFailure);
   // The below-footer Continue row (last turn only).
   const continueReason =
     !readOnly && isLastTurn && onContinue
@@ -777,7 +820,7 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {settledFailure.card && (
+      {settledFailure.card && !contextFull && (
         <TurnFailureCard
           failure={settledFailure.card}
           providerName={providerName}
@@ -792,7 +835,7 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
       <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">
-        {statusLabel && !settledFailure.card && (
+        {statusLabel && !settledFailure.card && !contextFull && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
           </div>
@@ -802,89 +845,96 @@ export const TurnFooter = memo(function TurnFooter({
             <AgentNoticeText message={commandCompletionLabel} />
           </div>
         )}
-        <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}
-          startedAt={durationStart} endedAt={durationStart + durationMs}
-          durationMs={durationMs} enabled={surfaceActive && !provisional} />
-        <Tooltip label={copied ? "Copied" : "Copy output"}>
-          <IconButton
-            type="button"
-            onClick={onCopy}
-            disabled={!outputText}
-            label={copied ? "Copied" : "Copy output"}
-            className={cn("flex shrink-0", !outputText && "cursor-default")}
-          >
-            {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={2} />}
-          </IconButton>
-        </Tooltip>
-        {!readOnly && onSideChat && (
-          <Tooltip label="Side chat from here">
+        <div data-turn-footer-actions="" className={cn("flex shrink-0 items-center gap-x-0.5", !isLastTurn && OLDER_TURN_ACTIONS_REVEAL)}>
+          <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage} run={turn?.run}
+            startedAt={durationStart} endedAt={durationStart + durationMs}
+            durationMs={durationMs} enabled={surfaceActive && !provisional} />
+          <Tooltip label={copied ? "Copied" : "Copy output"}>
             <IconButton
               type="button"
-              onClick={onSideChat}
-              onPointerEnter={onSideChatIntent}
-              onFocus={onSideChatIntent}
-              disabled={live}
-              label="Side chat from here"
-              className="flex shrink-0"
+              onClick={onCopy}
+              disabled={!outputText}
+              label={copied ? "Copied" : "Copy output"}
+              className={cn("flex shrink-0", !outputText && "cursor-default")}
             >
-              <MessageCircle strokeWidth={2} />
+              {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={2} />}
             </IconButton>
           </Tooltip>
-        )}
-        {!readOnly && (onFork || turnId) && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
+          {!readOnly && onSideChat && (
+            <Tooltip label="Side chat from here">
               <IconButton
                 type="button"
-                label="Turn actions"
+                onClick={onSideChat}
+                onPointerEnter={onSideChatIntent}
+                onFocus={onSideChatIntent}
+                disabled={live}
+                label="Side chat from here"
                 className="flex shrink-0"
               >
-                <MoreHorizontal strokeWidth={2} />
+                <MessageCircle strokeWidth={2} />
               </IconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className="w-52"
-              onCloseAutoFocus={(event) => {
-                if (!forkSelectedRef.current) return;
-                forkSelectedRef.current = false;
-                // The trigger belongs to the source tab, which the fork action
-                // just hid. Keep Radix from returning focus to that inert tree;
-                // the freshly active chat owns the next composer focus pass.
-                event.preventDefault();
-              }}
-            >
-              {onFork && (
-                <DropdownMenuItem
-                  disabled={!forkEnabled}
-                  onPointerEnter={onForkIntent}
-                  onFocus={onForkIntent}
-                  onSelect={() => {
-                    forkSelectedRef.current = true;
-                    onFork();
-                  }}
+            </Tooltip>
+          )}
+          {!readOnly && (onFork || turnId) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  type="button"
+                  label="Turn actions"
+                  className="flex shrink-0"
                 >
-                  <GitFork className="size-3.5" />
-                  Fork to new tab
-                </DropdownMenuItem>
-              )}
-              {turnId && (
-                <DropdownMenuItem
-                  disabled={resetting}
-                  onSelect={() => {
-                    // Defer so the menu finishes closing (and returns focus) before
-                    // the dialog mounts and traps focus — avoids the Radix
-                    // menu→dialog race that would otherwise dismiss the dialog.
-                    window.setTimeout(() => setConfirmOpen(true), 0);
-                  }}
-                >
-                  <RotateCcw className="size-3.5" />
-                  Reset changes
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+                  <MoreHorizontal strokeWidth={2} />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="w-52"
+                onCloseAutoFocus={(event) => {
+                  if (!forkSelectedRef.current) return;
+                  forkSelectedRef.current = false;
+                  // The trigger belongs to the source tab, which the fork action
+                  // just hid. Keep Radix from returning focus to that inert tree;
+                  // the freshly active chat owns the next composer focus pass.
+                  event.preventDefault();
+                }}
+              >
+                {onFork && (
+                  <DropdownMenuItem
+                    disabled={!forkEnabled}
+                    onPointerEnter={onForkIntent}
+                    onFocus={onForkIntent}
+                    onSelect={() => {
+                      forkSelectedRef.current = true;
+                      onFork();
+                    }}
+                  >
+                    <GitFork className="size-3.5" />
+                    Fork to new tab
+                  </DropdownMenuItem>
+                )}
+                {turnId && (
+                  <DropdownMenuItem
+                    disabled={resetting}
+                    onSelect={() => {
+                      // Defer so the menu finishes closing (and returns focus) before
+                      // the dialog mounts and traps focus — avoids the Radix
+                      // menu→dialog race that would otherwise dismiss the dialog.
+                      window.setTimeout(() => {
+                        setResetFiles(false);
+                        setResetFileCount(filesFromTurnOnward(chatId, turnId,
+                          useSessionsStore.getState().sessions[chatId]?.messages ?? []));
+                        setConfirmOpen(true);
+                      }, 0);
+                    }}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    Reset chat
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
         {!isLastTurn && files.length > 0 && (
           <Button
             type="button"
@@ -917,6 +967,10 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
 
+      {contextFull && (
+        <ContextFullCard onCompactAndRetry={onCompactAndRetry} onRetry={onRetry} />
+      )}
+
       {/* Turn-end action on its OWN row below the footer, only for the
         recoverable stops on the last turn. */}
       {continueReason && (
@@ -940,14 +994,25 @@ export const TurnFooter = memo(function TurnFooter({
 
       {!readOnly && confirmOpen && (
         <Dialog open onOpenChange={(o) => !o && setConfirmOpen(false)}>
-          <DialogContent className="max-w-md">
+          <DialogContent
+            className="max-w-md"
+            onSubmitShortcut={() => void runReset()}
+            submitDisabled={resetting}
+          >
             <DialogHeader>
-              <DialogTitle>Reset changes?</DialogTitle>
+              <DialogTitle>Reset chat?</DialogTitle>
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
-                Resets changes and removes this turn onward. You can undo.
+                Removes this turn onward. You can undo.
               </DialogDescription>
+              <Checkbox
+                className="mt-3"
+                checked={resetFiles}
+                disabled={resetting}
+                onChange={() => setResetFiles((on) => !on)}
+                label={resetFileCount > 0 ? `Also reset files (${resetFileCount})` : "Also reset files"}
+              />
             </DialogBody>
             <DialogFooter>
               <Button
@@ -957,13 +1022,16 @@ export const TurnFooter = memo(function TurnFooter({
               >
                 Cancel
               </Button>
-              <Button
-                variant="destructive"
-                onClick={runReset}
-                disabled={resetting}
-              >
-                Reset changes
-              </Button>
+              <Tooltip label="Reset chat" shortcut="⌘↩">
+                <Button
+                  variant="destructive"
+                  onClick={runReset}
+                  disabled={resetting}
+                  aria-keyshortcuts="Meta+Enter Control+Enter"
+                >
+                  Reset chat
+                </Button>
+              </Tooltip>
             </DialogFooter>
           </DialogContent>
         </Dialog>

@@ -26,7 +26,7 @@ vi.mock("../../state/use-folder-workspaces", () => ({ useFolderWorkspaces: (work
 vi.mock("../../state/store", () => ({ useActivePage: () => "dashboard", useChats: () => [] }));
 vi.mock("../../features/team/team-store", () => ({
   useActiveOrganizationContext: () => ({
-    organization: { id: "personal", isPersonal: true, cloudOrganization: { id: "cloud-personal" } },
+    organization: { id: "cloud-personal", name: "", isPersonal: true, workspaceCapabilities: { local: true, cloud: true } },
     accountSnapshotConfirmed: false,
     accountSnapshotStatus: "error",
     accountSnapshotError: "Account lookup failed",
@@ -60,6 +60,7 @@ vi.mock("../../state/pending-workspaces", () => ({ usePendingCreatesAll: () => [
 vi.mock("../../shell/pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: () => false }));
 vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: () => ({ remoteUrl: null }) }));
 vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => vi.fn() }));
+vi.mock("../../shell/add-project-provider", () => ({ useOptionalAddProject: () => null }));
 vi.mock("../../features/dashboard/preferences", () => ({
   saveDashboardRepoFilter: vi.fn(),
   useDashboardRepoFilter: () => null,

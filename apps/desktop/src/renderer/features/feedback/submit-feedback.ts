@@ -6,10 +6,10 @@
 // turns it into an Intercom conversation and/or Linear issue.
 //
 // What we send is intentional — the user's own words to our support — plus a
-// little safe metadata (type, app version). With the user's explicit opt-in
-// ("Include recent app logs"), the secret-scrubbed recent log tail rides
-// along too (viewable beforehand via the dialog's View button). NEVER keys
-// or unscrubbed credentials.
+// little safe metadata (type, app version). Unless the user unticks
+// "Include logs", the secret-scrubbed recent log tail follows the message to
+// the same feedback (viewable beforehand via the dialog's View button). NEVER
+// keys or unscrubbed credentials.
 //
 // We do NOT send an address. The control plane takes the sender's identity from
 // its verified account session, so the address Intercom shows is one the
@@ -35,10 +35,16 @@ export interface FeedbackInput {
   message: string;
   /** Coarse surface the user was on (e.g. "chat"). Metadata only. */
   area?: string;
-  /** Opt-in recent app logs (JSONL tail, secret-scrubbed by the main process
-   *  — see apps/desktop/electron/ipc/commands/logs.ts). Only set when the user checked
-   *  "Include recent app logs" in the dialog. */
-  logs?: string;
+  /** Attach the recent app logs (JSONL tail, secret-scrubbed by the main
+   *  process — see apps/desktop/electron/ipc/commands/logs.ts). */
+  includeLogs?: boolean;
+}
+
+export type FeedbackLogsOutcome = "none" | "attached" | "failed";
+
+export interface FeedbackSent {
+  /** Settles once the logs are attached or given up on; never rejects. */
+  logs: Promise<FeedbackLogsOutcome>;
 }
 
 /** Client-side ceiling on the log payload — matches the backend's MAX_LOGS so
@@ -66,6 +72,7 @@ export async function recentLogsForFeedback(): Promise<string | undefined> {
 const FEEDBACK_URL = CONTROL_PLANE_URL
   ? `${CONTROL_PLANE_URL}/v1/feedback`
   : null;
+const FEEDBACK_LOGS_URL = FEEDBACK_URL ? `${FEEDBACK_URL}/logs` : null;
 
 /** Whether feedback submission is wired in this build. The Help menu hides
  *  "Send feedback" when this is false.
@@ -87,18 +94,66 @@ async function appVersion(): Promise<string | undefined> {
   }
 }
 
-/** Submit feedback to the control plane. Resolves on success; throws a user-facing
- *  Error on failure (the caller toasts it). */
-export async function submitFeedback(input: FeedbackInput): Promise<void> {
+async function accessToken(): Promise<string | undefined> {
+  return (await getSession())?.access_token;
+}
+
+/** Attach logs to feedback that was already sent. Runs after Send has
+ *  returned, so a failure here is logged quietly and never reaches the user. */
+async function attachLogs(
+  feedbackId: string | null,
+  pending: Promise<string | undefined>,
+): Promise<FeedbackLogsOutcome> {
+  try {
+    const logs = await pending;
+    if (!logs) return "none";
+    // A control plane from before log attachment returns no feedback id.
+    if (!feedbackId || !FEEDBACK_LOGS_URL) throw new Error("no feedback id");
+    const token = await accessToken();
+    if (!token) throw new Error("signed out");
+    const res = await controlPlaneFetch(FEEDBACK_LOGS_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ feedback_id: feedbackId, logs }),
+    });
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    return "attached";
+  } catch (error) {
+    console.warn(
+      "[feedback] Logs weren't attached to sent feedback:",
+      error instanceof Error ? error.message : "unknown error",
+    );
+    return "failed";
+  }
+}
+
+async function feedbackIdFrom(res: Response): Promise<string | null> {
+  try {
+    const body: unknown = await res.json();
+    const id = (body as { feedback_id?: unknown } | null)?.feedback_id;
+    return typeof id === "string" && id ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Submit feedback to the control plane. Resolves as soon as the message is
+ *  delivered; any logs follow in the background (see FeedbackSent.logs).
+ *  Throws a user-facing Error on failure (the caller toasts it). */
+export async function submitFeedback(
+  input: FeedbackInput,
+): Promise<FeedbackSent> {
   if (!FEEDBACK_URL) {
     throw new Error("Feedback isn't set up in this build yet.");
   }
   const message = input.message.trim();
   if (!message) throw new Error("Please write a message first.");
 
-  const session = await getSession();
-  const accessToken = session?.access_token;
-  if (!accessToken) {
+  const token = await accessToken();
+  if (!token) {
     throw new Error("Please sign in to send feedback.");
   }
 
@@ -106,14 +161,13 @@ export async function submitFeedback(input: FeedbackInput): Promise<void> {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      authorization: `Bearer ${accessToken}`,
+      authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
       type: input.type,
       message,
       area: input.area,
       app_version: await appVersion(),
-      logs: input.logs || undefined,
       // Anonymous PostHog id so the report can be cross-referenced with the
       // sender's events / error-tracking issues (those sync to the tracker).
       posthog_distinct_id: analyticsDistinctId(),
@@ -129,10 +183,18 @@ export async function submitFeedback(input: FeedbackInput): Promise<void> {
       `Couldn't send feedback (${res.status}). Please try again.`,
     );
   }
-  // Product signal only — type + whether logs rode along. NEVER the message
-  // or the logs themselves (PostHog is metadata-only by contract).
+  // Product signal only — type + whether logs were requested. NEVER the
+  // message or the logs themselves (PostHog is metadata-only by contract).
   capture("feedback_submitted", {
     feedback_type: input.type,
-    included_logs: Boolean(input.logs),
+    included_logs: Boolean(input.includeLogs),
   });
+  const feedbackId = await feedbackIdFrom(res);
+  // The main process reads and scrubs the tail synchronously, so it starts
+  // only after the message is delivered rather than racing the send's own IPC.
+  return {
+    logs: input.includeLogs
+      ? attachLogs(feedbackId, recentLogsForFeedback())
+      : Promise.resolve("none"),
+  };
 }

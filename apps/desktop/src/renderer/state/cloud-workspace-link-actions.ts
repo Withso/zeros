@@ -8,7 +8,8 @@ import {
   numberedCloudWorkspacePageUrl,
 } from "../features/team/organization-links";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
-import { isPersonalCloudOrganization } from "../features/team/personal-cloud";
+import { cloudOrganizationFor } from "../features/team/cloud-owner";
+import { desktopOrganizationChoices } from "../features/team/personal-organization";
 import {
   parseCloudScopedId,
   parseCloudWorkspaceKey,
@@ -40,8 +41,8 @@ const readAccount = (): AccountSnapshot => getTeamStoreState().me;
 
 /** The organization's ID (slug), the owner segment of its workspaces' pages. */
 function organizationSlug(organizationId: string, me: AccountSnapshot = getTeamStoreState().me): string | null {
-  const slug = (me?.organizations ?? me?.teams ?? []).find(
-    (organization) => organization.id === organizationId && (!organization.isPersonal || isPersonalCloudOrganization(organizationId, me)),
+  const slug = (me ? desktopOrganizationChoices(me) : []).find(
+    (organization) => organization.id === organizationId && cloudOrganizationFor(organization) !== null,
   )?.slug?.toLowerCase();
   return isCloudWorkspacePageOwner(slug) ? slug : null;
 }

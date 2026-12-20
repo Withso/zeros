@@ -264,6 +264,9 @@ export async function pruneStaleHeavyDirTrash(
      * staged one level below each root beside the workspace it replaced. */
     managedRoots?: Iterable<string>;
     protectedWorktreePaths?: Iterable<string>;
+    /** The caller holds exclusive use of these roots, so no other process
+     * still owns a marked folder whatever its recorded PID. */
+    exclusive?: boolean;
     legacyMinAgeMs?: number;
     now?: number;
   } = {},
@@ -307,7 +310,7 @@ export async function pruneStaleHeavyDirTrash(
       const owner = await readTrashOwner(trashRoot);
       if (owner) {
         if (
-          processIsAlive(owner.pid) ||
+          (!opts.exclusive && processIsAlive(owner.pid)) ||
           protectedPaths.has(owner.worktreePath)
         ) {
           continue;
@@ -367,8 +370,11 @@ function bunBackgroundRuntime(): BunBackgroundRuntime | null {
  * asynchronous subprocess API is designed for this server-style use. A
  * source-mode Node engine uses `fs.promises.rm`, which is likewise
  * asynchronous. */
+const pendingBackgroundRemovals = new Map<string, NodeJS.Timeout>();
+
 function scheduleBackgroundRemove(target: string): void {
   const timer = setTimeout(() => {
+    pendingBackgroundRemovals.delete(target);
     const bun = bunBackgroundRuntime();
     if (bun) {
       try {
@@ -396,6 +402,22 @@ function scheduleBackgroundRemove(target: string): void {
     });
   }, BACKGROUND_REMOVE_DELAY_MS);
   timer.unref?.();
+  pendingBackgroundRemovals.set(target, timer);
+}
+
+/**
+ * For a short-lived command with no watchers to wait for: removes every staged
+ * directory still waiting for its deferred removal now. Resolves false when one
+ * could not be removed; it stays staged.
+ */
+export async function settleBackgroundRemovals(): Promise<boolean> {
+  const targets = [...pendingBackgroundRemovals];
+  pendingBackgroundRemovals.clear();
+  const removed = await Promise.all(targets.map(([target, timer]) => {
+    clearTimeout(timer);
+    return rm(target, { recursive: true, force: true }).then(() => true, () => false);
+  }));
+  return removed.every(Boolean);
 }
 
 /** Convenience: atomically remove a worktree path and delete its old contents

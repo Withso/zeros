@@ -19,6 +19,55 @@ function isSubsequence(query: string, value: string): boolean {
   return true;
 }
 
+/** Name tiers shared by @-mention paths and the command palette. Lower is better. */
+export const NAME_MATCH_TIER = {
+  exact: 0,
+  prefix: 1,
+  wordPrefix: 2,
+  substring: 3,
+  fuzzy: 4,
+} as const;
+
+function wordPrefixIndex(query: string, name: string): number {
+  for (let at = name.indexOf(query, 1); at !== -1; at = name.indexOf(query, at + 1)) {
+    const before = name[at - 1];
+    if (before === " " || before === "-" || before === "_" || before === "/" || before === ".") return at;
+  }
+  return -1;
+}
+
+/** Both arguments must already share one case and normalization form. null means no match. */
+export function nameMatchTier(
+  query: string,
+  name: string,
+  fuzzy = true,
+): number | null {
+  if (name.startsWith(query))
+    return name.length === query.length ? NAME_MATCH_TIER.exact : NAME_MATCH_TIER.prefix;
+  if (wordPrefixIndex(query, name) !== -1) return NAME_MATCH_TIER.wordPrefix;
+  if (name.includes(query)) return NAME_MATCH_TIER.substring;
+  return fuzzy && isSubsequence(query, name) ? NAME_MATCH_TIER.fuzzy : null;
+}
+
+const BASE_EXACT_SCORE = 0;
+const BASE_PREFIX_SCORE = 1;
+const BASE_WORD_PREFIX_SCORE = 2;
+
+function baseNameScore(query: string, base: string): number | null {
+  switch (nameMatchTier(query, base, false)) {
+    case NAME_MATCH_TIER.exact:
+      return BASE_EXACT_SCORE;
+    case NAME_MATCH_TIER.prefix:
+      return BASE_PREFIX_SCORE;
+    case NAME_MATCH_TIER.wordPrefix:
+      return BASE_WORD_PREFIX_SCORE;
+    case NAME_MATCH_TIER.substring:
+      return 10 + base.indexOf(query);
+    default:
+      return null;
+  }
+}
+
 /** Lower is better; null means no match. */
 export function workspacePathScore(
   query: string,
@@ -44,9 +93,8 @@ function scorePath(
     (query === `${full}/` || query === `${base}/`)
   )
     return 0;
-  if (base.startsWith(query)) return base.length === query.length ? 0 : 1;
-  const bi = base.indexOf(query);
-  if (bi >= 0) return 10 + bi;
+  const baseScore = baseNameScore(query, base);
+  if (baseScore !== null) return baseScore;
   const fi = full.indexOf(query);
   if (fi >= 0) return 60 + fi;
   if (!fuzzy) return null;
@@ -74,7 +122,8 @@ export function workspacePathMatch(
     if (query === `${full}/`) return run(0, full.length);
     if (query === `${base}/`) return run(baseStart, base.length);
   }
-  const bi = base.indexOf(query);
+  const word = base.startsWith(query) ? 0 : wordPrefixIndex(query, base);
+  const bi = word !== -1 ? word : base.indexOf(query);
   if (bi >= 0) return run(baseStart + bi, query.length);
   const fi = full.indexOf(query);
   if (fi >= 0) return run(fi, query.length);
@@ -384,11 +433,9 @@ export class WorkspacePathIndex {
       add(i, this.entries[i].base === q ? 0 : 1);
       return complete(1, i);
     });
-    if (complete(10)) return finish();
+    if (complete(BASE_WORD_PREFIX_SCORE)) return finish();
     this.scan(this.names, this.nameOffsets, q, false, (i) => {
-      const base = this.entries[i].base;
-      const position = base.indexOf(q);
-      add(i, position === 0 ? (base === q ? 0 : 1) : 10 + position);
+      add(i, baseNameScore(q, this.entries[i].base)!);
       return false;
     });
     if (complete(60)) return finish();

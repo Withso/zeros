@@ -30,7 +30,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     archiveInactive: vi.fn(async () => ({ archived: [], notices: 0 })),
     claimCheckpointRetry: vi.fn(async () => null), claimMaintenanceWake: vi.fn(async () => null),
     maintenanceBacklog: vi.fn(async () => ({ deadlines: [], usedToday: 0 })), clearStaleMaintenance: vi.fn(async () => 0),
-    silentWorkers: vi.fn(async (_before: Date, _limit: number): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> => []),
+    silentWorkers: vi.fn(async (_before: Date, _limit: number, _exclude?: readonly string[], _after?: string): Promise<{ id: string; silentSince: string; pending: "turn" | "message"; cursor: string }[]> => []),
     stopSilentWorker: vi.fn(async (_id: string, _before: Date) => true),
   };
   const prompts = { wakePending: vi.fn(async () => {}), prune: vi.fn(async () => {}) };
@@ -379,7 +379,7 @@ describe("lifecycle sweep gate", () => {
       const warn = vi.fn();
       const f = setup(async () => NONE, [], () => 2_000, { silentWorkerStop: true, silentWorkerAbsent: absent, logger: { warn }, ...extra });
       f.store.nextLifecycleDue.mockResolvedValue(2_000);
-      f.store.silentWorkers.mockImplementation(async () => [{ id, silentSince: new Date(Date.now() - 21 * 60_000).toISOString(), pending: "turn" }]);
+      f.store.silentWorkers.mockImplementation(async () => [{ id, silentSince: new Date(Date.now() - 21 * 60_000).toISOString(), pending: "turn", cursor: id }]);
       return { ...f, warn, absent };
     }
 
@@ -447,6 +447,66 @@ describe("lifecycle sweep gate", () => {
         expect(f.absent).toHaveBeenCalledTimes(2);
         expect(f.store.stopSilentWorker).not.toHaveBeenCalled();
         expect(stops(f.warn)).toEqual([]);
+      } finally { await stop(); }
+    });
+
+    /** `count` silent candidates in the database's order; only the last one's worker is absent. */
+    function crowd(count: number) {
+      const ids = Array.from({ length: count }, (_, n) => `0d1f5e2a-8c3b-4d6e-9f70-${n.toString(16).padStart(12, "0")}`);
+      const probed = new Map<string, number[]>();
+      const absent = vi.fn(async (candidate: string) => {
+        probed.set(candidate, [...probed.get(candidate) ?? [], Date.now()]);
+        return candidate === ids.at(-1);
+      });
+      const f = silent(absent);
+      const silentSince = new Date(Date.now() - 21 * 60_000).toISOString(), stopped = new Set<string>();
+      f.store.stopSilentWorker.mockImplementation(async (candidate: string) => { stopped.add(candidate); return true; });
+      f.store.silentWorkers.mockImplementation(async (_before: Date, limit: number, exclude: readonly string[] = [], after?: string) =>
+        ids.slice(after === undefined ? 0 : ids.indexOf(after) + 1).filter(candidate => !exclude.includes(candidate) && !stopped.has(candidate))
+          .slice(0, limit).map(candidate => ({ id: candidate, silentSince, pending: "message" as const, cursor: candidate })));
+      return { ...f, ids, absent, probed };
+    }
+
+    it.each([5, 41, 100])("probes the last of %i silent candidates while the others stay inconclusive", async count => {
+      vi.useFakeTimers();
+      const f = crowd(count);
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(20 * 60_000 + Math.ceil(count / 4) * 60_000 + 30_000);
+        expect(f.absent).toHaveBeenCalledWith(f.ids.at(-1));
+        expect(f.store.stopSilentWorker).toHaveBeenCalledExactlyOnceWith(f.ids.at(-1), expect.any(Date));
+        for (const times of f.probed.values()) for (const [n, at] of times.entries())
+          if (n) expect(at - times[n - 1]!).toBeGreaterThanOrEqual(10 * 60_000);
+      } finally { await stop(); }
+    });
+
+    it("returns to inconclusive candidates while newer silent workers keep arriving", async () => {
+      vi.useFakeTimers();
+      const minute = 60_000, rows: { id: string; since: number }[] = [], stopped = new Set<string>();
+      const originals = Array.from({ length: 4 }, (_, n) => `0d1f5e2a-8c3b-4d6e-9f70-${n.toString(16).padStart(12, "0")}`);
+      for (const id of originals) rows.push({ id, since: Date.now() - 21 * minute });
+      let arrivals = 0;
+      const probed = new Map<string, number>();
+      // The originals answer once, then go silent; every newer worker is gone when probed.
+      const f = silent(vi.fn(async (candidate: string) => {
+        probed.set(candidate, (probed.get(candidate) ?? 0) + 1);
+        return !originals.includes(candidate) || probed.get(candidate)! > 1;
+      }));
+      f.store.stopSilentWorker.mockImplementation(async (candidate: string) => { stopped.add(candidate); return true; });
+      f.store.silentWorkers.mockImplementation(async (before: Date, limit: number, exclude: readonly string[] = [], after?: string) => {
+        for (let n = 0; n < 4; n++) rows.push({ id: `1d1f5e2a-8c3b-4d6e-9f70-${(arrivals++).toString(16).padStart(12, "0")}`, since: Date.now() - 20 * minute - 1_000 });
+        const key = (row: { id: string; since: number }) => `${new Date(row.since).toISOString()}|${row.id}`;
+        return rows.filter(row => row.since < before.getTime() && !stopped.has(row.id) && !exclude.includes(row.id) && (after === undefined || key(row) > after))
+          .sort((a, b) => key(a) < key(b) ? -1 : 1).slice(0, limit)
+          .map(row => ({ id: row.id, silentSince: new Date(row.since).toISOString(), pending: "message" as const, cursor: key(row) }));
+      });
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(20 * minute + 15 * minute);
+        for (const id of originals) {
+          expect(probed.get(id)).toBe(2);
+          expect(stopped.has(id)).toBe(true);
+        }
       } finally { await stop(); }
     });
 

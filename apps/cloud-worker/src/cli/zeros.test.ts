@@ -80,7 +80,7 @@ describe("zeros cloud", () => {
 
   it("creates a workspace with a first message and an idempotency key, and lists with filters", async () => {
     const api = await fakeApi({ "POST /api/v0/workspaces": () => ({ status: 201, body: { workspace: { id: WORKSPACE }, session: { id: "s" } } }),
-      "GET /api/v0/workspaces": () => ({ body: { data: [{ id: WORKSPACE, number: 3, status: "ready", name: "n", repository: "o/r", branch: "b" }], offset: 0, hasMore: true } }) });
+      "GET /api/v0/workspaces": () => ({ body: { data: [{ id: WORKSPACE, number: 3, status: "ready", name: "n", repository: "o/r", branch: "b", link: "https://app.test/acme/w/3" }], offset: 0, hasMore: true } }) });
     const env = { ZEROS_API_URL: api.url, ZEROS_API_KEY: KEY };
     expect(await run(["cloud", "workspace", "create", "--repository", "o/r", "--message", "Fix it"], io(env).io)).toBe(2);
     const t = io(env);
@@ -90,7 +90,7 @@ describe("zeros cloud", () => {
     expect(api.seen[0]).toMatchObject({ method: "POST", path: "/api/v0/workspaces", body: { repository: "o/r", agent: "codex", message: "Fix it", sessionName: "First chat" } });
     expect(api.seen[0].headers["idempotency-key"]).toBe("k1");
     expect(api.seen[1].path).toBe("/api/v0/workspaces?state=running&name=fix&includeArchived=true");
-    expect(list.out()).toBe(`${WORKSPACE}  #3  ready  n  o/r  b\n(more: use --offset)\n`);
+    expect(list.out()).toBe(`${WORKSPACE}  #3  ready  n  o/r  b  https://app.test/acme/w/3\n(more: use --offset)\n`);
   });
 
   it("passes repeatable --env KEY=VALUE pairs on workspace create and refuses malformed or repeated names", async () => {
@@ -204,4 +204,69 @@ describe("zeros cloud", () => {
     expect(empty.out()).toContain("Usage: zeros cloud");
     expect(await run(["cloud", "--help"], io({}).io)).toBe(0);
   });
+});
+
+it("runs the shared worker catalog against the authenticated session API with stable retry IDs", async () => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions": ({ body }) => ({ body: { session: { id: (body as { sessionId: string }).sessionId, workspaceId: WORKSPACE, name: "Job", agent: "codex" }, message: { id: (body as { messageId: string }).messageId } } }),
+  });
+  const env = { ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "caller" };
+  for (let i = 0; i < 2; i++) {
+    const t = io(env);
+    expect(await run(["cloud", "tools", "session.create", "--input", JSON.stringify({ workspaceId: WORKSPACE, agent: "codex", text: "Run tests" }), "--request-id", "job1", "--json"], t.io)).toBe(0);
+    expect(JSON.parse(t.out())).toMatchObject({ placement: "cloud", operation: "session.create", data: { sessionId: expect.any(String) } });
+  }
+  expect(api.seen).toHaveLength(2);
+  expect(api.seen[0].body).toEqual(api.seen[1].body);
+  expect(api.seen[0].headers["x-zeros-session-id"]).toBe("caller");
+});
+
+it("uses the same stdin contract and identifies a message from another agent", async () => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions/other/messages": () => ({ body: { message: { id: "message", delivery: "steering" } } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" },
+    { stdin: async () => JSON.stringify({ sessionId: "other", text: "Please review." }) });
+  expect(await run(["cloud", "tools", "message.send", "--input", "-", "--request-id", "one"], t.io)).toBe(0);
+  expect(api.seen[0].body).toMatchObject({ message: expect.stringContaining("[Zeros] From agent") });
+  expect(api.seen[0].body).toMatchObject({ message: expect.stringContaining("Please review.") });
+  expect(JSON.parse(t.out())).toMatchObject({ placement: "cloud", data: { delivery: "steering" } });
+});
+
+it.each([true, false])("reports deployment prompt delivery in CLI discovery (%s)", async enabled => {
+  const api = await fakeApi({ "GET /api/v0/me": () => ({ body: { promptDelivery: enabled, email: "fixture@example.test" } }) });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN });
+  expect(await run(["cloud", "tools", "catalog", "--json"], t.io)).toBe(0);
+  expect(JSON.parse(t.out()).data.operations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "message.send", available: enabled }),
+    expect.objectContaining({ name: "session.create", available: enabled }),
+    expect.objectContaining({ name: "session.cancel", available: enabled }),
+    expect.objectContaining({ name: "message.list", available: true }),
+  ]));
+  expect(t.out()).not.toContain("fixture@example.test");
+});
+
+it.each([true, false, undefined])("respects prompt delivery on direct tools cancellation (%s)", async promptDelivery => {
+  const api = await fakeApi({
+    "GET /api/v0/me": () => ({ body: { promptDelivery } }),
+    "POST /api/v0/sessions/other/cancel": () => ({ body: { status: "cancelled" } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_SESSION_ID: "caller" });
+  const code = await run(["cloud", "tools", "session.cancel", "--input", JSON.stringify({ sessionId: "other" })], t.io);
+  expect(api.seen.map(r => r.method)).toEqual(promptDelivery ? ["GET", "POST"] : ["GET"]);
+  expect(code).toBe(promptDelivery ? 0 : 1);
+  if (!promptDelivery) expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+});
+
+it("distinguishes disabled prompt delivery from a send whose outcome is unknown", async () => {
+  for (const [reason, code] of [["api_prompts_unavailable", "UNAVAILABLE"], ["internal", "OUTCOME_UNKNOWN"]]) {
+    const api = await fakeApi({
+      "POST /api/v0/sessions": () => ({ status: 503, body: { error: { code: reason, message: "private response" } } }),
+    });
+    const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
+    const input = { workspaceId: WORKSPACE, agent: "cursor", model: "default", text: "Test" };
+    expect(await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify(input)], t.io)).toBe(1);
+    expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable: false } });
+    expect(t.out()).not.toContain("private response");
+  }
 });

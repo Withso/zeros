@@ -22,6 +22,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { configuredPullStrategy, type GitPullStrategy } from "@zeros/protocol/git-review-actions";
 import { copyGitTemporaryFile, createGitTemporaryDirectory } from "./git-temporary";
 
 import { getWorkspace, resolveRepoForGitOp } from "./worktree";
@@ -232,7 +233,7 @@ interface CommitIndexSnapshot {
   env: { GIT_INDEX_FILE: string };
 }
 
-async function createCommitIndexSnapshot(
+export async function createCommitIndexSnapshot(
   cwd: string,
   expectedHead: string | null,
   files?: readonly string[],
@@ -338,6 +339,7 @@ async function updateHeadFromSnapshot(opts: {
   message: string;
   amend: boolean;
   identity?: "zeros";
+  beforeUpdate?: () => void;
 }): Promise<string> {
   const { stdout: treeOut } = await runGit(opts.cwd, ["write-tree"], {
     env: opts.snapshot.env,
@@ -398,7 +400,7 @@ async function updateHeadFromSnapshot(opts: {
       "HEAD",
       nextHead,
       expected,
-    ]);
+    ], { beforeSpawn: opts.beforeUpdate });
   } catch (cause) {
     throw new GitError({
       code: "GIT_COMMAND_FAILED",
@@ -530,7 +532,7 @@ async function assertDirectCommitSupported(cwd: string, files: string[] | undefi
     });
 }
 
-export async function commit(opts: CommitOptions): Promise<CommitResult> {
+export async function commit(opts: CommitOptions, beforeUpdate?: () => void): Promise<CommitResult> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   const authority = opts.authority ?? "code";
   if (!opts.message || opts.message.length === 0) {
@@ -743,6 +745,7 @@ export async function commit(opts: CommitOptions): Promise<CommitResult> {
       expectedHead,
       message: opts.message,
       amend: opts.amend === true,
+      beforeUpdate,
     });
   } finally {
     await rm(snapshot.directory, { recursive: true, force: true }).catch(
@@ -821,7 +824,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   const remote = opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "push.remote");
   if (opts.firstCommitTo !== undefined) {
-    const destination = await probePushDestination(ws.path, remote);
+    const destination = await probePushDestination(ws.path, remote, { offerGithubHttps: true });
     const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
     const target = opts.firstCommitTo;
     if (!destination || (destination.empty && destination.branch !== target))
@@ -847,6 +850,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
       await runGit(ws.path, ["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head.trim()}:${ref}`], {
         timeoutMs: 60_000,
         mapErrorCode: (stderr) => classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+        offerGithubHttps: true,
       });
     } catch (error) {
       const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
@@ -898,6 +902,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
       timeoutMs: 60_000,
       mapErrorCode: (stderr) =>
         classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+      offerGithubHttps: true,
     });
   } catch (error) {
     const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
@@ -950,7 +955,8 @@ async function aheadBehind(
 
 export interface PullOptions {
   workspaceId: string;
-  strategy: "rebase" | "merge";
+  /** Omitted follows the branch's Git pull setting, as `git pull` would. */
+  strategy?: GitPullStrategy;
   /** Auto-stash uncommitted changes before pulling and re-apply after.
    *  Wraps git's built-in --autostash for both rebase and merge. */
   autoStash?: boolean;
@@ -973,6 +979,11 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     throw pushRemoteMismatchError(target, opts.remote);
   const remote = target?.remote ?? opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "pull.remote");
+  const strategy =
+    opts.strategy ??
+    (await configuredPullStrategy(branch, async (args) =>
+      (await runGit(ws.path, args, { readOnly: true })).stdout,
+    ));
   // A fork's head branch is only reachable through the base repository's PR ref.
   const pullSource = target?.fork ? target.pullRef! : (target?.branch ?? branch);
   // Pin the network result first. Fetch mutates refs only, so it cannot
@@ -982,6 +993,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     timeoutMs: 60_000,
     mapErrorCode: (stderr) =>
       classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+    offerGithubHttps: true,
   });
   const [headAfterFetch, branchAfterFetch] = await Promise.all([
     currentHead(ws.path),
@@ -1000,7 +1012,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     repoRoot: ws.repoRoot,
     target: "FETCH_HEAD",
     operation: "Pull",
-    comparison: opts.strategy === "rebase" ? "rebase" : "merge-side",
+    comparison: strategy === "rebase" ? "rebase" : "merge-side",
     rejectAnyDirtyDesign: opts.autoStash === true,
   });
   const { stdout: incomingCount } = await runGit(
@@ -1010,7 +1022,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   );
   const beforeBehind = Number.parseInt(incomingCount.trim(), 10) || 0;
   const args =
-    opts.strategy === "rebase"
+    strategy === "rebase"
       ? ["rebase", ...(opts.autoStash ? ["--autostash"] : []), fetchedHead]
       : [
           ...NO_EDITOR,

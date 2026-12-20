@@ -82,6 +82,20 @@ describe("isInternalUser — the staff gate", () => {
     signedOut();
     expect(store.isInternalFeatureActive("copyLogs")).toBe(false);
   });
+  it("shows Bots to staff until they turn them off, and never to others", async () => {
+    const backing = installLocalStorageStub();
+    const store = await freshStore();
+    signedInAs("developer");
+    expect(store.isInternalFeatureActive("bots")).toBe(true);
+    store.setInternalFeatureEnabled("bots", false);
+    expect(store.isInternalFeatureActive("bots")).toBe(false);
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ bots: false });
+    store.setInternalFeatureEnabled("bots", true);
+    for (const role of [null, "support_admin"] as const) {
+      signedInAs(role);
+      expect(store.isInternalFeatureActive("bots")).toBe(false);
+    }
+  });
   it("keeps the recorded Design canvas off until staff turn it on, and never for others", async () => {
     const backing = installLocalStorageStub();
     const store = await freshStore();

@@ -1,3 +1,4 @@
+import { DESIGN_RULES, ROOT_DESIGN_RULES } from "@zeros/design-runtime/project-rules";
 import { DESIGN_FRAME_AUTHORING_INSTRUCTION } from "@zeros/protocol/composer-mode";
 
 export const LEGACY_DESIGN_RULES = `# Zeros Design
@@ -138,17 +139,7 @@ export const PREVIOUS_INTENT_DESIGN_RULES = PREVIOUS_COMPOSER_DESIGN_RULES
   .replace("Code agents may inspect or edit this folder when the user's request calls for it. The Design tag sets the default editing target; an attached frame in Code context is normally a reference for application implementation. Provider permissions and Plan still apply.", currentAuthoringIntent)
   .replace("Design mode lifecycle tools", "Design lifecycle tools");
 
-/** The project owns rules.md; how the Design tab works lives in the packaged
- * zeros-design skill, so the generated file only starts the project's own notes. */
-const PROJECT_RULES_INTRO = "Write this project's design rules here: its design system, which tokens and classes to use, layouts, tone and anything people and agents should follow. How the Zeros Design tab works is explained by the zeros-design skill.";
-export const DESIGN_RULES = `# Design rules
-This folder is a Zeros Design directory: meta/design.toml registers it and meta/canvas.json holds its pages and frames. Commit it with the code it belongs to; do not gitignore it. Create, rename or remove it with Zeros Settings or Design lifecycle tools.
-${PROJECT_RULES_INTRO}
-`;
-export const ROOT_DESIGN_RULES = `# Design rules
-This folder is a Zeros Design directory: design.toml registers it and canvas.json holds its frames. Commit it with the code it belongs to; do not gitignore it. Create, rename or remove it with Zeros Settings or Design lifecycle tools.
-${PROJECT_RULES_INTRO}
-`;
+export { DESIGN_RULES, ROOT_DESIGN_RULES };
 
 export const GENERATED_DESIGN_RULES = [
   DESIGN_RULES,

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import React from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { RefreshCw } from "lucide-react";
 import type {
@@ -8,32 +8,12 @@ import type {
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
-import { useNativeRuntime } from "../../platform/runtime";
-import {
-  providerAuthRevision,
-  subscribeProviderAuth,
-} from "../../platform/provider-auth-state";
-import { providerQuotaCache } from "../../state/read-caches";
-import { useRecoveringRead } from "../../state/use-recovering-read";
-import {
-  documentIsVisible,
-  useDocumentActive,
-} from "../../state/use-document-active";
-import {
-  PROVIDER_USAGE_MAX_AGE_MS,
-  applyCodexQuota,
-  providerUsageCache,
-  providerUsageKey,
-  readProviderUsage,
-  usageResetLabel,
-} from "./provider-usage";
+import { usageResetLabel } from "./provider-usage";
+import { useProviderUsage } from "./use-provider-usage";
 import { SUBSCRIPTION_NAMES } from "./subscription-connection-panel";
 import { RunStream } from "@/renderer/shared/ui/loading/run-stream";
 
 const vendors = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor" };
-const noSubscription = () => () => {};
-const subscribeCodexQuota = (listener: () => void) => providerQuotaCache.subscribe("codex", listener);
-const getCodexQuota = () => providerQuotaCache.getSnapshot("codex").data;
 const labels = {
   "five-hour": "5-hour limit",
   weekly: "Weekly limit",
@@ -54,87 +34,13 @@ export function ProviderInformation({
   status: ProviderSubscriptionStatus | undefined;
   surfaceActive: boolean;
 }) {
-  const visible = useDocumentActive(surfaceActive);
-  const native = useNativeRuntime().ready;
-  const revision = useSyncExternalStore(
-    visible ? subscribeProviderAuth : noSubscription,
-    providerAuthRevision,
-    providerAuthRevision,
-  );
-  const key =
-    connected && method !== "apiKey" && (method === "account" || !!status?.email?.trim())
-      ? providerUsageKey(
-          provider,
-          method,
-          status?.activeAccountId,
-          revision,
-          JSON.stringify([status?.email, status?.organization]),
-        )
-      : null;
-  const active = visible && native && key !== null;
-  const read = useRecoveringRead(providerUsageCache, key, readProviderUsage, {
-    enabled: active,
-    connected: native,
-    retryFetcher: key => readProviderUsage(key, true),
-    maxAgeMs: PROVIDER_USAGE_MAX_AGE_MS,
+  const { data, read, active, now, coldLoading, refreshing, refresh } = useProviderUsage({
+    provider,
+    connected,
+    method,
+    status,
+    surfaceActive,
   });
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active || !key) return;
-    let retired = false;
-    const revalidate = (force = false) => {
-      if (retired || !documentIsVisible()) return;
-      void providerUsageCache
-        .load(key, () => readProviderUsage(key), {
-          maxAgeMs: PROVIDER_USAGE_MAX_AGE_MS,
-          force,
-        })
-        .catch(() => {});
-    };
-    // Refresh the retained snapshot on reveal; mounts share a request, and hidden surfaces ignore focus even before cleanup.
-    revalidate(true);
-    // Retained reset labels must account for hidden time before the next clock tick.
-    setNow(Date.now());
-    const clock = setInterval(() => setNow(Date.now()), 60_000);
-    const timer = provider === "codex" ? undefined
-      : setInterval(() => revalidate(true), PROVIDER_USAGE_MAX_AGE_MS);
-    const onFocus = () => revalidate(provider === "codex");
-    window.addEventListener("focus", onFocus);
-    return () => {
-      retired = true;
-      clearInterval(timer);
-      clearInterval(clock);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [active, key, provider]);
-  const codexQuota = useSyncExternalStore(
-    active && provider === "codex" ? subscribeCodexQuota : noSubscription,
-    getCodexQuota,
-    getCodexQuota,
-  );
-  const data = useMemo(
-    () => connected && read.data ? applyCodexQuota(read.data, codexQuota) : undefined,
-    [connected, read.data, codexQuota],
-  );
-  const limits = data?.windows;
-  useEffect(() => {
-    if (!active || !key || provider !== "codex" || !limits) return;
-    const observedAt = Date.now();
-    const resetTimes = new Set(limits.map(limit => limit.resetsAt));
-    const timers = [...resetTimes].flatMap(resetAt => {
-      if (!resetAt || resetAt <= observedAt || resetAt - observedAt > 2_147_483_647) return [];
-      return [setTimeout(() => {
-        if (!documentIsVisible()) return;
-        setNow(Date.now());
-        void providerUsageCache
-          .load(key, () => readProviderUsage(key, true), { force: true })
-          .catch(() => {});
-      }, resetAt - observedAt)];
-    });
-    return () => timers.forEach(clearTimeout);
-  }, [active, key, limits, provider]);
-  const coldLoading = active && !data && !read.error;
-  const refreshing = active && read.refreshing;
   const subscription = connected && method !== "apiKey" ? status : undefined;
   const organization = data?.organization ?? subscription?.organization;
   const fields = [
@@ -176,14 +82,7 @@ export function ProviderInformation({
               label={`Refresh ${SUBSCRIPTION_NAMES[provider]} usage`}
               aria-busy={refreshing}
               disabled={!active || read.loading || read.refreshing}
-              onClick={() => {
-                if (active && key)
-                  void providerUsageCache
-                    .load(key, () => readProviderUsage(key, true), {
-                      force: true,
-                    })
-                    .catch(() => {});
-              }}
+              onClick={refresh}
             >
               {refreshing ? <RunStream size={16} /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
             </IconButton>

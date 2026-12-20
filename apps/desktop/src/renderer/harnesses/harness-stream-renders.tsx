@@ -123,7 +123,7 @@ const actions = {
   holdQueue: noop,
   releaseQueue: noop,
   cancel: noop,
-  stopBackgroundTask: noop,
+  stopBackgroundTask: async () => {},
 } as unknown as SessionsActions;
 await loadAgents(actions.listAgents);
 const auth = {

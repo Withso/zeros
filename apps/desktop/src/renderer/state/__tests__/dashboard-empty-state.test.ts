@@ -57,9 +57,11 @@ function renderArchivedColumn(archivesComplete: boolean): string {
 
 describe("Dashboard archive empty output", () => {
   it("keeps a quiet accessible busy region with reserved geometry while archives are incomplete", () => {
+    // The account's default organization, selected directly, with cloud.
     const incompleteCloudPersonal = archivedWorkspaceListCompleteForOrganization(true, false, {
       ...PERSONAL_ORGANIZATION,
-      cloudOrganization: { ...PERSONAL_ORGANIZATION, id: "cloud-personal" },
+      id: "cloud-personal",
+      workspaceCapabilities: { local: true, cloud: true },
     });
     const markup = render(incompleteCloudPersonal, true);
     const pendingClass = markup.match(/<div class="([^"]+)"/)?.[1];
@@ -101,5 +103,46 @@ describe("Dashboard archive empty output", () => {
     expect(renderArchivedColumn(false)).toContain("Archived");
     expect(renderArchivedColumn(false)).not.toContain(">0</span>");
     expect(renderArchivedColumn(true)).toContain(">0</span>");
+  });
+});
+
+describe("Home's first workspace", () => {
+  const renderEmpty = (overrides: Partial<Parameters<typeof DashboardEmptyState>[0]> = {}) =>
+    renderToStaticMarkup(createElement(DashboardEmptyState, {
+      archive: "active",
+      includesArchives: false,
+      archivesComplete: true,
+      loadingVisibleWorkspaces: false,
+      archiveError: null,
+      query: "",
+      repoFilter: null,
+      refreshArchives: () => {},
+      onCreate: () => {},
+      onClearFilters: () => {},
+      ...overrides,
+    }));
+
+  it("offers Create workspace with its shortcut when nothing is filtered", () => {
+    const markup = renderEmpty();
+    expect(markup).toContain("No workspaces yet");
+    expect(markup).toContain("Create workspace");
+    expect(markup).toContain('aria-keyshortcuts="Meta+N"');
+    expect(markup).not.toContain("Clear filters");
+    expect(renderEmpty({ archive: "all" })).toContain("Create workspace");
+  });
+
+  it("keeps Clear filters, and no Create, when a search or repository filter is applied", () => {
+    for (const overrides of [{ query: "w-310" }, { repoFilter: "studio" }]) {
+      const markup = renderEmpty(overrides);
+      expect(markup).toContain("No matching workspaces");
+      expect(markup).toContain("Clear filters");
+      expect(markup).not.toContain("Create workspace");
+    }
+  });
+
+  it("does not offer Create for the archived view, an archive error or without a create flow", () => {
+    expect(renderEmpty({ archive: "archived", includesArchives: true })).not.toContain("Create workspace");
+    expect(renderEmpty({ archive: "all", includesArchives: true, archiveError: new Error("x") })).not.toContain("Create workspace");
+    expect(renderEmpty({ onCreate: undefined })).not.toContain("Create workspace");
   });
 });

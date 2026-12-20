@@ -28,7 +28,7 @@ import {
   type ForgeRepositoryIdentity,
   type GitObjectId,
 } from "./forge";
-import type { PR } from "./types";
+import type { PR, PrBranchDeletion } from "./types";
 
 interface GithubRepositoryTarget {
   owner: string;
@@ -54,7 +54,7 @@ export interface GithubForgeOperations {
   merge(
     input: MergePrOptions,
     repository: GithubRepositoryTarget,
-  ): Promise<{ sha: string }>;
+  ): Promise<{ sha: string; branchDeletion?: PrBranchDeletion }>;
   comment(
     input: { workspaceId: string; prNumber: number; body: string },
     repository: GithubRepositoryTarget,
@@ -165,7 +165,52 @@ function requestFromPr(
     ...(Object.prototype.hasOwnProperty.call(pr, "behindBy")
       ? { behindBy: pr.behindBy }
       : {}),
+    ...(pr.requestedReviewers !== undefined
+      ? { requestedReviewers: reviewers(pr.requestedReviewers) }
+      : {}),
+    ...(pr.reviewDecision !== undefined
+      ? { reviewDecision: reviewDecision(pr.reviewDecision) }
+      : {}),
+    ...(pr.mergeQueue !== undefined ? { mergeQueue: mergeQueue(pr.mergeQueue) } : {}),
+    ...(pr.autoMerge !== undefined ? { autoMerge: autoMerge(pr.autoMerge) } : {}),
+    ...(typeof pr.canEnableAutoMerge === "boolean" ? { canEnableAutoMerge: pr.canEnableAutoMerge } : {}),
+    ...(typeof pr.canDisableAutoMerge === "boolean" ? { canDisableAutoMerge: pr.canDisableAutoMerge } : {}),
   };
+}
+
+function autoMerge(value: Exclude<PR["autoMerge"], undefined>): PR["autoMerge"] {
+  if (value === null) return null;
+  if ((value.method !== null && !["squash", "merge", "rebase"].includes(value.method)) ||
+    (value.enabledAt !== null && !Number.isSafeInteger(value.enabledAt))) {
+    throw new ForgeContractError("GitHub returned a malformed auto-merge request.");
+  }
+  return { method: value.method, enabledAt: value.enabledAt };
+}
+
+function reviewers(people: NonNullable<PR["requestedReviewers"]>): NonNullable<PR["requestedReviewers"]> {
+  if (!Array.isArray(people) || people.length > 100) {
+    throw new ForgeContractError("GitHub returned malformed reviewers.");
+  }
+  return people.map((person) => ({
+    login: boundedText(person.login, "reviewer", 256),
+    avatarUrl: person.avatarUrl === null ? null : boundedText(person.avatarUrl, "reviewer avatar", 2_048),
+  }));
+}
+
+function reviewDecision(value: PR["reviewDecision"]): PR["reviewDecision"] {
+  if (value === null || value === "approved" || value === "changes_requested" || value === "review_required") {
+    return value;
+  }
+  throw new ForgeContractError("GitHub returned a malformed review decision.");
+}
+
+function mergeQueue(value: Exclude<PR["mergeQueue"], undefined>): PR["mergeQueue"] {
+  if (value === null) return null;
+  const position = value.position;
+  if (position !== null && (!Number.isSafeInteger(position) || position < 1)) {
+    throw new ForgeContractError("GitHub returned a malformed merge queue entry.");
+  }
+  return { position };
 }
 
 function providerTarget(
@@ -313,12 +358,16 @@ export class GithubForgeAdapter implements ForgeAdapter {
         workspaceId: input.workspaceId,
         prNumber: input.number,
         method: input.method,
+        ...(input.expectedHeadSha !== undefined
+          ? { expectedHeadSha: input.expectedHeadSha }
+          : {}),
         ...(input.commitTitle !== undefined
           ? { commitTitle: input.commitTitle }
           : {}),
         ...(input.commitMessage !== undefined
           ? { commitMessage: input.commitMessage }
           : {}),
+        ...(input.deleteBranch ? { deleteBranch: true } : {}),
       },
       repository,
     );
@@ -330,6 +379,7 @@ export class GithubForgeAdapter implements ForgeAdapter {
       schemaVersion: 1,
       identity: targetIdentity(input.repository, input.number),
       resultGitObject,
+      ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
     };
   }
 
