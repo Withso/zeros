@@ -213,18 +213,27 @@ function metadataDigest(folder: string, incoming?: { file: string; text: string 
   return hash.digest("hex");
 }
 
+/** `folder` (`stat` just read there) is the recorded mirror folder, private to this account, and `contents` accepts it. */
+export function checkMirrorFolder(folder: string, stat: BigIntStats, recorded: z.infer<typeof created>, contents: () => boolean,
+  changed: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32" && (stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o077n)) throw attention("Mirror folder must be private.");
+  if (!stat.isDirectory() || realpathSync(folder) !== folder || recorded.birth !== stat.birthtimeNs.toString() ||
+      matchRecordedFolder(recorded, folder, stat, systemIdentityPlatform) !== "same")
+    throw attention(changed);
+  // The access-list check fails the same way for a loose list as for a check that couldn't run, so it stays a plain,
+  // retried failure; it comes after the identity checks, which name a folder made in this one's place for the owner.
+  if (platform === "win32") assertWindowsStorage(folder, []);
+  if (!contents()) throw attention(changed);
+}
+
 /** The folder a stopped run created, still holding nothing but the engine's own metadata. */
 function adoptFolder(folder: string, recorded: z.infer<typeof created>) {
   const layout = hostProfileLayout(folder);
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
   const stat = lstatSync(folder, { bigint: true });
-  if (process.platform === "win32") assertWindowsStorage(folder, []);
-  else if (stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o077n) throw attention("Mirror folder must be private.");
-  if (!stat.isDirectory() || realpathSync(folder) !== folder || recorded.birth !== stat.birthtimeNs.toString() ||
-      matchRecordedFolder(recorded, folder, stat, systemIdentityPlatform) !== "same" ||
-      readdirSync(folder).some(name => name !== ".zeros-sync" && name !== ".DS_Store"))
-    throw attention("Cloud mirror folder changed. Choose a new folder.");
+  checkMirrorFolder(folder, stat, recorded, () => readdirSync(folder).every(name => name === ".zeros-sync" || name === ".DS_Store"),
+    "Cloud mirror folder changed. Choose a new folder.");
   return stat;
 }
 
@@ -234,12 +243,8 @@ function resumeFolder(folder: string, saved: unknown) {
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
   const stat = lstatSync(folder, { bigint: true });
-  if (process.platform === "win32") assertWindowsStorage(folder, []);
-  else if (stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o077n) throw attention("Mirror folder must be private.");
-  if (!stat.isDirectory() || realpathSync(folder) !== folder || record.birth !== stat.birthtimeNs.toString() ||
-      matchRecordedFolder(record, folder, stat, systemIdentityPlatform) !== "same" ||
-      ![record.metadata, record.previous].includes(metadataDigest(folder)))
-    throw attention("Cloud mirror folder or metadata changed. Choose a new folder.");
+  checkMirrorFolder(folder, stat, record, () => [record.metadata, record.previous].includes(metadataDigest(folder)),
+    "Cloud mirror folder or metadata changed. Choose a new folder.");
   return stat;
 }
 
