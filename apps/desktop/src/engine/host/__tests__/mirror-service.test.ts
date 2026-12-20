@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -568,4 +568,66 @@ it("hands over from the Windows logon task to a detached supervisor without a wi
   expect(code).toBe(SERVICE_EXIT.stopped);
   expect(spawned[0]!.args.slice(-6)).toEqual(["mirror", "service", "run", "--label", label, "--detached"]);
   expect(spawned[0]!.options).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
+});
+
+it.skipIf(process.platform === "win32")("enables a mirror of several repositories from its project index, and names a connect of it that runs outside", async () => {
+  const m = setup();
+  const project = join(m.parent, "project");
+  /** What a foreground `connect` of a workspace of several leaves: the index, one subfolder per repository, and the record. */
+  const indexed = (accountId: string, patch: Record<string, unknown> = {}) => {
+    mkdirSync(join(project, "api", ".zeros-sync"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(project, ".zeros-sync-project.json"), JSON.stringify({ version: 1, workspaceId: m.workspaceId, accountId,
+      repositories: [{ position: 0, repositoryId: "42", folder: "api" }], ...patch }));
+  };
+  const accountId = JSON.parse(readFileSync(join(m.folder, ".zeros-sync", "root.json"), "utf8")).accountId as string;
+  const key = createHash("sha256").update(JSON.stringify([accountId, m.workspaceId, project])).digest("hex");
+  writeFileSync(join(m.home, ".zeros-cli-dev", `${LEASE.replace("/", "-")}.mirror-${key}.sealed`), "sealed", { mode: 0o600 });
+  const enable = () => manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", project], m.deps);
+  // An index naming another account is not this login's mirror, even with a record under this one's.
+  indexed(randomUUID());
+  expect(await enable()).toBe(1);
+  expect(m.lines.pop()).toMatch(/is not a Cloud mirror of this workspace for this CLI login/);
+  // Nor is one outside the index's exact shape.
+  indexed(accountId, { extra: true });
+  expect(await enable()).toBe(1);
+  indexed(accountId, { workspaceId: randomUUID() });
+  expect(await enable()).toBe(1);
+  indexed(accountId);
+  const lock = join(m.home, ".zeros-cli-dev", `${LEASE.replace("/", "-")}.mirror-${key}.lock`);
+  writeFileSync(lock, JSON.stringify({ pid: process.ppid }), { mode: 0o600 });
+  expect(await enable()).toBe(1);
+  expect(m.lines.pop()).toBe(`A zeros connect for this folder is running in process ${process.ppid}. Stop it first.`);
+  rmSync(lock);
+  expect(await enable()).toBe(0);
+  expect(m.lines).toContain("Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.");
+  m.lines.length = 0;
+  expect(await manageMirrorService(["status", "--cloud", m.workspaceId, "--folder", project], m.deps)).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.join("\n")).not.toMatch(/is not available/);
+});
+
+it.skipIf(process.platform === "win32")("refuses a folder holding both layouts, and a project index that is a link, hard-linked or large", async () => {
+  const m = setup();
+  const accountId = JSON.parse(readFileSync(join(m.folder, ".zeros-sync", "root.json"), "utf8")).accountId as string;
+  const index = join(m.folder, ".zeros-sync-project.json"), text = JSON.stringify({ version: 1, workspaceId: m.workspaceId, accountId, repositories: [] });
+  writeFileSync(index, text);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  expect(m.lines.pop()).toBe(`${m.folder} holds the metadata of both a one-repository mirror and a mirror of several repositories. ` +
+    "Choose a new folder and connect it once.");
+  rmSync(index);
+  rmSync(join(m.folder, ".zeros-sync"), { recursive: true });
+  const elsewhere = join(m.base, "index.json");
+  writeFileSync(elsewhere, text);
+  symlinkSync(elsewhere, index);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  expect(m.lines.pop()).toMatch(/is not a Cloud mirror of this workspace for this CLI login/);
+  rmSync(index);
+  linkSync(elsewhere, index);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  rmSync(index);
+  writeFileSync(index, JSON.stringify({ version: 1, workspaceId: m.workspaceId, accountId,
+    repositories: Array.from({ length: 1001 }, (_, i) => ({ position: 0, repositoryId: "42", folder: `f${i}` })) }));
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  rmSync(index);
+  writeFileSync(index, text);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
 });
