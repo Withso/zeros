@@ -1,7 +1,7 @@
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -99,6 +99,27 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(s.files.size).toBe(0);
   expect(await run("status", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
+});
+
+it.skipIf(process.platform === "win32")("runs Node through a link to the same binary, so an upgrade that replaces the binary keeps the host service", async () => {
+  const p = await profile();
+  expect(await p.storeKey()).toBe(0);
+  const s = systemd();
+  // The versioned binary a package manager installs and the stable link it keeps pointing at the current one.
+  const versioned = join(p.root, "..", "Cellar", "node"), bin = join(p.root, "..", "bin");
+  mkdirSync(join(versioned, ".."), { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(versioned, "");
+  symlinkSync(versioned, join(bin, "node"));
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: versioned, nodeLinks: { searchPath: bin, runtime: "" },
+    launcher: __filename, tempRoots: [], stopHost: async () => false };
+  expect(await manageHostService(["enable", "--profile", p.root], deps)).toBe(0);
+  expect(JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"))).toMatchObject({ node: join(bin, "node") });
+  expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
+  expect(p.lines.pop()).toBe("Host service: enabled, not running.");
+  rmSync(versioned);
+  expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
+  expect(p.lines.pop()).toBe(`The service runs ${join(bin, "node")}, which no longer exists. Run zeros host service enable again.`);
 });
 
 it.skipIf(process.platform === "win32")("supervises one host per profile, stops on request and stays stopped after a permanent exit", async () => {

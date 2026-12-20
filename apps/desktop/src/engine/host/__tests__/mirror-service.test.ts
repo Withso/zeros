@@ -179,6 +179,46 @@ it.skipIf(process.platform === "win32")("names one service for every spelling of
   expect(await manageMirrorService(["status", "--label", m.label], m.deps)).toBe(MIRROR_NOT_CONNECTED);
 });
 
+it.skipIf(process.platform === "win32")("runs Node through a link to the same binary, so an upgrade that replaces the binary keeps it", async () => {
+  const m = setup();
+  // The versioned binary a package manager installs and the stable link it keeps pointing at the current one.
+  const versioned = join(m.base, "Cellar", "node", "24.1.0", "node"), bin = join(m.base, "bin");
+  mkdirSync(join(versioned, ".."), { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(versioned, "");
+  symlinkSync(versioned, join(bin, "node"));
+  const deps = { ...m.deps, node: versioned, nodeLinks: { searchPath: bin, runtime: "" } };
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", m.folder], deps)).toBe(0);
+  expect(JSON.parse(readFileSync(join(m.dir, "service.json"), "utf8"))).toMatchObject({ node: join(bin, "node") });
+  expect(String([...m.s.files.values()][0])).toContain(`ExecStart="${join(bin, "node")}" `);
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe("Mirror service: enabled, not running, not connected.");
+  // The status names a link whose binary is gone.
+  rmSync(versioned);
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe(`The service runs ${join(bin, "node")}, which no longer exists. Run zeros mirror service enable again.`);
+});
+
+it.skipIf(process.platform === "win32")("never leaves a definition without its settings when an enable races a disable", async () => {
+  const m = setup();
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  // Disabling removes the login's last key; an enable of the same mirror starts while the definition is being removed.
+  m.deps.removeKey = async (_home, name) => { m.removedKeys.push(name); m.setStored(false); return true; };
+  const run = m.s.install.run!;
+  let racing: Promise<number> | undefined;
+  m.s.install.run = (file, args) => {
+    if (!racing && args.includes("disable")) racing = m.run("enable", "--preview", LEASE);
+    return run(file, args);
+  };
+  expect(await m.run("disable")).toBe(0);
+  expect(racing).toBeDefined();
+  // The enable waits for the disable, then finds no key and enables nothing.
+  expect(await racing).toBe(1);
+  expect(m.lines.pop()).toBe(`Store the CLI login key first: zeros login unlock-key store --preview ${LEASE}`);
+  expect(existsSync(join(m.dir, "service.json"))).toBe(false);
+  expect(m.s.files.size).toBe(0);
+});
+
 it.skipIf(process.platform === "win32")("supervises one mirror, reports it connected only from its live child, stops it in order and stays stopped after a permanent exit", async () => {
   const m = setup();
   expect(await m.run("enable", "--preview", LEASE)).toBe(0);
