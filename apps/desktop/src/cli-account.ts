@@ -136,10 +136,10 @@ export type DeviceBinding = { deviceId: string; registrationId: string; instance
 const DEVICE_EVENTS_IDLE_MS = 90_000;
 
 const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-/** What deviceRequest may reach: pairing from a Cloud chat, the account's paired machines, and a paired machine's own
- * command registration and the requests addressed to it. */
+/** What deviceRequest may reach: pairing from a Cloud chat, the account's paired machines (and the approver keys revoked
+ * for one), and a paired machine's own command registration and the requests addressed to it. */
 const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
-  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines|devices/${ID}/requests/${ID})$`),
+  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines|machines/${ID}/approver-revocations|devices/${ID}/requests/${ID})$`),
   PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
   POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/(?:session|challenge)|devices/${ID}/(?:heartbeat|requests/${ID}/(?:received|claim|result|ack)))$`),
   DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines|devices)/${ID}$`),
