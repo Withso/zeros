@@ -2,6 +2,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { LocalCommandJournal } from "../local-commands/journal";
 
 const directories: string[] = [];
@@ -51,7 +52,11 @@ describe("local command journal", () => {
   });
 
   it("keeps each signed-in account's requests apart, holds no command or output, and stays private", async () => {
-    const root = await directory();
+    // Windows has no mode bits: there the journal inherits its folder's access list,
+    // so the test starts from a private folder and checks the journal kept it private.
+    const windows = process.platform === "win32";
+    const root = windows ? join(await directory(), "private") : await directory();
+    if (windows) createPrivateWindowsProfile(root);
     const a = await LocalCommandJournal.open(root, A);
     await a.begin("shared-id"); await a.mark("shared-id", "approved");
     const b = await LocalCommandJournal.open(root, B);
@@ -61,9 +66,10 @@ describe("local command journal", () => {
     expect(files).toHaveLength(2);
     for (const name of files) {
       expect(name).not.toContain(A); expect(name).not.toContain(B);
-      expect((await stat(join(root, "local-commands", name))).mode & 0o777).toBe(0o600);
+      if (!windows) expect((await stat(join(root, "local-commands", name))).mode & 0o777).toBe(0o600);
     }
-    expect((await stat(join(root, "local-commands"))).mode & 0o777).toBe(0o700);
+    if (windows) assertWindowsStorage(root, [join(root, "local-commands"), ...files.map(name => join(root, "local-commands", name))]);
+    else expect((await stat(join(root, "local-commands"))).mode & 0o777).toBe(0o700);
     await expect(LocalCommandJournal.open(root, "not-an-account/../x")).rejects.toThrow();
   });
 
