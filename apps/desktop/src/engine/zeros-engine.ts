@@ -57,6 +57,9 @@ import {
 } from "./settings/personal-repo";
 import type { EngineCache } from "./cache";
 import { createProfileServices, watchProfileGit } from "./profile-services";
+import type { DesktopAccess, DesktopController } from "./profile-service";
+import { replaceAgentControlHost } from "./agent-control/control-service-client";
+import { replaceBrowserHost } from "./browser/browser-tool-client";
 import { CSSResolver } from "./css-resolver";
 import { CSSFileWriter } from "./css-writer";
 import type { FileWatcher } from "./watcher";
@@ -218,7 +221,7 @@ import {
   runSessionId,
 } from "@zeros/protocol/run-actions";
 import { getAuthStatus, setTokenStore } from "./git/github";
-import { seedProviderCredentials } from "./agents/provider-credentials";
+import { clearDesktopCredentials, seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
   closeGitCredentialBroker,
@@ -719,6 +722,7 @@ function dbChangedWorkspaceIds(
 
 export interface EngineOptions {
   root?: string;
+  independent?: boolean;
   /** Base of this runtime's full engine + MCP gateway port footprint. */
   port?: number;
   /** First bridge candidate to bind, while gateway ports stay at `port + 8/9`. */
@@ -844,11 +848,7 @@ export class ZerosEngine {
   private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback(), this.mcpGatewayOptions);
   private mcpCallback?: McpOAuthCallback;
   private ensureMcpCallback(): McpOAuthCallback { return this.mcpCallback ??= new McpOAuthCallback(this.port + ENGINE_PORT_SPAN + 1); }
-  private readonly mcpHost = new McpHostControl(line => {
-    const fd = Number(process.env.ZEROS_CONTROL_FD);
-    if (!Number.isInteger(fd) || fd <= 2) throw new Error("MCP host is unavailable.");
-    fs.writeSync(fd, line);
-  });
+  private readonly mcpHost = new McpHostControl(line => this.writeHostControl(line));
   private readonly organizationMcp = new OrganizationMcpRuntime({
     host: this.mcpHost,
     workspace: id => {
@@ -870,11 +870,7 @@ export class ZerosEngine {
     statuses: key => this.scopedMcpGateways.statuses(key),
     withdraw: (key, names) => this.scopedMcpGateways.withdraw(key, names),
   });
-  private readonly vaultConfirmation = new McpVaultConfirmation(line => {
-    const fd = Number(process.env.ZEROS_CONTROL_FD);
-    if (!Number.isInteger(fd) || fd <= 2) throw new Error("Secure storage is unavailable.");
-    fs.writeSync(fd, line);
-  });
+  private readonly vaultConfirmation = new McpVaultConfirmation(line => this.writeHostControl(line));
   private vaultTransactionCount = 0;
   private readonly launchedMcp: LaunchedMcpServers;
   /** Start failures and masked output of This computer's MCP servers, for Customize. */
@@ -919,7 +915,9 @@ export class ZerosEngine {
   private local: LocalTransport;
   private readonly activityHeartbeat: EngineActivityHeartbeat;
   /** Per-launch secret the local renderer presents on the /ws upgrade. */
-  private readonly localToken: string;
+  private localToken: string;
+  private readonly independent: boolean;
+  private desktopWrite?: (line: string) => void;
   private transports: Transport[] = [];
   private readonly router: MessageRouter;
   private workspace!: WorkspaceService;
@@ -1119,6 +1117,7 @@ export class ZerosEngine {
   private running = false;
   private startupMaintenance?: ReturnType<typeof startStartupMaintenance>;
   constructor(options?: EngineOptions) {
+    this.independent = options?.independent === true;
     this.root = options?.root
       ? path.resolve(options.root)
       : findProjectRoot(process.cwd());
@@ -2603,13 +2602,7 @@ export class ZerosEngine {
    *  standalone / CLI engine has no safeStorage host to persist to). */
   private flushVaultPersist(): void {
     if (!this.mcpVault || this.vaultTransactionCount) return;
-    const fd = Number(process.env.ZEROS_CONTROL_FD);
-    if (!Number.isInteger(fd) || fd <= 2) return;
-    try {
-      fs.writeSync(fd, vaultControlLine(this.mcpVault.snapshot()));
-    } catch {
-      /* host gone / pipe closed — the in-memory vault still serves this session */
-    }
+    this.publishPrivateHostControl(vaultControlLine(this.mcpVault.snapshot()));
   }
 
   private publishLocalAuthorityToHost(): void {
@@ -2618,11 +2611,65 @@ export class ZerosEngine {
     );
   }
 
-  private publishPrivateHostControl(line: string): void {
+  /** Reachable only over the authenticated profile channel, never via a
+   * renderer message. The engine and its turns outlive the desktop lease. */
+  desktopEndpoint() {
+    if (!this.independent || !this.running) throw new Error("No independent engine is ready.");
+    return {
+      port: this.actualPort,
+      instance: this.local.instanceNonce,
+      attach: (write: (line: string) => void, access: DesktopAccess): DesktopController => {
+        if (!this.running || this.desktopWrite) throw new Error("Desktop already attached.");
+        const port = access.vitePort ?? 5193;
+        this.localToken = randomBytes(32).toString("hex");
+        this.local.replaceDesktopAuthority(this.localToken, isDevRuntime()
+          ? [`http://localhost:${port}`, `http://127.0.0.1:${port}`] : []);
+        replaceBrowserHost(access.browserUrl, access.browserToken);
+        replaceAgentControlHost(access.controlUrl, access.controlToken);
+        setDesignCaptureConfig(resolveDesignCaptureConfig({
+          url: access.captureUrl, token: access.captureToken, renderer: access.renderer, recorder: access.recorder,
+        }) ?? undefined);
+        this.desktopWrite = write;
+        const detach = () => {
+          if (this.desktopWrite !== write) return;
+          this.desktopWrite = undefined;
+          this.localToken = randomBytes(32).toString("hex");
+          this.local.replaceDesktopAuthority(this.localToken, []);
+          replaceBrowserHost();
+          replaceAgentControlHost();
+          setDesignCaptureConfig(undefined);
+          this.mcpHost.reset();
+          this.vaultConfirmation.close();
+          clearDesktopCredentials();
+          seedGithubCredential(null);
+          setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
+        };
+        try { write(engineLocalAuthorityControlLine(this.localToken)); }
+        catch (error) { detach(); throw error; }
+        return {
+          accept: line => {
+            if (this.desktopWrite === write && this.running) this.handleHostControlLine(line);
+          },
+          detach,
+        };
+      },
+    };
+  }
+
+  private writeHostControl(line: string): void {
+    if (this.independent) {
+      if (!this.desktopWrite) throw new Error("Desktop host is unavailable.");
+      this.desktopWrite(line);
+      return;
+    }
     const fd = Number(process.env.ZEROS_CONTROL_FD);
-    if (!Number.isInteger(fd) || fd <= 2) return;
+    if (!Number.isInteger(fd) || fd <= 2) throw new Error("Desktop host is unavailable.");
+    fs.writeSync(fd, line);
+  }
+
+  private publishPrivateHostControl(line: string): void {
     try {
-      fs.writeSync(fd, line);
+      this.writeHostControl(line);
     } catch {
       // Without the sidecar control pipe the parent cannot authenticate the
       // renderer or service private host-owned credential requests.
@@ -2766,8 +2813,10 @@ export class ZerosEngine {
     // disconnect re-connect on the next refresh/restart. Main starts its
     // confirmation deadlines on the launch authority published above, so no
     // await may come between that and this.
-    this.setupHostControlChannel();
-    this.setupParentDeathWatchdog();
+    if (!this.independent) {
+      this.setupHostControlChannel();
+      this.setupParentDeathWatchdog();
+    }
     bootPhases.mark("settings");
 
     // 1a. One-time fold-in of the legacy ~/.zeros/state.db (workspaces + meta +

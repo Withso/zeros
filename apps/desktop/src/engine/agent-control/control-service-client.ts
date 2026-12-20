@@ -48,6 +48,11 @@ const inheritedServiceEnv: ServiceEnv = {
 delete process.env[AGENT_CONTROL_SERVICE_URL_ENV];
 delete process.env[AGENT_CONTROL_SERVICE_TOKEN_ENV];
 
+export function replaceAgentControlHost(url?: string, token?: string): void {
+  inheritedServiceEnv[AGENT_CONTROL_SERVICE_URL_ENV] = url;
+  inheritedServiceEnv[AGENT_CONTROL_SERVICE_TOKEN_ENV] = token;
+}
+
 interface ClientOptions {
   env?: ServiceEnv;
   fetchImpl?: typeof fetch;

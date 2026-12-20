@@ -5,6 +5,11 @@ import {
 } from "@zeros/protocol/provider-auth";
 
 let credentials: ProviderCredentials | null = null;
+
+export function clearDesktopCredentials(): void {
+  credentials = null;
+}
+
 /** Replaced atomically from the private parent pipe; never persisted, logged,
  * returned by inventory, or automatically projected into a cloud worker. */
 export function seedProviderCredentials(value: unknown): boolean {

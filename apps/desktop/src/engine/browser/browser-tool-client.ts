@@ -83,6 +83,15 @@ interface StopZerosBrowserActionOptions {
 
 const activeBindings = new Map<string, ActiveBrowserBinding>();
 const ownerGenerations = new Map<string, number>();
+let desktopGeneration = 0;
+
+export function replaceBrowserHost(url?: string, token?: string): void {
+  desktopGeneration++;
+  inheritedServiceEnv[URL_ENV] = url;
+  inheritedServiceEnv[TOKEN_ENV] = token;
+  for (const binding of activeBindings.values()) void closeBinding(binding).catch(() => false);
+  activeBindings.clear();
+}
 
 export function resolveBrowserServiceConfig(
   env: BrowserServiceEnv = inheritedServiceEnv,
@@ -151,6 +160,7 @@ export async function acquireZerosBrowserToolSession(
   }
   const key = ownerKey(options.workspaceId, options.conversationId);
   const generation = ownerGenerations.get(key) ?? 0;
+  const desktop = desktopGeneration;
   const config = resolveBrowserServiceConfig(options.env);
   if (!config) return null;
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -175,7 +185,7 @@ export async function acquireZerosBrowserToolSession(
     fetchImpl,
   };
   // If deletion wins the acquire race, close the new session instead of publishing an orphan.
-  if ((ownerGenerations.get(key) ?? 0) !== generation) {
+  if (desktop !== desktopGeneration || (ownerGenerations.get(key) ?? 0) !== generation) {
     await closeBinding(binding).catch(() => false);
     return null;
   }

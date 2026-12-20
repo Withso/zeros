@@ -1,0 +1,60 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { claimProfile } from "../profile-owner";
+import { listenForDesktop, connectProfile, type ServiceEndpoint } from "../profile-service";
+
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const stop of cleanup.splice(0).reverse()) await stop(); });
+
+async function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "zeros-service-"));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const owner = claimProfile(root, "service");
+  cleanup.push(owner.release);
+  const endpoint: ServiceEndpoint = {
+    path: join(root, "owner.sock"), key: randomBytes(32), bootId: owner.bootId,
+    profile: "a".repeat(64), root: "b".repeat(64), schema: 56, protocol: 22,
+  };
+  const shutdown = vi.fn();
+  const detach = vi.fn();
+  const accept = vi.fn();
+  const attach = vi.fn(() => ({ detach, accept }));
+  const server = await listenForDesktop(endpoint, owner, { port: 24293, instance: "instance", attach, shutdown });
+  cleanup.push(server.close);
+  return { endpoint, shutdown, attach, accept, detach };
+}
+
+describe.skipIf(process.platform === "win32")("private engine admission", () => {
+  it.each(["profile", "root", "bootId", "schema", "protocol", "key"] as const)("refuses a different %s before attaching", async field => {
+    const { endpoint, attach, shutdown } = await fixture();
+    const changed = field === "key" ? randomBytes(32) : typeof endpoint[field] === "string" ? "c".repeat(64) : 100;
+    await expect(connectProfile({ ...endpoint, [field]: changed }, "attach")).rejects.toThrow();
+    expect(attach).not.toHaveBeenCalled();
+    expect(shutdown).not.toHaveBeenCalled();
+  });
+
+  it("admits a single desktop controller, allows status and reconnect, and only stops explicitly", async () => {
+    const { endpoint, shutdown, accept, detach } = await fixture();
+    const first = await connectProfile(endpoint, "attach");
+    cleanup.push(first.close);
+    expect(first.ready.port).toBe(24293);
+    await expect(connectProfile(endpoint, "attach")).rejects.toThrow();
+    const status = await connectProfile(endpoint, "status");
+    expect(status.ready.instance).toBe("instance");
+    status.close();
+    first.send("control");
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledWith("control"));
+    first.close();
+    await vi.waitFor(() => expect(detach).toHaveBeenCalledTimes(1));
+    expect(shutdown).not.toHaveBeenCalled();
+    const next = await connectProfile(endpoint, "attach");
+    cleanup.push(next.close);
+    expect(next.ready).toEqual(first.ready);
+    const stop = await connectProfile(endpoint, "stop");
+    stop.close();
+    await vi.waitFor(() => expect(shutdown).toHaveBeenCalledTimes(1));
+  });
+});
