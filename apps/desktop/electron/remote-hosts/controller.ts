@@ -37,6 +37,9 @@ import {
 import {
   REMOTE_SESSION_CAPABILITIES_READ,
   REMOTE_SESSION_CAPABILITIES_WAIT_MS,
+  RemoteAgentSignInCancelResultSchema,
+  RemoteAgentSignInLinkResultSchema,
+  RemoteAgentSignInStateSchema,
   RemoteAgentsListResultSchema,
   RemoteAgentUpdateSchema,
   RemoteSessionCapabilitiesResultSchema,
@@ -397,6 +400,8 @@ const OPERATION_RESULTS = {
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
   AGENT_CANCEL: z.object({ cancelled: z.boolean() }).strict(),
   AGENT_SIGN_IN: terminalResults.PTY_CREATE,
+  AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkResultSchema,
+  AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelResultSchema,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -416,6 +421,7 @@ const READ_RESULTS = {
   }).strict(),
   "messages.window": z.object(transcriptWindow).strict(),
   "agents.list": RemoteAgentsListResultSchema,
+  "agents.signIn": RemoteAgentSignInStateSchema,
 } as const;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
 /** The same reads on a connection that announced agent sessions. */
@@ -423,8 +429,10 @@ const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.Z
   ...READ_RESULTS,
   "messages.window": z.object(agentSessionWindow).strict(),
 };
-/** Operations only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
-const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN"]);
+/** The sign-ins, which run a provider's login outside the workspace sandbox on the host. */
+const SIGN_IN_REQUESTS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
+/** Operations and reads only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
+const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS]);
 
 /**
  * What this app's controller announces after admission
@@ -1558,7 +1566,7 @@ export function remoteLocalRefusal(input: {
   if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   // A provider sign-in runs outside the workspace sandbox on the host: every grant a real agent turn takes.
-  if (input.operation === "AGENT_SIGN_IN" && !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
+  if (SIGN_IN_REQUESTS.has(input.operation) && !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
     return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
@@ -2193,10 +2201,10 @@ export class RemoteHostSession {
         : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
           ? refuse("capability-not-granted") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : "read");
+      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : operation === "agents.signIn" ? "run-agent" : "read");
     }
     if (refused) return refused;
-    if (!isReadName(operation)) return refuse("not-available");
+    if (!isReadName(operation) || (AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions)) return refuse("not-available");
     if (asked === null || !paramsAdmitted(operation, asked)) return refuse("invalid-params");
     const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
     const askedAt = this.controller.learnedMark();

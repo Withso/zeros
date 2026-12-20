@@ -259,8 +259,8 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SIGN_IN", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "agents.list", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "agents.list", "agents.signIn", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",
@@ -321,6 +321,72 @@ describe("host adapter", () => {
       const { input } = request("AGENT_SIGN_IN", destination, bad);
       expect(await host.adapter.operate(me, input, bad)).toEqual({ ok: false, reason: "invalid-params" });
     }
+  });
+
+  it("starts, reads and cancels a link sign-in only with every grant a real agent turn takes, keeping its code out of the ledger", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const destination = ws(workspaceId);
+    const signInId = uuid(901);
+    type Started = { signInId: string; expiresAt: number } | "busy" | null;
+    const signInLink = vi.fn(async (..._args: unknown[]): Promise<Started> => ({ signInId, expiresAt: NOW + 600_000 }));
+    const link = { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" } as const;
+    const signInLinkState = vi.fn((..._args: unknown[]) => ({ state: "waiting", expiresAt: NOW + 600_000, link }) as const);
+    const cancelSignInLink = vi.fn((..._args: unknown[]) => true);
+    Object.assign(host.port, { signInLink, signInLinkState, cancelSignInLink });
+    const start = { provider: "codex" };
+    const readState = () => host.adapter.read(me, { principal: me, operation: "agents.signIn", destination, params: { signInId } });
+    const SIGN_IN: RemoteGrant["repositories"][string] = [...ALL, "edit", "terminal"];
+    for (const missing of ["run-agent", "read", "edit", "terminal"] as const) {
+      host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== missing) });
+      const opened = request("AGENT_SIGN_IN_LINK", destination, start);
+      expect(await host.adapter.operate(me, opened.input, start), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      const cancel = request("AGENT_SIGN_IN_CANCEL", destination, { signInId });
+      expect(await host.adapter.operate(me, cancel.input, { signInId }), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      expect(await readState(), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(signInLink).not.toHaveBeenCalled();
+    expect(signInLinkState).not.toHaveBeenCalled();
+    expect(cancelSignInLink).not.toHaveBeenCalled();
+
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+    const opened = request("AGENT_SIGN_IN_LINK", destination, start);
+    expect(await host.adapter.operate(me, opened.input, start)).toEqual({ ok: true, result: { signInId, expiresAt: NOW + 600_000 } });
+    expect(signInLink.mock.calls[0]![3]).toBe("codex");
+    const scope = { controllerId: ME, grantEpoch: 1, workspaceId, bindingGeneration: 1 };
+    expect(signInLink.mock.calls[0]![2]).toEqual(scope);
+    const authorized = signInLink.mock.calls[0]![4] as () => boolean;
+    expect(authorized()).toBe(true);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== "terminal") });
+    expect(authorized()).toBe(false);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+
+    // The link and code are answered by the read alone, never recorded with the operation.
+    expect(await readState()).toEqual({ ok: true, result: { state: "waiting", expiresAt: NOW + 600_000, link } });
+    expect(signInLinkState).toHaveBeenCalledWith(scope, signInId);
+    expect(host.ledger.get(opened.input.operationId)).toMatchObject({ state: "succeeded", outcome: { result: { signInId, expiresAt: NOW + 600_000 } } });
+    expect(JSON.stringify(host.ledger.get(opened.input.operationId))).not.toContain("ABCD-1234");
+    // Only Codex's own address reaches a controller.
+    signInLinkState.mockReturnValueOnce({ state: "waiting", expiresAt: NOW, link: { ...link, url: "https://example.invalid/codex/device" } } as never);
+    expect(await readState()).toMatchObject({ ok: false, reason: "failed" });
+
+    const cancel = request("AGENT_SIGN_IN_CANCEL", destination, { signInId });
+    expect(await host.adapter.operate(me, cancel.input, { signInId })).toEqual({ ok: true, result: { cancelled: true } });
+    expect(cancelSignInLink).toHaveBeenCalledWith(scope, signInId);
+
+    for (const [answer, code] of [["busy", "sign-in-busy"], [null, "sign-in-unavailable"]] as const) {
+      signInLink.mockResolvedValueOnce(answer);
+      const again = request("AGENT_SIGN_IN_LINK", destination, start);
+      expect(await host.adapter.operate(me, again.input, start), String(answer)).toMatchObject({ ok: false, reason: "failed", error: { code } });
+    }
+    // Only the providers whose login gives a link.
+    for (const provider of ["claude", "opencode", "cursor", "fixture"]) {
+      const bad = { provider };
+      const { input } = request("AGENT_SIGN_IN_LINK", destination, bad);
+      expect(await host.adapter.operate(me, input, bad)).toEqual({ ok: false, reason: "invalid-params" });
+    }
+    expect(await host.adapter.read(me, { principal: me, operation: "agents.signIn", destination, params: { signInId: "nope" } }))
+      .toEqual({ ok: false, reason: "invalid-params" });
   });
 
   it("rechecks file reads at delivery and records only one change per edit operation", async () => {

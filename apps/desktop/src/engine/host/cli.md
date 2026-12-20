@@ -124,6 +124,8 @@ A sign-in is host-wide: the account then serves every controller with Run agent 
 
 The outcome comes from the host's next check of the login, never from the login's exit code. `agents.list` reports it on the provider's row as `lastSignIn`: `signed-in`, `signed-out`, `keychain-locked` (Claude Code on macOS finished but saved no login, as happens when the login Keychain is locked for a host started over SSH), or `device-code-unavailable` (Codex refused its device-code sign-in, which a ChatGPT workspace admin can turn off).
 
+Codex can also be signed in to without a terminal. `AGENT_SIGN_IN_LINK` (`{ provider: "codex" }`, with the same grants) starts Codex's own app-server device-code login, as the Local app's sign-in runs it, with the same pinned runtime, private folder and environment, and answers a sign-in id. The `agents.signIn` read then answers `starting`, then `waiting` with the link (only `https://auth.openai.com/codex/device`) and its one-time code, then `checking`, then `ended` with the outcome. Only the controller that started it is told any of it; anyone else, and anything from before a host restart, reads as ended with no outcome. `AGENT_SIGN_IN_CANCEL` ends it early. The code is never written to host.db, its receipts or the host log. A link sign-in and a terminal sign-in to the same provider count as one, and it ends the same ways a terminal sign-in does. Both need a session that negotiated agent sessions.
+
 ## Internal standalone host
 
 On the target OS and architecture, use Node 24 with the frozen dependencies to build a new private directory. The second command runs a portable smoke check from scratch with a temporary home.

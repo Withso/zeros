@@ -1,7 +1,7 @@
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
-import type { HostSignInProvider } from "./operation-params";
+import type { HostLinkSignInProvider, HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -34,7 +34,7 @@ import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
 import { HostAgentSessions, isHostSessionProvider } from "./agent-sessions";
-import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import type { HostRepositories } from "./repositories";
 import { hostProfileLayout } from "./profile";
 
@@ -542,6 +542,24 @@ export class RealHostEnginePort implements HostEnginePort {
   /** For a sign-in terminal this host issued, settles once it has ended; otherwise null. */
   signInEnded(terminalId: string): Promise<void> | null {
     return this.signIns?.ended(terminalId) ?? null;
+  }
+
+  /** As `signIn`, for a link and code with no terminal (`HostSignIns.openLink`). */
+  async signInLink(native: string, repository: string, scope: HostTerminalScope, provider: HostLinkSignInProvider,
+    authorized: () => boolean) {
+    const signIns = this.signIns;
+    if (!signIns) return null;
+    const proof = await this.ownedCheckout(native, repository);
+    if (!proof || !authorized()) return null;
+    return signIns.openLink(scope, provider, () => this.stillInPlace(proof) && authorized());
+  }
+
+  signInLinkState(scope: HostTerminalScope, signInId: string): RemoteAgentSignInState {
+    return this.signIns?.linkState(scope, signInId) ?? { state: "ended", outcome: null };
+  }
+
+  cancelSignInLink(scope: HostTerminalScope, signInId: string): boolean {
+    return this.signIns?.cancelLink(scope, signInId) ?? false;
   }
 
   /** Folders whose executables a session's PATH never includes: the profile and every repository, retired ones too. */

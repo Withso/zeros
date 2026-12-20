@@ -370,6 +370,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'agents.list': 'run-agent',
     // A provider's own login in a host terminal, from a workspace: the host also requires Read, Edit and Terminal there.
     AGENT_SIGN_IN: 'run-agent',
+    // The same with no terminal: a link and code the provider's login gives (`agents.signIn` reads it).
+    AGENT_SIGN_IN_LINK: 'run-agent', AGENT_SIGN_IN_CANCEL: 'run-agent', 'agents.signIn': 'run-agent',
 
     PTY_CREATE: 'terminal', PTY_WRITE: 'terminal', PTY_RESIZE: 'terminal', PTY_KILL: 'terminal', PTY_LIST: 'terminal',
   } satisfies Record<string, RemoteCapability>,

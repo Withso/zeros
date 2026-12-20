@@ -855,9 +855,11 @@ export class RemoteHostTransport {
         const refused = operationForSession(request.request, session.agentSessions);
         return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
       }
-      case "read":
-        return this.deps.adapter.read(session.principal, request.request)
+      case "read": {
+        const refused = operationForSession(request.request, session.agentSessions);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request)
           .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
+      }
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
     }

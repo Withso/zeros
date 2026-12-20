@@ -29,7 +29,7 @@ import {
  * side of any age works with the other.
  */
 export const REMOTE_SESSION_CAPABILITIES_READ = 'session.capabilities';
-/** `agent-sessions`: provider activity (`update`), every stop reason, `AGENT_SIGN_IN` and `lastSignIn`. */
+/** `agent-sessions`: provider activity (`update`), every stop reason, sign-ins (terminal and link) and `lastSignIn`. */
 export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
@@ -143,6 +143,54 @@ export const REMOTE_AGENT_SIGN_IN_OUTCOME_TEXT: Readonly<Record<RemoteAgentSignI
   'device-code-unavailable': "Codex couldn't use device-code sign-in. A ChatGPT workspace admin may have turned it off. "
     + 'Ask them to allow it, or sign in with an API key on the host.',
 });
+
+// ── Sign-in links ───────────────────────────────────────
+
+/**
+ * A sign-in with no terminal: the host runs the provider's own login, which
+ * gives it an address and a one-time code, and a controller shows them so the
+ * person finishes on any device. `AGENT_SIGN_IN_LINK` starts one and names
+ * it; the `agents.signIn` read answers its link while it waits, then how it
+ * ended; `AGENT_SIGN_IN_CANCEL` ends it early. Only that read carries the
+ * link and code, so the host's receipt ledger never records them.
+ *
+ * Each provider's link is pinned here, one entry per provider, so neither side
+ * shows an address its provider doesn't use. Codex 0.175.0's app-server
+ * `account/login/start` (`chatgptDeviceCode`) answers this address and code.
+ */
+export const RemoteAgentSignInLinkSchema = z.discriminatedUnion('provider', [
+  z.object({
+    provider: z.literal('codex'),
+    url: z.literal('https://auth.openai.com/codex/device'),
+    code: z.string().regex(/^[A-Z0-9-]{4,32}$/),
+  }).strict(),
+]);
+export type RemoteAgentSignInLink = z.infer<typeof RemoteAgentSignInLinkSchema>;
+export const RemoteAgentLinkProviderSchema = z.enum(
+  RemoteAgentSignInLinkSchema.options.map(option => option.shape.provider.value) as ['codex'],
+);
+export type RemoteAgentLinkProvider = z.infer<typeof RemoteAgentLinkProviderSchema>;
+
+const signInId = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
+export const RemoteAgentSignInLinkParamsSchema = z.object({ provider: RemoteAgentLinkProviderSchema }).strict();
+export const RemoteAgentSignInLinkResultSchema = z.object({ signInId, expiresAt: time }).strict();
+export const RemoteAgentSignInCancelParamsSchema = z.object({ signInId }).strict();
+export const RemoteAgentSignInCancelResultSchema = z.object({ cancelled: z.boolean() }).strict();
+export const RemoteAgentSignInReadParamsSchema = RemoteAgentSignInCancelParamsSchema;
+/**
+ * A link sign-in as its controller sees it: `starting` until the provider
+ * gives its link, `waiting` for the person with it, `checking` once the login
+ * ended while the host checks for an account, then `ended` with the outcome
+ * of that check. A null outcome: the host stopped first, or it doesn't know
+ * the sign-in (another controller's, from before a restart, or long gone).
+ */
+export const RemoteAgentSignInStateSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('starting'), expiresAt: time }).strict(),
+  z.object({ state: z.literal('waiting'), expiresAt: time, link: RemoteAgentSignInLinkSchema }).strict(),
+  z.object({ state: z.literal('checking') }).strict(),
+  z.object({ state: z.literal('ended'), outcome: RemoteAgentSignInOutcomeSchema.nullable() }).strict(),
+]);
+export type RemoteAgentSignInState = z.infer<typeof RemoteAgentSignInStateSchema>;
 
 /**
  * One provider as the host reports it. Never names a path, digest, account or

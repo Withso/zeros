@@ -1,7 +1,10 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
-import { RemoteAgentsListParamsSchema, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
+import {
+  RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
+  RemoteAgentsListParamsSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
+} from "@zeros/protocol/remote-agents";
 
 /**
  * The parameters the remote host accepts for each operation and read it
@@ -44,6 +47,8 @@ const HostAgentSchema = z.enum(["fixture", ...HOST_SESSION_PROVIDERS]);
 /** The providers a controller can sign in to on a host, through the provider's own login in a host terminal. */
 export const HostSignInProviderSchema = z.enum(["claude", "codex", "opencode"]);
 export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
+/** The providers a controller can sign in to through a link and code their own login gives, with no terminal. */
+export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
 const EmptyParams = z.object({}).strict();
 
@@ -68,6 +73,9 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
   /** Opens a terminal running the provider's own login on the host; it is then read and written as a terminal. */
   AGENT_SIGN_IN: terminalChanges.PTY_CREATE.extend({ provider: HostSignInProviderSchema }),
+  /** Starts the provider's own login on the host for a link and code; `agents.signIn` reads them. */
+  AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
+  AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
 } as const;
 
 export const HOST_READ_PARAMS = {
@@ -77,6 +85,8 @@ export const HOST_READ_PARAMS = {
   "workspace.list": EmptyParams,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,
+  /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
+  "agents.signIn": RemoteAgentSignInReadParamsSchema,
   "chats.list": EmptyParams,
   /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
   "git.diff": EmptyParams,

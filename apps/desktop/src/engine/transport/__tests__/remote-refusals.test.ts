@@ -50,10 +50,12 @@ describe("what each session's version is shown", () => {
   });
 
   it("refuses a provider sign-in to a session without agent sessions, and leaves its result out of the agents it lists", () => {
-    expect(operationForSession({ operation: "AGENT_SIGN_IN" }, false)).toEqual({ ok: false, reason: "not-available" });
-    for (const request of [{ operation: "PTY_WRITE" }, { operation: "AGENT_PROMPT" }, null, "AGENT_SIGN_IN"])
+    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]) {
+      expect(operationForSession({ operation }, false), operation).toEqual({ ok: false, reason: "not-available" });
+      expect(operationForSession({ operation }, true), operation).toBeNull();
+    }
+    for (const request of [{ operation: "PTY_WRITE" }, { operation: "AGENT_PROMPT" }, { operation: "agents.list" }, null, "AGENT_SIGN_IN"])
       expect(operationForSession(request, false)).toBeNull();
-    expect(operationForSession({ operation: "AGENT_SIGN_IN" }, true)).toBeNull();
 
     const row = { provider: "codex", signIn: "signed-in", allowed: true, unavailable: [] };
     const list: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, lastSignIn: { outcome: "signed-in", at: 2 } }, row] } };

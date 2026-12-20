@@ -26,7 +26,8 @@ import {
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
 import {
-  remoteRepositoriesWith, RemoteAgentsListResultSchema, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
+  remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
+  type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 import {
   checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
@@ -35,7 +36,7 @@ import {
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
 import {
-  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
+  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
 } from "./operation-params";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
@@ -125,6 +126,17 @@ export interface HostEnginePort {
     authorized: () => boolean): Promise<{ terminalId: string } | "busy" | "unsupported" | null>;
   /** For a sign-in terminal this host issued, settles once it has ended; otherwise null. */
   signInEnded?(terminalId: string): Promise<void> | null;
+  /**
+   * Starts the provider's own login for a link and code, with no terminal,
+   * while `authorized` holds. "busy" while another sign-in to that provider
+   * runs; null when it can't be signed in to this way here now.
+   */
+  signInLink?(native: string, repository: string, scope: HostTerminalScope, provider: HostLinkSignInProvider,
+    authorized: () => boolean): Promise<{ signInId: string; expiresAt: number } | "busy" | null>;
+  /** A link sign-in as the controller that started it from this workspace sees it. */
+  signInLinkState?(scope: HostTerminalScope, signInId: string): RemoteAgentSignInState;
+  /** Ends a link sign-in that controller started and that still waits. */
+  cancelSignInLink?(scope: HostTerminalScope, signInId: string): boolean;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
@@ -309,7 +321,7 @@ const FAILURES = {
   "binding-failed": "The host created the workspace but could not record it.",
   "host-operation-failed": "The host could not complete this operation.",
   "sign-in-unavailable": "That agent can't be signed in to on this host now.",
-  "sign-in-busy": "Someone else is signing in to that agent on this host. Try again when they finish.",
+  "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
   "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
   ...CHECKOUT_REFUSALS,
 } as const;
@@ -1179,6 +1191,20 @@ export class HostAdapter {
       if (!allowed()) return refuse("capability-not-granted");
       return { ok: true, result: terminalView.parse(result) };
     }
+    if (operation === "agents.signIn") {
+      // Answered only under every grant its sign-in took: the link and code are a way into the host's provider account.
+      for (const capability of ["edit", "terminal", "run-agent"] as const) {
+        const held = this.recheck(session, capability, target, binding.workspaceId);
+        if (!held.ok) return refuse(held.reason);
+      }
+      if (!this.deps.port.signInLinkState || target.kind !== "workspace") return refuse("not-available");
+      const { signInId } = params as z.infer<(typeof HOST_READ_PARAMS)["agents.signIn"]>;
+      const state = RemoteAgentSignInStateSchema.safeParse(this.deps.port.signInLinkState({
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch,
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+      }, signInId));
+      return state.success ? { ok: true, result: state.data } : hostFailed();
+    }
     if (operation === "workspace.get") {
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -1353,6 +1379,28 @@ export class HostAdapter {
       if (result === "unsupported") throw new HostFailure("sign-in-unsupported");
       if (result == null) throw new HostFailure("sign-in-unavailable");
       const verified = terminalResults.PTY_CREATE.safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+
+    if (operation === "AGENT_SIGN_IN_LINK" || operation === "AGENT_SIGN_IN_CANCEL") {
+      // The same login as AGENT_SIGN_IN with no terminal, under the same grants.
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      this.assertAccess(session, "terminal", target, workspaceId);
+      const scope = { controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration };
+      if (operation === "AGENT_SIGN_IN_CANCEL") {
+        if (!this.deps.port.cancelSignInLink) throw new HostFailure("sign-in-unavailable");
+        const { signInId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_CANCEL"]>;
+        return { cancelled: this.deps.port.cancelSignInLink(scope, signInId) };
+      }
+      if (!this.deps.port.signInLink) throw new HostFailure("sign-in-unavailable");
+      const { provider } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_LINK"]>;
+      const result = await this.deps.port.signInLink(native, target.repositoryId, scope, provider,
+        () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      if (result === "busy") throw new HostFailure("sign-in-busy");
+      if (result == null) throw new HostFailure("sign-in-unavailable");
+      const verified = RemoteAgentSignInLinkResultSchema.safeParse(result);
       if (!verified.success) throw new OutcomeUnknown();
       return verified.data;
     }
