@@ -136,8 +136,8 @@ is why the disposable check exists.
 - WorkOS webhooks and the WorkOS event feed. The feed's tick fails against
   the fake and is logged.
 - TLS and network round trips between clients and the control plane.
-- Browser, Design and terminal traffic. Cloud exposes no Browser or Design,
-  and terminals are left out.
+- Browser, Design and terminal traffic. Cloud exposes no Browser; Design and
+  terminals talk to the VM directly, not to the control plane, and are left out.
 
 Organizations are single-member with a user GitHub credential, which matches
 Alpha's data.

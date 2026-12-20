@@ -55,7 +55,10 @@ These instructions apply to the entire repository. Read and follow
   Local managed Git integrates Code and Design together; conflicts pause the
   canvas until shared source resolution/continue or abort completes. Provider
   permissions and Plan remain unchanged. These Design features are available
-  in Local workspaces; cloud v2 exposes no Design authoring, preview or capture.
+  in Local workspaces. With `CLOUD_V2_DIRECT_DESIGN_ENABLED` on (off by
+  default), a cloud workspace's Design tab runs the same editor against its
+  VM's Design engine over the direct Design socket; its agents edit Design
+  source with normal tools and have no native verification command or capture.
 - Commit each Design folder with its `meta/design.toml`, `meta/canvas.json`,
   `rules.md`, page folders and referenced source. Authorized managed Git
   operations may include both Code and Design. Saving never implicitly stages
@@ -90,8 +93,8 @@ create and wake, the runtime is fetched at boot and verified against its
 SHA-256 pin before the worker starts. A wake may instead start the release's
 previous pin when that VM already holds it, verified at its own install, and
 stages the current pin in the background for the next wake.
-Cloud supports chat, files, Git and terminals; Browser, Design and simulators
-are unavailable. Local Personal and organization-local provider tools,
+Cloud supports chat, files, Git and terminals, and Design behind
+`CLOUD_V2_DIRECT_DESIGN_ENABLED`; Browser and simulators are unavailable. Local Personal and organization-local provider tools,
 permissions and Host lifecycle stay unchanged. Trace runtime delivery, history
 and lifecycle in `apps/control-plane/src/cloud/` and `apps/cloud-worker/src/`.
 

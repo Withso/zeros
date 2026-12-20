@@ -386,7 +386,9 @@ export type CloudV2Config = {
   /** direct-reads-v1: hello records read-capable boots, and POST /workspaces/:id/read/grant mints a Mac's read grant.
    * CLOUD_V2_DIRECT_READS_ENABLED=true; default off. */
   directReads?: boolean;
-  /** direct-grant-life-v1: hello records boots that keep a socket for its grant's `life`, and a terminal or read grant
+  /** Enable creator-only Design grants, preview discovery and Chromium provisioning on new images. Default off. */
+  directDesign?: boolean;
+  /** direct-grant-life-v1: hello records boots that keep a socket for its grant's `life`, and a terminal, read or Design grant
    * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED=true;
    * default off. */
   directGrantLife?: boolean;
@@ -581,6 +583,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
+  const directDesign = env.CLOUD_V2_DIRECT_DESIGN_ENABLED?.trim().toLowerCase();
+  if (directDesign && !["true", "false"].includes(directDesign)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_DESIGN_ENABLED must be true or false");
   const directReads = env.CLOUD_V2_DIRECT_READS_ENABLED?.trim().toLowerCase();
   if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
   const directGrantLife = env.CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED?.trim().toLowerCase();
@@ -737,6 +741,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceTopicHeartbeat: deviceTopicHeartbeat === "on",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
+    directDesign: directDesign === "true",
     directReads: directReads === "true",
     directGrantLife: directGrantLife === "true",
     syncRepositories: syncRepositories === "true",

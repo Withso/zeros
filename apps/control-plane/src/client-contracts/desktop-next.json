@@ -171,6 +171,10 @@
                       "type": "number",
                       "const": 1
                     },
+                    "designPreview": {
+                      "type": "number",
+                      "const": 1
+                    },
                     "syncRepositories": {
                       "type": "number",
                       "const": 1
@@ -615,6 +619,10 @@
                     "const": 1
                   },
                   "githubAutoMerge": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "designPreview": {
                     "type": "number",
                     "const": 1
                   },

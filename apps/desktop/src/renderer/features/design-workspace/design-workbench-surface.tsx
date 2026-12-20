@@ -31,21 +31,84 @@ import { Button } from "../../shared/ui/primitives/button";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { primeDesignWorkspaceSnapshot } from "./state/design-workspace-cache";
+import { designWorkspaceClient } from "./design-workspace-client";
+import {
+  cloudDesignEngineState,
+  connectCloudDesignEngine,
+  subscribeCloudDesignEngine,
+  type CloudDesignEngineState,
+} from "../../platform/bridge/direct-design-engine";
+import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { DesignPreviewWorkspace } from "./design-preview-workspace";
 import { DesignWorkspaceColumn } from "./design-workspace";
 import { useOpenFileInWorkbench } from "../../shell/workbench/use-open-file";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 import { DesignGitSetup } from "./design-git-setup";
 
-/** Human authoring surface; selecting it has no effect on agent authority. */
-export function DesignWorkbenchSurface({
-  workspace,
-  folder,
-  active,
-}: {
+interface WorkbenchProps {
   workspace: Workspace;
   folder: string;
   active: boolean;
-}) {
+  cloudPreviewKey?: string | undefined;
+}
+
+export function DesignWorkbenchSurface({ workspace, folder, active, cloudPreviewKey }: WorkbenchProps) {
+  const engine = useCloudDesignEngine(cloudPreviewKey ? workspace.path : null, active);
+  const client = React.useMemo(() => designWorkspaceClient(workspace, folder, cloudPreviewKey, engine),
+    [workspace, folder, cloudPreviewKey, engine]);
+  if (!client) return null;
+  if (client.kind === "connecting") {
+    return <DesignEngineConnecting key={client.owner} folder={client.folder} failed={client.failed} active={active} />;
+  }
+  if (client.kind === "preview") {
+    return <DesignPreviewWorkspace key={client.owner} host={client} active={active} />;
+  }
+  return <DesignEditorWorkspace workspace={client.workspace} folder={client.folder} active={active} />;
+}
+
+/** Whether a cloud checkout's VM serves the desktop Design engine; the visible tab opens its Design socket to learn. */
+function useCloudDesignEngine(key: string | null, active: boolean): CloudDesignEngineState {
+  const subscribe = useCallback((listener: () => void) => {
+    if (!key) return () => {};
+    const offEngine = subscribeCloudDesignEngine(listener);
+    const offCatalog = subscribeCloudWorkspaces(listener);
+    return () => { offEngine(); offCatalog(); };
+  }, [key]);
+  const read = () => key ? cloudDesignEngineState(key) : "unavailable";
+  const state = React.useSyncExternalStore(subscribe, read, read);
+  React.useEffect(() => {
+    if (key && active && state === "connecting") void connectCloudDesignEngine(key);
+  }, [key, active, state]);
+  return state;
+}
+
+const DESIGN_ENGINE_UNREACHABLE = new Error("Couldn't connect to this workspace's Design.");
+
+function DesignEngineConnecting({ folder, failed, active }: { folder: string; failed: boolean; active: boolean }) {
+  useWorkbenchStatusSource(
+    {
+      error: failed ? DESIGN_ENGINE_UNREACHABLE : null,
+      pending: !failed,
+      primary: true,
+      hasContent: false,
+      retry: async () => { if (active) await connectCloudDesignEngine(folder, true); },
+    },
+    `design-engine:${folder}`,
+  );
+  if (failed) return <WorkbenchEmptyState type="design" />;
+  return (
+    <div
+      className="text-fg2 flex min-h-0 flex-1 items-center justify-center gap-2 p-4 text-xs leading-4.5"
+      data-design-tab-empty=""
+      aria-busy="true"
+    >
+      <ZerosSpinner size={20} />
+      <p className="m-0">Connecting to Design…</p>
+    </div>
+  );
+}
+
+function DesignEditorWorkspace({ workspace, folder, active }: WorkbenchProps) {
   const localMain = isLocalMainWorkspace(workspace);
   const key = designDirectoryTargetKeyForWorkspace(workspace.id);
   const target = useDesignDirectoryTarget(localMain ? null : key, {

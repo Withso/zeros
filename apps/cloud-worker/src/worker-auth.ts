@@ -55,6 +55,12 @@ export class WorkerTokenVerifier {
       ...(result.life ? { life: result.life } : {}) } : null;
   }
 
+  acceptDesign(token: unknown): { sub: string; dev: string; iat: number; life?: number } | null {
+    const result = this.verify(token);
+    return result?.scope === "design" && result.ctx === undefined ? { sub: result.sub!, dev: result.dev!, iat: result.iat,
+      ...(result.life ? { life: result.life } : {}) } : null;
+  }
+
   /** file-link-v1: a single-use grant for one link client (scope "link"), valid only with exactly the paths whose digest it
    * names. The paths are compared as the control plane digests them: sorted by their UTF-8 bytes. */
   acceptLink(token: unknown, paths: readonly string[]): FileLinkGrant | null {
@@ -65,7 +71,7 @@ export class WorkerTokenVerifier {
       ...(result.repository ? { repository: result.repository } : {}) };
   }
 
-  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read" | "link"; iat: number; sub?: string; dev?: string; ctx?: string; life?: number;
+  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read" | "design" | "link"; iat: number; sub?: string; dev?: string; ctx?: string; life?: number;
     repository?: SyncRepositoryClaim; link?: { id: string; role: FileLinkRole; epoch: bigint; paths: string } } | null {
     if (typeof token !== "string" || token.length > 4096) return null;
     const parts = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token);
@@ -76,7 +82,7 @@ export class WorkerTokenVerifier {
       if (!this.keys.some(key => verify(null, Buffer.from(`v1.${parts[1]}`), key, signature))) return null;
       const claims = JSON.parse(payload.toString("utf8"));
       if (!claims || typeof claims !== "object") return null;
-      // direct-grant-life-v1: a terminal or read grant may name its socket's life in seconds.
+      // direct-grant-life-v1: a terminal, read or Design grant may name its socket's life in seconds.
       const life: unknown = claims.life;
       // sync-repositories-v1: a sync grant may name one repository of a workspace of several.
       const repo: unknown = claims.repo;
@@ -90,9 +96,9 @@ export class WorkerTokenVerifier {
       if (iss !== "zeros-cp" || aud !== this.options.workspaceId || boot !== this.options.bootId ||
           !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat < 0 || exp <= iat || exp - iat > 60 ||
           typeof jti !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(jti)) return null;
-      if (sync && ((claims.scope !== "sync" && claims.scope !== "terminal" && claims.scope !== "read") || typeof claims.sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.sub)
+      if (sync && ((claims.scope !== "sync" && claims.scope !== "design" && claims.scope !== "terminal" && claims.scope !== "read") || typeof claims.sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.sub)
         || typeof claims.dev !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.dev))) return null;
-      if (life !== undefined && (!sync || (claims.scope !== "terminal" && claims.scope !== "read") || !Number.isSafeInteger(life)
+      if (life !== undefined && (!sync || (claims.scope !== "terminal" && claims.scope !== "read" && claims.scope !== "design") || !Number.isSafeInteger(life)
         || (life as number) < MIN_LIFE_SECONDS || (life as number) > DIRECT_GRANT_LIFE.lifeSeconds)) return null;
       if (link && (claims.scope !== "link" || typeof claims.sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.sub)
         || typeof claims.link !== "string" || !UUID.test(claims.link) || (claims.role !== "source" && claims.role !== "destination")
@@ -108,7 +114,7 @@ export class WorkerTokenVerifier {
       this.used.set(jti, exp + SKEW_SECONDS);
       if (link) return { scope: "link", iat, sub: claims.sub, link: { id: claims.link.toLowerCase(), role: claims.role, epoch: BigInt(claims.epoch), paths: claims.paths },
         ...(repository ? { repository } : {}) };
-      return sync ? { scope: claims.scope as "sync" | "terminal" | "read", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}),
+      return sync ? { scope: claims.scope as "sync" | "terminal" | "read" | "design", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}),
         ...(life !== undefined ? { life: life as number } : {}), ...(repository ? { repository } : {}) } : { scope: "control", iat };
     } catch { return null; }
   }

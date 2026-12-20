@@ -3,9 +3,9 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { portableDesignName } from "@zeros/protocol/design-path";
 import { readdir } from "node:fs/promises";
-import { runGit } from "../git/git-exec";
-import { withWorkspaceGitMutation } from "../git/mutation-lock";
-import { opSettingsPreviewWrite, opSettingsWrite } from "../settings/ops";
+import { runGit } from "./host/git-exec";
+import { withWorkspaceGitMutation } from "./host/git-mutation-lock";
+import { opSettingsPreviewWrite, opSettingsWrite } from "./host/settings-ops";
 import {
   assertSafeProspectiveDesignDirectory,
   discoverDesignDirectories,

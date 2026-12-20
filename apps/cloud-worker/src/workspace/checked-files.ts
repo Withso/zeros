@@ -34,6 +34,12 @@ export class CheckedFiles {
     if (rel === ".." || rel.startsWith(`..${sep}`) || rel.split(sep).includes(".git") || target.endsWith(" (deleted)")) throw new WorkspaceError("VALIDATION_FAILED", "The file moved outside the workspace.");
   }
 
+  /** A registered Design path cannot alias a different workspace file, even inside the checkout. */
+  async assertExact(handle: FileHandle, relativePath: string): Promise<void> {
+    const [root, actual] = await Promise.all([realpath(this.scope.root), realpath(descriptorPath(handle))]);
+    if (actual !== resolve(root, relativePath)) throw new WorkspaceError("VALIDATION_FAILED", "Design path changed.");
+  }
+
   private async resolved(path: string): Promise<string> {
     const [root, target] = await Promise.all([realpath(this.scope.root), realpath(path)]);
     if (target !== root && !target.startsWith(root + sep)) throw new WorkspaceError("VALIDATION_FAILED", "The path resolves outside the workspace.");

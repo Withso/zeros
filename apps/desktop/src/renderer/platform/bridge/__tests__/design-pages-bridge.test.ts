@@ -169,8 +169,9 @@ describe("Design page bridge", () => {
     });
   });
 
-  it.each(aggregateMutations)("negotiates identity only for capable Local $name snapshots", async (mutation) => {
-    const workspaceId = "ws_aggregate_local";
+  it.each(aggregateMutations.flatMap(mutation => ["ws_aggregate_local", "cloud://org/aggregate"].map(workspaceId => ({ ...mutation, workspaceId }))))(
+    "negotiates identity only for a capable engine's $name snapshots: $workspaceId", async (mutation) => {
+    const { workspaceId } = mutation;
     const local = capableClient(null, [DESIGN_COMPONENT_IDENTITY_CAPABILITY]);
     await expect(mutation.invoke(local.bridge, workspaceId)).rejects.toThrow(mutation.malformedReply);
     const message = local.request.mock.calls[0]?.[0] as unknown as { op: string; params: Record<string, unknown> };
@@ -185,17 +186,6 @@ describe("Design page bridge", () => {
     const legacy = client(null);
     await expect(mutation.invoke(legacy.bridge, workspaceId)).rejects.toThrow(mutation.malformedReply);
     const message = legacy.request.mock.calls[0]?.[0] as unknown as { op: string; params: Record<string, unknown> };
-    expect(message.op).toBe(mutation.op);
-    expect(message.params).not.toHaveProperty(DESIGN_COMPONENT_IDENTITY_PARAM);
-    expect(message.params).not.toHaveProperty("snapshotMode");
-    expect(message.params).not.toHaveProperty("knownPages");
-  });
-
-  it.each(aggregateMutations)("keeps cloud $name requests fail-closed", async (mutation) => {
-    const workspaceId = "cloud://org/aggregate";
-    const cloud = capableClient(null, [DESIGN_COMPONENT_IDENTITY_CAPABILITY]);
-    await expect(mutation.invoke(cloud.bridge, workspaceId)).rejects.toThrow(mutation.malformedReply);
-    const message = cloud.request.mock.calls[0]?.[0] as unknown as { op: string; params: Record<string, unknown> };
     expect(message.op).toBe(mutation.op);
     expect(message.params).not.toHaveProperty(DESIGN_COMPONENT_IDENTITY_PARAM);
     expect(message.params).not.toHaveProperty("snapshotMode");

@@ -49,7 +49,7 @@ import {
   type DesignWebDocumentState,
 } from "@zeros/design-web";
 import { parse } from "parse5";
-import { zerosDataDir } from "../db/paths";
+import { zerosDataDir } from "./host/db-paths";
 import { discoverDesignDirectories } from "./directory";
 import { withDesignDirectoryNameLease } from "./directory-registry";
 import {

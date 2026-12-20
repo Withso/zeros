@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createDesignPreviewEncoder, type DesignPreviewEncodeReply, type DesignPreviewEncodeRequest } from "../state/design-preview-encoding";
+import { downscaleDesignPreview, createDesignPreviewEncoder, type DesignPreviewEncodeReply, type DesignPreviewEncodeRequest } from "../state/design-preview-encoding";
 
 function fakeWorker(answer: (request: DesignPreviewEncodeRequest) => DesignPreviewEncodeReply | null) {
   const listeners: Record<string, ((event: MessageEvent) => void)[]> = { message: [], error: [] };
@@ -110,4 +110,21 @@ describe("design preview encoding", () => {
     expect(await unavailable.encode(png, "overview")).toBe(png);
     expect(await createDesignPreviewEncoder(null).encode(png, "overview")).toBe(png);
   });
+});
+
+it("converts the resized pixels once without decoding the intermediate miniature again", async () => {
+  const bitmap = { width: 64, height: 48, close: vi.fn() };
+  const decode = vi.fn(async () => bitmap);
+  vi.stubGlobal("createImageBitmap", decode);
+  vi.stubGlobal("OffscreenCanvas", class {
+    getContext() { return { drawImage() {} }; }
+    async convertToBlob({ type }: {type: string}) {
+      return new Blob([type === "image/png" ? "longer" : "tiny"], { type });
+    }
+  });
+  try {
+    expect((await downscaleDesignPreview(new Blob(["input"]), 64, 48, "mini")).type).toBe("image/webp");
+    expect(decode).toHaveBeenCalledOnce();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
 });

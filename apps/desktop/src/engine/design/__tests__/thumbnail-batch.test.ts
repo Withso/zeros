@@ -299,7 +299,7 @@ describe("batch Design thumbnails", () => {
     expect(admission.reserve(owner, "explicit", true)).toBe(true);
     setTimeout(() => admission.release(owner, "explicit"), 300);
     const reply = await renderDesignThumbnails(root, input([...current].map(([file, sourceVersion]) => ({ file, sourceVersion }))));
-    expect(reply.pipeline).toBe("thumbnails-1:fixture");
+    expect(reply.pipeline).toBe("thumbnails-2:fixture");
     expect(reply.stale).toEqual([]);
     expect(reply.failed).toEqual([]);
     expect(reply.pictures.map((picture) => [picture.file, picture.sourceVersion, picture.width, picture.height])).toEqual([
@@ -338,7 +338,7 @@ describe("batch Design thumbnails", () => {
           ...request.items.slice(2).map((item) => ({ id: item.id, width: 1280, height: 800, data: png(1, 1).toString("base64") }))] }),
     });
     const perBatch = Math.floor(DESIGN_BATCH_CAPTURE_PIXELS / (1280 * 1280));
-    expect(reply.pipeline).toBe("thumbnails-1:host-0");
+    expect(reply.pipeline).toBe("thumbnails-2:host-0");
     expect(reply.pictures.map((picture) => picture.file)).toEqual(files.slice(2, perBatch));
     expect(reply.failed).toEqual([
       { file: files[0], error: "This frame could not be pictured." },
@@ -400,7 +400,7 @@ describe("batch Design thumbnails", () => {
       const frames = await many(30);
       const first = host("fixture", 900_000);
       const reply = await renderDesignThumbnails(root, input(frames, 1280), { capture: first });
-      expect(reply.pipeline).toBe("thumbnails-1:fixture");
+      expect(reply.pipeline).toBe("thumbnails-2:fixture");
       expect(reply.deferred.length).toBeGreaterThan(0);
       const captured = first.mock.calls.flatMap(([request]) => request.items.length);
       const again = host("fixture", 900_000);
@@ -471,10 +471,10 @@ describe("batch Design thumbnails", () => {
       await renderDesignThumbnails(root, input(frames.slice(0, 2)), { capture: host("named") });
       const actual = host("actual");
       const reply = await renderDesignThumbnails(root, input([frames[0]!, frames[2]!]), { capture: actual });
-      expect(reply.pipeline).toBe("thumbnails-1:actual");
+      expect(reply.pipeline).toBe("thumbnails-2:actual");
       expect(reply.pictures.map((picture) => picture.file)).toEqual([frames[2]!.file]);
       expect(reply.deferred).toEqual([frames[0]]);
-      expect(await currentDesignThumbnailPipeline()).toEqual({ pipeline: "thumbnails-1:actual", exact: false });
+      expect(await currentDesignThumbnailPipeline()).toEqual({ pipeline: "thumbnails-2:actual", exact: false });
       const again = host("actual");
       expect((await renderDesignThumbnails(root, input([frames[0]!]), { capture: again })).pictures).toHaveLength(1);
       expect(again).toHaveBeenCalledTimes(1);
@@ -495,10 +495,10 @@ describe("batch Design thumbnails", () => {
       await register(["page-1/c.html"]);
       const read = { workspaceId: "w", directoryId, theme: null, colorScheme: "light" as const, maxDimension: 128 };
       const reply = await readDesignThumbnails(root, { ...read, frames: [{ file: "page-1/a.html" }, { file: "page-1/moved.html" }, { file: "page-1/c.html" }, { file: "page-1/none.html" }] });
-      expect(reply.pipeline).toBe("thumbnails-1:fixture");
+      expect(reply.pipeline).toBe("thumbnails-2:fixture");
       expect(reply.pictures.map((picture) => [picture.file, picture.sourceVersion, picture.pipeline])).toEqual([
-        ["page-1/a.html", current.get("page-1/a.html"), "thumbnails-1:fixture"],
-        ["page-1/moved.html", current.get("page-1/b.html"), "thumbnails-1:fixture"],
+        ["page-1/a.html", current.get("page-1/a.html"), "thumbnails-2:fixture"],
+        ["page-1/moved.html", current.get("page-1/b.html"), "thumbnails-2:fixture"],
       ]);
       expect(reply.missing).toEqual(["page-1/c.html", "page-1/none.html"]);
       expect(reply.deferred).toEqual([]);
@@ -513,7 +513,7 @@ describe("batch Design thumbnails", () => {
       png(1280, 800).copy(big);
       for (const [index] of frames.entries())
         await storeDesignThumbnail(root, directoryId, `frame_${index + 2}`, { theme: null, colorScheme: "light", maxDimension: 1280 },
-          { sourceVersion: frames[index]!.sourceVersion, pipeline: "thumbnails-1:x", bytes: big });
+          { sourceVersion: frames[index]!.sourceVersion, pipeline: "thumbnails-2:x", bytes: big });
       const reply = await readDesignThumbnails(root, { workspaceId: "w", directoryId, theme: null, colorScheme: "light", maxDimension: 1280,
         frames: frames.map(({ file }) => ({ file })) });
       expect(JSON.stringify(reply).length).toBeLessThan(MAX_BRIDGE_FRAME_BYTES - 1024 * 1024);

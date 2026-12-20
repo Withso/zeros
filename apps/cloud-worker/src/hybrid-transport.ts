@@ -141,7 +141,20 @@ export class HybridTransport implements Transport {
         url.username || url.password || url.search || url.hash) throw new Error("Invalid worker API URL");
     if (!/^[a-f0-9]{64}$/.test(options.runtimeSha256)) throw new Error("Invalid worker runtime pin");
     this.listener = new InboundBridge({ workspaceId: options.workspaceId, bootId: this.bootId,
-      // The worker's execution contexts, once it sets them (sync-context-v1); until then nothing is required or admitted.
+      design: async (frame, live, signal) => {
+        if (!this.design) throw new Error("Design unavailable.");
+        return this.design(frame, live, signal);
+      },
+      designEngine: {
+        handle: async (request, live, signal, connection) => {
+          if (!this.designEngine) throw new Error("Design unavailable.");
+          return this.designEngine.handle(request, live, signal, connection);
+        },
+        retire: connectionId => this.designEngine?.retire(connectionId),
+        organizationId: () => this.designEngine?.organizationId(),
+        capabilities: () => this.designEngine?.capabilities() ?? [],
+      },
+      // Until the worker sets its execution contexts nothing is required or admitted.
       syncContexts: {
         required: () => this.syncContexts?.required() ?? false,
         admit: (contextId, userId) => this.syncContexts ? this.syncContexts.admit(contextId, userId) : Promise.resolve(false),
@@ -539,6 +552,10 @@ export class HybridTransport implements Transport {
     void this.request("timing", parsed.data, undefined, 2000).catch(() => {});
   }
   /** Team sharing 3A: the sync socket's handle goes through the worker's execution contexts. */
+  private design?: import("./design").DesignHandler;
+  setDesignHandler(handler: import("./design").DesignHandler): void { this.design = handler; }
+  private designEngine?: import("./inbound-bridge").DesignEngineHost;
+  setDesignEngine(engine: import("./inbound-bridge").DesignEngineHost): void { this.designEngine = engine; }
   setSyncContexts(contexts: SyncContexts): void { this.syncContexts = contexts; }
   private syncContexts?: SyncContexts;
   setSyncLayout(layout: SyncLayout): void { this.syncLayout = layout; this.listener.syncLayoutChanged(); }

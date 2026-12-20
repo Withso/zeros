@@ -31,7 +31,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { zerosDataDir } from "../db/paths";
+import { zerosDataDir } from "./host/db-paths";
 import { sanitizeDesignDirectoryName } from "./directory-registry";
 
 /** Bounded so a long-lived install cannot grow this file without limit, and so a

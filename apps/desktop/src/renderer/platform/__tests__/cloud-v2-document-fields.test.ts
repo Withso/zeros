@@ -50,6 +50,9 @@ describe("a v2 reply becomes the popup's document", () => {
   it("carries whether this Mac may sync each repository of a workspace of several, as other capabilities are", () => {
     const parse = (capabilities: Record<string, unknown>) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, capabilities: { ...reply.capabilities, ...capabilities } })));
     expect(parse({ syncRepositories: 1 }).capabilities.syncRepositories).toBe(1);
+    expect(parse({ syncRepositories: 1, designPreview: 1 }).capabilities).toMatchObject({ syncRepositories: 1, designPreview: 1 });
+    expect(parse({ designPreview: 1 }).capabilities).not.toHaveProperty("syncRepositories");
+    expect(parse({ syncRepositories: 1 }).capabilities).not.toHaveProperty("designPreview");
     expect(parse({}).capabilities).not.toHaveProperty("syncRepositories");
     expect(CloudV2WorkspaceSchema.safeParse({ ...reply, capabilities: { ...reply.capabilities, syncRepositories: 2 } }).success).toBe(false);
   });

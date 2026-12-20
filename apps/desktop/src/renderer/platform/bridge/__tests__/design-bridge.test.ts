@@ -66,7 +66,7 @@ describe("Design bridge read budgets", () => {
       frames: [...snapshot.mutationCatalog.frames, ...snapshot.mutationCatalog.frames] } })).toBe(false);
   });
 
-  it("pastes a cut only through a Local engine that pastes from the captured source", async () => {
+  it("pastes a cut only through an engine (Local or a cloud VM's) that pastes from the captured source", async () => {
     const snapshot = scopedSnapshot();
     const request = vi.fn(async (_message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", result: { frame: snapshot.frames[0], snapshot } }));
     const placementOnly = { request, supportsEngineCapability: (capability: string) => capability === DESIGN_COPY_PLACEMENT_CAPABILITY } as unknown as RuntimeClient;
@@ -78,12 +78,13 @@ describe("Design bridge read budgets", () => {
     })).rejects.toThrow(/cut layer/i);
     const capable = { request, supportsEngineCapability: (capability: string) =>
       capability === DESIGN_COPY_PLACEMENT_CAPABILITY || capability === DESIGN_CUT_PASTE_CAPABILITY } as unknown as RuntimeClient;
-    await expect(bridgeDesignDuplicateFrame(capable, "cloud://org/workspace", snapshot.frames[0]!.file, undefined, cut)).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
     // A previous cut-capable engine ignores the optional metadata and supplies its own restored identity.
-    const reply = await bridgeDesignDuplicateFrame(capable, "local", snapshot.frames[0]!.file, undefined, cut);
-    expect(reply.frame).toMatchObject({ frameId: "home", title: "Home", kind: "frame" });
-    expect(request.mock.calls[0]?.[0]).toMatchObject({ op: "design.frame.duplicate", params: expect.objectContaining({ cutSource: "<!doctype html>", cutFrameId: "frame_original", cutTitle: "Canvas name", cutKind: "text" }) });
+    for (const workspaceId of ["local", "cloud://org/workspace"]) {
+      const reply = await bridgeDesignDuplicateFrame(capable, workspaceId, snapshot.frames[0]!.file, undefined, cut);
+      expect(reply.frame).toMatchObject({ frameId: "home", title: "Home", kind: "frame" });
+      expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ op: "design.frame.duplicate", params: expect.objectContaining({ workspaceId, cutSource: "<!doctype html>", cutFrameId: "frame_original", cutTitle: "Canvas name", cutKind: "text" }) });
+    }
   });
 
   it("fails closed before sending linked-copy intent to cloud or an unsupported Local engine", async () => {
@@ -111,8 +112,8 @@ describe("Design bridge read budgets", () => {
 
   it.each([
     ["personal-local", true, true], ["organization-local", true, true],
-    ["legacy-local", false, false], ["cloud://org/workspace", true, false],
-  ] as const)("negotiates scoped mutation acknowledgements only on capable Local engines: %s", async (workspaceId, capable, scoped) => {
+    ["legacy-local", false, false], ["cloud://org/workspace", true, true], ["cloud://org/legacy", false, false],
+  ] as const)("negotiates scoped mutation acknowledgements only with a capable engine: %s", async (workspaceId, capable, scoped) => {
     const snapshot = scopedSnapshot();
     const request = vi.fn(async (message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", result: {
       frame: message.op === "design.node.transfer" ? snapshot.frames[0]!.file : snapshot.frames[0], nodeId: "root", snapshot,
@@ -141,7 +142,8 @@ describe("Design bridge read budgets", () => {
   it.each([
     ["page hashes", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "local", true],
     ["engine without page scoping", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY], "local", false],
-    ["cloud", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "cloud://org/workspace", false],
+    ["cloud", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "cloud://org/workspace", true],
+    ["cloud without page scoping", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY], "cloud://org/workspace", false],
     ["no confirmed hashes", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "unhashed", false],
   ] as const)("offers the client's page hashes only when negotiated: %s", async (_label, capabilities, workspaceId, sent) => {
     const hashes = { screens: "a".repeat(32) };
@@ -183,8 +185,8 @@ describe("Design bridge read budgets", () => {
 
   it.each([
     ["personal-local", true, true], ["organization-local", true, true],
-    ["legacy-local", false, false], ["cloud://org/workspace", true, false],
-  ] as const)("negotiates scoped Undo and Redo acknowledgements only on capable Local engines: %s", async (workspaceId, capable, scoped) => {
+    ["legacy-local", false, false], ["cloud://org/workspace", true, true], ["cloud://org/legacy", false, false],
+  ] as const)("negotiates scoped Undo and Redo acknowledgements only with a capable engine: %s", async (workspaceId, capable, scoped) => {
     const snapshot = scopedSnapshot();
     const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { result: null, snapshot } }));
     const bridge = { request, supportsEngineCapability: (capability: string) => capable && capability === DESIGN_MUTATION_SNAPSHOTS_CAPABILITY } as unknown as RuntimeClient;
@@ -260,8 +262,8 @@ describe("Design bridge read budgets", () => {
     expect(normalized.frames[0].pageId).toBe("main");
     expect(normalizeDesignWorkspaceSnapshotPages(normalized)).toBe(normalized);
   });
-  it.each([["personal-local", true], ["legacy-local", false], ["cloud://org/workspace", false]] as const)(
-    "asks for the shows-nothing value on design reads and writes only from a capable Local engine: %s", async (workspaceId, asked) => {
+  it.each([["personal-local", true], ["legacy-local", false], ["cloud://org/workspace", true]] as const)(
+    "asks for the shows-nothing value on design reads and writes only from a capable engine: %s", async (workspaceId, asked) => {
       const snapshot = scopedSnapshot();
       const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { snapshot, frame: snapshot.frames[0], mutation: { changed: true, frame: { file: snapshot.frames[0]!.file } } } }));
       const bridge = { request, supportsEngineCapability: (capability: string) =>

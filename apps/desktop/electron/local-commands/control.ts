@@ -208,6 +208,11 @@ export class DeviceControl {
   terminalGrant(device: LocalCommandDevice, workspaceId: string) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { route: "terminal_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
   }
+  /** A short Design grant. No workspace content is sent to this endpoint. */
+  designGrant(device: LocalCommandDevice, workspaceId: string) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/design/grant`, { route: "design_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
+  }
+
   /** Direct reads: a single-use grant for this Mac's read socket, renewed only while it reads. */
   readGrant(device: LocalCommandDevice, workspaceId: string) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { route: "read_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });

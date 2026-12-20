@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runGitProbeSync } from "../git/git-exec";
+import { runGitProbeSync } from "./host/git-exec";
 import { readDesignStorageFile } from "./metadata-storage";
 
 const START = "# Zeros Design metadata (managed by Zeros)";

@@ -43,6 +43,7 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "scripts/electron-local-process-group.mjs",
   // Runtime adoption and mirror parity suites exercise the actual worker.
   "apps/cloud-worker/src/",
+  "packages/design-runtime/",
   // The local-command client suite drives the desktop device client against the real routes.
   "apps/desktop/electron/local-commands/",
   // The remote login test signs a turn with the source host against the vault.

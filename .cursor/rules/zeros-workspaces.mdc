@@ -90,9 +90,12 @@ Zeros runs the same product against two runtimes. Handle both on every change.
      runtime snapshot before credentials, source or setup reach the builder.
      Each workspace then hydrates its authorized repositories (or forks its
      project's build) and runs setup inside its own VM. Existing source scopes survive checkpoint restores.
-   - Cloud advertises no Browser, Design or simulator capability. Do not route
-     an unavailable cloud feature to Local. Chat, files, Git and terminals use
-     the shared UI and existing bridge messages.
+   - Cloud advertises no Browser or simulator capability. Do not route an
+     unavailable cloud feature to Local. Chat, files, Git and terminals use the
+     shared UI and existing bridge messages. Design (behind
+     `CLOUD_V2_DIRECT_DESIGN_ENABLED`) uses the shared Design tab: its `design.*`
+     requests go to the VM's Design engine on the direct Design socket, never
+     the relay or the control plane.
    - The control plane type-checks and deploys standalone: its source never
      imports `@zeros/protocol`; mirror the contract and add a parity test.
      Trace the control-plane wire contract and the shared bridge tests.

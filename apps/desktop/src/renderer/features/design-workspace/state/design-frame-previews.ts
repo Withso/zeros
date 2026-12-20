@@ -45,9 +45,9 @@ export const DESIGN_PREVIEW_MEMORY_BYTES = 16 * 1024 * 1024;
 export const DESIGN_PREVIEW_DISK_BYTES = 96 * 1024 * 1024;
 /** The capture host's PNG bound; an encoded picture is never larger. */
 const MAX_PICTURE_BYTES = 1024 * 1024;
-// Version 1 captures flattened transparent documents onto the native window's
-// opaque backing color. These are disposable pixels, never authored source.
-const FORMAT_VERSION = 2;
+// Older profiles can contain flattened alpha or a pre-paint backing surface.
+// Invalidate only these disposable pictures, never authored source.
+const FORMAT_VERSION = 3;
 /** A live frame paints its own document. Its new generation is pictured once
  * it has stopped changing, so typing in a frame renders no pictures. */
 export const DESIGN_PREVIEW_LIVE_SETTLE_MS = 2_000;
@@ -398,6 +398,8 @@ export class DesignFramePreviews {
   private readonly attempts = new Map<string, Attempt>();
   /** Keys whose engine answer was stale; a refreshed snapshot supersedes them. */
   private readonly stale = new Set<string>();
+  private readonly blocked = new Set<string>();
+  private stopWaiting?: () => void;
   /** Keys rendered this session. A picture evicted from memory or disk is
    * read back from disk if it is still there, never rendered again, so a
    * page larger than a budget cannot render in a loop. */
@@ -405,6 +407,8 @@ export class DesignFramePreviews {
   private readonly hostRetryAt = new Map<string, number>();
   /** workspaceId → when its last render ended, for the owner's render gap. */
   private readonly renderedAt = new Map<string, number>();
+  private readonly demandKeys = new Map<DesignPreviewDemandItem, string>();
+  private readonly requested = new Set<string>();
   private readonly firstSeen = new Map<string, number>();
   /** frameKey → the generation the current demand shows. */
   private readonly wanted = new Map<string, string>();
@@ -586,9 +590,16 @@ export class DesignFramePreviews {
       !sameOwner(this.demand.owner, demand.owner) || this.demand.theme !== demand.theme)
       this.productionEpoch++;
     this.demandToken = token;
+    this.blocked.clear();
+    this.stopWaiting?.();
+    this.stopWaiting = undefined;
+    this.demandKeys.clear();
+    this.requested.clear();
     const now = this.deps.now();
     for (const item of demand.items) {
       const key = designPreviewKey({ owner: demand.owner, theme: demand.theme, ...item });
+      this.demandKeys.set(item, key);
+      this.requested.add(key);
       if (!this.firstSeen.has(key)) this.firstSeen.set(key, now);
     }
     while (this.firstSeen.size > 4096) this.firstSeen.delete(this.firstSeen.keys().next().value!);
@@ -627,6 +638,11 @@ export class DesignFramePreviews {
     this.productionEpoch++;
     this.demandToken = null;
     this.demand = null;
+    this.blocked.clear();
+    this.stopWaiting?.();
+    this.stopWaiting = undefined;
+    this.demandKeys.clear();
+    this.requested.clear();
     this.cancelObsoleteProduction();
     this.wanted.clear();
     if (this.pumpTimer !== null) this.deps.clearTimer(this.pumpTimer);
@@ -795,13 +811,33 @@ export class DesignFramePreviews {
         }
         // An index row whose picture is gone is dropped, so it is re-rendered.
         const missing = keys.filter((key) => !found.has(key) && this.index?.has(key));
-        for (const key of missing) this.unindexRow(key);
+        for (const key of missing) {
+          this.unindexRow(key);
+          // A missing backing record is distinct from deliberate LRU eviction.
+          this.made.delete(key);
+        }
         if (missing.length) this.commit({ remove: missing });
       })
       .finally(() => {
         for (const key of keys) this.reading.delete(key);
         this.pump();
       });
+  }
+
+  // A previous view may still pin the whole pool when the new batch arrives.
+  // Retry only refused keys on a release, after pending disk writes have landed.
+  private retryBlocked() {
+    this.stopWaiting?.();
+    this.stopWaiting = undefined;
+    const demand = this.demand;
+    const blocked = [...this.blocked];
+    this.blocked.clear();
+    if (!demand) return;
+    void this.commits.then(() => {
+      if (demand !== this.demand || !this.deps.visible() || !this.deps.canProduce(demand.owner)) return;
+      const keys = blocked.filter(key => this.index?.has(key) && !this.pictures.has(key) && !this.reading.has(key));
+      for (let start = 0; start < keys.length; start += READ_BATCH) this.read(keys.slice(start, start + READ_BATCH));
+    });
   }
 
   private touch(row: DesignPreviewIndexEntry): void {
@@ -839,9 +875,12 @@ export class DesignFramePreviews {
       (previous.sourceVersion === this.wanted.get(frameKey) || sourceVersion !== this.wanted.get(frameKey)))
       return;
     const url = this.deps.createUrl(blob);
-    // Shown pictures may fill the pool; then this one stays on disk only.
-    if (!this.memory.put(key, { blob, url, width, height })) {
+    if (!this.memory.put(key, { blob, url, width, height }, this.requested)) {
       this.deps.revokeUrl(url);
+      if (this.deps.store && this.requested.has(key)) {
+        this.blocked.add(key);
+        this.stopWaiting ??= this.memory.subscribeAvailable(() => this.retryBlocked());
+      }
       return;
     }
     const scope = (JSON.parse(frameKey) as string[])[0]!;
@@ -920,7 +959,7 @@ export class DesignFramePreviews {
     for (const item of demand.items) {
       if (item.near === false && !far) continue;
       if (levelFull(item.level)) continue;
-      const key = designPreviewKey({ owner: demand.owner, theme: demand.theme, ...item });
+      const key = this.demandKeys.get(item)!;
       if (this.pictures.has(key) || this.reading.has(key) || this.stale.has(key) || this.made.has(key) ||
         this.producingKeys.has(key)) continue;
       // Stored but not yet read: the read in flight or the next hydrate paints it.

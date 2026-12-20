@@ -1,3 +1,7 @@
+import { DesignBoardStore } from "@zeros/design-runtime/board";
+import { ChromiumPreview } from "./design-chromium";
+import { DesignPreviews } from "./design-preview";
+import { designFiles } from "./design";
 import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP,
   MCP_SERVER_OUTPUT_CAPABILITY, MCP_SERVER_OUTPUT_OP, mcpServerOutputRequestSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { McpServerLogs } from "@zeros/protocol/mcp-server-logs";
@@ -60,6 +64,9 @@ import { PersonalEnvironments, unexportedLine } from "./sharing/personal-env";
 import { GitCommandError } from "./workspace/commands";
 import type { SweepSummary } from "./sharing/boot-clean";
 import { operationEnvironment } from "./sharing/operation-environment";
+import type { DesignEngine } from "./design-server/engine";
+import type { DesignHostConfig } from "./design-server/host-state";
+import { DESIGN_ENGINE_CAPABILITIES, designCheckoutsFor, isDesignEngineWrite } from "./design-server/checkouts";
 import { retireContext } from "./sharing/retire";
 import { removeLegacyMaterial } from "./sharing/legacy-material";
 import type { ModelDiscoveryOptions } from "./credentials/model-availability";
@@ -299,6 +306,9 @@ export class CloudWorker {
   private environmentPolling = false;
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
+  private readonly previews = new DesignPreviews(new ChromiumPreview());
+  private readonly designSources = new DesignBoardStore();
+  private designEngine?: Promise<DesignEngine>;
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
@@ -321,6 +331,89 @@ export class CloudWorker {
     if (transport.contextRequest) this.contexts = new ExecutionContexts({ post: (path, body) => transport.contextRequest!(path, body),
       ...(options.contextRenewMs ? { renewMs: options.contextRenewMs } : {}) });
     const contexts = this.contexts;
+    transport.setDesignHandler?.(async (frame, connected, signal) => {
+      const scope = this.scope;
+      const live = () => connected() && this.scope === scope && !this.acting && !this.stopping && !this.disposed &&
+        !this.configurations && this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished);
+      if (!scope || !this.workspace || !live()) throw new Error("Design unavailable.");
+      scope.assertId(frame.params.workspaceId);
+      const entry = scope.repositoryFor(frame.params);
+      const secondary = entry && entry !== scope.repositories[0];
+      const runtime = secondary ? this.repositories.get(entry.repository.toLowerCase()) : undefined;
+      const service = secondary ? runtime?.service : this.workspace;
+      if (!service) throw new Error("Design repository unavailable.");
+      const leave = await this.runtimeGate.admit();
+      const writing = (frame.op === "design.library" && frame.params.action.kind !== "styles") || frame.op === "design.canvas.apply" || frame.op === "design.source.write" || frame.op === "design.layers.apply";
+      if (writing) this.activeMutations++;
+      try {
+        if (writing) {
+          if (secondary) await runtime?.refresh?.touch();
+          else await this.touchCheckout();
+        }
+        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.live" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
+          return await this.previews.run(service.files, frame, live, signal);
+        if (frame.op === "design.library") return await this.designSources.library(designFiles(service, live), frame.params.action, live);
+        if (frame.op === "design.canvas.apply") return await this.designSources.board(designFiles(service, live), frame, live);
+        if (frame.op === "design.layers.read" || frame.op === "design.layers.apply")
+          return await this.designSources.layers(designFiles(service, live), frame, live,
+            optionsOnly => this.previews.inspect(service.files, frame.params, live, signal, optionsOnly));
+        return await this.designSources.run(designFiles(service, live), frame, live);
+      } finally {
+        if (writing) this.activeMutations--;
+        leave();
+      }
+    });
+    // direct-design-engine-v1: the desktop's own Design engine on this VM's checkouts, behind the same gates as the Design handler above.
+    const designService = (workspaceId: unknown) => {
+      const scope = this.scope;
+      const checkout = scope && designCheckoutsFor(scope).find(entry => entry.id === workspaceId);
+      const entry = checkout && scope.repositories.find(repository => resolve(repository.checkoutPath) === checkout.path);
+      if (!scope || !entry) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This request belongs to another workspace.");
+      const secondary = entry !== scope.repositories[0];
+      const runtime = secondary ? this.repositories.get(entry.repository.toLowerCase()) : undefined;
+      const service = secondary ? runtime?.service : this.workspace;
+      if (!service) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Design repository unavailable.");
+      return { scope, service, touch: () => secondary ? runtime?.refresh?.touch() ?? Promise.resolve() : this.touchCheckout() };
+    };
+    const host: DesignHostConfig = {
+      dataDir: join(options.directory, "design"),
+      checkouts: () => this.scope ? designCheckoutsFor(this.scope) : [],
+      commit: (workspaceId, message) => {
+        const { scope, service } = designService(workspaceId);
+        return service.git.handle("git.commit", { workspaceId: scope.workspace.id, message });
+      },
+      gitRead: (workspaceId, op, params) => {
+        const { scope, service } = designService(workspaceId);
+        return service.git.handle(op, { ...params, workspaceId: scope.workspace.id });
+      },
+    };
+    // Evaluated on the first Design request, so a VM whose Design tab never opens never loads it.
+    const designEngine = () => this.designEngine ??= Promise.all([import("./design-server/engine"), import("./design-server/host-state")])
+      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine(); })
+      .catch(error => { this.designEngine = undefined; throw error; });
+    transport.setDesignEngine?.({
+      organizationId: () => this.scope?.workspace.organizationId.toLowerCase(),
+      capabilities: () => DESIGN_ENGINE_CAPABILITIES,
+      retire: connectionId => { void this.designEngine?.then(engine => engine.retire(connectionId), () => {}); },
+      handle: async (request, connected, signal, connection) => {
+        const scope = this.scope;
+        const live = () => connected() && this.scope === scope && !this.acting && !this.stopping && !this.disposed &&
+          !this.configurations && this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished);
+        if (!scope || !this.workspace || !live()) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Design is unavailable while the workspace starts or stops.");
+        const target = designService(request.params.workspaceId);
+        const leave = await this.runtimeGate.admit();
+        const writing = isDesignEngineWrite(request.op);
+        if (writing) this.activeMutations++;
+        try {
+          if (writing) await target.touch();
+          signal.throwIfAborted();
+          return await (await designEngine()).handle(request.op, request.params, { connectionId: connection.id, authority: connection.authority, authorized: live });
+        } finally {
+          if (writing) this.activeMutations--;
+          leave();
+        }
+      },
+    });
     // sync-context-v1: an activated workspace's sync socket reads only while its person's handle lives.
     if (contexts) transport.setSyncContexts?.({ required: () => this.acting, admit: (contextId, userId) => contexts.admitHandle(contextId, userId),
       ended: (contextId, listener) => contexts.onEnd(contextId, listener), release: contextId => contexts.release(contextId), live: contextId => contexts.live(contextId) });
@@ -545,12 +638,13 @@ export class CloudWorker {
     this.resourceWatchers.clear();
     if (this.disposed) return;
     this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); clearInterval(this.heartbeat); this.tokens.dispose(); this.githubCredentials.invalidate();
+    void this.designEngine?.then(engine => engine.stop(), () => {});
     for (const flight of this.repositoryGithub.values()) { flight.tokens.dispose(); flight.recovery.invalidate(); }
     const workspaceTools = this.workspaceMcp.dispose();
     const agentsClosing = this.agents?.dispose();
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
-    await this.configuring.catch(() => {});
+    await Promise.all([this.configuring.catch(() => {}), this.previews.dispose()]);
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.promptInbox?.dispose();
@@ -1808,7 +1902,7 @@ export class CloudWorker {
     const agentsClosing = this.agents?.dispose();
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
-    await this.configuring.catch(() => {});
+    await Promise.all([this.configuring.catch(() => {}), this.previews.dispose()]);
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.workspace?.stopAttachmentTransfers();

@@ -83,6 +83,8 @@ export interface Transport {
    * A refusal throws with `status` and the closed `contextCode` from its body. */
   contextRequest?(path: string, body: unknown): Promise<unknown>;
   /** sync-context-v1: the worker's execution contexts for the direct sync socket's handle. */
+  setDesignHandler?(handler: import("./design").DesignHandler): void;
+  setDesignEngine?(engine: import("./inbound-bridge").DesignEngineHost): void;
   setSyncContexts?(contexts: import("./inbound-bridge").SyncContexts): void;
   /** sync-repositories-v1: the repositories a sync grant may name, after each accepted configuration. */
   setSyncLayout?(layout: import("./inbound-bridge").SyncLayout): void;

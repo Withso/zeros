@@ -25,14 +25,15 @@ const notRunning = () => new HttpError(409, "cloud_workspace_not_running", "The 
 const unavailable = () => new HttpError(503, "cloud_sync_unavailable", "Workspace sync is temporarily unavailable");
 /** Activated workspaces and workspaces of several repositories keep their terminals on the relay for now. */
 const terminalsUnavailable = () => new HttpError(409, "direct_terminals_unavailable", "This workspace's terminals use the relay");
+const designUnavailable = () => new HttpError(409, "direct_design_unavailable", "Design is unavailable for this workspace");
 const readsUnavailable = () => new HttpError(409, "direct_reads_unavailable", "This workspace's reads use the relay");
 /** sync-repositories-v1: the repository a client named is no longer this workspace's at that position, under that folder. */
 const repositoryChanged = () => new HttpError(409, "sync_repository_changed", "This repository is no longer in that folder of the workspace");
-export type DirectGrantKind = "sync" | "terminal" | "read";
+export type DirectGrantKind = "sync" | "terminal" | "read" | "design";
 type Route = { access_epoch: string; login_revision: string; stop_generation: string; worker_boot_id: string | null;
   boat_sandbox_id: string | null; worker_route_url: string | null; worker_port_token: unknown; worker_token_hash: string | null;
   state: string; archived: boolean; source_pending: boolean; capable: boolean | null; context_capable: boolean; terminal_capable: boolean | null; blocked: boolean;
-  /** Read only with CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED, for a terminal or read grant: the boot advertised direct-grant-life-v1. */
+  /** Read only with CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED, for a terminal, read or Design grant: the boot advertised direct-grant-life-v1. */
   life_capable?: boolean | null;
   connected: boolean; lapsed: boolean; connected_at: string | null; check_in_due: boolean; device_current: boolean; session_current: boolean; execution_mode: string;
   /** Set for a workspace of several repositories. */
@@ -42,15 +43,18 @@ type Route = { access_epoch: string; login_revision: string; stop_generation: st
   repositories_capable?: boolean | null; repositories?: SyncRepositoryList["repositories"] | null };
 
 function refusal(row: Route, kind: DirectGrantKind, repository?: SyncRepository): HttpError | undefined {
-  if (kind !== "sync" && (row.folder || row.execution_mode === "active")) return kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
+  if (kind === "design" && row.execution_mode === "active") return designUnavailable();
+  if (kind !== "sync" && kind !== "design" && (row.folder || row.execution_mode === "active")) return kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
   // Sync covers one checkout; a workspace of several repositories would sync only its first, unless the client names
   // one (sync-repositories-v1). A named repository must still be the workspace's at that position, under that folder.
-  if (row.folder && !repository) return new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
+  if (kind === "sync" && row.folder && !repository) return new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
   if (repository && !(row.folder && row.repositories?.some(entry => entry.position === repository.position
     && entry.repositoryId === repository.repositoryId && entry.folder === repository.folder))) return repositoryChanged();
   if (row.state !== "running" || row.archived || row.source_pending || row.blocked || !row.worker_boot_id || !row.worker_token_hash || !row.boat_sandbox_id)
     return notRunning();
-  if (kind !== "sync" ? !row.terminal_capable : !row.capable || row.execution_mode === "active" && !row.context_capable)
+  const supported = kind === "sync" ? row.capable && (row.execution_mode !== "active" || row.context_capable)
+    : kind === "design" || row.terminal_capable;
+  if (!supported)
     return new HttpError(409, "worker_update_required", kind === "sync" ? "Update the workspace runtime before syncing" : "Update the workspace runtime first");
   if (repository && !row.repositories_capable) return new HttpError(409, "worker_update_required", "Update the workspace runtime before syncing");
   if (!row.worker_route_url || !row.worker_port_token) return notRunning();
@@ -63,7 +67,9 @@ export class CloudWorkspaceSync {
   terminals = false;
   /** CLOUD_V2_DIRECT_READS_ENABLED: hello records which boots accept read grants, and the read route mints them. */
   reads = false;
-  /** CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: hello records which boots honour a grant's `life`, and a terminal or read grant
+  // Capability is negotiated on the dedicated socket, never persisted per boot.
+  design = false;
+  /** CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: hello records which boots honour a grant's `life`, and a terminal, read or Design grant
    * request that asks for one gets it. */
   grantLife = false;
   /** CLOUD_V2_SYNC_REPOSITORIES_ENABLED: hello records which boots check a sync grant's repository, the repository list
@@ -131,9 +137,8 @@ export class CloudWorkspaceSync {
     return row;
   }
 
-  /** A sync grant; or a terminal (direct-terminals-v1) or read (direct-reads-v1) grant, creator-only workspaces only:
-   * the creator's live access and membership, the current session and device registration, and a running boot that
-   * advertises the feature. */
+  /** Direct terminal, read and Design grants require the creator's live membership, session, device and running boot.
+   * Design also requires a capability handshake with that boot before any workspace data is sent. */
   async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: DirectGrantKind = "sync", life = false,
     repository?: SyncRepository): Promise<SyncGrantReply> {
     workspaceId = workspaceId.toLowerCase();
@@ -206,10 +211,11 @@ export class CloudWorkspaceSync {
     });
   }
 
-  /** A terminal or read grant: creator-only workspaces only, minted by one read-only transaction (session, device,
+  /** A terminal, read or Design grant: creator-only workspaces only, minted by one read-only transaction (session, device,
    * route row) with no write. A terminal socket renews every 60 s; a read socket only while it reads. */
-  private async directGrant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: "terminal" | "read", wantsLife = false): Promise<SyncGrantReply> {
-    if (!(kind === "terminal" ? this.terminals : this.reads)) throw kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
+  private async directGrant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: "terminal" | "read" | "design", wantsLife = false): Promise<SyncGrantReply> {
+    if (kind === "design" && !this.design) throw designUnavailable();
+    if (kind !== "design" && !(kind === "terminal" ? this.terminals : this.reads)) throw kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
     // iat is taken before the read, so the socket deadline never outlasts what the read checked.
     const iat = Math.floor(Date.now() / 1000), expiresAt = (iat + 60) * 1000;
     const row = await this.read(workspaceId, user, binding, undefined, kind);

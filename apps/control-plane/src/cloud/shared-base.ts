@@ -345,6 +345,7 @@ export type SharedBaseBuildDeps = {
   publicKeys?: readonly string[];
   /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, installed as Computer builds install it. */
   workerWatchdog?: boolean;
+  designPreview?: boolean;
   logger?: Pick<Console, "warn" | "info">;
   heartbeatMs?: number;
 };
@@ -400,7 +401,7 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
     }
     await bases.builderCreated(name, sandboxId);
     await installBase(compute, sandboxId, { runtime: { sha256, url: await input.runtime.url(sha256) }, ...(deps.publicKeys ? { publicKeys: deps.publicKeys } : {}),
-      workerWatchdog: deps.workerWatchdog === true },
+      workerWatchdog: deps.workerWatchdog === true, designPreview: deps.designPreview === true },
       { log: async () => {}, assertHeld: () => {} });
     await compute.exec(sandboxId, "sync", 120);
     held(await bases.saveRequested(name));
