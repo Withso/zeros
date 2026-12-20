@@ -1025,7 +1025,91 @@ it("names a second mirror of the same folder, and a service retries it later", a
     stop.abort();
   } })).toBe(0);
   expect(second).toEqual([1, 75]);
-  expect(lines).toContain("Another zeros connect is mirroring this folder with this CLI login. Stop it first.");
+  expect(lines).toContain(`This mirror is already running in process ${process.pid}. Stop it first.`);
+});
+
+/** Another process holding a mirror's run lock, as a second `zeros connect` (or a service child) would. */
+async function holdMirrorLock(home: string, account: string, workspace: string, folder: string) {
+  const { spawn } = await import("node:child_process");
+  const { createHash } = await import("node:crypto");
+  const { canonicalHostPath } = await import("../profile");
+  const root = join(canonicalHostPath(home), ".zeros-cli-dev");
+  const key = createHash("sha256").update(JSON.stringify([account, workspace, folder])).digest("hex");
+  const file = join(root, preview.replace("/", "-") + ".mirror-" + key + ".lock");
+  const lockModule = new URL("../../../../../../scripts/exclusive-file-lock.mjs", import.meta.url).href;
+  const script = `import { acquireExclusiveLock } from ${JSON.stringify(lockModule)};
+acquireExclusiveLock({ file: process.argv[1], record: { kind: "zeros-host", bootId: crypto.randomUUID(), profileRoot: process.argv[2] }, classify: () => "live" });
+process.stdout.write("held\\n"); setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, file, root], { stdio: ["ignore", "pipe", "inherit"] });
+  onTestFinished(() => { child.kill("SIGKILL"); });
+  await new Promise<void>((done, fail) => {
+    child.stdout!.on("data", (chunk: Buffer) => { if (chunk.toString().includes("held")) done(); });
+    child.once("exit", code => fail(new Error(`lock holder exited ${code}`)));
+  });
+  const killed = async () => {
+    const exited = new Promise(done => child.once("exit", done));
+    child.kill("SIGKILL");
+    await exited;
+  };
+  return { pid: child.pid!, file, killed };
+}
+
+it("refuses every run of a mirror another process is running, naming it, and never enrolls or takes it over", async () => {
+  const { args, deps, runCloudCli, dial, lines, home, account, workspace, folder, device } = await mirrorFixture();
+  const { mirrorRunLock } = await import("../../../cli-cloud");
+  const service = [...args.slice(0, -1), "--service"], bodies: Array<Record<string, unknown>> = [];
+  const send = deps.send.getMockImplementation()!;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) bodies.push(JSON.parse(String(init.body)));
+    return send(url, init);
+  });
+  // A service run that stops keeps its registration sealed, as a crashed run leaves it.
+  const stopped = new AbortController();
+  expect(await runCloudCli(service, { ...deps, dial, signal: stopped.signal, wait: async () => stopped.abort() })).toBe(0);
+  expect(bodies).toHaveLength(1);
+  expect(mirrorRunLock(home, preview, account, workspace.toUpperCase(), folder)).toBeNull();
+  const held = await holdMirrorLock(home, account, workspace, folder);
+  expect(mirrorRunLock(home, preview, account, workspace, folder)).toEqual({ pid: held.pid });
+  const busy = `This mirror is already running in process ${held.pid}. Stop it first.`;
+  expect(await runCloudCli(args.slice(0, -1), { ...deps, dial })).toBe(1);
+  expect(lines.at(-1)).toBe(busy);
+  // A service waits for the other run to end.
+  expect(await runCloudCli(service, { ...deps, dial })).toBe(75);
+  expect(lines.at(-1)).toBe(busy);
+  // A one-time snapshot of a folder that run is still creating waits for it too.
+  const fresh = join(home, "fresh"), other = await holdMirrorLock(home, account, workspace, fresh);
+  expect(await runCloudCli([...args.slice(0, 6), fresh, "--once"], { ...deps, dial })).toBe(1);
+  expect(lines.at(-1)).toBe(`This mirror is already running in process ${other.pid}. Stop it first.`);
+  expect(bodies).toHaveLength(1);
+  // Disconnect is the server's, and takes no lock.
+  expect(await runCloudCli(["disconnect", "--cloud", workspace, "--preview", preview], deps)).toBe(0);
+  expect(deps.send.mock.calls.filter(([url]) => url.endsWith("/device/disconnect"))).toHaveLength(1);
+  // The holder's crash retires its lock, and the next start replaces the registration it left.
+  await held.killed();
+  expect(mirrorRunLock(home, preview, account, workspace, folder)).toBeNull();
+  const resumed = new AbortController();
+  expect(await runCloudCli(service, { ...deps, dial, signal: resumed.signal, wait: async () => resumed.abort() })).toBe(0);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toMatchObject({ takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+});
+
+it("ends a running mirror that is disconnected while it holds its lock", async () => {
+  const { args, deps, runCloudCli, dial, lines, workspace } = await mirrorFixture();
+  const send = deps.send.getMockImplementation()!;
+  let disconnected = false;
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device/disconnect")) disconnected = true;
+    if (url.endsWith("/grant") && disconnected) return Response.json({ error: { code: "mac_not_connected" } }, { status: 403 });
+    return send(url, init);
+  });
+  const service = [...args.slice(0, -1), "--service"];
+  let waits = 0;
+  expect(await runCloudCli(service, { ...deps, dial, wait: async () => {
+    if (waits++) return;
+    expect(await runCloudCli(["disconnect", "--cloud", workspace, "--preview", preview], deps)).toBe(0);
+  } })).toBe(6);
+  expect(disconnected).toBe(true);
+  expect(lines).toContain("Cloud mirror disconnected.");
 });
 
 // The user-only file needs no Keychain, DPAPI or systemd-creds, so these run anywhere.

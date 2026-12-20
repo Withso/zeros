@@ -242,7 +242,7 @@ A resumed mirror replaces the same folder's earlier run of this CLI login, for e
 
 Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
 
-A second mirror of the same folder under the same CLI login is refused while the first runs: "Another zeros connect is mirroring this folder with this CLI login."
+A run of a mirror, including `--once`, holds a lock in the CLI login's private folder from before it enrolls until it exits. Another run of the same folder under the same CLI login, from a terminal or a service, is refused while it holds it, and never takes over the running one: "This mirror is already running in process <pid>. Stop it first." A `--service` run exits 75, so its service manager tries again later. A crashed run's lock is retired at the next start, which then replaces its registration. `zeros disconnect --cloud` takes no lock, and the running mirror stops at its next grant.
 
 ## Run a Dev Cloud mirror as a service
 
