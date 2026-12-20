@@ -5,6 +5,7 @@ import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_
 import { DIRECT_TERMINALS_FEATURE } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_FEATURE, DIRECT_READS_FEATURE } from "@zeros/protocol/cloud-v2-reads";
 import { DIRECT_GRANT_LIFE_FEATURE, SYNC_REPOSITORIES_FEATURE } from "@zeros/protocol/workspace-sync";
+import { FILE_LINK_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
  * each configuration on the list it saw, so the two must be identical. */
@@ -87,4 +88,6 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   /** Layers config.workspace.behavior.run_actions (the person's repository run actions) under the checkout's own. */
   REPOSITORY_RUN_ACTIONS_FEATURE, "bot-parent-v1", "bot-projects-v1",
   /** A workspace of several repositories syncs each into its own subfolder: a sync grant names one by its `repo` claim. */
-  SYNC_REPOSITORIES_FEATURE].join(",");
+  SYNC_REPOSITORIES_FEATURE,
+  /** Serves `link-open` clients: a server-side file link's digest and content reads and guarded writes, never activity. */
+  FILE_LINK_FEATURE].join(",");
