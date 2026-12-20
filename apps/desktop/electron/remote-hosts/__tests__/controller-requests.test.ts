@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
+import { createWorkspaceStorage } from "../workspace-storage";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, workspaceDestination, type Harness,
@@ -645,5 +646,59 @@ describe("a delivery failure right after a resync", () => {
     h.port.text(turn.turnId, "after");
     await until(() => texts.includes("after"), "a live event after the second resync");
     expect(texts).not.toContain("boom");
+  });
+});
+
+describe("account-bound queued delivery", () => {
+  it.each(["before", "after"] as const)("resumes %s acceptance without automatically repeating a send", async point => {
+    const h = await deviceHarness();
+    const s = scripted();
+    const c = await testController(s.carrier, { account: "arun" });
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const chat = await workspace(session);
+    const scope = { ...chat, accountId: "arun", deviceId: session.principal.controllerId, placement: "remote",
+      owner: "personal", ownerId: "arun", projectId: "project", repositoryId: "web", accessRevision: "r1",
+      pairingId: session.host.pairingAlias, hostId: HOST, profileId: session.principal.profileId,
+      grantEpoch: session.principal.grantEpoch, bindingGeneration: 1 } as const;
+    const draft = { operationId: randomUUID(), text: "one message" };
+    const { queue } = createWorkspaceStorage(c.profile.root, c.sealing);
+    await queue.putUnsent(scope, draft);
+    const count = s.sent.operate!;
+    expect(await session.deliverQueuedPrompt(queue, scope, () => ({ ...scope, accessRevision: "r2" })))
+      .toMatchObject({ ok: false, reason: "identity-changed" });
+    expect(s.sent.operate).toBe(count);
+    if (point === "before") {
+      // The process was killed between its durable claim and the first network write.
+      expect(await queue.claimUnsent(scope, draft.operationId)).toEqual(draft);
+    } else {
+      // Lose the result after the host has started the turn.
+      s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false });
+    }
+    session.close();
+    const restarted = await testController(s.carrier, { account: "arun", dir: c.dir, sealing: c.sealing });
+    const back = await connected(restarted);
+    await back.read("workspace.list");
+    const restored = createWorkspaceStorage(c.profile.root, c.sealing).queue;
+    if (point === "after") {
+      // Once a host has acknowledged a receipt, a later inconsistent status
+      // cannot turn it back into an unconfirmed prompt, even after restart.
+      s.replaceNext("status", () => ({ ok: true, result: { state: "unconfirmed", operationId: draft.operationId } }));
+      expect(await back.deliverQueuedPrompt(restored, scope, () => scope, draft.operationId))
+        .toMatchObject({ ok: false, reason: "not-unconfirmed" });
+      expect(s.sent.operate).toBe(count + 1);
+    }
+    const result = await back.deliverQueuedPrompt(restored, scope, () => scope);
+    expect(result, result.reason).toMatchObject({ ok: true, result: { state: point === "before" ? "unconfirmed" : "succeeded" } });
+    expect(s.sent.operate).toBe(count + (point === "before" ? 0 : 1));
+    if (point === "before") {
+      expect(await back.deliverQueuedPrompt(restored, scope, () => scope, randomUUID())).toMatchObject({ ok: false });
+      expect(await back.deliverQueuedPrompt(restored, scope, () => scope, draft.operationId)).toMatchObject({ ok: true });
+    }
+    expect(s.sent.operate).toBe(count + 1);
+    expect(await restored.list(scope)).toEqual([]);
+    expect(h.db.prepare("SELECT state FROM remote_receipts WHERE operation_id = ?").get(draft.operationId))
+      .toEqual({ state: "succeeded" });
   });
 });

@@ -300,6 +300,7 @@ export interface Harness {
 export async function startHarness(
   dir: string,
   options: {
+    access?: import("../../host/workspace-access").HostAccessDirectory;
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
@@ -334,6 +335,7 @@ export async function startHarness(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now),
+    ...(options.access ? { access: options.access } : {}),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);

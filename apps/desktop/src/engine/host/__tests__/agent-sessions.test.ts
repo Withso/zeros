@@ -529,13 +529,75 @@ describe("host agent sessions", () => {
     expect(h.start({ chatId: "chat-3" }).started).toBe(false);
   });
 
+  it("aborts gateway admission if access ends before the provider is started", async () => {
+    const h = harness();
+    const spawn = vi.fn();
+    h.gateway.newSession = async (_agentId, opts) => {
+      h.revoke();
+      const sessionId = randomUUID();
+      opts.onExecutionCreated?.(sessionId);
+      opts.admissionSignal?.throwIfAborted();
+      spawn();
+      return { sessionId };
+    };
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["new", "resume"] as const)("ends a late %s session without changing the saved binding", async kind => {
+    const bindings = bindingStore();
+    const h = harness({ bindings });
+    const late = (id: string) => {
+      h.revoke();
+      h.gateway.update(id, { sessionUpdate: "provider_binding_update", providerBinding: binding("late") });
+      return binding("late");
+    };
+    if (kind === "resume") {
+      bindings.set("chat-1", "claude", binding("original"));
+      h.gateway.onLoad = late;
+    } else h.gateway.newBinding = late;
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    const id = h.gateway.sessions[0]!.sessionId;
+    expect(h.gateway.calls).toContain(`end:${id}`);
+    expect(h.gateway.calls).not.toContain(`prompt:${id}:${turnId}`);
+    h.gateway.update(id, { sessionUpdate: "provider_binding_update", providerBinding: binding("later") });
+    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe(kind === "resume" ? "original" : undefined);
+  });
+
+  it("ends the replacement session when access ends while publishing its resume notice", async () => {
+    const bindings = bindingStore();
+    bindings.set("chat-1", "claude", binding("original"));
+    const h = harness({ bindings });
+    h.gateway.failLoad = new Error("load failed");
+    const { turnId } = h.start({ authorize: () => !h.events.some(event => event.kind === "text") });
+    await vi.waitFor(() => expect(h.texts(turnId)).toContain(HOST_RESUME_FAILED_TEXT));
+    const id = h.gateway.sessions[0]!.sessionId;
+    expect(h.gateway.calls).not.toContain(`prompt:${id}:${turnId}`);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.gateway.calls).toContain(`end:${id}`);
+  });
+
+  it("does not fall back to a new session when access ends during a failed load", async () => {
+    const bindings = bindingStore();
+    bindings.set("chat-1", "claude", binding("original"));
+    const h = harness({ bindings });
+    h.gateway.onLoad = () => { h.revoke(); throw new Error("load failed"); };
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.gateway.sessions).toEqual([]);
+    expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("original");
+  });
+
   it("ends a session that opened while the host was stopping", async () => {
     const h = harness();
     let open!: () => void;
     const opened = new Promise<void>(resolve => { open = resolve; });
     const newSession = h.gateway.newSession.bind(h.gateway);
-    h.gateway.newSession = async (agentId, opts) => { await opened; return newSession(agentId, opts); };
+    const opening = vi.spyOn(h.gateway, "newSession").mockImplementation(async (agentId, opts) => { await opened; return newSession(agentId, opts); });
     const { turnId } = h.start();
+    await vi.waitFor(() => expect(opening).toHaveBeenCalled());
     const stopping = h.sessions.stop();
     open();
     await stopping;
@@ -740,6 +802,15 @@ describe("host session activity and the credential tripwire", () => {
     return { tripwire, log, refresh, zero };
   }
   const secret = () => `sk-test-${randomUUID().replaceAll("-", "")}`;
+
+  it("does not initialize the gateway when access ends while reading logins", async () => {
+    const { tripwire } = wire();
+    const h = harness({ tripwire });
+    Object.assign(tripwire, { settled: async () => { h.revoke(); } });
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.created).not.toHaveBeenCalled();
+  });
 
   it("opens no session until logins being read off the event loop have been", async () => {
     const { tripwire } = wire();
@@ -1078,6 +1149,38 @@ describe("host session modes and models", () => {
     await h.done(turnId);
     return { turnId, sessionId };
   }
+
+  it("checks access after listing models before saving a choice or resetting one for a turn", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "previous" } });
+    const h = harness({ choices });
+    await turn(h, { chatId: "other" });
+    h.gateway.advertised = [{ value: "new" }];
+    let allowed = true;
+    const save = h.sessions.chooseModel("chat-1", "claude", "new", () => allowed);
+    allowed = false;
+    expect(await save).toBe("not-available");
+    const list = h.gateway.currentAgentInitialize.bind(h.gateway);
+    h.gateway.currentAgentInitialize = () => { h.revoke(); return list(); };
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.gateway.sessions).toHaveLength(1);
+    expect(choices.get("chat-1").modelId).toBe("previous");
+  });
+
+  it("stops updating a reused session when access ends during a mode change", async () => {
+    const choices = choiceStore();
+    const h = harness({ choices });
+    const { sessionId } = await turn(h);
+    h.gateway.advertised = [{ value: "new" }];
+    choices.set("chat-1", { modeId: "plan", modelId: "new" });
+    const change = h.gateway.setMode.bind(h.gateway);
+    h.gateway.setMode = (...args) => { h.revoke(); return change(...args); };
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.gateway.calls).not.toContain(`model:${sessionId}:new`);
+    expect(h.gateway.calls).toContain(`end:${sessionId}`);
+    expect(h.gateway.sessions).toHaveLength(1);
+  });
 
   it("opens and resumes a session in the chat's chosen mode and model, once each is checked", async () => {
     const choices = choiceStore({ "chat-1": { modeId: "plan", modelId: "claude-opus" } });
