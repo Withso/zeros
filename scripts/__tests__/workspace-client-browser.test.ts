@@ -1,0 +1,94 @@
+import { once } from "node:events";
+import { chromium, type Browser } from "@playwright/test";
+import { build } from "esbuild";
+import { expect, it } from "vitest";
+import { WebSocketServer } from "ws";
+import {
+  WORKSPACE_CLIENT_PROTOCOL, checkWorkspaceRequest, negotiateWorkspaceSession,
+  type WorkspaceScope, type WorkspaceSession,
+} from "@zeros/protocol/workspace-client";
+
+const scope: WorkspaceScope = {
+  placement: "cloud", accountId: "member", deviceId: "device", owner: "organization",
+  ownerId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222",
+  projectId: "project", repositoryId: "second", chatId: "chat", accessRevision: "rev2",
+};
+
+it("negotiates a scoped read from Chromium using only the public browser WebSocket API", async () => {
+  const bundle = await build({
+    entryPoints: ["@zeros/protocol/workspace-client"], platform: "browser", target: "es2022",
+    format: "iife", globalName: "workspaceClient", bundle: true, write: false,
+  });
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/fixture", maxPayload: 4096 });
+  let browser: Browser | undefined;
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture address");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const exchanges: string[] = [];
+    server.on("connection", (socket, request) => {
+      if (request.url !== "/fixture" || request.headers.origin !== origin || request.headers.authorization ||
+          request.headers.cookie || socket.protocol !== WORKSPACE_CLIENT_PROTOCOL) return socket.close(1008);
+      let session: WorkspaceSession | undefined;
+      socket.on("message", bytes => {
+        const input: unknown = JSON.parse(bytes.toString());
+        if (!session) {
+          const welcome = negotiateWorkspaceSession(input, scope, ["history"]);
+          if (!welcome.ok) return socket.close(1008);
+          session = welcome.value;
+          exchanges.push("hello");
+          return socket.send(JSON.stringify(session));
+        }
+        const read = checkWorkspaceRequest(session, input, Date.now());
+        if (!read.ok || read.value.method !== "history") return socket.close(1008);
+        exchanges.push(read.value.method);
+        socket.send(JSON.stringify({
+          scope, connectionId: session.connectionId, requestId: read.value.requestId,
+          result: { method: "history", messages: [{ id: "item", role: "agent", text: "ready" }], before: null },
+        }));
+      });
+    });
+
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    await page.route(origin + "/", route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+    await page.goto(origin + "/");
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+    const result = await page.evaluate(async target => {
+      const api = (window as unknown as { workspaceClient: typeof import("@zeros/protocol/workspace-client") }).workspaceClient;
+      const socket = new WebSocket(`ws://${location.host}/fixture`, api.WORKSPACE_CLIENT_PROTOCOL);
+      const channel = { scope: target, connectionId: crypto.randomUUID() };
+      const hello = { ...channel, protocol: api.WORKSPACE_CLIENT_PROTOCOL, versions: [1], capabilities: ["history", "prompt"] };
+      const read = { ...channel, requestId: crypto.randomUUID(), method: "history", limit: 1 };
+      const exchange = (value: unknown) => new Promise<unknown>((resolve, reject) => {
+        socket.onclose = () => reject(new Error("Fixture closed before reply"));
+        socket.onmessage = event => resolve(JSON.parse(event.data));
+        socket.send(JSON.stringify(value));
+      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          socket.onopen = () => resolve();
+          socket.onerror = () => reject(new Error("Fixture unavailable"));
+        });
+        const session = api.acceptWorkspaceSession(hello, await exchange(hello));
+        if (!session.ok) throw new Error(session.code);
+        return {
+          capabilities: session.value.capabilities,
+          reply: api.acceptWorkspaceReply(session.value, read, await exchange(read)),
+        };
+      } finally {
+        socket.close();
+      }
+    }, scope);
+    expect(result).toEqual({
+      capabilities: ["history"],
+      reply: { ok: true, value: { method: "history", messages: [{ id: "item", role: "agent", text: "ready" }], before: null } },
+    });
+    expect(exchanges).toEqual(["hello", "history"]);
+  } finally {
+    await browser?.close();
+    for (const peer of server.clients) peer.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
