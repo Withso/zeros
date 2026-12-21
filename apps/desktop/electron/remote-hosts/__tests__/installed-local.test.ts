@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { inspectProfileOwner } from "../../../src/engine/profile-owner";
-import { hostServiceLabel, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
+import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
 import { accountControllerProfile } from "../controller-identity";
 import { internalController } from "../internal-controller";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
@@ -25,10 +25,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
     const dir = join(folder, mac ? "Library/LaunchAgents" : ".config/systemd/user");
     const file = join(dir, label + (mac ? ".plist" : ".service"));
     mkdirSync(dir, { recursive: true });
-    const definition = (mac ? launchdPlist : systemdUnit)({
-      label, description: "Zeros host", program: node, workingDirectory: profile, logDirectory: join(profile, "logs"),
-      args: ["--no-global-search-paths", script, "host", "service", "run", "--profile", profile],
-    });
+    const definition = (mac ? launchdPlist : systemdUnit)(hostServiceSpec(profile, { profileId, node, launcher: script }));
     writeFileSync(file, definition);
     vi.stubEnv("HOME", folder);
     const sealing = fixtureSealing();

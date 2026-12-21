@@ -10,7 +10,7 @@ import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 import { HostProfileBusyError } from "./profile-lock";
-import { assertServiceSpec, hostServiceLabel, type ServiceSpec } from "./service-definition";
+import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
   installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps,
@@ -62,22 +62,9 @@ export interface ServiceCliDeps {
   run?: RunDeps;
 }
 
-const description = "Zeros host";
-const logDirectory = (root: string) => path.join(root, "logs");
-
 function readConfig(root: string): Config | null {
   const text = readPrivateFile(root, SERVICE_CONFIG_FILE, 16_384);
   return text === null ? null : Config.parse(JSON.parse(text));
-}
-
-export function hostServiceSpec(root: string, config: Config): ServiceSpec {
-  return {
-    label: hostServiceLabel(config.profileId), description,
-    program: config.node, args: ["--no-global-search-paths", config.launcher, "host", "service", "run", "--profile", root],
-    workingDirectory: root, logDirectory: logDirectory(root),
-    // A profile on a disk mounted after boot: without this, an empty mount point fails the profile's checks.
-    mounts: [root],
-  };
 }
 
 /** The child the supervisor runs: the host itself, unlocking with the stored key and never prompting. */

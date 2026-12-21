@@ -19,7 +19,8 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       const file = join(dir, label + extension);
       const profile = join(home, "existing profile");
       const registration = (mac ? launchdPlist : systemdUnit)({
-        label, description: "Zeros host", program: join(home, "missing"), workingDirectory: home, logDirectory: home,
+        label, description: "Zeros host", program: join(home, "missing"),
+        workingDirectory: profile, logDirectory: join(profile, "logs"), mounts: [profile],
         args: ["--no-global-search-paths", join(home, "launcher"), "host", "service", "run", "--profile", profile],
       });
       expect(discoverLocalProfile()).toBeNull();
@@ -33,6 +34,14 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       chmodSync(file, 0o622);
       expect(discoverLocalProfile()).toBeNull();
       chmodSync(file, 0o600);
+      const ambiguous = mac ? [
+        registration.replace(label, hostServiceLabel(randomUUID())),
+        registration.replace("</array>", "</array><key>ProgramArguments</key><array><string>/other</string></array>"),
+      ] : [registration + "\n[Service]\nExecStart=\nExecStart=/other\n"];
+      for (const invalid of ambiguous) {
+        writeFileSync(file, invalid);
+        expect(discoverLocalProfile()).toBeNull();
+      }
       for (const bad of [registration.replace("--profile", "--other"), registration.replace(profile, "relative"),
         registration.replace(profile, profile + "/..")]) {
         writeFileSync(file, bad);
