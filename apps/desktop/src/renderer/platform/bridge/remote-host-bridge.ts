@@ -319,25 +319,22 @@ export class RemoteHostBridge implements RemoteRouter {
     return !this.closed && this.deps.active() && this.enabled;
   }
 
-  /**
-   * Runs one main call and hands back its reply only if nothing invalidated
-   * this bridge meanwhile. A read is handed back only while the host's
-   * connection and grant are the ones it was sent under and the grant has not
-   * lapsed; a change's outcome is handed back either way, without content
-   * once they changed or the grant lapsed.
-   */
-  private async settled(call: () => Promise<CallResult>, hostId: string, kind: "read" | "change"): Promise<CallResult> {
+  // A pairing or grant can change between the IPC reply and the caller resuming.
+  // Deliver after the last await. A completed write keeps its outcome alone if access changed.
+  private async prepareReply(call: () => Promise<CallResult>, hostId: string, kind: "read" | "change"): Promise<() => CallResult> {
     const epoch = this.epoch;
     const revision = this.revisions.get(hostId);
     const result = await call();
-    if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
-    const changed = this.revisions.get(hostId) !== revision;
-    const expiresAt = this.hosts.get(hostId)?.grant.expiresAt;
-    const expired = expiresAt !== undefined && expiresAt <= (this.deps.now?.() ?? Date.now());
-    if (kind === "change") return changed || expired ? minimalOutcome(result) : result;
-    if (changed) throw new RemoteRefusedError("host-changed");
-    if (expired) throw new RemoteRefusedError("expired");
-    return result;
+    return () => {
+      if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
+      const changed = this.revisions.get(hostId) !== revision;
+      const expiresAt = this.hosts.get(hostId)?.grant.expiresAt;
+      const expired = expiresAt !== undefined && expiresAt <= (this.deps.now?.() ?? Date.now());
+      if (kind === "change") return changed || expired ? minimalOutcome(result) : result;
+      if (changed) throw new RemoteRefusedError("host-changed");
+      if (expired) throw new RemoteRefusedError("expired");
+      return result;
+    };
   }
 
   async refresh(): Promise<void> {
@@ -374,11 +371,10 @@ export class RemoteHostBridge implements RemoteRouter {
   async connect(hostId: string): Promise<CallResult> {
     if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
     const epoch = this.epoch;
-    const result = await this.settled(() => this.deps.commands.connect(hostId), hostId, "change");
-    await this.refresh();
-    // A close or an off report while the host list was out ends this Connect too.
+    const deliver = await this.prepareReply(() => this.deps.commands.connect(hostId), hostId, "change");
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
-    return result;
+    await this.refresh();
+    return deliver();
   }
 
   /**
@@ -391,15 +387,18 @@ export class RemoteHostBridge implements RemoteRouter {
     throw remoteUnavailableError();
   }
 
-  private async read<R extends RemoteRead>(
+  private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
-  ): Promise<z.infer<(typeof READ_RESULTS)[R]>> {
+  ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
     this.dispatchable(hostId);
-    const result = await this.settled(() => this.deps.commands.read(hostId, operation, destination, params), hostId, "read");
-    if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
-    const parsed = READ_RESULTS[operation].safeParse(result.result);
-    if (!parsed.success) throw new RemoteRefusedError("invalid-response");
-    return parsed.data as z.infer<(typeof READ_RESULTS)[R]>;
+    const deliver = await this.prepareReply(() => this.deps.commands.read(hostId, operation, destination, params), hostId, "read");
+    return () => {
+      const result = deliver();
+      if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
+      const parsed = READ_RESULTS[operation].safeParse(result.result);
+      if (!parsed.success) throw new RemoteRefusedError("invalid-response");
+      return parsed.data as z.infer<(typeof READ_RESULTS)[R]>;
+    };
   }
 
   async checkout<K extends keyof typeof checkoutReads>(
@@ -409,7 +408,8 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!Object.hasOwn(checkoutReads, operation)) throw new RemoteRefusedError("invalid-params");
     const request = checkoutReads[operation].safeParse(params);
     if (!request.success) throw new RemoteRefusedError("invalid-params");
-    const reply = await this.read(operation, target.hostId, { kind: "workspace", ...target }, request.data);
+    const deliver = await this.prepareRead(operation, target.hostId, { kind: "workspace", ...target }, request.data);
+    const reply = deliver();
     if (("path" in request.data && (!("path" in reply) || reply.path !== request.data.path)) ||
         ("sha" in request.data && (!("sha" in reply) || reply.sha !== request.data.sha)))
       throw new RemoteRefusedError("invalid-response");
@@ -420,7 +420,8 @@ export class RemoteHostBridge implements RemoteRouter {
     const target = workspaceTarget(key);
     const query = terminalQuery.safeParse(params);
     if (!query.success) throw new RemoteRefusedError("invalid-params");
-    const result = await this.read("PTY_LIST", target.hostId, { kind: "workspace", ...target }, query.data);
+    const deliver = await this.prepareRead("PTY_LIST", target.hostId, { kind: "workspace", ...target }, query.data);
+    const result = deliver();
     if ("terminalId" in query.data ? !("terminalId" in result) || result.terminalId !== query.data.terminalId : !("terminals" in result))
       throw new RemoteRefusedError("invalid-response");
     return result;
@@ -429,30 +430,35 @@ export class RemoteHostBridge implements RemoteRouter {
   async agents(hostId: string, params: z.input<typeof RemoteAgentsListParamsSchema> = {}): Promise<RemoteAgentsList> {
     const query = RemoteAgentsListParamsSchema.safeParse(params);
     if (!query.success) throw new RemoteRefusedError("invalid-params");
-    return this.read("agents.list", hostId, undefined, query.data);
+    const deliver = await this.prepareRead("agents.list", hostId, undefined, query.data);
+    return deliver();
   }
 
   async workspaces(hostId: string): Promise<RemoteWorkspaceView[]> {
-    const listed = await this.read("workspace.list", hostId, undefined);
+    const deliver = await this.prepareRead("workspace.list", hostId, undefined);
+    const listed = deliver();
     return listed.workspaces.map(row => workspaceView(hostId, row));
   }
 
   async workspace(key: string): Promise<RemoteWorkspaceView> {
     const target = workspaceTarget(key);
-    const row = await this.read("workspace.get", target.hostId, { kind: "workspace", ...target });
+    const deliver = await this.prepareRead("workspace.get", target.hostId, { kind: "workspace", ...target });
+    const row = deliver();
     if (row.workspaceId !== target.workspaceId) throw new RemoteRefusedError("invalid-response");
     return workspaceView(target.hostId, row);
   }
 
   async diff(key: string): Promise<RemoteDiffView> {
     const target = workspaceTarget(key);
-    const diff = await this.read("git.diff", target.hostId, { kind: "workspace", ...target });
+    const deliver = await this.prepareRead("git.diff", target.hostId, { kind: "workspace", ...target });
+    const diff = deliver();
     return { key: remoteWorkspaceKey(target), files: diff.files, patch: diff.patch, truncated: diff.truncated };
   }
 
   async chats(key: string): Promise<RemoteChatView[]> {
     const target = workspaceTarget(key);
-    const listed = await this.read("chats.list", target.hostId, { kind: "workspace", ...target });
+    const deliver = await this.prepareRead("chats.list", target.hostId, { kind: "workspace", ...target });
+    const listed = deliver();
     return listed.chats.map(chat => ({ key: remoteScopedId(target, chat.chatId), ...chat }));
   }
 
@@ -467,7 +473,8 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!chat || !uuid.safeParse(chat.id).success) throw remoteUnavailableError();
     const target = { hostId: chat.hostId, workspaceId: chat.workspaceId };
     const params = { chatId: chat.id, ...(page.before === undefined ? {} : { before: page.before }), ...(page.limit === undefined ? {} : { limit: page.limit }) };
-    const window = await this.read("messages.window", target.hostId, { kind: "workspace", ...target }, params);
+    const deliver = await this.prepareRead("messages.window", target.hostId, { kind: "workspace", ...target }, params);
+    const window = deliver();
     if (window.chatId !== chat.id) throw new RemoteRefusedError("invalid-response");
     return {
       key: remoteScopedId(target, chat.id), entries: window.entries, hasOlder: window.hasOlder,
@@ -478,29 +485,31 @@ export class RemoteHostBridge implements RemoteRouter {
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     this.dispatchable(destination.hostId);
-    return this.settled(() => this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
+    const deliver = await this.prepareReply(() => this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
+    return deliver();
   }
 
   async answer(hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<CallResult> {
     this.dispatchable(hostId);
     if (answer.destination.hostId !== hostId) throw remoteUnavailableError();
-    return this.settled(() => this.deps.commands.answer(hostId, answer, response), hostId, "change");
+    const deliver = await this.prepareReply(() => this.deps.commands.answer(hostId, answer, response), hostId, "change");
+    return deliver();
   }
 
   async pending(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
-    return this.settled(() => this.deps.commands.pending(hostId), hostId, "read");
+    const deliver = await this.prepareReply(() => this.deps.commands.pending(hostId), hostId, "read");
+    return deliver();
   }
 
   /** The window missed part of this host's stream: main reconnects it from a fresh snapshot. */
   async resync(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
     const epoch = this.epoch;
-    const result = await this.settled(() => this.deps.commands.resync(hostId), hostId, "change");
-    await this.refresh();
-    // As connect(): a gate-off during the refresh drops the reply.
+    const deliver = await this.prepareReply(() => this.deps.commands.resync(hostId), hostId, "change");
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
-    return result;
+    await this.refresh();
+    return deliver();
   }
 
   /**
@@ -524,13 +533,15 @@ export class RemoteHostBridge implements RemoteRouter {
   /** Asks the host what it recorded for an uncertain send; an outcome, so only that is kept once access changed. */
   async checkStatus(hostId: string, operationId: string): Promise<CallResult> {
     this.dispatchable(hostId);
-    return this.settled(() => this.deps.commands.checkStatus(hostId, operationId), hostId, "change");
+    const deliver = await this.prepareReply(() => this.deps.commands.checkStatus(hostId, operationId), hostId, "change");
+    return deliver();
   }
 
   /** Resends an unconfirmed send under its original id; main refuses anything else. */
   async retry(hostId: string, operationId: string): Promise<CallResult> {
     this.dispatchable(hostId);
-    return this.settled(() => this.deps.commands.retry(hostId, operationId), hostId, "change");
+    const deliver = await this.prepareReply(() => this.deps.commands.retry(hostId, operationId), hostId, "change");
+    return deliver();
   }
 
   /** Dismisses a notice: nothing is sent to the host, so no connection is needed. */
