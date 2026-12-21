@@ -81,7 +81,7 @@ export interface HostSessionGateway {
   currentAgentInitialize(agentId: string): Promise<InitializeResponse | null>;
   prompt(agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string): Promise<{ stopReason: StopReason }>;
   cancel(agentId: string, sessionId: string): Promise<void>;
-  endSession(agentId: string, sessionId: string): Promise<void>;
+  endSession(agentId: string, sessionId: string, opts?: { failClosed?: boolean }): Promise<void>;
   answerPermission(permissionId: string, response: RequestPermissionResponse): boolean;
   answerQuestion(questionId: string, response: QuestionResponse, nativeRequestId?: string): boolean;
   dispose(): Promise<void>;
@@ -240,7 +240,13 @@ interface Turn {
   overflowed: boolean;
 }
 
+function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undefined): boolean {
+  return !!current && pinned.executable === current.executable && pinned.sha256 === current.sha256 &&
+    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256;
+}
+
 type OpenSession = {
+  runtime: HostAgentRuntime;
   provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
   /** Ends the session once it has had no turn for `HOST_IDLE_SESSION_MS`. */
   idle?: ReturnType<typeof setTimeout>;
@@ -249,6 +255,8 @@ type OpenSession = {
   modes?: string[];
   modelId: string | null;
 };
+
+type SessionToEnd = Pick<OpenSession, "provider" | "sessionId" | "idle">;
 
 /** A chat's mode and model for one turn, checked, and what the turn says about a choice it couldn't use. */
 type Choice = { modeId: string | null; modelId: string | null; notices: string[] };
@@ -278,6 +286,7 @@ export class HostAgentSessions {
   private readonly turns = new Map<string, Turn>();
   private readonly bySession = new Map<string, Turn>();
   private readonly sessions = new Map<string, OpenSession>();
+  private readonly retiring = new Map<string, { provider: HostSessionProvider; sessionId: string; done?: Promise<void> }>();
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
   private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider }>();
   private readonly pending = new Map<string, Pending>();
@@ -320,11 +329,14 @@ export class HostAgentSessions {
     if (this.stopped || this.turns.has(chatId) || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
     if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
       return false;
-    const runtime = this.runtime(provider);
-    if (!runtime || !authorized(input.authorize)) return false;
+    const selected = this.runtime(provider);
+    if (!selected || !authorized(input.authorize)) return false;
+    const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}),
-      authorize: input.authorize, abort: new AbortController(), ended: Promise.resolve(), finished: false,
+      // Runtime changes cancel preparation only. Access checks continue through the running turn.
+      authorize: () => input.authorize() && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
+      abort: new AbortController(), ended: Promise.resolve(), finished: false,
       outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
@@ -448,7 +460,11 @@ export class HostAgentSessions {
     }
     const open = [...this.sessions.values()];
     this.sessions.clear();
-    await Promise.allSettled(open.map(session => this.endSession(gateway, session)));
+    await Promise.allSettled([
+      ...open.map(session => this.endSession(gateway, session)),
+      ...Array.from(this.retiring, ([chatId, session]) => this.retireIdle(gateway, chatId, session)),
+    ]);
+    this.retiring.clear();
     this.routes.clear();
     await gateway.dispose();
     this.tripwire?.zero();
@@ -546,11 +562,25 @@ export class HostAgentSessions {
     }
   }
 
-  /** Ends a provider session, after which nothing it reports is routed. */
-  private endSession(gateway: HostSessionGateway, session: Pick<OpenSession, "provider" | "sessionId" | "idle">): Promise<void> {
+  private endSession(gateway: HostSessionGateway, session: SessionToEnd, failClosed = false): Promise<void> {
     if (session.idle) clearTimeout(session.idle);
     this.routes.delete(session.sessionId);
+    if (failClosed) return gateway.endSession(session.provider, session.sessionId, { failClosed: true });
     return gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+  }
+
+  // Expiry and eviction can race a new turn. A native binding cannot be resumed until shutdown
+  // is confirmed, even if that takes another attempt on the next turn.
+  private retireIdle(gateway: HostSessionGateway, chatId: string, session: SessionToEnd): Promise<void> {
+    const pending = this.retiring.get(chatId)?.done;
+    if (pending) return pending;
+    const { provider, sessionId } = session;
+    const done = this.endSession(gateway, session, true).then(
+      () => { this.retiring.delete(chatId); },
+      error => { this.retiring.set(chatId, { provider, sessionId }); throw error; },
+    );
+    this.retiring.set(chatId, { provider, sessionId, done });
+    return done;
   }
 
   /** Keeps the session open for the chat's next turn, until it has been idle too long. */
@@ -562,7 +592,7 @@ export class HostAgentSessions {
       // A turn that started meanwhile, and any prompt it has open, keeps its session.
       if (this.turns.has(chatId) || this.sessions.get(chatId) !== session || !this.gateway) return;
       this.sessions.delete(chatId);
-      void this.endSession(this.gateway, session);
+      void this.retireIdle(this.gateway, chatId, session).catch(() => undefined);
     }, HOST_IDLE_SESSION_MS);
     session.idle.unref?.();
   }
@@ -806,21 +836,19 @@ export class HostAgentSessions {
     const existing = this.sessions.get(turn.chatId);
     if (existing) {
       this.sessions.delete(turn.chatId);
-      if (existing.provider === turn.provider && existing.nativeWorkspaceId === input.nativeWorkspaceId) {
+      if (existing.provider === turn.provider && existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime)) {
         if (existing.idle) clearTimeout(existing.idle);
         existing.idle = undefined;
-        // Most recently used last.
         this.sessions.set(turn.chatId, existing);
         if (await this.applyChoice(gateway, turn, existing, choice) && this.allowed(turn))
           return { sessionId: existing.sessionId, resumeFailed: false, notices: choice.notices };
-        // One that can't take the chat's choice live is ended: the chat resumes it from its binding under the choice.
         if (this.sessions.get(turn.chatId) === existing) this.sessions.delete(turn.chatId);
       }
-      const ending = this.endSession(gateway, existing);
-      if (!this.allowed(turn)) {
-        await ending;
-        throw new Error("Turn cancelled.");
-      }
+    }
+    const previous = existing ?? this.retiring.get(turn.chatId);
+    if (previous) {
+      await this.retireIdle(gateway, turn.chatId, previous);
+      this.requireAccess(turn);
     }
     this.endIdleBeyond(gateway, HOST_IDLE_SESSIONS - 1);
     this.verify(runtime);
@@ -880,7 +908,7 @@ export class HostAgentSessions {
     this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
     const offered = modes?.availableModes.map(mode => mode.id);
     const session: OpenSession = {
-      provider: turn.provider, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, modelId: choice.modelId,
+      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, modelId: choice.modelId,
       // What the provider reports it runs in; else what it was opened with.
       ...(offered ? { modes: offered } : {}), ...((modes?.currentModeId ?? choice.modeId) ? { modeId: modes?.currentModeId ?? choice.modeId! } : {}),
     };
@@ -1026,7 +1054,7 @@ export class HostAgentSessions {
       if (this.sessions.size <= keep) return;
       if (this.turns.has(chatId)) continue;
       this.sessions.delete(chatId);
-      void this.endSession(gateway, session);
+      void this.retireIdle(gateway, chatId, session).catch(() => undefined);
     }
   }
 
