@@ -88,8 +88,6 @@ export type OpenCarrier = (target: SshCarrierTarget) =>
   | { ok: true; connection: CarrierConnection }
   | { ok: false; evidence: SshCarrierEvidence };
 
-/** Only the source harness installs this authenticated channel. No network
- * implementation, pass or signing key is exposed through the renderer. */
 export interface AdmittedChannel {
   readonly ended: Promise<RemoteHostEvidence>;
   send(bytes: Buffer): void;
@@ -98,6 +96,7 @@ export interface AdmittedChannel {
 }
 
 export type RelayConfirmation = Omit<PairInput, "ssh" | "sshPin">;
+type DirectPairInput = PairInput | (RelayConfirmation & { carrier: "local"; profileId: string });
 export type RelayPairInput = RelayConfirmation & {
   source: "qr" | "copied-text";
   invitation: unknown;
@@ -138,6 +137,7 @@ export interface RemoteControllerDeps {
   /** Sealed notices of sends that may have run. */
   notices: UncertainSendStore;
   open: OpenCarrier;
+  openLocal?: (profileId: string) => AdmittedChannel | null;
   now?: () => number;
   /** Spreads Connects after the Relay's daily reset. */
   random?: () => number;
@@ -182,10 +182,10 @@ export interface PairInput {
 export interface RemotePendingPairingView {
   alias: string;
   hostId: string;
-  /** The SSH host name the owner typed. */
   name: string;
   hostKeyFingerprint: string;
-  sshKeyFingerprint: string;
+  carrier?: "local";
+  sshKeyFingerprint: string | null;
   startedAt: number;
   expiresAt: number;
 }
@@ -698,15 +698,12 @@ export class RemoteHostController {
     return this.deps.store.list();
   }
 
-  /**
-   * Pairings whose verdict never arrived; each can be recovered or abandoned.
-   * Only what the owner needs to recognise one: the host name they typed and
-   * both fingerprints, never a key, the SSH user or the identity file's path.
-   */
   pendingPairings(): RemotePendingPairingView[] {
-    return this.deps.store.pending().filter(entry => entry.carrier === "ssh").map(entry => ({
+    return this.deps.store.pending().filter(entry => entry.carrier !== "relay").map(entry => ({
       alias: entry.pairingAlias, hostId: entry.hostId, name: entry.label,
-      hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey), sshKeyFingerprint: sshKeyFingerprint(selectedSsh(entry).expectedPin.key),
+      hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey),
+      ...(entry.carrier === "local" ? { carrier: "local" as const, sshKeyFingerprint: null }
+        : { sshKeyFingerprint: sshKeyFingerprint(selectedSsh(entry).expectedPin.key) }),
       startedAt: entry.startedAt, expiresAt: entry.expiresAt,
     }));
   }
@@ -757,15 +754,8 @@ export class RemoteHostController {
     return this.pairingGenerations.get(alias) ?? this.pairingGenerationBase;
   }
 
-  /**
-   * Pairs this controller with a host, under a fresh alias with its own
-   * device key. The owner first confirmed the host's SSH key independently;
-   * it is recorded under the alias before anything runs, and the carrier
-   * refuses any run whose pin is not that key. The host's identity comes
-   * from its signed challenge, and the controller is admitted only by the
-   * host owner's approval, which arrives as a verdict signed by that host.
-   */
-  async pair(given: PairInput): Promise<PairOutcome> {
+  /** SSH requires an independently verified pin. Both routes require the host owner's signed approval. */
+  async pair(given: DirectPairInput): Promise<PairOutcome> {
     if (given.signal?.aborted) return { ok: false, reason: "cancelled" };
     const run = { stop: new AbortController(), link: null as FrameLink | null };
     const stop = () => run.stop.abort();
@@ -779,11 +769,21 @@ export class RemoteHostController {
     }
   }
 
-  private async pairRun(input: PairInput, run: { link: FrameLink | null }): Promise<PairOutcome> {
+  private openLocal(profileId: string) {
+    const connection = this.deps.openLocal?.(profileId);
+    return connection ? { ok: true as const, connection } : { ok: false as const, evidence: { kind: "host-not-running" as const } };
+  }
+
+  private openDirect(host: PairedHost | PendingPairing) {
+    return host.carrier === "local" ? this.openLocal(host.profileId)
+      : this.deps.open({ ...selectedSsh(host), pinDirectory: this.deps.profile.pins });
+  }
+
+  private async pairRun(input: DirectPairInput, run: { link: FrameLink | null }): Promise<PairOutcome> {
     this.retryLeftovers();
     const pins = this.deps.profile.pins;
     const alias = `zeros-${randomUUID()}`;
-    if (recordSshHostPin(pins, alias, input.sshPin) !== "recorded") return { ok: false, reason: "ssh-pin-conflict" };
+    if ("ssh" in input && recordSshHostPin(pins, alias, input.sshPin) !== "recorded") return { ok: false, reason: "ssh-pin-conflict" };
     let keep = false;
     try {
       let signer: RemoteDeviceSigner;
@@ -796,7 +796,9 @@ export class RemoteHostController {
       if (input.signal?.aborted) return { ok: false, reason: "cancelled" };
       // So is an authorization change while it ran: nothing is launched for an owner who may not act.
       if (input.mayAct && !input.mayAct()) return { ok: false, reason: "revalidating" };
-      const opened = this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin });
+      const opened = "ssh" in input
+        ? this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin })
+        : this.openLocal(input.profileId);
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
       const link = new FrameLink(opened.connection);
       run.link = link;
@@ -808,7 +810,6 @@ export class RemoteHostController {
         return outcome;
       } finally {
         link.close();
-        // Settles once ssh exited, so the run's private files are gone before the outcome is known.
         await link.connection.ended;
       }
     } finally {
@@ -874,7 +875,7 @@ export class RemoteHostController {
     }
   }
 
-  private async pairOver(link: FrameLink, alias: string, signer: RemoteDeviceSigner, input: PairInput): Promise<{ outcome: PairOutcome; kept: boolean }> {
+  private async pairOver(link: FrameLink, alias: string, signer: RemoteDeviceSigner, input: DirectPairInput): Promise<{ outcome: PairOutcome; kept: boolean }> {
     const { signal } = input;
     const mayAct = () => !input.mayAct || input.mayAct();
     const fail = (reason: string, reading?: RemoteHostStateReading) => ({ outcome: { ok: false as const, reason, ...(reading ? { reading } : {}) }, kept: false });
@@ -889,6 +890,7 @@ export class RemoteHostController {
     if (!challenge) return ended("no-challenge");
     // Nothing is signed for an owner who may no longer act.
     if (!mayAct()) return fail("revalidating");
+    if ("profileId" in input && challenge.profileId !== input.profileId) return fail("wrong-profile");
     const signed = signRemotePairRequest(crypto, signer, intro, challenge, null, input.controllerName);
     if (!signed.ok) return fail(signed.reason);
     const { hostId, profileId, hostKey } = signed.challenge;
@@ -924,8 +926,10 @@ export class RemoteHostController {
     // and this pairing's key must survive to recover a verdict that is lost.
     const pending: PendingPairing = {
       hostId, profileId, hostKey, controllerKey: signer.publicKey, pairingId: offer.pairingId,
-      pairingAlias: alias, label: input.ssh.host, carrier: "ssh",
-      carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } }, startedAt: this.now(), expiresAt: offer.expiresAt,
+      pairingAlias: alias, startedAt: this.now(), expiresAt: offer.expiresAt,
+      ...("ssh" in input
+        ? { label: input.ssh.host, carrier: "ssh" as const, carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } } }
+        : { label: "This Mac", carrier: "local" as const, carriers: { local: true as const } }),
     };
     const pairingGeneration = this.pairingGenerationOf(alias);
     const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
@@ -981,7 +985,7 @@ export class RemoteHostController {
       hostId, profileId, hostKey,
       controllerId: verdict.verdict.controllerId,
       controllerKey: signer.publicKey,
-      pairingAlias: alias, label: pending.label, carrier: "ssh", carriers: { ssh: pending.carriers.ssh },
+      pairingAlias: alias, label: pending.label, carrier: pending.carrier, carriers: pending.carrier === "local" ? { local: true } : { ssh: pending.carriers.ssh },
       grant: verdict.verdict.grant,
       pairedAt: now,
       lastSeen: now,
@@ -996,13 +1000,6 @@ export class RemoteHostController {
     return { outcome: { ok: true, host }, kept: true };
   }
 
-  /**
-   * Completes a pairing whose verdict was lost. The owner reads the
-   * controller id on the host (`zeros host grants list`); admission with this
-   * pairing's own key under that id proves the host approved it, through a
-   * welcome its pinned key signed.
-   */
-  /** Whether the pending record is known to be gone; a store that can't be read says nothing. */
   private pendingGone(alias: string): boolean {
     try {
       return this.deps.store.getPending(alias) === undefined;
@@ -1011,10 +1008,11 @@ export class RemoteHostController {
     }
   }
 
+  /** Admission under the controller id the owner read on the host proves a lost approval. */
   async recoverPairing(alias: string, controllerId: string, options: { mayAct?: () => boolean } = {}): Promise<PairOutcome> {
     const mayAct = () => !options.mayAct || options.mayAct();
     const pending = this.deps.store.getPending(alias);
-    if (!pending || pending.carrier !== "ssh") return { ok: false, reason: "not-pending" };
+    if (!pending || pending.carrier === "relay") return { ok: false, reason: "not-pending" };
     if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
     if (this.deps.store.get(pending.hostId)) return { ok: false, reason: "already-paired", pending: alias };
     const generation = this.generationOf(pending.hostId);
@@ -1036,9 +1034,9 @@ export class RemoteHostController {
     if (this.recoveries.has(alias)) return { ok: false, reason: "recovery-in-progress", pending: alias };
     // Loading the key is asynchronous: an owner who may no longer act launches nothing, and the pairing stays pending.
     if (!mayAct()) return { ok: false, reason: "revalidating", pending: alias };
-    if (pending.carrier !== "ssh" || !isDeepStrictEqual(pending, this.deps.store.getPending(alias)))
+    if (!isDeepStrictEqual(pending, this.deps.store.getPending(alias)))
       return { ok: false, reason: "not-available", pending: alias };
-    const opened = this.deps.open({ ...selectedSsh(pending), pinDirectory: this.deps.profile.pins });
+    const opened = this.openDirect(pending);
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
     const link = new FrameLink(opened.connection);
     this.recoveries.set(alias, link);
@@ -1051,8 +1049,8 @@ export class RemoteHostController {
       const now = this.now();
       const host: PairedHost = {
         hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey, controllerId,
-        controllerKey: pending.controllerKey, pairingAlias: alias, label: pending.label, carrier: "ssh",
-        carriers: { ssh: pending.carriers.ssh }, grant: admitted.grant, pairedAt: now, lastSeen: now,
+        controllerKey: pending.controllerKey, pairingAlias: alias, label: pending.label, carrier: pending.carrier,
+        carriers: pending.carrier === "local" ? { local: true } : { ssh: pending.carriers.ssh }, grant: admitted.grant, pairedAt: now, lastSeen: now,
       };
       try {
         this.deps.store.completePending(alias, host);
@@ -1279,7 +1277,7 @@ export class RemoteHostController {
     }
     if (signer.publicKey !== host.controllerKey) return this.settle(hostId, { state: "unreachable", cause: "controller-key-mismatch" }, generation);
     if (!current()) return { ok: false, reading: FORGOTTEN };
-    // Loading the key can wait: an owner that may no longer act never opens SSH or introduces itself.
+    // Loading the key can outlive the authorization that started this connection.
     if (!mayAct()) return { ok: false, reading: REVALIDATING };
     const relay = this.deps.relay;
     if ((host.carrier === "relay" && !relay) || !isDeepStrictEqual(host, this.deps.store.get(hostId)))
@@ -1306,7 +1304,7 @@ export class RemoteHostController {
         if (this.dialing.get(hostId) === run) this.dialing.delete(hostId);
       }
     } else {
-      const opened = this.deps.open({ ...selectedSsh(host), pinDirectory: this.deps.profile.pins });
+      const opened = this.openDirect(host);
       if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
       link = new FrameLink(opened.connection);
     }

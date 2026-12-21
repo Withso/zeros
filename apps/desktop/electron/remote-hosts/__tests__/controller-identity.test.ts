@@ -275,6 +275,26 @@ const record = (n: number, change: Partial<PairedHost> = {}): PairedHost => ({
 });
 
 describe("the paired-host records", () => {
+  it("keeps local approval separate and preserves the previous network store through a downgrade", () => {
+    const profile = controllerProfile(fresh());
+    const store = new PairedHostStore(profile.hosts);
+    const local = record(2, { carrier: "local", label: "This Mac", carriers: { local: true } });
+    store.add(record(1));
+    const network = fs.readFileSync(profile.hosts);
+    store.add(local);
+    store.seen(local.hostId, { lastSeen: 100, grant: local.grant });
+    expect(fs.readFileSync(profile.hosts)).toEqual(network);
+    expect(new PairedHostStore(profile.hosts).get(local.hostId)).toMatchObject({ lastSeen: 100, carrier: "local" });
+    expect(() => store.selectCarrier(local.hostId, local.pairingAlias, "ssh")).toThrow(PairedHostStoreError);
+    expect(() => store.add(record(3, { carrier: "local", carriers: { local: true, ssh: record(1).carriers.ssh } }))).toThrow(PairedHostStoreError);
+    expect(() => store.add(record(2))).toThrow(PairedHostStoreError);
+    store.forget(local.hostId);
+    expect(store.list()).toEqual([record(1)]);
+    expect(fs.readFileSync(profile.hosts)).toEqual(network);
+    fs.writeFileSync(profile.hosts + ".local", network);
+    expect(() => store.list()).toThrow(PairedHostStoreError);
+  });
+
   it("keeps only identity, reachability, pins and the confirmed grant, written atomically", () => {
     const profile = controllerProfile(fresh());
     const store = new PairedHostStore(profile.hosts);

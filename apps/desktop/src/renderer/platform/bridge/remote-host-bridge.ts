@@ -33,7 +33,7 @@ export interface RemoteHostView {
   hostId: string;
   name: string;
   hostKeyFingerprint: string;
-  carrier?: "relay" | "ssh";
+  carrier?: "relay" | "ssh" | "local";
   sshKeyFingerprint: string | null;
   lastSeen: number | null;
   repositoryLabels: Record<string, string>;

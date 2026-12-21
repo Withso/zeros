@@ -30,9 +30,7 @@ import {
  * the owner it entitled. Arguments are checked strictly, against the same
  * operation and read schemas the host admits, before anything else happens.
  * Entitlement comes from the account's `/v1/me` staff role, read once per
- * account session in main. Live device admission is not enabled in any
- * build: the production service has no controller, so an entitled account
- * sees no hosts and reaches none.
+ * account session in main. Only explicitly configured Dev builds supply a controller.
  */
 export const REMOTE_HOSTS_EVENT = "remote-hosts";
 
@@ -298,6 +296,7 @@ const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict(
 const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const PairArgs = z.union([
   SshPairArgs,
+  z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
   z.strictObject({
     carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
     invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),

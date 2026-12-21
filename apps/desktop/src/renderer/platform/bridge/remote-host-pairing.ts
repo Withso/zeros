@@ -35,7 +35,7 @@ const DirectHostSchema = z.object({
 }).strict();
 const HostSchema = z.union([
   DirectHostSchema,
-  DirectHostSchema.extend({ carrier: z.literal("relay"), sshKeyFingerprint: z.null() }),
+  DirectHostSchema.extend({ carrier: z.enum(["relay", "local"]), sshKeyFingerprint: z.null() }),
 ]);
 const CodeSchema = z.object({
   code: z.string().min(1).max(32),
@@ -65,7 +65,7 @@ const DirectPendingSchema = z.object({
 }).strict();
 const PendingPairingSchema = z.union([
   DirectPendingSchema,
-  DirectPendingSchema.extend({ carrier: z.literal("relay"), sshKeyFingerprint: z.null() }),
+  DirectPendingSchema.extend({ carrier: z.enum(["relay", "local"]), sshKeyFingerprint: z.null() }),
 ]);
 const PairingStateSchema = z.object({
   active: z.array(z.object({ pairingId: uuid, progress: ProgressSchema }).strict()),
@@ -77,12 +77,11 @@ export type RemotePairingProgress = z.infer<typeof ProgressSchema>;
 export type RemoteSshKey = z.infer<typeof SshKeySchema>;
 export type RemotePendingPairing = z.infer<typeof PendingPairingSchema>;
 
-/** What starting a pairing needs: the SSH endpoint, the owner's SSH identity (its `.pub` file) and the SSH key the owner confirmed. */
-export interface RemotePairRequest {
+export type RemotePairRequest = { carrier: "local"; profileId: string; controllerName: string } | {
   ssh: { user: string; host: string; port: number; identityFile: string };
   sshPin: { algorithm: string; key: string };
   controllerName: string;
-}
+};
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; pairingId?: string };
 
