@@ -254,7 +254,10 @@ export class CloudBotConversations {
 
   async lifecycle(org: string, user: AuthedUser, id: string,
     action: "stop" | "pause" | "resume" | "archive" | "restore" | "recover" | "delete", expected: number) {
-    const selection = await this.select(org, user.id, id);
+    // The owner must be able to cancel existing work even after losing repository access.
+    const selection: Selection = action === "stop"
+      ? { bot: await this.profiles.store.get(org, user.id, id) }
+      : await this.select(org, user.id, id);
     const { bot } = selection;
     if (bot.revision !== expected) throw revisionConflict();
     if (action === "recover") {
