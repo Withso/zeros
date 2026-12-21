@@ -6,13 +6,23 @@ Use synthetic checkouts without secrets. Run from the repository root. The tests
 
 ## Linux
 
-Use an unprivileged account with user namespaces, a trusted Bubblewrap executable (0.8 or later; tested with 0.8 and 0.12), Bash, Python 3 and util-linux `script`. Run without ambient or inherited capabilities, as a normal login has: Bubblewrap refuses to start with them. Optionally set `ZEROS_TEST_OLD_BWRAP` to a Bubblewrap older than 0.8 to check the start diagnostic names it.
+Use an unprivileged account with user namespaces, a trusted Bubblewrap executable, Bash, Python 3 and util-linux `script`. Run without ambient or inherited capabilities, as a normal login has: Bubblewrap refuses to start with them. Set `ZEROS_TEST_BWRAP` to a Bubblewrap with `--disable-userns` (0.8 or later; tested with 0.8 and 0.12) and `ZEROS_TEST_OLD_BWRAP` to one without it, such as Ubuntu 22.04's `/usr/bin/bwrap` 0.6.1. Without `--disable-userns` the host gives Bubblewrap a seccomp filter that refuses new user namespaces on x86-64 and arm64, and the tests check that a shell and an agent command still run while nested user namespaces are refused.
 
 ```sh
 ZEROS_TEST_BWRAP=/usr/bin/bwrap ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git \
   apps/desktop/src/engine/host/__tests__/terminal.test.ts \
   apps/desktop/src/engine/host/__tests__/linux-terminal-readiness.test.ts \
   apps/desktop/electron/remote-hosts/__tests__/child-workspace.test.ts
+```
+
+On stock Ubuntu 22.04, after `sudo apt install bubblewrap`:
+
+```sh
+ZEROS_TEST_OLD_BWRAP=/usr/bin/bwrap pnpm test:git \
+  apps/desktop/src/engine/host/__tests__/terminal.test.ts \
+  apps/desktop/src/engine/host/__tests__/linux-terminal-readiness.test.ts \
+  apps/desktop/src/engine/host/__tests__/linux-userns-filter.test.ts \
+  apps/desktop/src/engine/host/__tests__/bubblewrap-setting.test.ts
 ```
 
 Check for zero skips. Only the test harness reads these switches. With the executable unset, the controller exercises the denied path instead. With `ZEROS_TEST_CLAUDE_SDK=1` the child-workspace test also runs a Claude Code session on the host against a synthetic loopback API, with no login and no external model request.

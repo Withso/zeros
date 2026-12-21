@@ -1,11 +1,12 @@
-import { spawn as spawnCommand } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn as spawnCommand } from "node:child_process";
+import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { WorkspaceCommand } from "./text-turns";
 import { boundedCommand, checkout, readyShell } from "./workspace-shell";
 import { isAbsolute, join } from "node:path";
 import { spawn } from "node-pty";
 import type { IsolatedShell } from "./terminals";
+import { userNamespaceFilter } from "./linux-userns-filter";
 
 // A new session has no controlling terminal on the host. The inner PTY
 // therefore needs a resize signal when the outer terminal's size changes.
@@ -28,16 +29,59 @@ if os.fork() == 0:
 os.execl("/usr/bin/script", "script", "-qefc", "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i", "/dev/null")
 `;
 
-function isolation() {
+function isolation(filtered = false, sized = true) {
   return [
     "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net",
-    "--cap-drop", "ALL", "--disable-userns", "--die-with-parent", "--new-session", "--clearenv",
+    "--cap-drop", "ALL", ...(filtered ? ["--seccomp", "3"] : ["--disable-userns"]), "--die-with-parent", "--new-session", "--clearenv",
     "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64",
     "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-    "--dev", "/dev", "--size", "33554432", "--tmpfs", "/tmp", "--dir", "/home/user",
+    "--dev", "/dev", ...(sized ? ["--size", "33554432"] : []), "--tmpfs", "/tmp", "--dir", "/home/user",
     "--bind", ".", "/workspace", "--ro-bind", "/dev/null", "/workspace/.git", "--chdir", "/workspace",
     "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/home/user", "--setenv", "TERM", "xterm-256color",
   ];
+}
+
+// Hands the constant filter to Bubblewrap's --seccomp 3 through a pipe, then becomes Bubblewrap.
+const launcher = `
+import os, sys
+read, write = os.pipe()
+os.write(write, bytes.fromhex(sys.argv[1]))
+os.close(write)
+if read != 3:
+    os.dup2(read, 3)
+    os.close(read)
+os.set_inheritable(3, True)
+os.execv(sys.argv[2], sys.argv[2:])
+`;
+
+const detected = new Map<string, { filtered: boolean; sized: boolean }>();
+
+/** What this Bubblewrap build offers, from its own help, once per file version. Without --disable-userns
+ * (Ubuntu 22.04 ships 0.6.1) the same guarantee comes from a seccomp filter; /tmp is then as large as the
+ * sandbox's other in-memory folders when --size is missing too. */
+function offered(bwrap: string) {
+  let key: string;
+  try {
+    const file = lstatSync(bwrap, { bigint: true });
+    key = [bwrap, file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs].join(":");
+  } catch { return { filtered: false, sized: true }; }
+  let found = detected.get(key);
+  if (!found) {
+    let help: string | null = null;
+    try { help = execFileSync(bwrap, ["--help"], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }); }
+    catch { /* launched as a Bubblewrap with --disable-userns, whose own error the readiness check reports */ }
+    const option = (name: string) => new RegExp(`^\\s+${name}\\b`, "m").test(help ?? "");
+    found = { filtered: !option("--disable-userns") && option("--seccomp") && userNamespaceFilter() !== null, sized: option("--size") };
+    if (help !== null) detected.set(key, found);
+  }
+  return found;
+}
+
+/** The program and arguments that start `bwrap` with the shell isolation. */
+function sandboxed(bwrap: string): [string, string[], boolean] {
+  const { filtered, sized } = offered(bwrap);
+  if (!filtered) return [bwrap, isolation(), false];
+  return ["/usr/bin/python3", ["-I", "-S", "-c", launcher, userNamespaceFilter()!.toString("hex"), bwrap, ...isolation(true, sized)], true];
 }
 
 /** Only an explicitly configured host may supply a trusted Bubblewrap
@@ -50,8 +94,9 @@ export function linuxWorkspaceShell(bwrap: string | (() => string)): IsolatedShe
     if (!isAbsolute(executable)) throw new Error("terminal-unavailable");
     const identity = checkout(root);
     if (!authorized()) throw new Error("terminal-access-changed");
-    const pty = spawn(executable, [
-      ...isolation(),
+    const [program, args] = sandboxed(executable);
+    const pty = spawn(program, [
+      ...args,
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
     return readyShell(pty);
@@ -70,15 +115,18 @@ os.execl("/bin/bash", "bash", "--noprofile", "--norc", "-s")
 
 export function linuxWorkspaceCommand(bwrap: string): (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand> {
   if (process.platform !== "linux" || process.getuid?.() === 0 || !isAbsolute(bwrap)) throw new Error("command-unavailable");
-  return boundedCommand((root, identity) =>
-    spawnCommand(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity],
-      { cwd: root, env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" }));
+  return boundedCommand((root, identity) => {
+    const [program, args] = sandboxed(bwrap);
+    return spawnCommand(program, [...args, "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity],
+      { cwd: root, env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" });
+  });
 }
 
 const probe = `
 import os, sys
 if all(os.access(path, os.X_OK) for path in ("/usr/bin/script", "/bin/bash")):
-    sys.stdout.write("ZEROS_READY")
+    if len(sys.argv) < 2 or __import__("ctypes").CDLL(None).unshare(0x10000000) != 0:
+        sys.stdout.write("ZEROS_READY")
 `;
 
 /** What a short run printed, its first line only, without control characters. */
@@ -87,9 +135,11 @@ function said(output: string) {
   return line ? ` (${line})` : "";
 }
 
-function run(bwrap: string, args: string[], cwd: string) {
+function run(bwrap: string, cwd: string) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; missing: boolean }>(resolve => {
-    const child = spawnCommand(bwrap, args, { cwd, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+    const [program, args, filtered] = sandboxed(bwrap);
+    const command = ["/usr/bin/python3", "-I", "-S", "-c", probe, ...(filtered ? ["userns"] : [])];
+    const child = spawnCommand(program, [...args, ...command], { cwd, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
     const output = { stdout: "", stderr: "" };
     for (const name of ["stdout", "stderr"] as const)
       child[name].on("data", (chunk: Buffer) => { output[name] = (output[name] + chunk.toString("utf8")).slice(0, 4096); });
@@ -98,8 +148,8 @@ function run(bwrap: string, args: string[], cwd: string) {
   });
 }
 
-/** One launch with the shell isolation in an empty private folder: null when it starts, else an owner-only reason. Never rejects.
- * --disable-userns needs Bubblewrap 0.8; Ubuntu 22.04 ships 0.6.1. */
+/** One launch with the shell isolation in an empty private folder: null when it starts and can't create a user namespace,
+ * else an owner-only reason. Never rejects. */
 export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<string | null> {
   const unavailable = (reason: string) => `Isolated terminals are unavailable on this host: ${reason} Files, Git and chats keep working.`;
   if (process.getuid?.() === 0) return unavailable("the host runs as root. Run it as an unprivileged account.");
@@ -112,9 +162,9 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   try {
     try { writeFileSync(join(folder, ".git"), ""); }
     catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in the temporary folder, then restart the host."); }
-    const launched = await run(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", probe], folder);
+    const launched = await run(bwrap, folder);
     if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
-    if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap 0.8 or later there, then restart the host.`);
+    if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host.`);
     const detail = said(launched.stderr);
     if (launched.stderr.includes("--disable-userns")) {
       return unavailable(`Bubblewrap at ${bwrap} is older than 0.8, which isolated terminals require${detail}. ` +
