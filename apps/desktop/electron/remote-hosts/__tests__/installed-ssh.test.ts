@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { installOpenCode } from "./installed-opencode";
 import { installedDirectHost } from "./installed-direct-host";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -9,15 +10,20 @@ import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { holdLoopbackSshd, startLoopbackSshd } from "./loopback-sshd";
 import { waitConfirmed } from "./journey";
 
-it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects and revokes an installed SSH host through the app service", async () => {
+const binary = process.env.ZEROS_TEST_INSTALLED_OPENCODE;
+const journey = binary ? "runs pinned OpenCode over SSH across approval, reconnect, restart and revocation"
+  : "pairs, edits, reconnects and revokes an installed SSH host through the app service";
+it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")(journey, async () => {
   const release = await holdLoopbackSshd();
   const previous = process.env.SSH_AUTH_SOCK;
   let fixture: Awaited<ReturnType<typeof installedDirectHost>> | undefined;
   let daemon: Awaited<ReturnType<typeof startLoopbackSshd>> | undefined;
   const caller = { contents: 7, document: 1, appWindow: true };
   let service: RemoteHostsService | undefined;
+  let provider: Awaited<ReturnType<typeof installOpenCode>> | undefined;
   try {
-    fixture = await installedDirectHost();
+    fixture = await installedDirectHost({ localModel: !!binary });
+    if (binary) provider = await installOpenCode(fixture, binary);
     const { staging, profile, node, script, profileArgs, cli, terminal, git, repo, host, start } = fixture;
     const ssh = join(staging, "ssh");
     mkdirSync(ssh);
@@ -58,7 +64,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
     await expect.poll(pairCode, { timeout: 15000 }).toBeTruthy();
     expect(service.answerPairing(caller, pairingId!, true)).toEqual({ ok: true });
     await waitConfirmed(profile);
-    const approve = terminal(["connect", pairCode()!], [["Capabilities for web", "read edit create-workspace"], ["Type yes to approve", "yes"]]);
+    const capabilities = provider ? "read edit create-workspace run-agent terminal" : "read edit create-workspace";
+    const approve = terminal(["connect", pairCode()!], [["Capabilities for web", capabilities], ["Type yes to approve", "yes"]]);
     expect(await approve.exit).toBe(0);
     await expect.poll(() => first.app.hosts(caller).hosts, { timeout: 15000 }).toHaveLength(1);
     const { hostId, controllerId } = first.controller.paired()[0]!;
@@ -142,6 +149,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
       expect(existsSync(join(root, rename.to))).toBe(false);
     }
     expect(await service.read(caller, hostId, "checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
+    const context = { caller, events, hostId, workspaceId, edited, home, text, reopen: () => (service = open().app) };
+    await provider?.run(service, context, "deny");
     cli("host", "stop");
     expect(await host.exit).toBe(0);
     await expect.poll(() => service!.hosts(caller).hosts[0]?.connected).toBe(false);
@@ -152,18 +161,26 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
     expect(await service.read(caller, hostId, "checkout.read", dest, { path: rename.to, encoding: "base64" }))
       .toMatchObject({ ok: true, result: { digest: upload.digest, base64: bytes.toString("base64") } });
     expect(await service.read(caller, hostId, "checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
+    await provider?.run(service, context, "cancel");
+    await provider?.run(service, context, "allow");
+    const checkRevoked = await provider?.run(service, context, "revoke");
     cli("disconnect", controllerId);
     await expect.poll(() => service!.hosts(caller).hosts[0]?.state).toBe("access-revoked");
+    if (provider) {
+      expect(checkRevoked).toBeDefined();
+      await checkRevoked!();
+    }
     expect(await service.connect(caller, hostId)).toMatchObject({ ok: false, reason: "access-revoked" });
     cli("host", "stop");
     expect(await resumed.exit).toBe(0);
+    provider?.verifyFinal(edited, home);
   } finally {
     service?.contentsEnded(caller.contents);
     if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
     else process.env.SSH_AUTH_SOCK = previous;
     try { await daemon?.stop(); } finally {
       release();
-      fixture?.cleanup();
+      try { provider?.close(); } finally { fixture?.cleanup(); }
     }
   }
-}, 100000);
+}, binary ? 210_000 : 100_000);

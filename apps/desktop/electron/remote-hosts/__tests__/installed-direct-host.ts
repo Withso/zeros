@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { spawn } from "node-pty";
 import { expect } from "vitest";
 
-export async function installedDirectHost() {
+export const offlineOpenCode = {
+  OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+  NO_PROXY: "127.0.0.1",
+};
+
+export async function installedDirectHost({ localModel = false }: { localModel?: boolean } = {}) {
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
   const folder = join(staging, "it's a folder");
   mkdirSync(folder);
@@ -14,7 +19,7 @@ export async function installedDirectHost() {
   const pkg = join(folder, "pkg");
   const script = join(pkg, "zeros.cjs");
   const profileArgs = ["--profile", profile];
-  const env = { PATH: process.env.PATH!, HOME: folder };
+  const env = { ...(localModel ? offlineOpenCode : {}), PATH: process.env.PATH!, HOME: folder };
   const options = { cwd: folder, env, timeout: 30000, encoding: "utf8" as const };
   const node = process.execPath;
   const phrase = randomBytes(32).toString("hex");
