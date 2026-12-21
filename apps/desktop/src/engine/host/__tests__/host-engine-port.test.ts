@@ -2409,7 +2409,7 @@ describe("a served host signs in to a provider for one controller", () => {
       expect(await a.client.call("operate", typed)).toMatchObject({ ok: false });
       // A session that speaks agent sessions sees the sign-in's result; one that doesn't, doesn't.
       const list = (who: typeof a) => who.client.call("read", { request: { principal: who.principal, operation: "agents.list", params: {} } });
-      expect(await list(a)).toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
+      expect(await list(a)).toMatchObject({ ok: true, result: { agents: [{ allowed: false, unavailable: ["not-allowed"], lastSignIn: { outcome: "signed-in" } }] } });
       for (const session of sessions.get(first.controllerId)!) session.agentSessions = false;
       const listed = await list(a);
       expect(listed).toMatchObject({ ok: true });

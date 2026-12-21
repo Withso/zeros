@@ -25,6 +25,7 @@ import { readHostAgentSettings, type HostAgentSettings } from "./agent-settings"
 import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
+import { isHostSessionProvider } from "./operation-params";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 
 type Provider = RemoteAgentProvider;
@@ -47,7 +48,6 @@ export const AGENT_INVENTORY_REFRESH_MS = 30_000;
 const PROBE_TIMEOUT_MS = 8_000;
 const MAX_RUNTIME_BYTES = 1024n * 1024n * 1024n;
 
-/** The host owner's choices. Detected providers are allowed unless turned off; Cursor needs explicit acceptance. */
 export type HostAgentPolicy = { allowed?: Partial<Record<Provider, boolean>>; cursorActsWithoutAsking?: boolean };
 
 /** What a session would start, for the host only: never sent to a controller. */
@@ -319,7 +319,8 @@ export class HostAgentInventory {
   ): Promise<RemoteAgentRow> {
     const { options } = this;
     const policy = options.policy?.() ?? {};
-    const allowed = policy.allowed?.[provider] ?? true;
+    const ownerAllows = policy.allowed?.[provider] ?? true;
+    const allowed = ownerAllows && isHostSessionProvider(provider);
     const platform = options.platform ?? process.platform;
     const dirs = searchPath.split(delimiter).filter(Boolean);
     const name = CLI_NAMES[provider];
@@ -408,7 +409,8 @@ export class HostAgentInventory {
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
     if (!allowed) unavailable.push("not-allowed");
-    if (settings !== null && (usable(observed) || !!cursorSha256) && !changed && !refused && !platformRefused && supported(version) && allowed) signable.add(provider);
+    // The owner can permit a login even when this host has no coding session adapter.
+    if (settings !== null && startable && !changed && !refused && ownerAllows) signable.add(provider);
     const actsWithoutAsking = provider === "cursor" ? policy.cursorActsWithoutAsking === true : undefined;
     if (actsWithoutAsking === false) unavailable.push("needs-opt-in");
     const repinnedAt = this.repinnedAt.get(provider);

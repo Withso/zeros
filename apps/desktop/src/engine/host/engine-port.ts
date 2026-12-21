@@ -1,7 +1,7 @@
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
-import { HOST_SESSION_MODES, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
+import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -35,7 +35,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixtu
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
-import { HostAgentSessions, isHostSessionProvider, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import { HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
@@ -524,18 +524,13 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  /**
-   * The inventory's rows, with the modes a person may choose for each
-   * provider whose sessions the host runs and, when asked, the models it
-   * lists now. A provider lists none until one of its sessions has run since
-   * the host started.
-   */
   private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean }): Promise<RemoteAgentsList> {
     const list = await agents.list(params);
     const sessions = this.sessions;
-    if (!sessions) return list;
     const rows = await Promise.all(list.agents.map(async row => {
-      if (!isHostSessionProvider(row.provider)) return row;
+      if (!sessions || !isHostSessionProvider(row.provider)) {
+        return row.allowed ? { ...row, allowed: false, unavailable: [...row.unavailable, "not-allowed" as const] } : row;
+      }
       const modes = HOST_SESSION_MODES[row.provider];
       const models = params.models ? await sessions.models(row.provider) : null;
       return { ...row, ...(modes.length ? { permissionModes: modes.map(mode => ({ ...mode })) } : {}), ...(models ? { models } : {}) };
