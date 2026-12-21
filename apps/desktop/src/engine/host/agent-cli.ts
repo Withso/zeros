@@ -1,14 +1,15 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
 import { groupWriteIsTrusted } from "./private-group";
-import { setHostAgentExecutable } from "./agent-settings";
+import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
+import { acpRuntimeLocation, resolveAcpRuntime } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
 
@@ -29,7 +30,7 @@ export const HOST_LOGIN_COMMANDS = {
   antigravity: ["agy", "acp", "--login"],
 } as const;
 const commands = HOST_LOGIN_COMMANDS;
-const usage = "Usage: zeros agents list [--json] | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
+const usage = "Usage: zeros agents list [--json] | install opencode | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
@@ -108,9 +109,67 @@ export async function locate(home: string, name: string) {
   return (await searchExecutable(name, standardExecutableDirs(home, name))).filename;
 }
 
+const openCode = { id: "opencode", runtime: openCodeRuntime };
+
+export function managedOpenCode(home: string) {
+  if (!openCodeRuntime.targets[process.platform + "-" + process.arch]) return undefined;
+  return acpRuntimeLocation(openCode, dirname(hostAgentSettingsFile(home))).executable;
+}
+
+async function openCodeChoice(home: string) {
+  const chosen = (await readHostAgentSettings(home)).executables.opencode;
+  if (chosen) {
+    if (!await trustedExecutable(chosen, basename(chosen).replace(/\.exe$/i, ""))) throw new Error("Unavailable selection");
+    return chosen;
+  }
+  const installed = await locate(home, "opencode");
+  if (installed) return installed;
+  const managed = managedOpenCode(home);
+  return managed && await trustedExecutable(managed, "opencode") ? managed : undefined;
+}
+
+async function prepareInstall(home: string, base: string) {
+  const { root } = acpRuntimeLocation(openCode, base);
+  if (await realpath(home) !== home) throw new Error("Invalid home");
+  // The lock and staging directory must stay below the account's private runtime directory.
+  let folder = home;
+  for (const part of relative(home, dirname(root)).split(sep)) {
+    folder = join(folder, part);
+    try { await mkdir(folder, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    const info = await lstat(folder);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)) throw new Error("Unsafe folder");
+  }
+  const current = await lstat(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (current && !current.isDirectory()) throw new Error("Unsafe installation");
+}
+
+async function installOpenCode(io: IO) {
+  try {
+    const existing = await openCodeChoice(io.home);
+    const base = dirname(hostAgentSettingsFile(io.home));
+    if (!existing) await prepareInstall(io.home, base);
+    const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-install-"));
+    try {
+      const result = await resolveAcpRuntime(openCode, existing, undefined, {
+        dataDir: base, cwd: scratch, trusted: file => trustedExecutable(file, basename(file).replace(/\.exe$/i, "")),
+      });
+      if (result.version !== openCodeRuntime.version)
+        throw new Error("Incompatible installation");
+      io.out("OpenCode " + result.version + (existing ? " already available." : " installed.") + " Run zeros agents login opencode to sign in.");
+      return 0;
+    } finally { await rm(scratch, { recursive: true, force: true }); }
+  } catch {
+    io.out("OpenCode could not be verified. Check the selected CLI, host permissions, platform and network.");
+    return 1;
+  }
+}
+
 async function inventory(home: string) {
   return Promise.all(providers.options.map(async provider => ({
-    provider, installed: !!await locate(home, commands[provider][0]),
+    provider, installed: !!await (provider === "opencode" ? openCodeChoice(home).catch(() => undefined) : locate(home, commands[provider][0])),
   })));
 }
 
@@ -132,7 +191,7 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
 
 async function providerCommand(provider: Provider, login: boolean, io: IO) {
   const [name, ...args] = commands[provider];
-  const executable = await locate(io.home, name);
+  const executable = provider === "opencode" ? await openCodeChoice(io.home).catch(() => undefined) : await locate(io.home, name);
   if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-cli-"));
   try {
@@ -202,6 +261,7 @@ export async function agentCli(args: readonly string[], io = stdio()) {
     io.out(name ? JSON.stringify(rows) : rows.map(row => row.provider + (row.installed ? " CLI found" : " CLI unavailable")).join("\n"));
     return 0;
   }
+  if (command === "install" && name === "opencode" && args.length === 2) return installOpenCode(io);
   const parsed = providers.safeParse(name);
   if (command === "use" && parsed.success && args.length === 3) return chooseExecutable(parsed.data, args[2]!, io);
   if (!parsed.success || args.length !== 2 || (command !== "login" && command !== "status")) {

@@ -19,7 +19,7 @@ import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
 import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
-import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
+import { managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
@@ -362,6 +362,11 @@ export class HostAgentInventory {
         break;
       }
       if (!runtime && installedPath) runtime = { source: "installed", path: installedPath, observed: installed };
+      if (!runtime && provider === "opencode") {
+        const path = managedOpenCode(options.home);
+        const observed = path && await observe(path);
+        if (path && observed) runtime = { source: "managed", path, observed };
+      }
     }
     const observed = runtime?.observed ?? null;
     const changed = !!observed && "changed" in observed && observed.changed;

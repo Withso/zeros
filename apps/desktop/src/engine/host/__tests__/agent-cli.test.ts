@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { symlinkSync, chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { openCodeRuntime } from "../../agents/adapters/opencode/runtime";
+import { HostAgentInventory } from "../agent-inventory";
 import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
 import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
@@ -15,6 +18,92 @@ function harness() {
   const options = { home, out: (s: string) => lines.push(s), interactive: true };
   return { options, bin, lines };
 }
+
+const target = openCodeRuntime.targets[process.platform + "-" + process.arch];
+
+describe.runIf(!!target)("host-managed OpenCode", () => {
+  function prepare() {
+    const { options, bin, lines } = harness();
+    const { home } = options;
+    onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); });
+    const version = openCodeRuntime.version;
+    const source = `#!/bin/sh
+      test "$1" = "--version" && { echo "opencode v${version}"; exit 0; }
+      echo "$*" > "$HOME/argv"
+    `;
+    mkdirSync(join(home, "package", "bin"), { recursive: true });
+    writeFileSync(join(home, "package", "bin", "opencode"), source);
+    const tar = execFileSync("tar", ["-czf", "-", target!.executablePath], { cwd: home });
+    const original = target!.integrity;
+    target!.integrity = "sha512-" + createHash("sha512").update(tar).digest("base64");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array(tar)));
+    onTestFinished(() => { target!.integrity = original; fetch.mockRestore(); });
+    const install = () => agentCli(["install", "opencode"], options);
+    return { home, options, bin, lines, source, fetch, install };
+  }
+
+  it("installs once on request and uses the same verified runtime for discovery and login", async () => {
+    const { options, home, bin, fetch, install } = prepare();
+    writeFileSync(join(bin, "tar"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
+    vi.stubEnv("TAR_OPTIONS", "--invalid-option");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    expect(await agentCli(["list"], options)).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await Promise.all([install(), install()])).toEqual([0, 0]);
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]![0]).toBe(target!.archiveUrl);
+    const inventory = new HostAgentInventory({ home, searchPath: async () => "", signIn: async () => "configured",
+      search: async () => ({ filename: null, untrusted: false }), managed: () => undefined });
+    const entry = (await inventory.list()).agents.find(a => a.provider === "opencode");
+    expect(entry).toMatchObject({ runtime: { source: "managed", version: openCodeRuntime.version }, unavailable: [] });
+    expect(await agentCli(["login", "opencode"], options)).toBe(0);
+    expect(readFileSync(join(home, "argv"), "utf8").trim()).toBe("auth login --standalone");
+  });
+
+  it("retains a trusted installation and refuses a broken explicit selection without switching", async () => {
+    const { options, home, bin, fetch, install, source } = prepare();
+    const installed = join(bin, "opencode");
+    writeFileSync(installed, source, { mode: 0o700 });
+    expect(await install()).toBe(0);
+    const chosen = join(home, "chosen");
+    writeFileSync(chosen, source, { mode: 0o700 });
+    expect(await agentCli(["use", "opencode", chosen], options)).toBe(0);
+    rmSync(chosen);
+    expect(await install()).toBe(1);
+    expect(await agentCli(["login", "opencode"], options)).toBe(1);
+    expect(readFileSync(installed, "utf8")).toBe(source);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses an existing redirected runtime without executing it", async () => {
+    const { home, fetch, install } = prepare();
+    const marker = join(home, "ran");
+    const root = join(home, ".zeros-host", "agent-runtimes", "opencode", openCodeRuntime.version, process.platform + "-" + process.arch);
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const installed = join(home, "package", "bin", "opencode");
+    writeFileSync(installed, '#!/bin/sh\ntouch "' + marker + '"\necho ' + openCodeRuntime.version);
+    chmodSync(installed, 0o700);
+    symlinkSync(join(home, "package"), join(root, "package"));
+    expect(await install()).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(() => statSync(marker)).toThrow();
+  });
+
+  it("rejects corrupt bytes and linked host directories before promoting any executable", async () => {
+    const { home, fetch, install } = prepare();
+    fetch.mockResolvedValueOnce(new Response("different"));
+    expect(await install()).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const second = harness();
+    symlinkSync(home, join(second.options.home, ".zeros-host"));
+    expect(await agentCli(["install", "opencode"], second.options)).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
 
 it("reports host prerequisites without installing or starting anything", async () => {
   const { options, lines } = harness();
