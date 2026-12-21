@@ -4,6 +4,7 @@ import { symlinkSync, chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveAcpRuntime } from "../../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../../agents/adapters/opencode/runtime";
 import { HostAgentInventory } from "../agent-inventory";
 import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
@@ -89,6 +90,66 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(await install()).toBe(1);
     expect(fetch).not.toHaveBeenCalled();
     expect(() => statSync(marker)).toThrow();
+  });
+
+  it("does not probe or publish a staged executable when its path fails the host trust check", async () => {
+    const { home } = prepare();
+    const checked: string[] = [];
+    const dataDir = join(home, "runtime");
+    await expect(resolveAcpRuntime({ id: "opencode", runtime: openCodeRuntime }, undefined, undefined, {
+      cwd: home, dataDir, trusted: async file => { checked.push(file); return false; },
+    })).rejects.toThrow("Untrusted host runtime");
+    expect(checked).toEqual([expect.stringContaining(".install-")]);
+    expect(() => statSync(join(dataDir, "agent-runtimes", "opencode", openCodeRuntime.version,
+      process.platform + "-" + process.arch))).toThrow();
+  });
+
+  it("checks the complete installation path before a version probe or publication", async () => {
+    const { home, install, fetch } = prepare();
+    chmodSync(home, 0o707);
+    expect(await install()).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a script with an untrusted interpreter before status, install or login", async () => {
+    const { home, bin, install, options } = prepare();
+    const interpreter = join(home, "helper");
+    const marker = join(home, "ran");
+    writeFileSync(interpreter, '#!/bin/sh\ntouch "' + marker + '"\necho ' + openCodeRuntime.version);
+    chmodSync(interpreter, 0o777);
+    writeFileSync(join(bin, "opencode"), "#!" + interpreter + "\n", { mode: 0o700 });
+    expect(await install()).toBe(1);
+    expect(await agentCli(["login", "opencode"], options)).toBe(1);
+    expect(await agentCli(["status", "opencode"], options)).toBe(1);
+    expect(() => statSync(marker)).toThrow();
+  });
+
+  it("shares the provider login root and version parser with the host session", async () => {
+    const { home, bin, options, install } = prepare();
+    const data = join(home, "xdg");
+    vi.stubEnv("XDG_DATA_HOME", data);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    writeFileSync(join(bin, "opencode"), `#!/bin/sh
+      test "$1" = "--version" && { echo "opencode v${openCodeRuntime.version}+build.1"; exit 0; }
+      echo "$XDG_DATA_HOME" > "$HOME/used"
+    `, { mode: 0o700 });
+    expect(await install()).toBe(0);
+    expect(await agentCli(["login", "opencode"], options)).toBe(0);
+    expect(readFileSync(join(home, "used"), "utf8").trim()).toBe(data);
+  });
+
+  it("keeps the installed account runtime ahead of a different profile copy or login-shell PATH", async () => {
+    const { home, install, source } = prepare();
+    expect(await install()).toBe(0);
+    const other = join(home, "other");
+    writeFileSync(other, source, { mode: 0o700 });
+    for (const managed of [() => other, () => undefined]) {
+      const inventory = new HostAgentInventory({ home, searchPath: async () => home, signIn: async () => "configured",
+        search: async name => ({ filename: name === "opencode" ? other : null, untrusted: false }), managed });
+      await inventory.list();
+      expect(inventory.runtime("opencode")?.executable).toBe(join(home, ".zeros-host", "agent-runtimes", "opencode",
+        openCodeRuntime.version, process.platform + "-" + process.arch, target!.executablePath));
+    }
   });
 
   it("rejects corrupt bytes and linked host directories before promoting any executable", async () => {

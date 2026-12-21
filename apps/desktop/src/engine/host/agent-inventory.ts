@@ -352,6 +352,7 @@ export class HostAgentInventory {
       runtime = { source: "override", path: chosen, observed: await observe(chosen) ?? { refused: "not-installed" } };
     } else {
       const candidates: [Source, string | undefined][] = [
+        ["managed", provider === "opencode" ? managedOpenCode(options.home) : undefined],
         ["packaged", options.packaged?.[provider]], ["managed", (options.managed ?? defaultManaged)(provider)],
       ];
       for (const [source, path] of candidates) {
@@ -362,11 +363,6 @@ export class HostAgentInventory {
         break;
       }
       if (!runtime && installedPath) runtime = { source: "installed", path: installedPath, observed: installed };
-      if (!runtime && provider === "opencode") {
-        const path = managedOpenCode(options.home);
-        const observed = path && await observe(path);
-        if (path && observed) runtime = { source: "managed", path, observed };
-      }
     }
     const observed = runtime?.observed ?? null;
     const changed = !!observed && "changed" in observed && observed.changed;

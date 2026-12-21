@@ -28,7 +28,7 @@ import type {
 
 type Provider = Pick<AcpProviderDescriptor, "id" | "runtime">;
 type RuntimeContext = Pick<AcpLaunchContext, "cwd" | "executionBoundary"> & {
-  hostInstall?: boolean;
+  hostInstall?: { trusted(file: string): Promise<boolean> };
 };
 const installs = new Map<string, Promise<void>>();
 const execute = promisify(execFile);
@@ -216,7 +216,7 @@ export async function resolveAcpRuntime(
   launch?: AcpLaunchContext,
   host?: { dataDir: string; cwd: string; trusted(file: string): Promise<boolean> },
 ) {
-  const context: RuntimeContext | undefined = host ? { cwd: host.cwd, hostInstall: true } : launch;
+  const context: RuntimeContext | undefined = host ? { cwd: host.cwd, hostInstall: host } : launch;
   let executable = override;
   if (executable && !isAbsolute(executable))
     throw new Error("Choose an absolute ACP executable path");
@@ -239,7 +239,6 @@ export async function resolveAcpRuntime(
       await pending;
     }
   }
-  if (host && !await host.trusted(executable)) throw new Error("Untrusted host runtime");
   const version = await probeVersion(provider, executable, !override, context);
   return { executable, version };
 }
@@ -267,6 +266,8 @@ async function probeVersion(
   pinned: boolean,
   context?: RuntimeContext,
 ) {
+  if (context?.hostInstall && !await context.hostInstall.trusted(executable))
+    throw new Error("Untrusted host runtime");
   const args = [...(provider.runtime.versionArgs ?? ["--version"])];
   // Version checks must not receive the chat environment, saved provider
   // credentials or inherited model API keys.
