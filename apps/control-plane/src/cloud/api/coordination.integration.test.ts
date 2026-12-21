@@ -184,6 +184,21 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect(await contexts(target)).toEqual([]);
   });
 
+  it("explains a target that has lost its creator without saving a prompt or execution", async () => {
+    const source = await viewerWorkspace(), caller = randomUUID();
+    await source.chat(caller);
+    const agent = await tools({ ZEROS_API_URL: source.api.url, ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller });
+    const target = f.workspace.id;
+    await withSystemTx(pool, tx => tx.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]));
+    const refused = await agent.call("session.create", { workspaceId: target, agent: "claude", text: "Run the fixture check" }, "ownerless");
+    expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: false } });
+    const direct = await f.app.request("/api/v0/sessions", { method: "POST", headers: { authorization: `Bearer ${source.api.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: target, agent: "claude", message: "Run the fixture check" }) });
+    expect({ status: direct.status, code: (await direct.json()).error.code }).toEqual({ status: 409, code: "workspace_creator_required" });
+    expect(await outbox(target)).toEqual([]);
+    expect(await contexts(target)).toEqual([]);
+  });
+
   it("refuses a caller removed from the organization in both workspaces without dispatch", async () => {
     const source = await viewerWorkspace(), caller = randomUUID();
     await source.chat(caller);
