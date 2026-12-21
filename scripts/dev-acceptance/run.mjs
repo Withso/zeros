@@ -133,7 +133,7 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
     await step("up", "preview_admission_or_identity_failed", async () => {
       signal?.throwIfAborted();
       // A timeout can leave admission queued; do not retry an ambiguous create.
-      const preview = await gateway.call("zeros_dev_up", { ...env, branch: revision.branch, commit: revision.commit, mode: "standard", ...(full && { prompt_delivery: true }) });
+      const preview = await call("zeros_dev_up", { ...env, branch: revision.branch, commit: revision.commit, mode: "standard", ...(full && { prompt_delivery: true }) });
       if (!previewId.test(preview.id)) throw new Error("preview_id_missing");
       verifyRevision(preview, revision, preview.id);
       id = preview.id;

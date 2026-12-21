@@ -142,18 +142,23 @@ export function internalCall(client, name, args, signal) {
   const timeout = AbortSignal.timeout(60_000);
   const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
   active.throwIfAborted();
-  return operation.run(active, () =>
-    client.callTool({ name, arguments: args }, undefined, { timeout: 60_000, signal: active }));
+  // Once admission has left, its response is the only source of the id needed for teardown.
+  const response = name === "zeros_dev_up" ? timeout : active;
+  return operation.run({ active, response }, () =>
+    client.callTool({ name, arguments: args }, undefined, { timeout: 60_000, signal: response }));
 }
 
 export function internalFetch(session, request = fetch) {
   return async (url, init = {}) => {
     if (String(url) !== internalResource) throw new Unverified();
     const timeout = AbortSignal.timeout(60_000);
-    const signal = AbortSignal.any([timeout, init.signal, operation.getStore()].filter(Boolean));
+    const call = operation.getStore();
+    const signal = AbortSignal.any([timeout, init.signal, call?.response].filter(Boolean));
+    call?.active.throwIfAborted();
     signal.throwIfAborted();
     const headers = new Headers(init.headers);
     headers.set("Authorization", "Bearer " + await session.access());
+    call?.active.throwIfAborted();
     signal.throwIfAborted();
     return request(url, { ...init, headers, redirect: "error", signal });
   };

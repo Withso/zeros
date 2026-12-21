@@ -195,3 +195,38 @@ it("does not dispatch a cancelled grant after a shared renewal, and keeps teardo
     session.close();
   }
 });
+
+it.each(["before", "after"])("handles cancellation %s the preview admission POST reaches the network", async when => {
+  const h = harness();
+  const session = await h.connect();
+  const client = new Client({ name: "test", version: "1" });
+  const stop = new AbortController();
+  let dispatched = 0;
+  const request = vi.fn(async (_url: URL, init: RequestInit) => {
+    if (init.method === "GET") return new Response(null, { status: 405 });
+    const { method, id, params } = JSON.parse(String(init.body));
+    if (method.startsWith("notifications/")) return new Response(null, { status: 202 });
+    if (method === "initialize") return Response.json({ jsonrpc: "2.0", id, result: {
+      protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    } });
+    dispatched++;
+    stop.abort();
+    init.signal?.throwIfAborted();
+    return Response.json({ jsonrpc: "2.0", id, result: { content: [], structuredContent: { id: "preview1" } } });
+  });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(internalResource), { fetch: internalFetch(session, request) }));
+    h.advance();
+    h.exchange.mockImplementationOnce(async () => {
+      if (when === "before") stop.abort();
+      return Response.json(sample(2));
+    });
+    const up = internalCall(client, "zeros_dev_up", {}, stop.signal);
+    if (when === "before") await expect(up).rejects.toThrow();
+    else await expect(up).resolves.toMatchObject({ structuredContent: { id: "preview1" } });
+    expect(dispatched).toBe(when === "before" ? 0 : 1);
+  } finally {
+    await client.close();
+    session.close();
+  }
+});

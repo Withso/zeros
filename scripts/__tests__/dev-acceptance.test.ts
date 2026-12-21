@@ -592,3 +592,19 @@ it.each(["revision and generation", "generation only"])("never targets a replace
   expect(s.calls).not.toContain("zeros_dev_down");
   expect(report.steps.down.status).not.toBe("passed");
 });
+
+it("binds the live run signal to preview admission but keeps its receipt for independent cleanup", async () => {
+  const s = scenario();
+  const stop = new AbortController();
+  let admitted: AbortSignal | undefined;
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    if (name === "zeros_dev_up") {
+      admitted = signal;
+      stop.abort();
+    }
+    return s.call(name, args, signal);
+  };
+  await acceptDev({ ...s.options, signal: stop.signal, connect: async () => ({ call, close: async () => {} }) });
+  expect(admitted).toBe(stop.signal);
+  expect(s.calls.slice(-3)).toEqual(["zeros_dev_status", "zeros_dev_down", "zeros_dev_status"]);
+});
