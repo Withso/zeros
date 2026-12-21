@@ -19,7 +19,7 @@ import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
 import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
-import { managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
+import { installedManagedOpenCode, managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
@@ -164,16 +164,16 @@ const bareName = (filename: string) => basename(filename).replace(/\.exe$/i, "")
 
 /**
  * The agents this host can run for a controller. A CLI the host owner chose
- * with `zeros agents use` comes first and alone. Otherwise, as the Local
- * engine finds them: a runtime the host package ships, then the pinned
- * download in the host profile, then the CLI in the host account's standard
- * folders and then on the PATH its sessions get: the login-shell PATH without
- * relative entries or entries inside the host profile or a repository.
+ * with `zeros agents use` comes first and alone. Next comes the account's
+ * managed OpenCode installation, then packaged and profile runtimes, then
+ * standard folders and the session PATH. The PATH excludes relative entries
+ * and folders inside the host profile or a repository.
  * A script is pinned with the interpreter it runs under; an npm Codex wrapper
  * is replaced by its native binary; a Windows npm shim is never run.
  *
- * Each runtime is pinned by SHA-256 when first seen and hashed again only
- * when its file changes. A change at the same path is pinned again only when
+ * The account's managed OpenCode must keep its release digest. Other
+ * runtimes are pinned by SHA-256 when first seen and hashed again only
+ * when their files change. A change at the same path is pinned again only when
  * the file is still the host account's or root's, nothing else can write it
  * or its folders, and it still reports a version; otherwise the provider is
  * `changed` until the file there passes those checks. A CLI found only where
@@ -345,15 +345,17 @@ export class HostAgentInventory {
 
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
     const chosen = settings?.executables[provider];
+    const managed = provider === "opencode" && !chosen ? await installedManagedOpenCode(options.home) : undefined;
     if (provider === "cursor") {
       // The Cursor SDK runs inside the host process: a packaged copy is part of the host package itself.
       const packaged = options.packaged?.cursor;
       if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
     } else if (chosen) {
       runtime = { source: "override", path: chosen, observed: await observe(chosen) ?? { refused: "not-installed" } };
+    } else if (managed) {
+      runtime = { source: "managed", path: managed.executable, observed: await observe(managed.executable) ?? { changed: true } };
     } else {
       const candidates: [Source, string | undefined][] = [
-        ["managed", provider === "opencode" ? managedOpenCode(options.home) : undefined],
         ["packaged", options.packaged?.[provider]], ["managed", (options.managed ?? defaultManaged)(provider)],
       ];
       for (const [source, path] of candidates) {
@@ -460,11 +462,18 @@ export class HostAgentInventory {
     const identities = async () => (await Promise.all(files.map(file => identityOf(file).catch(() => null)))).join("\n");
     const identity = await identities();
     const pinned = this.pins.get(key);
-    if (pinned && identity === pinned.identity) return { pin: pinned, launch, changed: false, repinned: false };
+    const managed = provider === "opencode" ? managedOpenCode(this.options.home) : undefined;
+    const fixed = managed?.executable === filename;
+    if (pinned && identity === pinned.identity) {
+      if (fixed && pinned.sha256 !== managed.sha256) return { changed: true };
+      return { pin: pinned, launch, changed: false, repinned: false };
+    }
     // The launcher was already checked; a native target or interpreter is checked as well.
     for (const file of files) if (file !== filename && !await trusted(file, bareName(file)))
       return before ? { changed: true } : { refused: "untrusted-location" };
     const sha256 = await digest(launch.executable).catch(() => null);
+    // A managed file can also appear on PATH or as an explicit choice. Never probe or repin a different build there.
+    if (fixed && sha256 !== managed.sha256) return { changed: true };
     const interpreterSha256 = launch.interpreter ? await digest(launch.interpreter).catch(() => null) : undefined;
     const version = sha256 && interpreterSha256 !== null
       ? await (this.options.version ?? ((_, path) => probeVersion(this.options.home, path, searchPath)))(provider, launch.executable) : null;

@@ -17,6 +17,7 @@ describe("OpenCode 2.4.4", () => {
       expect(entry.archiveUrl).toBe(`https://registry.npmjs.org/@opencode/cli-${platform}/-/cli-${platform}-2.4.4.tgz`);
       expect(entry.integrity).toMatch(/^sha512-[a-zA-Z0-9+/]{86}==$/);
       expect(entry.executablePath).toBe("package/bin/opencode");
+      expect(entry.executableSha256).toMatch(/^[a-f0-9]{64}$/);
     }
   });
 
