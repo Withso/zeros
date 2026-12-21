@@ -671,6 +671,7 @@ export class RemoteHostsService {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
     }
+    if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) this.draftStreams.delete(hostId);
     if (this.suspensions !== suspensions) {
       // A revalidation started while it connected: its sync may have been dropped, so this session is never handed out.
       if (outcome.ok) outcome.session.close();
@@ -685,7 +686,9 @@ export class RemoteHostsService {
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
       this.draftStreams.set(hostId, stream);
-      void session.ended.then(() => {
+      void session.ended.then(reading => {
+        if (this.draftStreams.get(hostId) === stream && remoteHostStateBlocksExecution(reading.state))
+          this.draftStreams.delete(hostId);
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
         if (this.generation !== generation || this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
@@ -797,6 +800,7 @@ export class RemoteHostsService {
         promptTarget: { chatId, bindingGeneration },
       })).ok,
       pending: () => this.pending(caller, hostId),
+      stillPending: prompt => session.stillPending(prompt),
       ...(canRun ? { agents: () => this.read(caller, hostId, "agents.list", undefined, {}) } : {}),
       now: () => this.now(),
     });
@@ -810,6 +814,7 @@ export class RemoteHostsService {
       if (!active()) return null;
       const queue = controller.openPromptQueue();
       if (!queue) return null;
+      const writable = () => !!active();
       async function guard<T>(action: () => Promise<T>, refused: T) {
         try {
           if (!active()) return refused;
@@ -820,10 +825,10 @@ export class RemoteHostsService {
       return {
         list: () => guard(() => queue.list(scope), null),
         putUnsent: (draft: { operationId: string; text: string }) =>
-          guard(async () => { await queue.putUnsent(scope, draft); return true; }, false),
-        cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id), false),
+          guard(async () => { await queue.putUnsent(scope, draft, writable); return true; }, false),
+        cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
-        dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id), false),
+        dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
         deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),
       };
     } catch { return null; }

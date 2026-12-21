@@ -6,7 +6,7 @@
 // a host sends for a second read.
 
 import { readdirSync, rmSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FULL, HOST, START, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -160,6 +160,68 @@ describe("main-process draft attachments", () => {
     expect(sent).toHaveLength(count);
   });
 
+  it("refuses a pending attachment if the chat disappears during the workspace lookup", async () => {
+    const { service, h, view, current } = await open();
+    const gate = h.port.holdGets();
+    const next = service.openPromptQueue(OWNER, current);
+    await gate.entered;
+    h.port.chats.delete(view.chatId);
+    gate.release();
+    expect(await next).toBeNull();
+    expect(await service.openPromptQueue(OWNER, current)).toBeNull();
+  });
+
+  it("keeps a draft when the document closes during cancellation", async () => {
+    const { c, service, drafts, draft, current } = await open();
+    const read = c.sealing.unseal.bind(c.sealing);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const unseal = vi.spyOn(c.sealing, "unseal").mockImplementationOnce(async input => { await held; return read(input); });
+    const remove = drafts.cancelUnsent(draft.operationId);
+    await until(() => unseal.mock.calls.length > 0, "cancellation to open the queue");
+    service.contentsEnded(OWNER.contents);
+    release();
+    expect(await remove).toBe(false);
+    expect(service.setEnabled(RELOADED, true)).toMatchObject({ enabled: true });
+    expect(await service.connect(RELOADED, HOST)).toMatchObject({ ok: true });
+    const next = await service.openPromptQueue(RELOADED, current);
+    expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it.each(["edit", "claim"] as const)("abandons a draft %s if resync retires its attachment during sealing", async action => {
+    const { c, h, service, drafts, draft, current } = await open();
+    const write = c.sealing.seal.bind(c.sealing);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const seal = vi.spyOn(c.sealing, "seal").mockImplementationOnce(async value => { await held; return write(value); });
+    const editing = action === "edit" ? drafts.putUnsent({ ...draft, text: "obsolete" }) : drafts.deliver();
+    await until(() => seal.mock.calls.length > 0, "draft update to reach sealing");
+    expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
+    release();
+    expect(await editing).toEqual(action === "edit" ? false : expect.objectContaining({ ok: false }));
+    const next = await service.openPromptQueue(OWNER, current);
+    expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
+    expect(h.port.turns.size).toBe(0);
+  });
+
+  it("does not return a permission retired while its binding is confirmed", async () => {
+    const { service, h, view, current, events } = await open();
+    const turn = await service.operate(OWNER, HOST, "AGENT_PROMPT", workspaceDestination(view.workspaceId),
+      { chatId: view.chatId, prompt: "edit" });
+    const { turnId } = turn.result as { turnId: string };
+    h.port.permission(turnId);
+    await expect.poll(async () => ((await service.pending(OWNER, HOST)).result as { requests: unknown[] }).requests.length).toBe(1);
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing permission reader");
+    const gate = h.port.holdGets();
+    const pending = reader.read({ method: "pending" });
+    await gate.entered;
+    h.port.finish(turnId);
+    await until(() => events().some(e => e.kind === "event" && e.event.kind === "done"), "the end of the turn");
+    gate.release();
+    expect(await pending).toEqual({ ok: true, value: { method: "pending", permissions: [] } });
+  });
+
   it("limits the portable permission list to the current chat and refuses a retired binding", async () => {
     const { service, h, current, view } = await open();
     const destination = workspaceDestination(view.workspaceId);
@@ -239,12 +301,15 @@ describe("main-process draft attachments", () => {
   });
 
   it("drops a sealed draft read when the grant is revoked", async () => {
-    const { drafts, h, c, host, draft } = await open();
+    const { drafts, h, c, host, draft, service } = await open();
     h.controllers.revoke(host.controllerId);
     await until(() => c.controller.status(HOST).reading?.state === "access-revoked", "the controller revocation");
     expect(await drafts.list()).toBeNull();
     expect(await drafts.putUnsent(draft)).toBe(false);
     expect(await drafts.deliver()).toMatchObject({ ok: false });
+    await h.transport.stop();
+    expect(await service.connect(OWNER, HOST)).toMatchObject({ ok: false });
+    expect(await drafts.list()).toBeNull();
     expect(h.port.turns.size).toBe(0);
   });
 

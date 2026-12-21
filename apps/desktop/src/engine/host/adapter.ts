@@ -1301,15 +1301,16 @@ export class HostAdapter {
     }
     if (operation === "workspace.get") {
       const { promptTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
+      if (promptTarget?.bindingGeneration !== undefined && binding.generation !== promptTarget.bindingGeneration)
+        return refuse("binding-changed");
+      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
       if (promptTarget) {
-        if (promptTarget.bindingGeneration !== undefined && binding.generation !== promptTarget.bindingGeneration) return refuse("binding-changed");
         if (await this.deps.port.chatWorkspace(promptTarget.chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
         const current = this.recheck(session, "read", target, binding.workspaceId);
         if (!current.ok) return refuse(current.reason);
       }
-      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
-      const after = this.recheck(session, "read", target, binding.workspaceId);
-      if (!after.ok) return refuse(after.reason);
       if (!view) return refuse("unknown-workspace");
       const result = workspaceResult(binding.workspaceId, view, binding.repositoryId);
       if (promptTarget && promptTarget.bindingGeneration === undefined) {

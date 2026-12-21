@@ -9,6 +9,7 @@ interface ChatReads {
   current(): RemoteScope | undefined;
   confirm(): Promise<boolean>;
   pending(): Promise<RemoteCallResult>;
+  stillPending(prompt: RemoteHostPrompt): boolean;
   agents?: () => Promise<RemoteCallResult>;
   now(): number;
 }
@@ -42,7 +43,8 @@ export async function openHostReader(scope: RemoteScope, reads: ChatReads) {
         const { requests } = result.result as { requests: RemoteHostPrompt[] };
         const now = reads.now();
         const permissions = requests
-          .filter(p => p.kind === "permission" && p.workspaceId === scope.workspaceId && p.chatId === scope.chatId && p.expiresAt > now)
+          .filter(p => p.kind === "permission" && p.workspaceId === scope.workspaceId && p.chatId === scope.chatId &&
+            p.expiresAt > now && reads.stillPending(p))
           .map(({ requestId, turnId, resolverEpoch, expiresAt }) => ({ permissionId: requestId, turnId, resolverEpoch, expiresAt }));
         return reply({ method, permissions });
       }

@@ -2139,7 +2139,7 @@ export class RemoteHostSession {
       const confirmed = await this.read("workspace.get", destination, { promptTarget: { bindingGeneration, chatId } });
       const changedTarget = check();
       if (changedTarget || !confirmed.ok) return changedTarget ?? confirmed;
-      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text)) return refuse("superseded");
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check())) return refuse("superseded");
       const before = check();
       if (before) return before;
       // Keep the original payload digest for receipts created before generation checks.
@@ -2386,6 +2386,10 @@ export class RemoteHostSession {
     if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
     this.retirePrompt(requestId);
     return { ok: true, result: parsed.data };
+  }
+
+  stillPending(prompt: RemoteHostPrompt): boolean {
+    return !this.closed && isDeepStrictEqual(this.prompts.get(prompt.requestId), prompt);
   }
 
   /** The host's authoritative list of this controller's unanswered prompts. */
