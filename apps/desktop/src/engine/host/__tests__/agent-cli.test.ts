@@ -36,11 +36,14 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     writeFileSync(join(home, "package", "bin", "opencode"), source);
     const tar = execFileSync("tar", ["-czf", "-", target!.executablePath], { cwd: home });
     const original = target!.integrity;
+    const executableSha256 = target!.executableSha256;
+    target!.executableSha256 = createHash("sha256").update(source).digest("hex");
     target!.integrity = "sha512-" + createHash("sha512").update(tar).digest("base64");
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array(tar)));
-    onTestFinished(() => { target!.integrity = original; fetch.mockRestore(); });
+    onTestFinished(() => { target!.integrity = original; target!.executableSha256 = executableSha256; fetch.mockRestore(); });
     const install = () => agentCli(["install", "opencode"], options);
-    return { home, options, bin, lines, source, fetch, install };
+    const file = join(home, ".zeros-host", "agent-runtimes", "opencode", version, process.platform + "-" + process.arch, target!.executablePath);
+    return { home, options, bin, lines, source, fetch, install, file };
   }
 
   it("installs once on request and uses the same verified runtime for discovery and login", async () => {
@@ -61,6 +64,78 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(entry).toMatchObject({ runtime: { source: "managed", version: openCodeRuntime.version }, unavailable: [] });
     expect(await agentCli(["login", "opencode"], options)).toBe(0);
     expect(readFileSync(join(home, "argv"), "utf8").trim()).toBe("auth login --standalone");
+  });
+
+  it("does not publish a staged executable that disagrees with the member pin and can retry cleanly", async () => {
+    const { install, file, fetch } = prepare();
+    const expected = target!.executableSha256;
+    target!.executableSha256 = "0".repeat(64);
+    expect(await install()).toBe(1);
+    expect(() => statSync(file)).toThrow();
+    target!.executableSha256 = expected;
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses changed managed bytes before install, status or login even when the version still matches", async () => {
+    const { options, home, fetch, install, source, file } = prepare();
+    expect(await install()).toBe(0);
+    const marker = join(home, "probed");
+    chmodSync(file, 0o700);
+    writeFileSync(file, source.replace("#!/bin/sh", `#!/bin/sh\ntouch "${marker}"`));
+    chmodSync(file, 0o555);
+    expect(await install()).toBe(1);
+    expect(await agentCli(["status", "opencode"], options)).toBe(1);
+    expect(await agentCli(["login", "opencode"], options)).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(() => statSync(marker)).toThrow();
+  });
+
+  it("does not switch to another CLI when an existing managed installation loses execute permission", async () => {
+    const { options, bin, home, source, file, install, fetch } = prepare();
+    expect(await install()).toBe(0);
+    const other = join(bin, "opencode");
+    writeFileSync(other, source, { mode: 0o700 });
+    chmodSync(file, 0o444);
+    expect(await install()).toBe(1);
+    expect(await agentCli(["login", "opencode"], options)).toBe(1);
+    const inventory = new HostAgentInventory({ home, searchPath: async () => "", signIn: async () => "configured",
+      search: async name => ({ filename: name === "opencode" ? other : null, untrusted: false }), managed: () => undefined });
+    await inventory.list();
+    expect(inventory.runtime("opencode")).toBeUndefined();
+    expect(inventory.signInTarget("opencode")).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await agentCli(["use", "opencode", other], options)).toBe(0);
+    expect(await install()).toBe(0);
+    inventory.invalidate();
+    await inventory.list();
+    expect(inventory.runtime("opencode")?.executable).toBe(other);
+  });
+
+  it("keeps a managed executable pinned across refresh and restart, including discovery of the same path", async () => {
+    const { home, source, install, file } = prepare();
+    expect(await install()).toBe(0);
+    const version = vi.fn(async () => openCodeRuntime.version);
+    const signIn = vi.fn(async () => "configured" as const);
+    const load = () => new HostAgentInventory({ home, version, signIn, searchPath: async () => "", managed: () => undefined,
+      search: async name => ({ filename: name === "opencode" ? file : null, untrusted: false }) });
+    const prior = load();
+    await prior.list();
+    expect(prior.runtime("opencode")?.executable).toBe(file);
+    version.mockClear();
+    signIn.mockClear();
+    chmodSync(file, 0o700);
+    writeFileSync(file, source + "\n");
+    chmodSync(file, 0o555);
+    prior.invalidate();
+    for (const inventory of [prior, load()]) {
+      const row = (await inventory.list()).agents.find(agent => agent.provider === "opencode");
+      expect(row?.unavailable).toContain("changed");
+      expect(inventory.signInTarget("opencode")).toBeUndefined();
+      expect(inventory.runtime("opencode")).toBeUndefined();
+    }
+    expect(version).not.toHaveBeenCalled();
+    expect(signIn).not.toHaveBeenCalled();
   });
 
   it("retains a trusted installation and refuses a broken explicit selection without switching", async () => {

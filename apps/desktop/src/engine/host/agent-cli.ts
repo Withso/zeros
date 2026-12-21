@@ -7,6 +7,7 @@ import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
+import { verifiedExecutable } from "./pinned-executable";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
@@ -85,8 +86,17 @@ export async function locate(home: string, name: string) {
 const openCode = { id: "opencode", runtime: openCodeRuntime };
 
 export function managedOpenCode(home: string) {
-  if (!openCodeRuntime.targets[process.platform + "-" + process.arch]) return undefined;
-  return acpRuntimeLocation(openCode, dirname(hostAgentSettingsFile(home))).executable;
+  const target = openCodeRuntime.targets[process.platform + "-" + process.arch];
+  if (!target) return undefined;
+  const { root, executable } = acpRuntimeLocation(openCode, dirname(hostAgentSettingsFile(home)));
+  return { root, executable, sha256: target.executableSha256 };
+}
+
+// The platform directory is published atomically. A broken installation there still takes precedence over PATH.
+export async function installedManagedOpenCode(home: string) {
+  const managed = managedOpenCode(home);
+  if (!managed) return undefined;
+  return lstat(managed.root).then(() => managed, (error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : managed);
 }
 
 async function openCodeChoice(home: string) {
@@ -95,8 +105,11 @@ async function openCodeChoice(home: string) {
     if (!await trustedExecutable(chosen, basename(chosen).replace(/\.exe$/i, ""))) throw new Error("Unavailable selection");
     return chosen;
   }
-  const managed = managedOpenCode(home);
-  if (managed && await trustedExecutable(managed, "opencode")) return managed;
+  const managed = await installedManagedOpenCode(home);
+  if (managed) {
+    if (!await trustedExecutable(managed.executable, "opencode")) throw new Error("Unavailable managed installation");
+    return managed.executable;
+  }
   return locate(home, "opencode");
 }
 
@@ -127,12 +140,19 @@ async function prepareInstall(home: string, base: string) {
 async function installOpenCode(io: IO) {
   try {
     const existing = await openCodeChoice(io.home);
+    const managed = managedOpenCode(io.home);
     const base = dirname(hostAgentSettingsFile(io.home));
     if (!existing) await prepareInstall(io.home, base);
     const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-install-"));
     try {
       const result = await resolveAcpRuntime(openCode, existing ?? undefined, undefined, {
-        dataDir: base, cwd: scratch, trusted: file => trustedOpenCode(file, "/usr/bin:/bin"),
+        dataDir: base, cwd: scratch,
+        async trusted(file) {
+          if (!await trustedOpenCode(file, "/usr/bin:/bin")) return false;
+          // The archive check covers extraction only. Check the member before probing either staging or a reused installation.
+          if (managed && (!existing || existing === managed.executable)) verifiedExecutable({ executable: file, sha256: managed.sha256 })();
+          return true;
+        },
       });
       if (result.version !== openCodeRuntime.version)
         throw new Error("Incompatible installation");
@@ -178,6 +198,9 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       : { PATH: (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin" };
     if (!paths) return 1;
     if (provider === "opencode" && !await trustedOpenCode(executable, paths.PATH)) return 1;
+    const managed = provider === "opencode" ? managedOpenCode(io.home) : undefined;
+    const recheck = managed?.executable === executable ? verifiedExecutable(managed) : undefined;
+    recheck?.();
     const homes = provider === "opencode" ? hostProviderHomes() : undefined;
     const env = { ...paths, ...homes, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
       ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true" }),
@@ -191,6 +214,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       if (provider === "opencode" ? version !== openCodeRuntime.version : !antigravitySupportsUsage(version))
         throw new Error("Unsupported CLI");
     }
+    recheck?.();
     if (login) {
       if (provider === "cursor") io.out("This signs in to Cursor CLI only. The Zeros SDK connection is separate.");
       return await new Promise<number>(resolve => {
@@ -208,6 +232,10 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       ? { ...target, provider } : { ...target, provider, version });
     io.out(provider + " " + result.status);
     return ["unverified","unavailable"].includes(result.status) ? 1 : 0;
+  } catch (error) {
+    if (provider !== "opencode") throw error;
+    io.out("OpenCode could not be verified. Check the selected CLI and the managed installation.");
+    return 1;
   } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }
 }
 

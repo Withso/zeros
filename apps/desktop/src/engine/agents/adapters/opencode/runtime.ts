@@ -3,15 +3,22 @@ import type { AcpRuntimeManifest, AcpRuntimeTarget } from "../acp/descriptor";
 
 const version = "2.4.4";
 
-function target(platform: string, integrity: string): AcpRuntimeTarget {
+type OpenCodeTarget = AcpRuntimeTarget & { executableSha256: string };
+
+function target(platform: string, integrity: string, executableSha256: string): OpenCodeTarget {
   return {
     archiveUrl: `https://registry.npmjs.org/@opencode/cli-${platform}/-/cli-${platform}-${version}.tgz`,
     executablePath: "package/bin/opencode",
     integrity,
+    executableSha256,
   };
 }
 
-export const openCodeRuntime: AcpRuntimeManifest = {
+interface OpenCodeManifest extends AcpRuntimeManifest {
+  targets: Readonly<Record<string, OpenCodeTarget>>;
+}
+
+export const openCodeRuntime: OpenCodeManifest = {
   version,
   minimumVersion: OPEN_CODE_MINIMUM_VERSION,
   parseVersion(stdout) {
@@ -20,9 +27,13 @@ export const openCodeRuntime: AcpRuntimeManifest = {
     return version;
   },
   targets: {
-    "darwin-arm64": target("darwin-arm64", "sha512-byY+VGC4mANHudXNcEqlqh9AIXoZahlf+FcfAIPF59JLSw+rwjn1U8tTIzusQg0FgnZ5C2qRnLeMvqkSMgpGpw=="),
-    "darwin-x64": target("darwin-x64", "sha512-5IDzfo90/5q5I5hNK7imwEpblVyigdS1y0rk2FHemlgKfNxWnB8wAEQa5RwNCVmxsFFftVUUeozSpPD/iaXwhg=="),
-    "linux-arm64": target("linux-arm64", "sha512-gPmiO1m5jQS7efiF8x+3PfwueW6HCS94uC1cN5VLgTjH8GsQG3C5SbVdVZFFoZ704sV8Xjhj8xT3NdHeNDiPLQ=="),
-    "linux-x64": target("linux-x64", "sha512-INPN459nna3+9qIsYpbUHL/lNRNFJG8xO6F80FGoVThDp/zsuLTdMpFRvzTvAp0qjA0q4Ob5b/ZJFopyEViYRQ=="),
+    "darwin-arm64": target("darwin-arm64", "sha512-byY+VGC4mANHudXNcEqlqh9AIXoZahlf+FcfAIPF59JLSw+rwjn1U8tTIzusQg0FgnZ5C2qRnLeMvqkSMgpGpw==",
+      "851e507346b7c90b3ec50b3b7034bef03f70980f3f52dc38db3a9561856013c5"),
+    "darwin-x64": target("darwin-x64", "sha512-5IDzfo90/5q5I5hNK7imwEpblVyigdS1y0rk2FHemlgKfNxWnB8wAEQa5RwNCVmxsFFftVUUeozSpPD/iaXwhg==",
+      "783a1c1cb6460db518dd6c3bd2202616478b6516de13a3fa16d3dad2e11fdab2"),
+    "linux-arm64": target("linux-arm64", "sha512-gPmiO1m5jQS7efiF8x+3PfwueW6HCS94uC1cN5VLgTjH8GsQG3C5SbVdVZFFoZ704sV8Xjhj8xT3NdHeNDiPLQ==",
+      "e723c791a60d354708fffa446f2201548f0841fb62687dc30662bfdda44e761a"),
+    "linux-x64": target("linux-x64", "sha512-INPN459nna3+9qIsYpbUHL/lNRNFJG8xO6F80FGoVThDp/zsuLTdMpFRvzTvAp0qjA0q4Ob5b/ZJFopyEViYRQ==",
+      "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40"),
   },
 };
