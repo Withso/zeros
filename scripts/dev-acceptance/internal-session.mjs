@@ -77,12 +77,12 @@ async function consent({ json, browser, signal }) {
 }
 
 export async function authorizeDevConnection({ request = fetch, browser = openBrowser, now = Date.now, signal } = {}) {
-  const deadline = AbortSignal.timeout(300_000);
-  const signIn = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const deadline = globalThis.AbortSignal.timeout(300_000);
+  const signIn = signal ? globalThis.AbortSignal.any([signal, deadline]) : deadline;
   const json = async (url, init) => {
-    const timeout = AbortSignal.timeout(30_000);
+    const timeout = globalThis.AbortSignal.timeout(30_000);
     const response = await request(url, { ...init, redirect: "error",
-      signal: init.signal ? AbortSignal.any([timeout, init.signal]) : timeout });
+      signal: init.signal ? globalThis.AbortSignal.any([timeout, init.signal]) : timeout });
     if (!response.ok) throw new Unverified();
     return response.json();
   };
@@ -139,8 +139,8 @@ export async function authorizeDevConnection({ request = fetch, browser = openBr
 const operation = new AsyncLocalStorage();
 
 export function internalCall(client, name, args, signal) {
-  const timeout = AbortSignal.timeout(60_000);
-  const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const timeout = globalThis.AbortSignal.timeout(60_000);
+  const active = signal ? globalThis.AbortSignal.any([signal, timeout]) : timeout;
   active.throwIfAborted();
   // Once admission has left, its response is the only source of the id needed for teardown.
   const response = name === "zeros_dev_up" ? timeout : active;
@@ -151,9 +151,9 @@ export function internalCall(client, name, args, signal) {
 export function internalFetch(session, request = fetch) {
   return async (url, init = {}) => {
     if (String(url) !== internalResource) throw new Unverified();
-    const timeout = AbortSignal.timeout(60_000);
+    const timeout = globalThis.AbortSignal.timeout(60_000);
     const call = operation.getStore();
-    const signal = AbortSignal.any([timeout, init.signal, call?.response].filter(Boolean));
+    const signal = globalThis.AbortSignal.any([timeout, init.signal, call?.response].filter(Boolean));
     call?.active.throwIfAborted();
     signal.throwIfAborted();
     const headers = new Headers(init.headers);
