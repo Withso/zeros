@@ -1,16 +1,21 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
-import { groupWriteIsTrusted } from "./private-group";
-import { setHostAgentExecutable } from "./agent-settings";
+import { hostProviderHomes } from "./provider-homes";
+import { resolveAgentLaunch } from "./agent-launch";
+import { trustedExecutable, trustedPath } from "./trusted-executable";
+import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
+import { acpRuntimeLocation, resolveAcpRuntime } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
+
+export { trustedExecutable };
 
 const providers = z.enum(["claude", "codex", "cursor", "opencode", "antigravity"]);
 type Provider = z.infer<typeof providers>;
@@ -29,7 +34,7 @@ export const HOST_LOGIN_COMMANDS = {
   antigravity: ["agy", "acp", "--login"],
 } as const;
 const commands = HOST_LOGIN_COMMANDS;
-const usage = "Usage: zeros agents list [--json] | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
+const usage = "Usage: zeros agents list [--json] | install opencode | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
@@ -44,37 +49,6 @@ export function windowsGitDirs(home: string, env: Readonly<Record<string, string
     if (base && localWindowsPath(base)) dirs.add(win32.join(base, "Git", "cmd"));
   }
   return [...dirs];
-}
-
-/**
- * A regular executable reached through no folder anyone else could change:
- * every part of its real path is owned by this account or root and is not
- * writable by others, nor by its group unless this account owns it and the
- * group is this account's own private group, as `umask 002` leaves it
- * (sticky folders such as /tmp excepted). On Windows, a local file with the
- * expected name.
- */
-export async function trustedExecutable(filename: string, name: string, privateGroup: (file: { gid: number }) => boolean = groupWriteIsTrusted) {
-  try {
-    if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) return false;
-    if (await realpath(filename) !== filename) return false;
-    const info = await stat(filename);
-    if (!info.isFile()) return false;
-    if (!windows) {
-      if (!(info.mode & 0o111)) return false;
-      const self = process.getuid?.();
-      for (let path = filename; ; path = dirname(path)) {
-        const file = await stat(path);
-        if (file.uid !== 0 && file.uid !== self) return false;
-        if (!(file.isDirectory() && (file.mode & 0o1000))) {
-          if (file.mode & 0o002) return false;
-          if ((file.mode & 0o020) && !(file.uid === self && privateGroup(file))) return false;
-        }
-        if (path === dirname(path)) break;
-      }
-    }
-    return true;
-  } catch { return false; }
 }
 
 /** The standard folders a provider CLI is looked for in, in order. */
@@ -108,9 +82,72 @@ export async function locate(home: string, name: string) {
   return (await searchExecutable(name, standardExecutableDirs(home, name))).filename;
 }
 
+const openCode = { id: "opencode", runtime: openCodeRuntime };
+
+export function managedOpenCode(home: string) {
+  if (!openCodeRuntime.targets[process.platform + "-" + process.arch]) return undefined;
+  return acpRuntimeLocation(openCode, dirname(hostAgentSettingsFile(home))).executable;
+}
+
+async function openCodeChoice(home: string) {
+  const chosen = (await readHostAgentSettings(home)).executables.opencode;
+  if (chosen) {
+    if (!await trustedExecutable(chosen, basename(chosen).replace(/\.exe$/i, ""))) throw new Error("Unavailable selection");
+    return chosen;
+  }
+  const managed = managedOpenCode(home);
+  if (managed && await trustedExecutable(managed, "opencode")) return managed;
+  return locate(home, "opencode");
+}
+
+async function trustedOpenCode(file: string, searchPath: string) {
+  if (!await trustedExecutable(file, basename(file).replace(/\.exe$/i, ""))) return false;
+  const launch = await resolveAgentLaunch("opencode", file, searchPath.split(windows ? ";" : ":").filter(Boolean));
+  return typeof launch !== "string";
+}
+
+async function prepareInstall(home: string, base: string) {
+  const { root } = acpRuntimeLocation(openCode, base);
+  if (!await trustedPath(home) || (await lstat(home)).uid !== process.getuid?.()) throw new Error("Invalid home");
+  // The lock and staging directory must stay below the account's private runtime directory.
+  let folder = home;
+  for (const part of relative(home, dirname(root)).split(sep)) {
+    folder = join(folder, part);
+    try { await mkdir(folder, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    const info = await lstat(folder);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)) throw new Error("Unsafe folder");
+  }
+  const current = await lstat(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (current && !current.isDirectory()) throw new Error("Unsafe installation");
+}
+
+async function installOpenCode(io: IO) {
+  try {
+    const existing = await openCodeChoice(io.home);
+    const base = dirname(hostAgentSettingsFile(io.home));
+    if (!existing) await prepareInstall(io.home, base);
+    const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-install-"));
+    try {
+      const result = await resolveAcpRuntime(openCode, existing ?? undefined, undefined, {
+        dataDir: base, cwd: scratch, trusted: file => trustedOpenCode(file, "/usr/bin:/bin"),
+      });
+      if (result.version !== openCodeRuntime.version)
+        throw new Error("Incompatible installation");
+      io.out("OpenCode " + result.version + (existing ? " already available." : " installed.") + " Run zeros agents login opencode to sign in.");
+      return 0;
+    } finally { await rm(scratch, { recursive: true, force: true }); }
+  } catch {
+    io.out("OpenCode could not be verified. Check the selected CLI, host permissions, platform and network.");
+    return 1;
+  }
+}
+
 async function inventory(home: string) {
   return Promise.all(providers.options.map(async provider => ({
-    provider, installed: !!await locate(home, commands[provider][0]),
+    provider, installed: !!await (provider === "opencode" ? openCodeChoice(home).catch(() => undefined) : locate(home, commands[provider][0])),
   })));
 }
 
@@ -132,7 +169,7 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
 
 async function providerCommand(provider: Provider, login: boolean, io: IO) {
   const [name, ...args] = commands[provider];
-  const executable = await locate(io.home, name);
+  const executable = provider === "opencode" ? await openCodeChoice(io.home).catch(() => undefined) : await locate(io.home, name);
   if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-cli-"));
   try {
@@ -140,7 +177,9 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
     const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot)
       : { PATH: (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin" };
     if (!paths) return 1;
-    const env = { ...paths, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
+    if (provider === "opencode" && !await trustedOpenCode(executable, paths.PATH)) return 1;
+    const homes = provider === "opencode" ? hostProviderHomes() : undefined;
+    const env = { ...paths, ...homes, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
       ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true" }),
       OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
     let version = "";
@@ -148,7 +187,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       const { stdout } = await promisify(execFile)(executable, ["--version"], {
         cwd: scratch, env, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
       });
-      version = /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
+      version = provider === "opencode" ? openCodeRuntime.parseVersion?.(stdout) ?? "" : /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
       if (provider === "opencode" ? version !== openCodeRuntime.version : !antigravitySupportsUsage(version))
         throw new Error("Unsupported CLI");
     }
@@ -164,7 +203,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       io.out("Cursor SDK status requires its own credential store.");
       return 1;
     }
-    const target = { executable, home: io.home };
+    const target = { executable, home: io.home, homes };
     const result = await discoverHostCliLogin(provider === "claude" || provider === "codex"
       ? { ...target, provider } : { ...target, provider, version });
     io.out(provider + " " + result.status);
@@ -202,6 +241,7 @@ export async function agentCli(args: readonly string[], io = stdio()) {
     io.out(name ? JSON.stringify(rows) : rows.map(row => row.provider + (row.installed ? " CLI found" : " CLI unavailable")).join("\n"));
     return 0;
   }
+  if (command === "install" && name === "opencode" && args.length === 2) return installOpenCode(io);
   const parsed = providers.safeParse(name);
   if (command === "use" && parsed.success && args.length === 3) return chooseExecutable(parsed.data, args[2]!, io);
   if (!parsed.success || args.length !== 2 || (command !== "login" && command !== "status")) {

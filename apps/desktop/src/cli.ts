@@ -179,7 +179,7 @@ function showHelp() {
     local         Coordinate agents in Zeros Local workspaces
     host          Manage the foreground host (start, stop, status, grants)
     login         Sign in to a Zeros Dev preview from a terminal
-    agents        List, inspect or sign in to a host provider CLI
+    agents        List, install, inspect or sign in to a host provider CLI
     whoami        Check the signed-in CLI account
     logout        Revoke the current CLI session
     connect       Pair this computer with a Cloud chat's zc- code, serve its commands, or mirror a Dev Cloud workspace with --cloud

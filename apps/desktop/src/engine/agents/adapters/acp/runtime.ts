@@ -27,6 +27,9 @@ import type {
 } from "./descriptor";
 
 type Provider = Pick<AcpProviderDescriptor, "id" | "runtime">;
+type RuntimeContext = Pick<AcpLaunchContext, "cwd" | "executionBoundary"> & {
+  hostInstall?: { trusted(file: string): Promise<boolean> };
+};
 const installs = new Map<string, Promise<void>>();
 const execute = promisify(execFile);
 
@@ -41,12 +44,12 @@ function safePath(path: string) {
   return path;
 }
 
-export function acpRuntimeLocation(provider: Provider) {
+export function acpRuntimeLocation(provider: Provider, dataDir = zerosDataDir()) {
   const platform = process.platform + "-" + process.arch;
   const target = provider.runtime.targets[platform];
   if (!target) throw new Error("No managed runtime for " + platform);
   const parent = join(
-    zerosDataDir(),
+    dataDir,
     "agent-runtimes",
     safePath(provider.id),
     safePath(provider.runtime.version),
@@ -63,7 +66,7 @@ async function installUnderLock(
   root: string,
   target: AcpRuntimeTarget,
   provider: Provider,
-  context?: AcpLaunchContext,
+  context?: RuntimeContext,
 ) {
   const deadline = Date.now() + 360_000;
   for (;;) {
@@ -100,7 +103,7 @@ async function install(
   root: string,
   target: AcpRuntimeTarget,
   provider: Provider,
-  context?: AcpLaunchContext,
+  context?: RuntimeContext,
 ) {
   if (new URL(target.archiveUrl).protocol !== "https:")
     throw new Error("The runtime download requires HTTPS");
@@ -138,6 +141,8 @@ async function install(
     // Extract one pinned member to stdout. Archive paths and links never select a host destination.
     const tar = spawn("tar", ["-xzOf", archive, target.executablePath], {
       stdio: ["ignore", "pipe", "ignore"],
+      // Host installation must not honor checkout-supplied tools or archive options.
+      ...(context?.hostInstall && { env: { PATH: "/usr/bin:/bin" }, cwd: scratch }),
     });
     await Promise.all([
       pipeline(
@@ -208,13 +213,15 @@ async function install(
 export async function resolveAcpRuntime(
   provider: Provider,
   override?: string,
-  context?: AcpLaunchContext,
+  launch?: AcpLaunchContext,
+  host?: { dataDir: string; cwd: string; trusted(file: string): Promise<boolean> },
 ) {
+  const context: RuntimeContext | undefined = host ? { cwd: host.cwd, hostInstall: host } : launch;
   let executable = override;
   if (executable && !isAbsolute(executable))
     throw new Error("Choose an absolute ACP executable path");
   if (!executable) {
-    const location = acpRuntimeLocation(provider);
+    const location = acpRuntimeLocation(provider, host?.dataDir);
     executable = location.executable;
     try {
       await access(executable);
@@ -257,14 +264,18 @@ async function probeVersion(
   provider: Provider,
   executable: string,
   pinned: boolean,
-  context?: AcpLaunchContext,
+  context?: RuntimeContext,
 ) {
+  if (context?.hostInstall && !await context.hostInstall.trusted(executable))
+    throw new Error("Untrusted host runtime");
   const args = [...(provider.runtime.versionArgs ?? ["--version"])];
   // Version checks must not receive the chat environment, saved provider
   // credentials or inherited model API keys.
   const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    PATH: context?.hostInstall && process.platform !== "win32" ? "/usr/bin:/bin" : process.env.PATH ?? "/usr/bin:/bin",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+    OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
   };
   if (process.platform === "win32" && process.env.SystemRoot)
     env.SystemRoot = process.env.SystemRoot;

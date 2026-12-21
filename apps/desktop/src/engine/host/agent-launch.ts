@@ -2,7 +2,7 @@ import { open, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import type { RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import { resolveNpmSandboxRuntimeRoot } from "../agents/adapters/codex/binary-resolver";
-import { trustedExecutable } from "./agent-cli";
+import { trustedExecutable } from "./trusted-executable";
 
 /**
  * What a provider CLI found on the host actually runs. A native binary runs
