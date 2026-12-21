@@ -30,6 +30,7 @@ describe("Design catalog capability advertisement", () => {
           cloudWorker: false,
           cloudCommands: null,
           root: "/local",
+          local: { instanceNonce: "35ef3559-bfe6-4c0b-8f93-6ce3c3be348a" },
           framework: "unknown",
           actualPort: 1,
         },

@@ -186,8 +186,7 @@ export interface EngineReadyMessage extends BaseMessage {
   minProtocolVersion?: number;
   /** Additive cloud backend contracts available over the workspace bridge. */
   capabilities?: string[];
-  /** A cloud worker's random per-process id. A new value means the worker
-   *  restarted, so its shells are gone; a reconnect keeps the same value. */
+  /** Per-boot identity of a Local engine or Cloud worker. Reconnecting to the same process preserves it. */
   instanceId?: string;
 }
 
