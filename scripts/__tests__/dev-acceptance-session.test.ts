@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it, vi } from "vitest";
-import { authorizeDevConnection, internalFetch, internalResource } from "../dev-acceptance/internal-session.mjs";
+import { authorizeDevConnection, internalCall, internalFetch, internalResource } from "../dev-acceptance/internal-session.mjs";
 import { Unverified } from "../dev-acceptance/run.mjs";
 
 const origin = "https://internal.zeros.build";
 const metadata = {
   issuer: origin, zeros_scopes_supported: ["zeros:dev"],
+  grant_types_supported: ["authorization_code", "refresh_token"], token_endpoint_auth_methods_supported: ["none"],
   authorization_endpoint: origin + "/oauth/authorize", token_endpoint: origin + "/oauth/token",
   registration_endpoint: origin + "/oauth/register", code_challenge_methods_supported: ["S256"],
 };
@@ -60,7 +61,10 @@ function harness() {
 }
 
 it("admits only the pinned server advertising the dedicated Dev scope before asking for consent", async () => {
-  for (const override of [{ zeros_scopes_supported: undefined }, { token_endpoint: "https://example.org" }, { issuer: "https://example.org" }]) {
+  for (const override of [
+    { zeros_scopes_supported: undefined }, { token_endpoint: "https://example.org" }, { issuer: "https://example.org" },
+    { grant_types_supported: ["authorization_code"] }, { token_endpoint_auth_methods_supported: [] },
+  ]) {
     const h = harness();
     h.request.mockResolvedValueOnce(Response.json({ ...metadata, ...override }));
     await expect(h.connect()).rejects.toThrow(Unverified);
@@ -154,4 +158,40 @@ it("retires an in-flight renewal on close and rejects a stale response", async (
   await expect(pending).rejects.toThrow(Unverified);
   await expect(session.access()).rejects.toThrow(Unverified);
   expect(h.exchange).toHaveBeenCalledTimes(2);
+});
+
+it("does not dispatch a cancelled grant after a shared renewal, and keeps teardown independent", async () => {
+  const h = harness();
+  const session = await h.connect();
+  const client = new Client({ name: "test", version: "1" });
+  const calls: string[] = [];
+  const request = vi.fn(async (_url: URL, init: RequestInit) => {
+    if (init.method === "GET") return new Response(null, { status: 405 });
+    const { method, id, params } = JSON.parse(String(init.body));
+    if (method.startsWith("notifications/")) return new Response(null, { status: 202 });
+    calls.push(params.name ?? method);
+    const result = method === "initialize" ? {
+      protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    } : { content: [], structuredContent: { ok: true } };
+    return Response.json({ jsonrpc: "2.0", id, result });
+  });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(internalResource), { fetch: internalFetch(session, request) }));
+    h.advance();
+    let finish!: (value: Response) => void;
+    h.exchange.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const stop = new AbortController();
+    const grant = internalCall(client, "zeros_dev_grant", {}, stop.signal);
+    await vi.waitFor(() => expect(h.exchange).toHaveBeenCalledTimes(2));
+    stop.abort();
+    await expect(grant).rejects.toThrow();
+    const down = internalCall(client, "zeros_dev_down", {});
+    finish(Response.json(sample(2)));
+    await down;
+    expect(calls).toEqual(["initialize", "zeros_dev_down"]);
+    expect(h.exchange).toHaveBeenCalledTimes(2);
+  } finally {
+    await client.close();
+    session.close();
+  }
 });

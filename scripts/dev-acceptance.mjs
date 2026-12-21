@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { parseArgs } from "node:util";
-import { authorizeDevConnection, internalFetch, internalResource } from "./dev-acceptance/internal-session.mjs";
+import { authorizeDevConnection, internalCall, internalFetch, internalResource } from "./dev-acceptance/internal-session.mjs";
 import { fixtureGateway } from "./dev-acceptance/gateway.mjs";
 import { acceptDev, Unverified } from "./dev-acceptance/run.mjs";
 
@@ -65,7 +65,7 @@ async function connect() {
   try { await client.connect(transport, { timeout: 30_000, signal: controller.signal }); }
   catch { await close().catch(() => {}); throw new Unverified(); }
   async function call(name, args, signal) {
-    const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 60_000, signal });
+    const result = await internalCall(client, name, args, signal);
     if (result.isError || !result.structuredContent) throw new Unverified();
     return result.structuredContent;
   }

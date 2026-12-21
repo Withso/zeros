@@ -90,12 +90,24 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
     generation = preview.lease_generation;
     observedTarget = current;
   }
+  let principal;
+  async function checkCaller() {
+    const caller = await call("whoami", {});
+    if (typeof caller.principal !== "string" || !caller.principal || (principal && caller.principal !== principal) ||
+        !Array.isArray(caller.environments) || caller.environments.length !== 1 || caller.environments[0] !== "dev" ||
+        !Array.isArray(caller.grants?.dev) || !requiredTools.every(tool => caller.grants.dev.includes(tool)) ||
+        Object.entries(caller.grants).some(([name, grants]) => name !== "dev" && (!Array.isArray(grants) || grants.length)) ||
+        (full && (caller.kind !== "user" || !["zeros_dev_grant", "zeros_dev_github_assign", "zeros_dev_agent_keys_register"]
+          .every(tool => caller.grants.dev.includes(tool))))) throw new Unverified();
+    principal = caller.principal;
+  }
   let retired = false;
   const matchesMain = () => sha.test(revision.commit) && (typeof main === "function" ? main() : main) === revision.commit;
   async function currentLease() {
     if (retired || mismatched) throw new Unverified();
     try {
       signal?.throwIfAborted();
+      await checkCaller();
       const preview = await call("zeros_dev_status", { ...env, id });
       verifyRevision(preview, revision, id);
       observeTarget(preview);
@@ -110,11 +122,7 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
   try {
     await step("whoami", "dev_access_or_grants_unavailable", async () => {
       gateway = await connect();
-      const caller = await call("whoami", {});
-      if (typeof caller.principal !== "string" || !caller.principal || !Array.isArray(caller.environments) ||
-          caller.environments.length !== 1 || caller.environments[0] !== "dev" || !Array.isArray(caller.grants?.dev) ||
-          !requiredTools.every(tool => caller.grants.dev.includes(tool)) ||
-          (full && !["zeros_dev_grant", "zeros_dev_github_assign", "zeros_dev_agent_keys_register"].every(tool => caller.grants.dev.includes(tool)))) throw new Unverified();
+      await checkCaller();
     });
     if (full) await step("admission", "paid_opt_in_and_current_main_required", async () => {
       if (paid !== true || !matchesMain() || !cloudWorkspace || cloudOrganization) throw new Unverified();
@@ -137,8 +145,13 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
       for (;;) {
         signal?.throwIfAborted();
         const preview = await call("zeros_dev_status", { ...env, id });
-        verifyRevision(preview, revision, id);
-        observeTarget(preview);
+        try {
+          verifyRevision(preview, revision, id);
+          observeTarget(preview);
+        } catch (error) {
+          mismatched = true;
+          throw error;
+        }
         if (preview.status === "ready") {
           const target = targetFor(preview);
           if (full && (target.slot !== "zd-" + id || preview.prompt_delivery !== true)) throw new Unverified();
@@ -185,15 +198,13 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
         const deadline = Date.now() + Math.min(timeout, 240_000);
         for (;;) {
           if (mismatched) throw new Unverified();
-          if (full) {
-            // Down accepts only an id. Never retry against a different lease generation.
-            const latest = await gateway.call("zeros_dev_status", { ...env, id });
-            verifyRevision(latest, revision, id);
-            if (!generation) throw new Unverified();
-            observeTarget(latest);
-            if (latest.railway_slot !== observedTarget.slot ||
-                (!latest.lease_generation && !["deleted", "deleting"].includes(latest.status))) throw new Unverified();
-          }
+          // Down accepts only an id. Revalidate the full lease even after cancellation and on every retry.
+          if (!generation) throw new Unverified();
+          const latest = await gateway.call("zeros_dev_status", { ...env, id });
+          verifyRevision(latest, revision, id);
+          observeTarget(latest);
+          if (latest.railway_slot !== observedTarget.slot ||
+              (!latest.lease_generation && !["deleted", "deleting"].includes(latest.status))) throw new Unverified();
           const result = await gateway.call("zeros_dev_down", { ...env, id });
           verifyRevision(result, revision, id);
           observeTarget(result);

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -88,9 +89,12 @@ export async function authorizeDevConnection({ request = fetch, browser = openBr
   try {
     signIn.throwIfAborted();
     const metadata = await json(issuer + "/.well-known/oauth-authorization-server", { signal: signIn });
+    const supports = (values, value) => Array.isArray(values) && values.includes(value);
     if (metadata.issuer !== issuer || metadata.authorization_endpoint !== authorize || metadata.token_endpoint !== exchange ||
-        metadata.registration_endpoint !== register || !Array.isArray(metadata.zeros_scopes_supported) ||
-        !metadata.zeros_scopes_supported.includes(scope) || !metadata.code_challenge_methods_supported?.includes("S256")) throw new Unverified();
+        metadata.registration_endpoint !== register || !supports(metadata.zeros_scopes_supported, scope) ||
+        !supports(metadata.code_challenge_methods_supported, "S256") || !supports(metadata.grant_types_supported, "authorization_code") ||
+        !supports(metadata.grant_types_supported, "refresh_token") || !supports(metadata.token_endpoint_auth_methods_supported, "none"))
+      throw new Unverified();
     const { code, clientId, redirect, verifier } = await consent({ json, browser, signal: signIn });
     const issue = async (parameters, signal) => {
       const issued = now();
@@ -131,14 +135,26 @@ export async function authorizeDevConnection({ request = fetch, browser = openBr
   }
 }
 
+// SDK request cancellation need not abort a transport fetch that is still waiting for renewal.
+const operation = new AsyncLocalStorage();
+
+export function internalCall(client, name, args, signal) {
+  const timeout = AbortSignal.timeout(60_000);
+  const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  active.throwIfAborted();
+  return operation.run(active, () =>
+    client.callTool({ name, arguments: args }, undefined, { timeout: 60_000, signal: active }));
+}
+
 export function internalFetch(session, request = fetch) {
   return async (url, init = {}) => {
     if (String(url) !== internalResource) throw new Unverified();
     const timeout = AbortSignal.timeout(60_000);
-    const signal = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout;
+    const signal = AbortSignal.any([timeout, init.signal, operation.getStore()].filter(Boolean));
     signal.throwIfAborted();
     const headers = new Headers(init.headers);
     headers.set("Authorization", "Bearer " + await session.access());
+    signal.throwIfAborted();
     return request(url, { ...init, headers, redirect: "error", signal });
   };
 }
