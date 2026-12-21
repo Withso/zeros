@@ -168,13 +168,14 @@ describe("Dev dependency preparation", () => {
   it("cancels an in-flight install, releases its local lock and retries on Run", async () => {
     const f = fixture();
     f.write("installer.json", { delay: 60000 });
+    f.write("installs.jsonl", "");
     const child = f.start();
     let output = "";
     child.stdout.on("data", data => { output += data; }); child.stderr.on("data", data => { output += data; });
     const closed = new Promise<number | null>(resolve => child.on("close", resolve));
     try {
-      const deadline = Date.now() + 5000;
-      while (!f.installs().length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      const log = path.join(f.root, "installs.jsonl");
+      await expect.poll(() => fs.readFileSync(log, "utf8").endsWith("\n"), { timeout: 5000, interval: 20 }).toBe(true);
       expect(f.installs()).toHaveLength(1);
       child.kill("SIGTERM");
       expect(await closed).toBe(1);
