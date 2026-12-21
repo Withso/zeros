@@ -43,6 +43,42 @@ it("reuses the original grant operation only while running and requires a confir
   await expect(gateway.grantPro(context)).rejects.toThrow(Unverified);
 });
 
+it("keeps the same operation while a Dev grant is running beyond twelve polls", async () => {
+  const { call } = fixture();
+  let now = 1;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const pause = vi.fn(async (ms: number) => { now += ms; });
+  try {
+    const current = vi.fn(async () => {});
+    call.mockImplementation(async (_, request) => ({
+      ...request, state: call.mock.calls.length === 15 ? "applied" : "running", retry_after_seconds: 15,
+    }));
+    await fixtureGateway(call, undefined, pause).grantPro({ ...context, current });
+    expect(call).toHaveBeenCalledTimes(15);
+    expect(current).toHaveBeenCalledTimes(15);
+    expect(pause).toHaveBeenCalledTimes(14);
+    expect(new Set(call.mock.calls.map(([, request]) => request.operation_id))).toHaveLength(1);
+  } finally { clock.mockRestore(); }
+});
+
+it("stops a running grant at the time budget or if the lease changes", async () => {
+  const { call } = fixture();
+  const pause = vi.fn(async () => {});
+  call.mockImplementation(async (_, request) => ({ ...request, state: "running", retry_after_seconds: 15 }));
+  const current = vi.fn(async (): Promise<void> => { throw new Unverified(); }).mockResolvedValueOnce(undefined);
+  await expect(fixtureGateway(call, undefined, pause).grantPro({ ...context, current })).rejects.toThrow(Unverified);
+  expect(call).toHaveBeenCalledOnce();
+  expect(pause).toHaveBeenCalledOnce();
+  call.mockClear();
+  let now = 0;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    await expect(fixtureGateway(call, undefined, async (ms: number) => { now += ms; }).grantPro(context)).rejects.toThrow(Unverified);
+    expect(now).toBe(720_000);
+    expect(call).toHaveBeenCalledTimes(48);
+  } finally { clock.mockRestore(); }
+});
+
 it("assigns the Dev tester to A and creates only through the desktop after consent and readiness", async () => {
   const { seed, operator, call, desktop } = fixture();
   await seed();

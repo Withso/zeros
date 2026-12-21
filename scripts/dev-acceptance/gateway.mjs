@@ -34,24 +34,28 @@ function checkReceipt(result, request) {
 
 const owner = ({ id, generation }) => ({ environment: "dev", preview_id: id, lease_generation: generation, fixture: "a" });
 
-export function fixtureGateway(call, confirm = confirmRegistration) {
+export function fixtureGateway(call, confirm = confirmRegistration, pause = wait) {
   return {
     async fullFixtures(_id, issue) {
       return [await issue({ fixture: "a" }), await issue({ fixture: "b" })];
     },
     async grantPro(context) {
       const request = { ...owner(context), grant: "pro", operation_id: randomUUID() };
-      const deadline = Date.now() + 180_000;
-      for (let attempt = 0; attempt < 12 && Date.now() < deadline; attempt++) {
+      const deadline = Date.now() + 720_000;
+      while (Date.now() < deadline) {
         await context.current();
+        if (Date.now() >= deadline) break;
         const receipt = await call("zeros_dev_grant", request, context.signal);
         checkReceipt(receipt, request);
         if (receipt.preview_id !== context.id || receipt.operation_id !== request.operation_id ||
             receipt.fixture !== request.fixture || receipt.grant !== request.grant) throw new Unverified();
         if (["applied", "unchanged"].includes(receipt.state)) return;
         if (receipt.state !== "running") break;
-        if (receipt.retry_after_seconds === 1 || receipt.retry_after_seconds === 15)
-          await wait(receipt.retry_after_seconds * 1000, undefined, { signal: context.signal });
+        const seconds = receipt.retry_after_seconds ?? 1;
+        if (seconds !== 1 && seconds !== 15) throw new Unverified();
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await pause(Math.min(seconds * 1000, remaining), undefined, { signal: context.signal });
       }
       throw new Unverified();
     },

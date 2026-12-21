@@ -33,6 +33,18 @@ it("selects the full scenario offline and requires its own workspace and organiz
   expect(run("--cloud-workspace", "fixture title", "--cloud-organization", "fixture owner").status).toBe(1);
 });
 
+it("requires an explicit live interactive session and refuses ambiguous credentials before browser startup", () => {
+  const cli = fileURLToPath(new URL("../dev-acceptance.mjs", import.meta.url));
+  const run = (...flags: string[]) => spawnSync(process.execPath, [cli, "--dev-sign-in", ...flags], {
+    encoding: "utf8", env: { ...process.env, ZEROS_DEV_ACCEPTANCE_ACCESS_TOKEN: "test-only" },
+  });
+  expect(run().stderr).toContain("--dev-sign-in requires --live");
+  const ambiguous = run("--live");
+  expect(ambiguous.status).toBe(1);
+  expect(ambiguous.stderr).toContain("Choose one Dev connection");
+  expect(ambiguous.stderr).not.toContain("test-only");
+});
+
 function scenario(full = false) {
   const calls: string[] = [];
   const fixture = { email: "zd-test-1@zeros.build", password: "only-a-synthetic-fixture" };
@@ -50,7 +62,7 @@ function scenario(full = false) {
     if (name !== "whoami") expect(args.environment).toBe("dev");
     switch (name) {
       case "whoami":
-        return { principal: "private-caller", environments: ["dev"], grants: { dev: [
+        return { principal: "private-caller", kind: "user", environments: ["dev"], grants: { dev: [
           "zeros_dev_up", "zeros_dev_status", "zeros_dev_down", "workos_dev_sign_in_credential", "zeros_dev_grant", "zeros_dev_github_assign", "zeros_dev_agent_keys_register",
         ] } };
       case "zeros_dev_up":
@@ -86,7 +98,8 @@ function scenario(full = false) {
 it("verifies the exact preview, decrypts its synthetic fixture, and reports redacted teardown evidence", async () => {
   const s = scenario();
   const report = await acceptDev({ ...s.options, cloudWorkspace: "Cloud fixture", cloudOrganization: "Fixture organization" });
-  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "workos_dev_sign_in_credential", "zeros_dev_down", "zeros_dev_status"]);
+  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "workos_dev_sign_in_credential",
+    "zeros_dev_status", "zeros_dev_down", "zeros_dev_status"]);
   expect(s.call.mock.calls[1]![1]).not.toHaveProperty("prompt_delivery");
   expect(s.home).toHaveBeenCalledOnce();
   expect(s.cloud).toHaveBeenCalledWith("Cloud fixture", "Fixture organization");
@@ -403,7 +416,7 @@ it("rejects a mismatched health lease before sign-in and still tears down", asyn
   const s = scenario();
   s.health.mockResolvedValue({ ok: true, development: { kind: "preview", id, slot, lease: "ffffffffffff", commit: revision.commit } });
   const report = await acceptDev(s.options);
-  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "zeros_dev_down", "zeros_dev_status"]);
+  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "zeros_dev_status", "zeros_dev_down", "zeros_dev_status"]);
   expect(s.launch).not.toHaveBeenCalled();
   expect(report).toMatchObject({ status: "failed", steps: { ready: { status: "failed" }, down: { status: "passed" } } });
 });
@@ -415,6 +428,31 @@ it("reports unavailable Dev access without making an admission request", async (
   expect(s.launch).not.toHaveBeenCalled();
   expect(report).toMatchObject({ status: "unverified", steps: { whoami: { status: "unverified" } },
     receipts: { down: { status: "unverified" }, sweep: { status: "unverified" } } });
+});
+
+it.each(["alpha", "production", "service"])("refuses a conflicting %s grant before admission", async kind => {
+  const f = fullScenario();
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const result = await f.s.call(name, args, signal);
+    if (name !== "whoami") return result;
+    const caller = result as { grants: object };
+    return kind === "service" ? { ...caller, kind } : { ...caller, grants: { ...caller.grants, [kind]: ["extra"] } };
+  };
+  const report = await acceptDev({ ...f.options, connect: async () => ({ ...f.gateway, call }) });
+  expect(f.s.calls).toEqual(["whoami"]);
+  expect(report.steps.whoami.status).toBe("unverified");
+});
+
+it("rechecks a paid run's owner grants before the first turn and still cleans up after a downgrade", async () => {
+  const f = fullScenario();
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const result = await f.s.call(name, args, signal);
+    if (name === "whoami" && f.desktop.measureP0.mock.calls.length) return { ...result, grants: { dev: ["zeros_dev_down"] } };
+    return result;
+  };
+  await acceptDev({ ...f.options, connect: async () => ({ ...f.gateway, call }) });
+  expect(f.desktop.stream).not.toHaveBeenCalled();
+  expect(f.s.calls).toContain("zeros_dev_down");
 });
 
 it("does not provision a paid preview if its creator cannot register the approved providers", async () => {
@@ -539,4 +577,34 @@ it("retires the run if the clean main revision changes during fixture setup, pre
   expect(f.desktop.stream).not.toHaveBeenCalled();
   expect(report.steps.shared_workspace.status).toBe("unverified");
   expect(report.steps.down.status).toBe("passed");
+});
+
+it.each(["revision and generation", "generation only"])("never targets a replaced ordinary preview during cleanup after changing %s", async change => {
+  const s = scenario();
+  let reads = 0;
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const result = await s.call(name, args, signal);
+    if (name !== "zeros_dev_status" || args.sweep || (++reads === 1 && change === "generation only")) return result;
+    return { ...result, ...(change === "generation only" ? {} : { commit_sha: "e".repeat(40) }),
+      lease_generation: preview.lease_generation.slice(0, -1) + "2" };
+  };
+  const report = await acceptDev({ ...s.options, connect: async () => ({ call, close: async () => {} }) });
+  expect(s.calls).not.toContain("zeros_dev_down");
+  expect(report.steps.down.status).not.toBe("passed");
+});
+
+it("binds the live run signal to preview admission but keeps its receipt for independent cleanup", async () => {
+  const s = scenario();
+  const stop = new AbortController();
+  let admitted: AbortSignal | undefined;
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    if (name === "zeros_dev_up") {
+      admitted = signal;
+      stop.abort();
+    }
+    return s.call(name, args, signal);
+  };
+  await acceptDev({ ...s.options, signal: stop.signal, connect: async () => ({ call, close: async () => {} }) });
+  expect(admitted).toBe(stop.signal);
+  expect(s.calls.slice(-3)).toEqual(["zeros_dev_status", "zeros_dev_down", "zeros_dev_status"]);
 });

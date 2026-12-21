@@ -10,10 +10,16 @@ From a clean checkout on an exact published branch revision, run
 `pnpm dev:acceptance --live --report /path/to/new-report.json` only when the
 user authorizes provider operations on Dev.
 
-The live runner uses the caller's approved Zeros Internal MCP connection token
-in the private `ZEROS_DEV_ACCEPTANCE_ACCESS_TOKEN` environment variable. Use a
-Dev-scoped connection that stays valid through teardown. The runner checks
-`whoami` before admitting a preview. Install the repository dependencies and
+On a trusted Mac, add `--dev-sign-in` to authorize an interactive Dev-only
+connection in the system browser. The runner requests `zeros:dev` only when
+Internal explicitly advertises it, keeps credentials in memory, and rotates
+the token through teardown. If the connection cannot be narrowed, stop before
+allocating a preview. Revoke the test connection in Internal afterwards.
+For a separately approved short test, the existing private
+`ZEROS_DEV_ACCEPTANCE_ACCESS_TOKEN` input supports a fixed token only.
+Never combine these modes or transfer credentials to test guests.
+
+The runner checks `whoami` before admitting a preview. Install the repository dependencies and
 Playwright Chromium ahead of time. The preview needs the synthetic WorkOS
 fixture and a remote-backed Personal workspace titled `Home` with an
 available agent model. Both copies must see the same workspace from the Home
@@ -31,10 +37,11 @@ delivery again.
 For the full scenario, use an interactive Mac terminal at the clean, published
 `origin/main` revision. The preview creator needs a Dev-only human connection
 with the fixture, Pro, tester assignment and provider registration grants.
-The approved connection must remain valid through cleanup. There is no
-automatic token refresh in this runner.
+Keep access active until teardown and the provider sweep finish. If a
+refresh is interrupted, inspect the existing preview in Internal before
+starting another run.
 
-Run `pnpm dev:acceptance --live --full-e2e --allow-paid --cloud-workspace "<fixture title>" --report /path/to/new-report.json`
+Run `pnpm dev:acceptance --live --dev-sign-in --full-e2e --allow-paid --cloud-workspace "<fixture title>" --report /path/to/new-report.json`
 only for authorized paid Dev checks. Without paid opt-in the full scenario
 stops before starting a preview.
 It requests two encrypted Dev users by passing `fixture: "a"` and
@@ -97,8 +104,10 @@ preview and lease. Each tool runs twice from the same connection. The first
 call returns fixture A's desktop sign-in (`authorize_url`, `public_key`,
 `audience`), valid for five minutes. Sign fixture A in there with its
 `workos_dev_sign_in_credential` password, catch the redirect to the callback
-before it loads, wrap exactly `{state, code}` as a compact JWE for that key
-and audience, and repeat the identical call with `sign_in: {id, callback}`.
+before it loads, and encrypt exactly `{state, code, aud, iat, exp}` as a compact
+JWE using ECDH-ES and A256GCM. Set `kid` to the sign-in ID, `aud` to the
+returned audience, and use integer timestamps in seconds with a lifetime
+of at most two minutes. Repeat the identical call with `sign_in: {id, callback}`.
 If approval reports `owner_role_missing`, pass `create_owner_role: true` only
 with the owner's explicit consent. Key values are never returned, and
 teardown disposes of the preview's copies. A redeploy, a new image or
