@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser, type Page } from "@playwright/test";
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import path from "node:path";
 import { createServer, type ViteDevServer } from "vite";
 
 let browser: Browser;
 let server: ViteDevServer;
+const listener = createHttpServer();
 let origin: string;
 let cache: string;
 const organizationId = "11111111-1111-4111-8111-111111111111";
@@ -18,10 +21,12 @@ beforeAll(async () => {
   server = await createServer({
     mode: "ui-smoke", cacheDir: cache, logLevel: "error",
     define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
-    server: { host: "127.0.0.1", port: 0, hmr: false },
+    server: { middlewareMode: true, watch: null, hmr: { server: listener } },
   });
-  await server.listen();
-  const address = server.httpServer!.address();
+  listener.on("request", server.middlewares);
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
   if (!address || typeof address === "string") throw new Error("Missing browser fixture address");
   origin = `http://127.0.0.1:${address.port}`;
   browser = await chromium.launch();
@@ -30,6 +35,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   await server?.close();
+  if (listener.listening) await new Promise<void>((resolve, reject) => {
+    listener.close(error => error ? reject(error) : resolve());
+  });
   if (cache) await rm(cache, { recursive: true, force: true });
 });
 
@@ -51,6 +59,10 @@ async function blankPage() {
 }
 
 describe("BridgeProvider cold imports", () => {
+  it("leaves the default Vite port available to other worktrees", () => {
+    expect(new URL(origin).port).not.toBe("5173");
+  });
+
   it.each([
     ["Local", "/fixture/personal/worktree", null],
     ["organization-local", "/fixture/organization/worktree", organizationId],
@@ -70,7 +82,8 @@ describe("BridgeProvider cold imports", () => {
   it("restores the sidebar's persisted legacy filter on a cold load", async () => {
     const page = await browser.newPage();
     try {
-      await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?filter=active`, { waitUntil: "networkidle" });
+      await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?filter=active`);
+      await page.waitForFunction("typeof window.appSidebarState === 'function'");
       expect(await page.evaluate("window.appSidebarState().filter")).toBe("ungrouped");
     } finally { await page.close(); }
   }, 60_000);
