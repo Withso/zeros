@@ -130,6 +130,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("window", globalThis);
   setSidebarRepositoryIds("local", []);
   setSidebarWorkspaceSort("updated");
   vi.clearAllMocks();
@@ -237,8 +238,6 @@ describe("sidebar archive presentation", () => {
   it("repoints only to a workspace the View filters keep", async () => {
     setSidebarWorkspaceSort("created");
     setSidebarView({ draftOnly: true });
-    // Chats persist their drafts on a window timer.
-    vi.stubGlobal("window", globalThis);
     useWorkspaceStore.setState({
       chats: [{ id: "draft-right", folder: right.path, archived: false, createdAt: 1, title: "Draft" } as never],
     });
@@ -532,7 +531,6 @@ describe("immediate archive presentation", () => {
     const child = { ...workspace("child", 4), parentWorkspaceId: target.id };
     setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, child]);
     vi.useFakeTimers();
-    vi.stubGlobal("window", { setTimeout, clearTimeout });
     if (timedOut) {
       vi.mocked(workspaceArchive).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
       vi.mocked(workspaceGet).mockResolvedValue(result().workspace!);
@@ -549,7 +547,6 @@ describe("immediate archive presentation", () => {
 
   it("keeps a timed-out archive hidden through stale reads until exact confirmation, without a toast", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("window", { setTimeout, clearTimeout });
     vi.mocked(workspaceArchive).mockRejectedValueOnce(
       new Error("Request timeout: WORKSPACE_REQUEST"),
     );
@@ -574,7 +571,6 @@ describe("immediate archive presentation", () => {
 
   it("reveals a stopped timed-out archive only after closing the row/status race", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("window", { setTimeout, clearTimeout });
     vi.mocked(workspaceArchive).mockRejectedValueOnce(
       new Error("Request timeout: engine disconnected"),
     );
