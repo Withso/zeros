@@ -13,7 +13,10 @@ export * from "./cloud-runtime-update";
 export * from "./cloud-recovery-quiesce";
 export * from "./cloud-workspace-resources";
 import { MAX_BRIDGE_FRAME_BYTES } from "./schemas";
-import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
+import {
+  WorkspaceHistoryStateSchema as CloudV2HistoryStateSchema, WorkspaceMessageRowSchema,
+} from "./workspace-transcript";
+import { CloudV2ChatEditAckSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
 import { RepositorySetupPathSchema } from "./repository-setup";
 import { FileLinkPathListSchema, FileLinkRepositorySchema, FileLinkRoleSchema } from "./cloud-v2-file-links";
 export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./repository-setup";
@@ -190,22 +193,14 @@ export const CloudV2HistoryDigestsReplySchema = z.object({ chats: z.array(z.obje
   .refine(value => { const live = new Set(value.chats.map(chat => chat.chatId)); return !(value.deleted ?? []).some(id => live.has(id)); },
     "A chat cannot be both live and deleted");
 export type CloudV2HistoryDigestsReply = z.infer<typeof CloudV2HistoryDigestsReplySchema>;
-export const CloudV2MessageRowSchema = z.object({
-  msgId: z.string().min(1).max(256),
-  kind: z.string().max(64),
-  payload: z.string().max(1_000_000),
-  createdAt: z.number().int().nonnegative(),
-}).strict();
+export const CloudV2MessageRowSchema = WorkspaceMessageRowSchema.extend({ payload: z.string().max(1_000_000) });
 export type CloudV2MessageRow = z.infer<typeof CloudV2MessageRowSchema>;
 
 /** A chat row as `chats.list` returns it; validated by its readers. */
 const chatRow = z.object({ id: z.string().min(1).max(256) }).loose();
 
 /** A transcript cut retires older delivery bubbles, not their receipts. */
-export const CloudV2HistoryStateSchema = z.object({
-  revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  beforeEpoch: CloudV2PromptCounterSchema.refine(value => !/[^0-9]/.test(value)).optional(),
-}).strict();
+export { CloudV2HistoryStateSchema };
 export type CloudV2HistoryState = z.infer<typeof CloudV2HistoryStateSchema>;
 
 /** Durable mirror so the app can read history while the VM sleeps. */

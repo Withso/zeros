@@ -58,6 +58,26 @@ never permits an attempt on a different destination.
    queue. Only an unsent draft may be edited or cancelled offline. Claim it
    durably before dispatch, with both ends online and access revalidated.
 
+## Existing transcripts
+
+Peers can negotiate `transcript` independently from compact text `history`.
+Use this read for Local and managed Cloud conversations that carry persisted
+message IDs, kinds, serialized payloads, timestamps and optional replacement
+or live feed metadata. Keep each payload intact. If the peer lacks this
+capability, retain the existing route without converting the rows to text.
+Shared Cloud windows can include a sender for each returned message or
+opening. A null sender means attribution is unknown. An absent entry
+provides no evidence of who sent that message.
+
+A latest window can extend back to the beginning of a turn, up to 1,000
+contiguous rows. A separate `turnOpening` can sit before a gap. To read
+older messages, use the first contiguous row's `msgId` as `beforeMsgId`.
+Older pages cannot exceed the requested limit, repeat the cursor or return
+a separate opening or live feed. An empty page ends pagination. The combined
+UTF-8 payload budget is 16 MiB, including the opening. The managed mirror
+keeps its existing per-row limit. The transport still enforces its frame
+limits before decoding.
+
 ## Failure examples
 
 | Input or observation | Required handling |
