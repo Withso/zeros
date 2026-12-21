@@ -78,6 +78,7 @@ import { HOST_DIFF_LIMITS } from "../adapter";
 import type { HostGatewayFactory } from "../agent-gateway";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
+import type { AgentSessionConfigOption } from "@zeros/protocol/agent-events";
 import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
 import { describeDirectHost, itDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
@@ -1829,15 +1830,18 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       /** What the host changed on open sessions, and the models the provider's adapter lists. */
       changed: [] as string[],
       advertised: null as unknown[] | null,
+      /** The options each session reports when it opens, as an ACP provider's do. */
+      configOptions: undefined as AgentSessionConfigOption[] | undefined,
     };
     const gateway: HostSessionGateway = {
       async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
         state.opened.push({ agentId, cwd, workspaceId, cliBinary, env });
-        return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}) };
+        return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}),
+          ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       async loadSession(agentId, binding, { cwd, workspaceId, cliBinary, env }) {
         state.opened.push({ agentId, cwd, workspaceId, cliBinary, env, loaded: binding });
-        return { executionId: `session-${state.opened.length}`, providerBinding: binding };
+        return { executionId: `session-${state.opened.length}`, providerBinding: binding, ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
       async cancel(_agentId, sessionId) { state.cancels += 1; state.finish.get(sessionId)?.("cancelled"); },
@@ -1853,14 +1857,15 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     return { state, factory };
   }
 
-  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = []) {
+  async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = [],
+    agent = { provider: "claude", version: "2.1.341" }) {
     host?.release();
     host = null;
     // The pinned runtime: checked against its digest before each session opens.
     const executable = path.join(w.t, "agent-cli");
     fs.writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
     const runtime = {
-      provider: "claude", source: "installed", executable, version: "2.1.341",
+      ...agent, source: "installed", executable,
       sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
     };
     const inventory = { list: async () => ({ agents: rows, checkedAt: Date.now() }), runtime: () => runtime } as unknown as HostAgentInventory;
@@ -2071,6 +2076,102 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await a.client.close();
     } finally {
       await running.stop();
+    }
+  });
+
+  it("chooses an OpenCode chat's model from its session's own list, sends it before the next prompt, and keeps it through a restart", async () => {
+    const w = world();
+    const fake = fakeGateway();
+    fake.state.binding = { version: 1, providerId: "opencode", kind: "native", resumeId: "ses_native-1" };
+    const modelOption = (currentValue: string): AgentSessionConfigOption[] => [{
+      id: "model", name: "Model", category: "model", type: "select", currentValue,
+      options: [{ value: "opencode/big-pickle", name: "Big Pickle" }, { value: "opencode/hy4-flash-free", name: "HY4 Flash" }],
+    }];
+    fake.state.configOptions = modelOption("opencode/big-pickle");
+    const opencode = { provider: "opencode", version: "2.4.4" };
+    const row: RemoteAgentRow = {
+      provider: "opencode", installed: null, runtime: { source: "installed", version: "2.4.4", supported: true }, signIn: "signed-in",
+      allowed: true, unavailable: [],
+    };
+    const issued = { controllerId: "", secret: "" };
+    let workspaceId = "";
+    const chatId = randomUUID();
+    const connect = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
+      const choose = (name: string, params: Record<string, unknown>) =>
+        a.client.call("operate", operation(a.principal, name, workspaceDestination(workspaceId), { chatId, ...params }));
+      /** Starts a turn and waits for its prompt to reach the session. */
+      const turn = async (sessionId: string) => {
+        const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go on" }) as { turnId: string };
+        await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
+        return turnId;
+      };
+      const finish = async (sessionId: string, turnId: string) => {
+        const end = fake.state.finish.get(sessionId)!;
+        fake.state.finish.delete(sessionId);
+        end("end_turn");
+        await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+          && (frame as unknown as EventFrame).event.turnId === turnId);
+      };
+      return { a, choose, turn, finish };
+    };
+
+    const first = await served(w, undefined, fake, [row], opencode);
+    try {
+      Object.assign(issued, first.running.services.admin.issueController({ repositories: { "repo-1": AGENT } }));
+      const setup = await controllerOn(first.running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await setup.client.call("snapshot", {})).toMatchObject({ ok: true });
+      ({ workspaceId } = await setup.operate("workspace.create", repoDestination("repo-1"), { agentId: "opencode" }) as { workspaceId: string });
+      await setup.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "opencode" } });
+      await setup.client.close();
+      const { a, choose, turn, finish } = await connect(first.running);
+
+      // OpenCode has no mode a host offers, and no model list before one of its sessions opened.
+      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+
+      const started = await turn("session-1");
+      const native = new HostWorkspaceBindings(hostDbOf(first.running)).get(workspaceId)!.nativeWorkspaceId;
+      // Its model is never a variable, and no mode is asked of it.
+      expect(fake.state.opened).toEqual([{
+        agentId: "opencode", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: first.runtime.executable,
+        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1" },
+      }]);
+      expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" }))
+        .toEqual({ ok: true, result: { modelId: "opencode/hy4-flash-free", appliesTo: "next-turn" } });
+      expect(getChat(chatId)).toMatchObject({ model: "opencode/hy4-flash-free" });
+      const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
+      expect((list as { result: { agents: object[] } }).result.agents).toEqual([{ ...row, models: [
+        { id: "opencode/big-pickle", name: "Big Pickle" }, { id: "opencode/hy4-flash-free", name: "HY4 Flash" },
+      ] }]);
+      expect(fake.state.changed).toEqual([]);
+      await finish("session-1", started);
+
+      const next = await turn("session-1");
+      expect(fake.state.changed).toEqual(["model:session-1:opencode/hy4-flash-free"]);
+      await finish("session-1", next);
+      await a.client.close();
+    } finally {
+      await first.running.stop();
+    }
+
+    // The provider kept the session on the chosen model; the restarted host resumes it there and changes nothing.
+    fake.state.configOptions = modelOption("opencode/hy4-flash-free");
+    const second = await served(w, undefined, fake, [row], opencode);
+    try {
+      const { a, turn, finish } = await connect(second.running);
+      const resumed = await turn("session-2");
+      expect(fake.state.opened[1]).toMatchObject({ agentId: "opencode", loaded: fake.state.binding });
+      await finish("session-2", resumed);
+      expect(fake.state.changed).toEqual(["model:session-1:opencode/hy4-flash-free"]);
+      expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
+      await a.client.close();
+    } finally {
+      await second.running.stop();
     }
   });
 

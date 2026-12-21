@@ -1,0 +1,190 @@
+import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProviderBinding } from "@zeros/protocol/identities";
+import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
+import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
+import type { HostAgentEvent } from "../adapter";
+import { hostSessionGateway } from "../agent-gateway";
+import { HOST_MODEL_RESET_TEXT, HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "../agent-sessions";
+import { CredentialTripwire } from "../credential-tripwire";
+
+const windows = process.platform === "win32";
+const fixture = new URL("./opencode-acp-fixture.mjs", import.meta.url);
+let root: string;
+const stops: Array<() => Promise<void>> = [];
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-host-opencode-model-")));
+  if (!windows) {
+    const shell = path.join(root, "shell");
+    await writeFile(shell, '#!/bin/sh\n/bin/cat "$0.path"\n');
+    await chmod(shell, 0o755);
+    await writeFile(`${shell}.path`, "/usr/bin:/bin\n");
+    vi.stubEnv("SHELL", shell);
+  }
+  vi.stubEnv("ZEROS_USER_SETTINGS_DIR", path.join(root, "settings"));
+  vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
+  setStateRootForTesting(path.join(root, "state"));
+});
+
+afterEach(async () => {
+  await Promise.all(stops.splice(0).map(stop => stop()));
+  closeState();
+  setStateRootForTesting(null);
+  resetLoginShellPathForTests();
+  vi.unstubAllEnvs();
+  await writable(root);
+  await rm(root, { recursive: true, force: true });
+});
+
+/** The OpenCode adapter installs its permission defaults read-only; rm needs them writable again. */
+async function writable(dir: string): Promise<void> {
+  await chmod(dir, 0o700);
+  for (const entry of await readdir(dir, { withFileTypes: true }))
+    if (entry.isDirectory()) await writable(path.join(dir, entry.name));
+}
+
+/** The checkout and a pinned OpenCode runtime that answers as 2.4.4 does, through the real adapter and gateway. */
+async function checkoutAndRuntime() {
+  const checkout = path.join(root, "checkout");
+  await mkdir(checkout, { recursive: true });
+  await mkdir(path.join(root, "profile"), { recursive: true });
+  insertWorkspace({
+    id: "ws-1", organizationId: null, placement: "local", repoSlug: "repo", repoRoot: checkout, branch: "zeros/a", baseBranch: "main",
+    path: checkout, status: "in-progress", createdAt: Date.now(), lastActiveAt: Date.now(), archivedAt: null, stashRef: null,
+    prNumber: null, prState: null, prUrl: null, agentId: "fixture",
+  });
+  const executable = windows ? realpathSync.native(process.execPath) : path.join(root, "opencode");
+  if (windows) await writeFile(path.join(checkout, "acp"), `import(${JSON.stringify(fixture.href)});\n`);
+  else await writeFile(executable, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.4; exit 0; fi\nexec "${process.execPath}" "${fileURLToPath(fixture)}"\n`, { mode: 0o755 });
+  const runtime = {
+    provider: "opencode", source: "installed", executable, version: "2.4.4",
+    sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
+  } as const;
+  return { checkout, runtime };
+}
+
+/** Bindings and choices as the host profile keeps them, across a restart of the host. */
+function profileStores() {
+  const bindings = new Map<string, ProviderBinding>();
+  const choices = new Map<string, { modeId: string | null; modelId: string | null }>();
+  const keptBindings: HostSessionBindings = {
+    get: chatId => bindings.get(chatId) ?? null,
+    set: (chatId, _provider, binding) => { bindings.set(chatId, binding); },
+    clear: (chatId, _provider, binding) => { if (bindings.get(chatId) === binding) bindings.delete(chatId); },
+  };
+  const keptChoices: HostChatChoices = {
+    get: chatId => choices.get(chatId) ?? { modeId: null, modelId: null },
+    set: (chatId, choice) => { choices.set(chatId, { ...(choices.get(chatId) ?? { modeId: null, modelId: null }), ...choice }); },
+  };
+  return { bindings, choices, keptBindings, keptChoices };
+}
+
+type Call = { method: string; sessionId?: string; model?: string; configId?: string; value?: string };
+const calls = async (checkout: string): Promise<Call[]> =>
+  (await readFile(path.join(checkout, "calls.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Call);
+
+/** A host's sessions on the real gateway and OpenCode adapter, keeping chats' bindings and choices in `stores`. */
+function hostOn(checkout: string, runtime: Awaited<ReturnType<typeof checkoutAndRuntime>>["runtime"], stores: ReturnType<typeof profileStores>) {
+  const published: HostAgentEvent[] = [];
+  const sessions = new HostAgentSessions(events => hostSessionGateway({
+    profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events,
+  }), () => runtime, event => published.push(event), undefined, undefined, new CredentialTripwire(() => {}),
+  stores.keptBindings, () => {}, stores.keptChoices);
+  stops.push(() => sessions.stop());
+  const turn = async (prompt: string, chatId = "chat-1") => {
+    const turnId = randomUUID();
+    expect(sessions.start({ chatId, turnId, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt, authorize: () => true }))
+      .toBe(true);
+    await vi.waitFor(() => expect(published.some(event => event.kind === "done" && event.turnId === turnId)).toBe(true), { timeout: 15_000 });
+    // Everything the turn said: the host's own notices and failure texts, then the provider's reply.
+    return published.flatMap(event => event.turnId !== turnId ? []
+      : event.kind === "text" ? [event.text]
+      : event.kind === "update" && event.update.sessionUpdate === "agent_message_chunk" ? [event.update.text] : []).join("");
+  };
+  return { sessions, turn };
+}
+
+describe("an OpenCode chat's model on a host", () => {
+  it("lists the models its session offers, sends the chosen one before the prompt, refuses unlisted ones, and keeps it through a host restart", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime();
+    const stores = profileStores();
+    const host = () => hostOn(checkout, runtime, stores);
+
+    const first = host();
+    // Nothing has listed OpenCode's models since this host started, so none can be chosen yet; no mode is choosable.
+    expect(await first.sessions.models("opencode")).toBeNull();
+    expect(await first.sessions.chooseModel("chat-1", "opencode", "opencode/hy4-flash-free")).toBe("not-available");
+    expect(first.sessions.chooseMode("chat-1", "opencode", "plan")).toBe("not-available");
+
+    expect(await first.turn("hello")).toBe("Answered by opencode/big-pickle");
+    expect(await first.sessions.models("opencode")).toEqual([
+      { id: "opencode/big-pickle", name: "opencode/big-pickle" },
+      { id: "opencode/deepseek-v4.1-flash-free", name: "opencode/deepseek-v4.1-flash-free" },
+      { id: "opencode/hy4-flash-free", name: "opencode/hy4-flash-free" },
+    ]);
+    // A model the session doesn't offer is refused here and never reaches the provider.
+    expect(await first.sessions.chooseModel("chat-1", "opencode", "nope/not-a-model")).toBe("invalid");
+    expect(stores.choices.get("chat-1")?.modelId ?? null).toBeNull();
+    expect(await first.sessions.chooseModel("chat-1", "opencode", "opencode/hy4-flash-free")).toBe("saved");
+
+    expect(await first.turn("again")).toBe("Answered by opencode/hy4-flash-free");
+    const sent = await calls(checkout);
+    expect(sent.filter(call => call.method === "session/set_config_option")).toEqual([
+      expect.objectContaining({ configId: "model", value: "opencode/hy4-flash-free" }),
+    ]);
+    expect(sent.filter(call => call.method !== "session/set_config_option").map(call => call.method))
+      .toEqual(["session/new", "session/prompt", "session/prompt"]);
+    expect(sent.at(-1)).toMatchObject({ method: "session/prompt", model: "opencode/hy4-flash-free" });
+
+    // Back to the default: the session moves to the model a new OpenCode session started on.
+    expect(await first.sessions.chooseModel("chat-1", "opencode", null)).toBe("saved");
+    expect(await first.turn("default")).toBe("Answered by opencode/big-pickle");
+    expect(await first.sessions.chooseModel("chat-1", "opencode", "opencode/deepseek-v4.1-flash-free")).toBe("saved");
+    expect(await first.turn("deepseek")).toBe("Answered by opencode/deepseek-v4.1-flash-free");
+    await first.sessions.stop();
+    const before = (await calls(checkout)).length;
+
+    // A restarted host resumes the chat's provider session on the chat's model, before it has listed any.
+    const second = host();
+    expect(await second.sessions.models("opencode")).toBeNull();
+    const resumed = await second.turn("after restart");
+    expect(resumed).toBe("Answered by opencode/deepseek-v4.1-flash-free");
+    expect((await calls(checkout)).slice(before).map(call => call.method))
+      .toEqual([expect.stringMatching(/^session\/(resume|load)$/), "session/prompt"]);
+    expect(await second.sessions.chooseModel("chat-1", "opencode", "nope/not-a-model")).toBe("invalid");
+    expect(stores.choices.get("chat-1")?.modelId).toBe("opencode/deepseek-v4.1-flash-free");
+  }, 90_000);
+
+  it("checks a choice saved before a restart against the list the provider gives when its session opens", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime();
+    const stores = profileStores();
+    stores.choices.set("retired", { modeId: null, modelId: "opencode/retired-model" });
+    stores.choices.set("listed", { modeId: null, modelId: "opencode/hy4-flash-free" });
+    const host = hostOn(checkout, runtime, stores);
+
+    // A model the provider no longer lists: the turn says so, runs on the default, and the choice is forgotten.
+    expect(await host.turn("hello", "retired")).toBe(`${HOST_MODEL_RESET_TEXT}Answered by opencode/big-pickle`);
+    expect(stores.choices.get("retired")?.modelId).toBeNull();
+    // One it still lists is given to the new session before its first prompt.
+    expect(await host.turn("hello", "listed")).toBe("Answered by opencode/hy4-flash-free");
+    expect((await calls(checkout)).map(call => call.method === "session/set_config_option" ? `${call.configId}=${call.value}` : call.method)).toEqual([
+      "session/new", "session/prompt", "session/new", "model=opencode/hy4-flash-free", "session/prompt",
+    ]);
+
+    // The account stops offering a model after the host listed it: the next session's own list decides, and the
+    // model is never sent for the provider to refuse.
+    await writeFile(path.join(checkout, "opencode-models.json"), JSON.stringify(["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]));
+    stores.choices.set("dropped", { modeId: null, modelId: "opencode/hy4-flash-free" });
+    const sent = (await calls(checkout)).length;
+    expect(await host.turn("hello", "dropped")).toBe(`${HOST_MODEL_RESET_TEXT}Answered by opencode/big-pickle`);
+    expect(stores.choices.get("dropped")?.modelId).toBeNull();
+    expect((await calls(checkout)).slice(sent).map(call => call.method)).toEqual(["session/new", "session/prompt"]);
+    expect(await host.sessions.chooseModel("dropped", "opencode", "opencode/hy4-flash-free")).toBe("invalid");
+  }, 60_000);
+});
