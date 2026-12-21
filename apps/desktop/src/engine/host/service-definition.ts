@@ -29,6 +29,15 @@ const hasControl = (value: string) => [...value].some(c => c.charCodeAt(0) < 0x2
 
 export const hostServiceLabel = (profileId: string) => "build.zeros.host." + profileId;
 
+export function hostServiceSpec(root: string, config: { profileId: string; node: string; launcher: string }): ServiceSpec {
+  return {
+    label: hostServiceLabel(config.profileId), description: "Zeros host",
+    program: config.node, args: ["--no-global-search-paths", config.launcher, "host", "service", "run", "--profile", root],
+    workingDirectory: root, logDirectory: path.join(root, "logs"),
+    mounts: [root],
+  };
+}
+
 /** Refuses values a definition cannot carry safely: relative paths, control characters, an unusual label. */
 export function assertServiceSpec(spec: ServiceSpec, platform: NodeJS.Platform = process.platform): void {
   const abs = platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute;

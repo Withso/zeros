@@ -139,6 +139,7 @@ export interface RemoteControllerDeps {
   promptQueue?: () => StoredPromptQueue;
   open: OpenCarrier;
   openLocal?: (profileId: string) => AdmittedChannel | null;
+  discoverLocalProfile?: () => string | null;
   now?: () => number;
   /** Spreads Connects after the Relay's daily reset. */
   random?: () => number;
@@ -769,6 +770,10 @@ export class RemoteHostController {
       this.pairing.delete(run);
       given.signal?.removeEventListener("abort", stop);
     }
+  }
+
+  discoverLocalProfile(): string | null {
+    return this.deps.discoverLocalProfile?.() ?? null;
   }
 
   private openLocal(profileId: string) {

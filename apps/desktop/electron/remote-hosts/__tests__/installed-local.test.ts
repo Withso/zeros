@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { inspectProfileOwner } from "../../../src/engine/profile-owner";
-import { hostServiceLabel, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
+import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
 import { accountControllerProfile } from "../controller-identity";
 import { internalController } from "../internal-controller";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
@@ -25,10 +25,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
     const dir = join(folder, mac ? "Library/LaunchAgents" : ".config/systemd/user");
     const file = join(dir, label + (mac ? ".plist" : ".service"));
     mkdirSync(dir, { recursive: true });
-    const definition = (mac ? launchdPlist : systemdUnit)({
-      label, description: "Zeros host", program: node, workingDirectory: profile, logDirectory: join(profile, "logs"),
-      args: ["--no-global-search-paths", script, "host", "service", "run", "--profile", profile],
-    });
+    const definition = (mac ? launchdPlist : systemdUnit)(hostServiceSpec(profile, { profileId, node, launcher: script }));
     writeFileSync(file, definition);
     vi.stubEnv("HOME", folder);
     const sealing = fixtureSealing();
@@ -46,7 +43,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
       return { home, app, controller, events };
     };
     const pair = async ({ app, events }: ReturnType<typeof open>, grants: string, ...args: string[]) => {
-      const { pairingId } = app.startPairing(caller, { carrier: "local", profileId, controllerName: "Desktop" });
+      const { pairingId } = app.startPairing(caller, { carrier: "local", discover: true, controllerName: "Desktop" });
       const step = () => events.find(e => e.kind === "pairing" && e.pairingId === pairingId && e.progress.step !== "connecting");
       await expect.poll(step, { timeout: 5000 }).toBeDefined();
       const shown = step();
@@ -61,11 +58,15 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
     };
     const first = open("first");
     const wrong = randomUUID();
-    writeFileSync(join(dir, hostServiceLabel(wrong) + (mac ? ".plist" : ".service")), definition.replaceAll(profileId, wrong));
+    const extra = join(dir, hostServiceLabel(wrong) + (mac ? ".plist" : ".service"));
+    writeFileSync(extra, definition.replaceAll(profileId, wrong));
+    const discover = { carrier: "local", discover: true, controllerName: "Desktop" } as const;
+    expect(first.app.startPairing(caller, discover)).toEqual({ ok: false, reason: "profile-required" });
     const mismatch = first.app.startPairing(caller, { carrier: "local", profileId: wrong, controllerName: "Desktop" });
     await expect.poll(() => first.events.find(e => e.kind === "pairing" && e.pairingId === mismatch.pairingId && e.progress.step === "failed"))
       .toMatchObject({ progress: { reason: "wrong-profile" } });
     expect(first.controller.paired()).toEqual([]);
+    unlinkSync(extra);
     await pair(first, "read edit create-workspace run-agent terminal");
     const created = await first.app.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
     const { workspaceId } = created.result as { workspaceId: string };

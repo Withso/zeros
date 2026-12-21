@@ -641,7 +641,7 @@ describe("remote_hosts_* Add a Mac", () => {
   const ALIAS = "zeros-00000000-0000-4000-8000-000000000009";
 
   /** A fixture controller whose pairing waits until the test answers it. */
-  function pairingService() {
+  function pairingService(discoverLocalProfile: () => string | null = () => null) {
     const calls = { pairs: [] as unknown[], forgot: [] as string[], abandoned: [] as string[], recovered: [] as string[] };
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: ["read"] })],
@@ -649,6 +649,7 @@ describe("remote_hosts_* Add a Mac", () => {
       status: () => ({ paired: true, connected: false, reading: null }),
       pendingPairings: () => [],
       pendingRelayPairings: () => [],
+      discoverLocalProfile,
       pair: (input: unknown) => {
         calls.pairs.push(input);
         return new Promise(() => {});
@@ -673,7 +674,28 @@ describe("remote_hosts_* Add a Mac", () => {
     return calls;
   }
 
-  it("accepts only a registered profile id for same-machine pairing, with the same owner gate", async () => {
+  it("discovers a Local profile only for the enabled owner and pairs against the exact selected ID", async () => {
+    const discover = vi.fn((): string | null => HOST);
+    const calls = pairingService(discover);
+    const request = { carrier: "local", discover: true, controllerName: "Desktop" };
+    expect(await remoteHostsPair(request, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    await remoteHostsFeature({ enabled: true }, from(app));
+    expect(await remoteHostsPair(request, from(contents()))).toMatchObject({ ok: false });
+    for (const extra of [{ profileId: HOST }, { path: "/tmp/host" }, { socket: "/tmp/socket" }, { discover: false }])
+      await expect(async () => remoteHostsPair({ ...request, ...extra }, from(app))).rejects.toThrow("Invalid remote host request");
+    expect(discover).not.toHaveBeenCalled();
+    expect(calls.pairs).toEqual([]);
+    discover.mockReturnValueOnce(null);
+    expect(await remoteHostsPair(request, from(app))).toEqual({ ok: false, reason: "profile-required" });
+    expect(calls.pairs).toEqual([]);
+    const result = await remoteHostsPair(request, from(app));
+    expect(result).toMatchObject({ ok: true });
+    expect(JSON.stringify(result)).not.toContain(HOST);
+    expect(calls.pairs).toMatchObject([{ carrier: "local", profileId: HOST, controllerName: "Desktop" }]);
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts an explicit profile ID for same-machine pairing with the same owner gate", async () => {
     const calls = pairingService();
     const request = { carrier: "local", profileId: HOST, controllerName: "Desktop" };
     expect(await remoteHostsPair(request, from(app))).toEqual({ ok: false, reason: "feature-off" });
