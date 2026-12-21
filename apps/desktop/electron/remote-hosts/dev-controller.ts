@@ -1,16 +1,8 @@
-import { app, safeStorage } from "electron";
-import { safeStorageSealing } from "./controller-identity";
+import { macController } from "./dev-direct-controller";
 import { internalController } from "./internal-controller";
 import type { TestRelayTarget } from "./relay-target";
-import type { RemoteHostsServiceDeps } from "./service";
 
 declare const __ZEROS_INTERNAL_RELAY_TARGET__: TestRelayTarget;
 
-export const applicationController: RemoteHostsServiceDeps["controller"] = account => {
-  if (process.platform !== "darwin" || !app.isReady()) return null;
-  try {
-    return internalController(app.getPath("userData"), account, safeStorageSealing(safeStorage), __ZEROS_INTERNAL_RELAY_TARGET__);
-  } catch {
-    return null;
-  }
-};
+export const applicationController = macController((userData, account, sealing) =>
+  internalController(userData, account, sealing, __ZEROS_INTERNAL_RELAY_TARGET__));

@@ -9,12 +9,14 @@ import type { TestRelayTarget } from "./relay-target";
 const STAGING_ORIGIN = /^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/;
 
 /** Never let a runtime environment variable enable network admission in a shipped build. */
-export function controllerBuild(channel?: string, port?: string, origin?: string): Pick<BuildOptions, "plugins" | "define"> {
-  if (port === undefined && origin === undefined) return {};
-  if (channel !== "dev" || (port !== undefined && origin !== undefined))
-    throw new Error("The internal controller requires a Dev build and exactly one Relay: a loopback port or the staging origin.");
-  let target: TestRelayTarget;
-  if (port !== undefined) {
+export function controllerBuild(channel?: string, port?: string, origin?: string, direct?: string): Pick<BuildOptions, "plugins" | "define"> {
+  if (port === undefined && origin === undefined && direct === undefined) return {};
+  if (channel !== "dev" || [port, origin, direct].filter(value => value !== undefined).length !== 1)
+    throw new Error("Choose one internal host configuration for a Dev build.");
+  let target: TestRelayTarget | undefined;
+  if (direct !== undefined) {
+    if (direct !== "1") throw new Error("Set ZEROS_INTERNAL_DIRECT_HOSTS to 1 to enable Local and SSH.");
+  } else if (port !== undefined) {
     if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
       throw new Error("The internal controller requires a Dev build and a loopback port.");
     target = { port: Number(port) };
@@ -23,12 +25,12 @@ export function controllerBuild(channel?: string, port?: string, origin?: string
     target = { account: { origin: origin! } };
   }
   return {
-    define: { __ZEROS_INTERNAL_RELAY_TARGET__: JSON.stringify(target) },
+    ...(target && { define: { __ZEROS_INTERNAL_RELAY_TARGET__: JSON.stringify(target) } }),
     plugins: [{
       name: "internal-host-controller",
       setup(builder) {
         builder.onResolve({ filter: /^\.\.\/\.\.\/remote-hosts\/application-controller$/ }, () => ({
-          path: resolve("apps/desktop/electron/remote-hosts/dev-controller.ts"),
+          path: resolve("apps/desktop/electron/remote-hosts", target ? "dev-controller.ts" : "dev-direct-controller.ts"),
         }));
       },
     }],

@@ -6,7 +6,7 @@ import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { inspectProfileOwner } from "../../../src/engine/profile-owner";
 import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
 import { accountControllerProfile } from "../controller-identity";
-import { internalController } from "../internal-controller";
+import { directController } from "../direct-controller";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
@@ -31,7 +31,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
     const sealing = fixtureSealing();
     const open = (name: string, account = "owner") => {
       const home = join(staging, name);
-      const controller = internalController(home, account, sealing, { port: 8765 });
+      const controller = directController(home, account, sealing);
       const events: RemoteHostsEvent[] = [];
       const app = new RemoteHostsService({
         controller: id => id === account ? controller : null,
@@ -57,6 +57,9 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
       expect(await app.connect(caller, hostId)).toMatchObject({ ok: true });
     };
     const first = open("first");
+    expect(await first.controller.pairRelay({
+      label: "Host", source: "copied-text", invitation: {}, controllerName: "Desktop", confirmCode: async () => true,
+    })).toEqual({ ok: false, reason: "not-available" });
     const wrong = randomUUID();
     const extra = join(dir, hostServiceLabel(wrong) + (mac ? ".plist" : ".service"));
     writeFileSync(extra, definition.replaceAll(profileId, wrong));

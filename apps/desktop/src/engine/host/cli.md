@@ -283,7 +283,7 @@ A room expires after 30 idle days unless a paired device's re-entry pass lasts l
 
 To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. If Relay already forgot the room, the command only removes the profile's record of it; a room Relay still keeps for another login is left alone. A later start with `--preview` reserves a new room and needs new pairings.
 
-To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. For hosts that reserved rooms through the staging Worker's account entry, set `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` instead. A build pins exactly one of them. The normal account, window, role and feature gates still apply. Release builds reject both options.
+For an internal Mac Dev build that only connects to Local and SSH hosts, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_DIRECT_HOSTS=1 pnpm electron:compile`. This build omits the Relay controller. To include Relay, replace `ZEROS_INTERNAL_DIRECT_HOSTS=1` with either `ZEROS_INTERNAL_RELAY_PORT=<port>` for a local Dev Relay or `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` for rooms reserved through the staging account service. These settings apply at build time. Choose one. Account, window, role, feature and pairing checks apply in every mode. Without an option no controller is included. Release builds reject all three options.
 
 ## Resume a verified Dev Cloud mirror
 
