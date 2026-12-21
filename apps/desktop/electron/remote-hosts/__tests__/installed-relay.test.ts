@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
+import { REMOTE_OPERATIONS } from "@zeros/protocol/remote-host";
 import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
 import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
@@ -13,6 +14,7 @@ import { nodeRemoteCrypto, generateDeviceKey } from "../../../src/engine/host/de
 import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { RelayChildLink } from "../../../src/engine/transport/relay-child";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { hostLaunchKeys } from "../host-launch-keys";
 import * as identity from "../controller-identity";
 import { internalController } from "../internal-controller";
@@ -181,6 +183,15 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     const created = await initial.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
     expect(created.ok).toBe(true);
     const dest = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+    for (const [operation, capability] of Object.entries(REMOTE_OPERATIONS)) {
+      if (Object.hasOwn(HOST_OPERATION_PARAMS, operation) || Object.hasOwn(HOST_READ_PARAMS, operation)) continue;
+      const destination = capability === "create-workspace" ? { kind: "repository" as const, hostId, repositoryId: "web" } : dest;
+      const reply = capability === "read"
+        ? await initial.session.read(operation, destination)
+        : await initial.session.operate(operation, destination);
+      expect(reply, operation).toEqual({ ok: false, reason: "not-available" });
+    }
+    expect(client.uncertainSends(hostId)).toEqual([]);
     expect(await initial.session.operate("checkout.create", dest, { path: "sample.txt", text: "from peer" })).toMatchObject({ ok: true });
     expect(await initial.session.operate("git.fetch", dest, {})).toMatchObject({ ok: false, reason: "not-available" });
     client.shutdown();
