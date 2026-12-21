@@ -1062,7 +1062,7 @@ describe("workspace runtime routing", () => {
       expect(client.executionIdentity).toMatchObject({ kind: "local" });
       expect(localSend).toHaveBeenCalledExactlyOnceWith(localDecision);
       expect(localRequest.mock.calls.map(([message]) => message)).toEqual([
-        fileRead("/personal/local"), { type: "WORKSPACE_REQUEST", op: "chats.list" },
+        fileRead("/personal/local"), { type: "WORKSPACE_REQUEST", op: "chats.list", params: { localTranscript: true } },
         fileRead("/organization/local"), fileRead("/personal/local"),
       ]);
       expect(open.mock.calls.map(([target]) => target)).toEqual([a, other]);

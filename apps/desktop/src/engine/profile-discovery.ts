@@ -5,11 +5,13 @@ import { z } from "zod";
 import { PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { latestSchemaVersion } from "./db/migrations";
 import { assertLocalAdmission, assertLocalOverrideIsolated } from "./db/local-storage-identity";
-import { realProfileRoots, zerosDataDir, zerosDesignWorkspacesRoot, zerosStateRoot, zerosWorkspacesRoot } from "./db/paths";
+import { realProfileRoots, zerosDataDir } from "./db/paths";
 import { sealedKeyStore } from "./host/sealed-key-store";
 import type { ProfileOwnership } from "./profile-owner";
 import type { ServiceEndpoint } from "./profile-service";
-import { channel, isLocalDevelopmentRuntime } from "./runtime";
+import { isLocalDevelopmentRuntime } from "./runtime";
+import { profileIdentity } from "./profile-identity";
+export { profileIdentity } from "./profile-identity";
 
 const keys = sealedKeyStore({
   file: "desktop.key", keychain: { service: "build.zeros.engine-service", name: "engine attachment key" },
@@ -34,17 +36,6 @@ export function requireProfileRuntime(): void {
     throw new Error("The profile service is available only in Local development.");
   assertLocalAdmission(process.env.ZEROS_INSTANCE ?? "");
   assertLocalOverrideIsolated(process.env.ZEROS_DATA_DIR, realProfileRoots());
-}
-
-/** Keychain identity survives device renumbering across boots. The socket
- * and the live lock must still match the exact current mount. */
-export function profileIdentity(data: string, st: { dev: bigint; ino: bigint }) {
-  const storage = digest([
-    data, String(st.ino), channel(), process.env.ZEROS_INSTANCE ?? "",
-    path.resolve(zerosStateRoot()), path.resolve(zerosWorkspacesRoot()), path.resolve(zerosDesignWorkspacesRoot()),
-    path.resolve(process.env.ZEROS_USER_SETTINGS_DIR ?? zerosStateRoot()),
-  ]);
-  return { storage, profile: digest([storage, String(st.dev)]) };
 }
 
 export async function discoverProfile(

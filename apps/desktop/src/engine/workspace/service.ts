@@ -1,3 +1,4 @@
+import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
 import { readBlobImage } from "../git/blob-image";
@@ -2669,6 +2670,7 @@ export class WorkspaceService {
     params: Params = {},
     opts: {
       remote?: boolean;
+      transcriptWriter?: () => LocalTranscriptWriter | null;
       /** Verified transport account, never an operation parameter. */
       reviewUserId?: string;
       reviewUserName?: string;
@@ -4326,11 +4328,9 @@ export class WorkspaceService {
       }
       case "chats.upsert": {
         const c = coerceChatRow(params.chat);
-        const titled = c
-          ? upsertChat(
-              remote ? preserveHostOnlyFields(c) : preserveProviderIdentity(c),
-            )
-          : null;
+        const writer = !remote && opts.transcriptWriter?.();
+        const save = () => c ? upsertChat(remote ? preserveHostOnlyFields(c) : preserveProviderIdentity(c)) : null;
+        const titled = writer && c ? saveLocalChats(writer, [c], save) : save();
         if (titled) refreshWorktreeSeed(titled);
         // A workspace that just took this chat's title is a workspace change.
         return titled ? { ok: true, workspaceIds: [titled] } : { ok: true };
@@ -4422,7 +4422,8 @@ export class WorkspaceService {
           .map((c) =>
             remote ? preserveHostOnlyFields(c) : preserveProviderIdentity(c),
           );
-        const titled = bulkUpsertChats(rows);
+        const writer = !remote && opts.transcriptWriter?.();
+        const titled = writer ? saveLocalChats(writer, rows, () => bulkUpsertChats(rows)) : bulkUpsertChats(rows);
         for (const workspaceId of titled) refreshWorktreeSeed(workspaceId);
         return titled.length > 0 ? { ok: true, workspaceIds: titled } : { ok: true };
       }

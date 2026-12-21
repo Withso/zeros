@@ -184,6 +184,9 @@ function writeChatMessages(chatId: string, messages: PersistedMessage[], skipUnc
 
 const STREAM_WRITE_DELAY_MS = 150;
 const streamingRows = new Map<string, Map<string, PersistedMessage>>();
+export function hasBufferedMessages(chatId: string): boolean {
+  return streamingRows.has(chatId);
+}
 let streamingTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Buffer streamed rows for a chat (newest version of each row wins). */
