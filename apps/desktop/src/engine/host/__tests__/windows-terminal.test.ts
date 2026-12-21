@@ -62,6 +62,37 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     return { pool, owner };
   }
 
+  it("repeats cleanup when a file moves into a folder already visited, and bounds continuous changes", () => {
+    const root = ordinaryFolder();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "file"), "retained");
+    const probe = `
+      $ErrorActionPreference = 'Stop'
+      $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
+      $helper = [Reflection.Assembly]::LoadFrom($inputData.helper).GetType('WorkspaceTerminal', $true)
+      $sweep = $helper.GetMethod('StableCleanup', [Reflection.BindingFlags]'NonPublic, Static')
+      $from = [IO.Path]::Combine($inputData.root, 'src', 'file')
+      $to = [IO.Path]::Combine($inputData.root, 'file')
+      $script:passes = 0
+      $once = [Action] {
+        $script:passes++
+        if ($script:passes -eq 1) { [IO.File]::Move($from, $to) }
+      }
+      $sweep.Invoke($null, @($inputData.root, $once))
+      if ($script:passes -lt 2) { throw 'Missed rename' }
+      $busy = [Action] {
+        if ([IO.File]::Exists($from)) { [IO.File]::Move($from, $to) }
+        else { [IO.File]::Move($to, $from) }
+      }
+      try { $sweep.Invoke($null, @($inputData.root, $busy)); throw 'Unconfirmed cleanup' }
+      catch { if ($_.Exception.GetBaseException().Message -ne 'Checkout is still changing.') { throw } }
+      [Console]::Write('verified')`;
+    const result = execFileSync(join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", probe],
+      { input: JSON.stringify({ root, helper }), encoding: "utf8", windowsHide: true, timeout: 15_000 });
+    expect(result).toBe("verified");
+  }, 20_000);
+
   it("opens in a host checkout of a private profile in the user's own folder, stays inside it, and leaves every descriptor as it was", async () => {
     const before = containers();
     const profile = join(ordinaryFolder(), "Zeros Host");
@@ -134,7 +165,8 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     const both = packages(descriptors([root])[0]!);
     expect(new Set(both).size).toBe(2);
     pool.control(owner, { operation: "PTY_KILL", params: { terminalId: first } });
-    await expect.poll(() => packages(descriptors([root])[0]!).length, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => descriptors(Object.keys(original)).every(sddl => packages(sddl).length === 1),
+      { timeout: 10_000 }).toBe(true);
     const left = snapshot(Object.keys(original));
     const sid = packages(left[root]!)[0]!;
     for (const [path, sddl] of Object.entries(left)) expect(packages(sddl), path).toEqual([sid]);

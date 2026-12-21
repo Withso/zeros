@@ -116,7 +116,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
     expect(readFileSync(`${old}.count`, "utf8")).toBe("--help\n--unshare-user\n");
   });
 
-  it("without --disable-userns, starts Bubblewrap with the user namespace filter on descriptor 3 instead, and without --size when it lacks that too", async () => {
+  it.skipIf(!userNamespaceFilter())("passes the namespace filter on descriptor 3 when Bubblewrap lacks --disable-userns", async () => {
     const dir = folder();
     const stock = bubblewrap(dir, "0.6.1", `[ "$1" = --help ] && { printf '    --seccomp FD   Load and use seccomp rules from FD\\n'; exit 0; }
 cat <&3 > "$0.filter"`);

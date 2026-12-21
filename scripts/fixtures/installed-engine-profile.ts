@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { strict as assert } from "node:assert";
 import { sealZerosDbForRuntimeHandoff } from "../../apps/desktop/src/engine/db/database";
 import { zerosDataDir, zerosStateRoot, zerosWorkspacesRoot } from "../../apps/desktop/src/engine/db/paths";
@@ -50,15 +50,23 @@ function cleanup(data: string) {
 
 async function main() {
   const home = realpathSync(process.env.HOME!);
-  const instance = basename(dirname(home)).toLowerCase();
-  assert(basename(home) === "home" && /^zeros-installed-[a-z0-9]{6}$/.test(instance));
+  const scratch = realpathSync(process.env.TMPDIR!);
+  const instance = basename(scratch).toLowerCase();
+  assert(/^zeros-installed-[a-z0-9]{6}$/.test(instance));
   assert(process.env.ZEROS_INSTANCE === instance && process.env.ZEROS_CHANNEL === "dev");
   const data = zerosDataDir();
-  assert([data, zerosStateRoot(), zerosWorkspacesRoot()].every(root => root.startsWith(home + "/")));
+  if (process.platform === "darwin") {
+    assert(data === join(home, "Library", "Application Support", "com.zeros.dev._installed." + instance));
+    assert(zerosStateRoot() === join(home, ".zeros-dev-_installed." + instance));
+    assert(zerosWorkspacesRoot() === join(home, "zeros-dev-_installed." + instance, "workspaces"));
+  } else {
+    assert(home === join(scratch, "home"));
+    assert([data, zerosStateRoot(), zerosWorkspacesRoot()].every(root => root.startsWith(home + "/")));
+  }
   const owner = claimProfile(data, "sidecar");
   try {
     assert(realpathSync(data) === data);
-    if (process.argv[2] === "seed") await seed(home);
+    if (process.argv[2] === "seed") await seed(scratch);
     else if (process.argv[2] === "cleanup") cleanup(data);
     else throw new Error("Unknown rehearsal action");
     sealZerosDbForRuntimeHandoff();

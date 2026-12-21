@@ -1,13 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertBuild,
   checkOwner,
   isolatedEnvironment,
   readOwnerHealth,
+  reserveMacProfile,
   storedWorkspace,
 } from "../smoke-installed-engine.mjs";
 
@@ -57,22 +58,40 @@ describe("installed Mac engine rehearsal", () => {
       vi.stubEnv(name, "inherited");
     const first = profile(), second = profile();
     expect(first.env).toMatchObject({ ZEROS_ISOLATE: "1", ZEROS_ENGINE_BASE_PORT: "31300" });
-    if (process.platform !== "darwin") expect(first.env).not.toHaveProperty("CFFIXED_USER_HOME");
-    expect(first.data.startsWith(first.env.HOME + "/")).toBe(true);
+    expect(first.env).not.toHaveProperty("CFFIXED_USER_HOME");
+    expect(first.data.startsWith(first.env.HOME + sep)).toBe(true);
     expect(Object.values(first.env)).not.toContain("inherited");
-    expect(first.env.HOME).not.toBe(second.env.HOME);
+    expect(first.data).not.toBe(second.data);
+    expect(first.project).not.toBe(second.project);
     expect(first.env.ZEROS_INSTANCE).not.toBe(second.env.ZEROS_INSTANCE);
     expect(basename(first.project)).toBe("default-project");
   });
 
   it("separates installed Mac storage while letting Core Foundation find the GUI account's Keychain", () => {
-    const { env } = profile();
-    const root = join(env.HOME, "..");
+    const root = profile().env.TMPDIR;
     const mac = isolatedEnvironment(root, 31300, "darwin");
-    expect(mac.env.CFFIXED_USER_HOME).toBe(userInfo().homedir);
-    expect(mac.env.HOME).not.toBe(mac.env.CFFIXED_USER_HOME);
+    expect(mac.env.HOME).toBe(userInfo().homedir);
+    expect(mac.env).not.toHaveProperty("CFFIXED_USER_HOME");
     expect(mac.data).toBe(join(mac.env.HOME, "Library", "Application Support", "com.zeros.dev._installed." + mac.env.ZEROS_INSTANCE));
     expect(mac.project).toBe(join(mac.env.HOME, ".zeros-dev-_installed." + mac.env.ZEROS_INSTANCE, "default-project"));
+  });
+
+  it("reserves only new profile folders and leaves an occupied location untouched", () => {
+    const root = profile().env.TMPDIR;
+    const home = join(root, "home");
+    for (const dir of ["Application Support", "Logs"]) mkdirSync(join(home, "Library", dir), { recursive: true });
+    const fixture = isolatedEnvironment(root, 31300, "darwin", home);
+    const keep = join(home, "Library", "Application Support", "com.zeros.dev");
+    mkdirSync(keep);
+    writeFileSync(join(keep, "old"), "existing");
+    const release = reserveMacProfile(fixture);
+    expect(existsSync(fixture.data)).toBe(true);
+    expect(() => reserveMacProfile(fixture)).toThrow();
+    expect(existsSync(fixture.data)).toBe(true);
+    release();
+    expect(existsSync(fixture.data)).toBe(false);
+    expect(readFileSync(join(keep, "old"), "utf8")).toBe("existing");
+    expect(() => reserveMacProfile({ ...fixture, data: keep })).toThrow();
   });
 
   it("requires matching service lock, discovery, health and renderer identity", () => {

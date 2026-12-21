@@ -16,7 +16,7 @@ const code = ts.transpileModule(fs.readFileSync(new URL("../internal-installer.t
 const load = createRequire(import.meta.url);
 
 function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-lock" | "install-lock" | "none" |
-    "full" | "partial" | "unexpected" | "indirect" | "uninstall-partial") {
+    "full" | "partial" | "unexpected" | "indirect" | "unprotected" | "uninstall-partial") {
   const dir = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "zeros-publication-")));
   onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "installation"), source = join(dir, "package"), target = join(root, "build-2");
@@ -36,7 +36,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
   release(join(root, "build-1"), 1);
   release(source, 2);
   const stage = join(root, ".stage-3406cac0-b22a-4372-853c-e49c569697f9");
-  if (fault === "partial" || fault === "unexpected" || fault === "uninstall-partial") {
+  if (fault === "partial" || fault === "unexpected" || fault === "uninstall-partial" || fault === "unprotected") {
     fs.mkdirSync(stage, { mode: 0o700 });
     fs.writeFileSync(join(stage, fault === "unexpected" ? "keep" : "host.cjs"), "partial");
   }
@@ -59,8 +59,14 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
         fs.renameSync(from, to);
         if (fault === "rename") fail();
       },
-      lstatSync(file: string, options: { bigint: true }) {
+      lstatSync(file: string, options?: { bigint: true }) {
         if (file === target && fault === "stat") fail();
+        if (file === stage && !options?.bigint) {
+          // The virtual CLI runs on Linux even when the test runs on NTFS.
+          const info = fs.lstatSync(file);
+          info.mode = (info.mode & ~0o777) | (fault === "unprotected" ? 0o755 : 0o700);
+          return info;
+        }
         return fs.lstatSync(file, options);
       },
       unlinkSync(file: string) {
@@ -98,7 +104,7 @@ it("can retry an interrupted update without executing or deleting its unfinished
   expect(update("partial")).toMatchObject({ exit: 0, published: true, partial: "partial", oldBuild: true });
 });
 
-it.each(["unexpected", "indirect", "uninstall-partial"] as const)("does not trust or remove unverified staging content (%s)", fault => {
+it.each(["unexpected", "indirect", "unprotected", "uninstall-partial"] as const)("does not trust or remove unverified staging content (%s)", fault => {
   expect(update(fault)).toMatchObject({ exit: 1, oldBuild: true, published: false });
 });
 

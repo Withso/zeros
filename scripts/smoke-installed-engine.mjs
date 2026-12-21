@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Run on a disposable macOS account with an unlocked login Keychain.
 import assert from "node:assert/strict";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir, userInfo } from "node:os";
@@ -19,10 +19,10 @@ export function assertBuild(plist) {
   assert.deepEqual(plist.CFBundleURLTypes.flatMap(entry => entry.CFBundleURLSchemes), ["zeros-dev"]);
 }
 
-export function isolatedEnvironment(root, port, platform = process.platform) {
-  const home = join(root, "home");
+export function isolatedEnvironment(root, port, platform = process.platform, account) {
   const slug = basename(root).toLowerCase();
   const mac = platform === "darwin";
+  const home = mac ? account ?? userInfo().homedir : join(root, "home");
   const data = mac
     ? join(home, "Library", "Application Support", "com.zeros.dev._installed." + slug)
     : join(home, ".local", "share", "zeros-dev-" + slug);
@@ -30,12 +30,39 @@ export function isolatedEnvironment(root, port, platform = process.platform) {
     data,
     project: join(home, mac ? ".zeros-dev-_installed." + slug : ".zeros-dev", "default-project"),
     env: {
-      ...(mac && { CFFIXED_USER_HOME: userInfo().homedir }),
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: root,
-      SHELL: "/bin/sh", LANG: "en_US.UTF-8", GIT_CONFIG_NOSYSTEM: "1",
+      SHELL: "/bin/sh", LANG: "en_US.UTF-8", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
       ZEROS_ISOLATE: "1", ZEROS_CHANNEL: "dev", ZEROS_INSTANCE: slug, ZEROS_ENGINE_BASE_PORT: String(port),
     },
   };
+}
+
+export function reserveMacProfile({ data, project, env }) {
+  const slug = env.ZEROS_INSTANCE;
+  assert(/^zeros-installed-[a-z0-9]{6}$/.test(slug) && basename(env.TMPDIR).toLowerCase() === slug);
+  const home = realpathSync(env.HOME);
+  const name = "com.zeros.dev._installed." + slug;
+  assert.equal(data, join(home, "Library", "Application Support", name));
+  assert.equal(project, join(home, ".zeros-dev-_installed." + slug, "default-project"));
+  const owned = [];
+  const release = () => {
+    for (const { path, identity } of owned) {
+      const current = lstatSync(path, { bigint: true });
+      assert(current.isDirectory() && current.dev === identity.dev && current.ino === identity.ino);
+    }
+    for (const { path } of owned) rmSync(path, { recursive: true });
+  };
+  try {
+    for (const path of [data, dirname(project), join(home, "zeros-dev-_installed." + slug), join(home, "Library", "Logs", name)]) {
+      assert.equal(realpathSync(dirname(path)), dirname(path));
+      mkdirSync(path, { mode: 0o700 });
+      owned.push({ path, identity: lstatSync(path, { bigint: true }) });
+    }
+    return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 export async function readOwnerHealth(base, port, published) {
@@ -155,7 +182,7 @@ async function smoke(bundle) {
     const paths = await bounded(app.evaluate(({ app }) => ({
       packaged: app.isPackaged, data: app.getPath("userData"), session: app.getPath("sessionData"),
     })));
-    assert(paths.packaged && realpathSync(paths.data) === data && realpathSync(paths.session).startsWith(env.HOME + "/"));
+    assert(paths.packaged && realpathSync(paths.data) === data && realpathSync(paths.session) === join(data, "electron"));
     return app.firstWindow({ timeout: 60_000 });
   }
 
@@ -206,8 +233,9 @@ async function smoke(bundle) {
     }
   }
 
+  let release;
   try {
-    mkdirSync(env.HOME, { mode: 0o700 });
+    release = reserveMacProfile(fixture);
     console.log("[installed] prepare isolated worktree");
     profileTask("seed");
     snapshot = storedWorkspace(fixture);
@@ -250,9 +278,12 @@ async function smoke(bundle) {
         }
       }
     }
-    if (existsSync(lockFile)) await stop();
-    if (existsSync(keyFile)) profileTask("cleanup");
-    assert(!existsSync(keyFile) && !existsSync(lockFile));
+    if (release) {
+      if (existsSync(lockFile)) await stop();
+      if (existsSync(keyFile)) profileTask("cleanup");
+      assert(!existsSync(keyFile) && !existsSync(lockFile));
+      release();
+    }
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -264,7 +295,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log("[installed] PASS signed app, single writer, persisted workspace, quit, restart and cleanup");
   } catch (error) {
     const reason = error?.name === "TimeoutError" ? "timed out" : error instanceof assert.AssertionError ? "mismatched state" : "failed";
-    console.error(`[installed] ${reason}. Use node scripts/smoke-installed-engine.mjs --disposable-mac '<Dev app>.app' on a disposable Apple Silicon Mac.`);
+    const line = error?.stack?.match(/smoke-installed-engine\.mjs:(\d+):/)?.[1];
+    console.error(`[installed] ${reason}${line ? " at line " + line : ""}. Use node scripts/smoke-installed-engine.mjs --disposable-mac '<Dev app>.app' on a disposable Apple Silicon Mac.`);
     process.exitCode = 1;
   }
 }

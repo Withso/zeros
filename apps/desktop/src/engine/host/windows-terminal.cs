@@ -67,6 +67,9 @@ internal static class WorkspaceTerminal {
     [DllImport(Kernel, SetLastError=true)] static extern bool TerminateProcess(P process, uint exitCode);
     [DllImport(Kernel, SetLastError=true)] static extern uint ResumeThread(P thread);
     [DllImport(Kernel)] static extern uint WaitForSingleObject(P handle, uint ms);
+    [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern P FindFirstChangeNotificationW(string path, bool subtree, uint filter);
+    [DllImport(Kernel)] static extern bool FindCloseChangeNotification(P handle);
     [DllImport(Kernel)] static extern bool CloseHandle(P handle);
     [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
     static extern SafeFileHandle CreateFileW(string name, int access, int share, P security, int disposition, int flags, P template);
@@ -117,10 +120,10 @@ internal static class WorkspaceTerminal {
         if (descriptor.DiscretionaryAcl == null) throw new InvalidDataException();
         return descriptor;
     }
-    // SetSecurityInfo, which .NET's SetAccessControl uses, converts the entry
-    // and everything below it to automatic inheritance. This call stores just
-    // this DACL, with the control flags as read, and propagates nothing.
+    // Keep automatic inheritance only on entries that already had it.
     static void Write(SafeFileHandle file, RawSecurityDescriptor descriptor) {
+        if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) != 0)
+            descriptor.SetFlags(descriptor.ControlFlags | ControlFlags.DiscretionaryAclAutoInheritRequired);
         var bytes = new byte[descriptor.BinaryLength];
         descriptor.GetBinaryForm(bytes, 0);
         Check(SetKernelObjectSecurity(file, DaclInformation, bytes));
@@ -132,7 +135,7 @@ internal static class WorkspaceTerminal {
         acl.InsertAce(at, deny
             ? new CommonAce(AceFlags.None, AceQualifier.AccessDenied, (int)FileSystemRights.FullControl, sid, false, null)
             : new CommonAce(folder ? AceFlags.ContainerInherit | AceFlags.ObjectInherit : AceFlags.None,
-                AceQualifier.AccessAllowed, (int)FileSystemRights.Modify, sid, false, null));
+                AceQualifier.AccessAllowed, (int)(FileSystemRights.Modify | FileSystemRights.Synchronize), sid, false, null));
     }
     // Every entry for `sid`, explicit or inherited from one of its own.
     static bool Remove(RawAcl acl, SecurityIdentifier sid) {
@@ -177,10 +180,30 @@ internal static class WorkspaceTerminal {
         }
         if (failure != null) throw failure;
     }
-    // Only this terminal's fresh package SID gets these entries, and cleanup
-    // removes just its entries, wherever they are now. Every other entry, the
-    // owner and the DACL flags stay as found, including another terminal's
-    // entries and changes made meanwhile. Terminals in one checkout take turns.
+    // A sibling shell can move an entry into a folder we already visited.
+    // Watch names only, so our own permission edits never trigger a rescan.
+    static void StableCleanup(string root, Action sweep) {
+        for (int pass = 0; pass < 4; pass++) {
+            P changes = FindFirstChangeNotificationW(root, true, 1 | 2);
+            if (changes == new P(-1)) {
+                var error = new Win32Exception(Marshal.GetLastWin32Error());
+                sweep();
+                throw error;
+            }
+            try {
+                try { sweep(); }
+                catch {
+                    if (WaitForSingleObject(changes, 0) == 0) continue;
+                    throw;
+                }
+                uint status = WaitForSingleObject(changes, 0);
+                if (status == 258) return;
+                Check(status == 0);
+            } finally { FindCloseChangeNotification(changes); }
+        }
+        throw new IOException("Checkout is still changing.");
+    }
+    // Serialize access changes for one checkout. Remove only this session's package SID.
     static void Access(string root, SecurityIdentifier sid, bool add) {
         uint attributes;
         string top;
@@ -192,10 +215,13 @@ internal static class WorkspaceTerminal {
         using (var turn = new Mutex(false, @"Local\Zeros.Workspace.Access." + key)) {
             try { turn.WaitOne(); } catch (AbandonedMutexException) {}
             try {
-                Each(root, !add, (file, path, found) => {
-                    if (!add) Revoke(file, sid);
+                if (!add) {
+                    StableCleanup(root, () => Each(root, true, (file, path, found) => Revoke(file, sid)));
+                    return;
+                }
+                Each(root, false, (file, path, found) => {
                     // AppContainer must never reach the Git link, even through an entry inherited later.
-                    else if (String.Equals(path, git, StringComparison.OrdinalIgnoreCase)) Grant(file, sid, false, true);
+                    if (String.Equals(path, git, StringComparison.OrdinalIgnoreCase)) Grant(file, sid, false, true);
                     else if ((found & Link) == 0) Grant(file, sid, (found & Folder) != 0, false);
                 });
             } finally { turn.ReleaseMutex(); }
