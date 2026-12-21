@@ -13,7 +13,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   createDeploymentManifest,
   DEPLOYMENT_MANIFEST_PATH,
@@ -62,7 +62,7 @@ function ensureDeps(standaloneInstall) {
 }
 
 /** Install dependencies and run the Vite build into apps/marketing/dist. */
-export function buildMarketing({ standaloneInstall = false } = {}) {
+function buildMarketing({ standaloneInstall = false } = {}) {
   ensureDeps(standaloneInstall);
   run("pnpm", ["run", "build"], MARKETING);
 }
@@ -75,7 +75,7 @@ function sourceCommit() {
 }
 
 /** Add the Pages edge files to an existing Vite build. */
-export function finalizePages() {
+function finalizePages() {
   if (!existsSync(path.join(DIST, "index.html")) || !existsSync(path.join(DIST, "spa.html"))) {
     fail(`Missing ${DIST}/index.html or spa.html — did the marketing build run?`);
   }
@@ -97,9 +97,7 @@ export function finalizePages() {
   console.log(`Pages artifact ready → ${DIST}`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  if (!process.argv.includes("--skip-build")) {
-    buildMarketing({ standaloneInstall: process.argv.includes("--standalone-install") });
-  }
-  finalizePages();
+if (!process.argv.includes("--skip-build")) {
+  buildMarketing({ standaloneInstall: process.argv.includes("--standalone-install") });
 }
+finalizePages();

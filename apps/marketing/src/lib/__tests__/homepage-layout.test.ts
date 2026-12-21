@@ -84,13 +84,11 @@ describe("marketing homepage", () => {
     expect(vite).toMatch(/spa\.html/);
     expect(vite).toMatch(/HOME_HTML/);
     const routes = ["/changelog", "/privacy", "/terms"];
-    for (const file of ["apps/marketing/public/_redirects", "apps/web/scripts/assemble-marketing.mjs"]) {
-      const text = read(file);
-      for (const route of routes) expect(text, `${file} ${route}`).toMatch(new RegExp(`^${route}\\s+/spa\\s+200$`, "m"));
-      expect(text, file).not.toMatch(/\/index\.html\s+200/);
-    }
-    const middleware = read("apps/web/functions/_middleware.ts");
-    expect(middleware).toMatch(/new URL\("\/spa", url\.origin\)/);
-    expect(middleware).toMatch(/new Set\(\["\/changelog", "\/privacy", "\/terms"\]\)/);
+    const redirects = read("apps/marketing/public/_redirects");
+    for (const route of routes) expect(redirects, route).toMatch(new RegExp(`^${route}\\s+/spa\\s+200$`, "m"));
+    expect(redirects).not.toMatch(/\/index\.html\s+200/);
+    const edge = read("apps/marketing/edge/pages.mjs");
+    expect(edge).toMatch(/new URL\("\/spa", url\.origin\)/);
+    expect(edge).toContain('MARKETING_SPA_PATHS = Object.freeze(["/changelog", "/privacy", "/terms"])');
   });
 });

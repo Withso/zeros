@@ -7,8 +7,9 @@ packages:
 # Independent deployment boundaries:
 #
 # - apps/web uses npm and its own lockfile because Cloudflare Pages installs
-#   Functions dependencies from that directory. Its build installs and assembles
-#   apps/marketing without resolving the desktop/native dependency graph.
+#   Functions dependencies from that directory.
+# - apps/marketing deploys from its own pnpm-lock.yaml (scripts/build-pages.mjs
+#   installs it with --ignore-workspace), never the desktop/native graph.
 # - apps/control-plane uses its own pnpm lockfile and deploys independently on
 #   Railway. Root scripts enter that directory explicitly for control-plane checks.
 #

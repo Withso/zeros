@@ -449,26 +449,20 @@ jobs:
         # the exact artifact electron-builder drops into the DMG.
         run: bun build apps/desktop/src/cli.ts --compile --target=bun-darwin-arm64 --outfile binaries/zeros-engine-aarch64-apple-darwin
 
-      - name: Build marketing site
-        # Focused workspace diagnostic. The standalone web assembly below rebuilds
-        # it from apps/marketing's independent deployment lock as the definitive gate.
-        run: pnpm --filter @zeros/marketing build
-
       - name: Install web hub dependencies
         run: npm --prefix apps/web ci
 
-      - name: Verify the zeros-marketing Pages artifact
-        # Same edge files and Functions bundle marketing-deploy.yml publishes.
+      - name: Build the zeros-marketing Pages artifact
+        # Exactly what marketing-deploy.yml publishes: a standalone install from
+        # apps/marketing's own lockfile (even though the root graph is present),
+        # the edge files, and the Functions bundle.
         run: |
-          node apps/marketing/scripts/build-pages.mjs --skip-build
+          node apps/marketing/scripts/build-pages.mjs --standalone-install
           cd apps/marketing
           WRANGLER_SEND_METRICS=false ../web/node_modules/.bin/wrangler pages functions build --outdir "$RUNNER_TEMP/marketing-functions"
 
       - name: Assemble web hub production build
-        # Forces apps/marketing's independent lockfile install even though the
-        # root graph is present, then verifies marketing, hub assets, and Functions
-        # coexist exactly as they do in the unified Pages deployment.
-        run: npm --prefix apps/web run build:standalone
+        run: npm --prefix apps/web run build
 
       - name: Setup Node 24 (packaged internal host)
         # Last in the job so the steps above keep Node 22. The host's build script

@@ -1,26 +1,10 @@
-const WEB_STATIC_EXCLUSIONS = [
-  "/assets/*",
-  "/agents/*",
-  "/schemas/*",
-  "/ZEROS-logo-name.svg",
-  "/zeros-logo.png",
-  "/zeros-logo.svg",
-  "/zeros-wordmark.svg",
-  "/LICENSE.txt",
-  "/THIRD-PARTY-LICENSES.txt",
-  "/THIRD-PARTY-NOTICES.md",
-];
-
-/** Build the Pages Functions invocation policy for one isolated surface. */
+/** Build the Pages Functions invocation policy for one isolated surface.
+ *  Every path runs host middleware: Ops enforces its deny-by-default
+ *  allowlist, and the app's stable-name UI assets take their runtime
+ *  cache/CSP policy from lib/hosts.ts. */
 export function pagesFunctionRoutes(surface) {
   if (surface !== "app" && surface !== "ops") {
     throw new TypeError("Pages surface must be app or ops");
   }
-  return {
-    version: 1,
-    include: ["/*"],
-    // Ops must route every path through its strict middleware allowlist. The
-    // public web projects can bypass Functions for immutable public assets.
-    exclude: surface === "ops" ? [] : [...WEB_STATIC_EXCLUSIONS],
-  };
+  return { version: 1, include: ["/*"], exclude: [] };
 }

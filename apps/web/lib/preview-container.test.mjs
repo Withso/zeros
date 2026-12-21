@@ -3,8 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const webRoot = new URL("../", import.meta.url);
-const repoRoot = new URL("../../", webRoot);
-const read = (path, root = webRoot) => readFile(new URL(path, root), "utf8");
+const read = (path) => readFile(new URL(path, webRoot), "utf8");
 
 // Zeros Internal's Railway web service passes exactly these, and health-checks /healthz.
 const RAILWAY_VARIABLES = ["CONTROL_PLANE_URL", "ZEROS_PREVIEW_LEASE", "APP_ORIGIN", "AUTH_PROVIDER"];
@@ -12,7 +11,6 @@ const RAILWAY_VARIABLES = ["CONTROL_PLANE_URL", "ZEROS_PREVIEW_LEASE", "APP_ORIG
 test("the preview container serves Pages with the dev scripts' compatibility date", async () => {
   const manifest = JSON.parse(await read("package.json"));
   const [devDate] = manifest.scripts.dev.match(/--compatibility-date=\S+/);
-  assert.match(manifest.scripts["dev:app"], new RegExp(devDate));
   const serve = await read("scripts/preview-serve.sh");
   assert.match(serve, new RegExp(`${devDate}\\b`));
   assert.match(serve, /wrangler pages dev dist/);
@@ -37,7 +35,7 @@ test("the preview image bakes in no runtime value and keeps wrangler quiet", asy
   assert.match(dockerfile, /WRANGLER_SEND_METRICS=false/);
   assert.match(dockerfile, /WRANGLER_HIDE_BANNER=true/);
   assert.match(dockerfile, /npm --prefix apps\/web ci/);
-  assert.match(dockerfile, /npm --prefix apps\/web run build:standalone/);
+  assert.match(dockerfile, /npm --prefix apps\/web run build\b/);
   // 2026-12-01: wrangler exited at start with a permission error on
   // /app/.wrangler/tmp because WORKDIR left /app owned by root.
   const runtime = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
@@ -48,16 +46,6 @@ test("the preview image bakes in no runtime value and keeps wrangler quiet", asy
   for (const entry of ["**/node_modules", "**/.dev.vars", "**/.env"]) {
     assert.ok(ignore.split("\n").includes(entry), entry);
   }
-});
-
-test("the image's Node types match the root workspace lock", async () => {
-  const dockerfile = await read("Dockerfile.preview");
-  const [, pinned] = dockerfile.match(/@types\/node@(\d+\.\d+\.\d+)/);
-  const lock = await read("pnpm-lock.yaml", repoRoot);
-  const [, rootVersion] = lock.match(
-    /^importers:\n\n  \.:\n[\s\S]*?\n      '@types\/node':\n        specifier: \S+\n        version: (\d+\.\d+\.\d+)/m,
-  );
-  assert.equal(pinned, rootVersion);
 });
 
 test("/healthz is answered before host routing in the middleware", async () => {

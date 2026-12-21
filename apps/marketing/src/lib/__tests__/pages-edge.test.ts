@@ -10,7 +10,6 @@ import {
   pagesHeaders,
   pagesRoutes,
 } from "../../../edge/pages.mjs";
-import * as webHosts from "../../../../web/lib/hosts";
 import { resolveMarketingPath } from "../marketing-route";
 
 function assets() {
@@ -64,11 +63,13 @@ describe("marketing Pages edge routes", () => {
     expect(custom.headers.get("location")).toBe("https://app-alpha.zeros.build/auth/callback?code=1");
   });
 
-  it("keeps the app-path and CSP policy identical to zeros-web while it still serves marketing", () => {
-    for (const path of ["/invite", "/workspace/x", "/acme/w/12", "/acme/w/0", "/api", "/api/v1", "/auth/x", "/github/connected", "/changelog", "/"]) {
-      expect(isAppOnlyPath(path), path).toBe(webHosts.isAppOnlyPath(path));
+  it("redirects only app paths, never marketing pages", () => {
+    for (const path of ["/invite", "/workspace/x", "/acme/w/12", "/api", "/api/v1", "/auth/x", "/github/connected"]) {
+      expect(isAppOnlyPath(path), path).toBe(true);
     }
-    expect(MARKETING_CSP).toBe(webHosts.MARKETING_CSP);
+    for (const path of ["/", "/changelog", "/schemas/settings.schema.json", "/acme/w/0", "/acme/w/3/files"]) {
+      expect(isAppOnlyPath(path), path).toBe(false);
+    }
   });
 
   it("routes only pages through Functions and gives static files the same headers", () => {

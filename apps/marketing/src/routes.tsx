@@ -13,10 +13,8 @@ import {
 } from "./lib/marketing-route";
 
 // KEEP IN SYNC: every non-"/" route added here must also be listed in
-// MARKETING_SPA_PATHS in edge/pages.mjs, public/_redirects, and, while
-// zeros-web still serves marketing, MARKETING_SPA_PATHS in
-// apps/web/functions/_middleware.ts and SPA_REDIRECTS in
-// apps/web/scripts/assemble-marketing.mjs — otherwise deep links 404.
+// MARKETING_SPA_PATHS in edge/pages.mjs and in public/_redirects — otherwise
+// deep links 404 on zeros.build.
 const readPathname = () => window.location.pathname;
 
 export function MarketingRouter() {
