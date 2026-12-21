@@ -51,6 +51,28 @@ function rowsOf(files: Record<string, string>, surface: string) {
 }
 
 describe("route inventory", () => {
+  it("keeps exact source paths in registrations and diffs while excluding test files", () => {
+    repo = mkdtempSync(join(tmpdir(), "route-inventory-"));
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "core.quotePath", "true"], { cwd: repo });
+    const desktop = "apps/desktop/electron/検索 menu.ts";
+    const cloud = "apps/control-plane/src/cloud/検索.ts";
+    const before = commit({
+      [desktop]: 'ipcMain.handle("search", lookup);',
+      [cloud]: 'app.get("/search", lookup);',
+      "apps/control-plane/src/cloud/__tests__/nested/routes.ts": 'app.get("/fixture", lookup);',
+      "apps/control-plane/src/cloud/routes.test.ts": 'app.get("/test", lookup);',
+      "apps/desktop/electron/search.spec.mts": 'ipcMain.handle("spec", lookup);',
+      "apps/desktop/electron/search.measure.tsx": 'ipcMain.handle("measure", lookup);',
+    });
+    const after = commit({ [cloud]: 'app.get("/find", lookup);' });
+    const { rows } = inventory({ cwd: repo, rev: before }) as { rows: Row[] };
+    expect(rows.map(row => [row.key, row.files])).toEqual([["GET /search", [cloud]], ["search", [desktop]]]);
+    const diff = diffRevisions({ cwd: repo, base: before, head: after });
+    expect(diff.touchedOwners).toEqual([{ file: cloud, rows: 1 }]);
+    expect(diff.added).toEqual([{ surface: "control-plane.route", key: "GET /find", files: [cloud] }]);
+  });
+
   it("reports renderer reachability as unknown without a preload allowlist", () => {
     expect(rowsOf({ "apps/desktop/electron/ipc/router.ts": base["apps/desktop/electron/ipc/router.ts"] }, "electron.command"))
       .toEqual([{ key: "app_info", attrs: { renderer: null, table: true } }, { key: "keychain_get", attrs: { renderer: null, table: true } }]);
