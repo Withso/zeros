@@ -12,8 +12,9 @@ import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
+import { inspectWindowsManagedFile, prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
 import { acpRuntimeLocation, resolveAcpRuntime } from "../agents/adapters/acp/runtime";
-import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
+import { openCodeHostRuntime } from "../agents/adapters/opencode/runtime";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
 
 export { trustedExecutable };
@@ -83,10 +84,10 @@ export async function locate(home: string, name: string) {
   return (await searchExecutable(name, standardExecutableDirs(home, name))).filename;
 }
 
-const openCode = { id: "opencode", runtime: openCodeRuntime };
+const openCode = { id: "opencode", runtime: openCodeHostRuntime };
 
 export function managedOpenCode(home: string) {
-  const target = openCodeRuntime.targets[process.platform + "-" + process.arch];
+  const target = openCodeHostRuntime.targets[process.platform + "-" + process.arch];
   if (!target) return undefined;
   const { root, executable } = acpRuntimeLocation(openCode, dirname(hostAgentSettingsFile(home)));
   return { root, executable, sha256: target.executableSha256 };
@@ -121,15 +122,20 @@ async function trustedOpenCode(file: string, searchPath: string) {
 
 async function prepareInstall(home: string, base: string) {
   const { root } = acpRuntimeLocation(openCode, base);
-  if (!await trustedPath(home) || (await lstat(home)).uid !== process.getuid?.()) throw new Error("Invalid home");
-  // The lock and staging directory must stay below the account's private runtime directory.
-  let folder = home;
-  for (const part of relative(home, dirname(root)).split(sep)) {
-    folder = join(folder, part);
-    try { await mkdir(folder, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    const info = await lstat(folder);
-    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)) throw new Error("Unsafe folder");
+  if (windows) {
+    if (!await trustedPath(home)) throw new Error("Invalid home");
+    await prepareWindowsManagedFolder(base, dirname(root));
+  } else {
+    if (!await trustedPath(home) || (await lstat(home)).uid !== process.getuid?.()) throw new Error("Invalid home");
+    // The lock and staging directory must stay below the account's private runtime directory.
+    let folder = home;
+    for (const part of relative(home, dirname(root)).split(sep)) {
+      folder = join(folder, part);
+      try { await mkdir(folder, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      const info = await lstat(folder);
+      if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)) throw new Error("Unsafe folder");
+    }
   }
   const current = await lstat(root).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
@@ -147,14 +153,18 @@ async function installOpenCode(io: IO) {
     try {
       const result = await resolveAcpRuntime(openCode, existing ?? undefined, undefined, {
         dataDir: base, cwd: scratch,
+        ...(windows && { ...windowsTar(), protectedBy: "access-list" as const }),
         async trusted(file) {
           if (!await trustedOpenCode(file, "/usr/bin:/bin")) return false;
           // The archive check covers extraction only. Check the member before probing either staging or a reused installation.
-          if (managed && (!existing || existing === managed.executable)) verifiedExecutable({ executable: file, sha256: managed.sha256 })();
+          if (managed && (!existing || existing === managed.executable)) {
+            if (windows) await inspectWindowsManagedFile(base, file);
+            verifiedExecutable({ executable: file, sha256: managed.sha256 })();
+          }
           return true;
         },
       });
-      if (result.version !== openCodeRuntime.version)
+      if (result.version !== openCodeHostRuntime.version)
         throw new Error("Incompatible installation");
       io.out("OpenCode " + result.version + (existing ? " already available." : " installed.") + " Run zeros agents login opencode to sign in.");
       return 0;
@@ -199,6 +209,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
     if (!paths) return 1;
     if (provider === "opencode" && !await trustedOpenCode(executable, paths.PATH)) return 1;
     const managed = provider === "opencode" ? managedOpenCode(io.home) : undefined;
+    if (windows && managed?.executable === executable) await inspectWindowsManagedFile(dirname(hostAgentSettingsFile(io.home)), executable);
     const recheck = managed?.executable === executable ? verifiedExecutable(managed) : undefined;
     recheck?.();
     const homes = provider === "opencode" ? hostProviderHomes() : undefined;
@@ -210,8 +221,8 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       const { stdout } = await promisify(execFile)(executable, ["--version"], {
         cwd: scratch, env, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
       });
-      version = provider === "opencode" ? openCodeRuntime.parseVersion?.(stdout) ?? "" : /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
-      if (provider === "opencode" ? version !== openCodeRuntime.version : !antigravitySupportsUsage(version))
+      version = provider === "opencode" ? openCodeHostRuntime.parseVersion?.(stdout) ?? "" : /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
+      if (provider === "opencode" ? version !== openCodeHostRuntime.version : !antigravitySupportsUsage(version))
         throw new Error("Unsupported CLI");
     }
     recheck?.();

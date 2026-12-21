@@ -28,8 +28,15 @@ import type {
 
 type Provider = Pick<AcpProviderDescriptor, "id" | "runtime">;
 type RuntimeContext = Pick<AcpLaunchContext, "cwd" | "executionBoundary"> & {
-  hostInstall?: { trusted(file: string): Promise<boolean> };
+  hostInstall?: HostInstall;
 };
+type HostInstall = {
+  trusted(file: string): Promise<boolean>;
+  tar?: string;
+  env?: Record<string, string>;
+  protectedBy?: "access-list";
+};
+const hostEnvironment = (host: HostInstall) => host.env ?? { PATH: "/usr/bin:/bin" };
 const installs = new Map<string, Promise<void>>();
 const execute = promisify(execFile);
 
@@ -139,10 +146,11 @@ async function install(
       throw new Error("ACP runtime checksum mismatch");
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     // Extract one pinned member to stdout. Archive paths and links never select a host destination.
-    const tar = spawn("tar", ["-xzOf", archive, target.executablePath], {
+    const host = context?.hostInstall;
+    const tar = spawn(host?.tar ?? "tar", ["-xzOf", archive, target.executablePath], {
       stdio: ["ignore", "pipe", "ignore"],
       // Host installation must not honor checkout-supplied tools or archive options.
-      ...(context?.hostInstall && { env: { PATH: "/usr/bin:/bin" }, cwd: scratch }),
+      ...(host && { env: hostEnvironment(host), cwd: scratch }),
     });
     await Promise.all([
       pipeline(
@@ -184,12 +192,15 @@ async function install(
         file,
       ]);
     }
-    await chmod(file, 0o555);
+    const useFileModes = host?.protectedBy !== "access-list";
+    if (useFileModes) await chmod(file, 0o555);
     await probeVersion(provider, file, true, context);
-    for (let folder = dirname(file); ; folder = dirname(folder)) {
-      await chmod(folder, 0o555);
-      locked.push(folder);
-      if (folder === stage) break;
+    if (useFileModes) {
+      for (let folder = dirname(file); ; folder = dirname(folder)) {
+        await chmod(folder, 0o555);
+        locked.push(folder);
+        if (folder === stage) break;
+      }
     }
     try {
       await rename(stage, root);
@@ -214,7 +225,7 @@ export async function resolveAcpRuntime(
   provider: Provider,
   override?: string,
   launch?: AcpLaunchContext,
-  host?: { dataDir: string; cwd: string; trusted(file: string): Promise<boolean> },
+  host?: HostInstall & { dataDir: string; cwd: string },
 ) {
   const context: RuntimeContext | undefined = host ? { cwd: host.cwd, hostInstall: host } : launch;
   let executable = override;
@@ -272,13 +283,14 @@ async function probeVersion(
   // Version checks must not receive the chat environment, saved provider
   // credentials or inherited model API keys.
   const env: Record<string, string> = {
-    PATH: context?.hostInstall && process.platform !== "win32" ? "/usr/bin:/bin" : process.env.PATH ?? "/usr/bin:/bin",
+    ...(context?.hostInstall ? hostEnvironment(context.hostInstall) : {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      ...(process.platform === "win32" && process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
+    }),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
   };
-  if (process.platform === "win32" && process.env.SystemRoot)
-    env.SystemRoot = process.env.SystemRoot;
   const spec = context?.executionBoundary?.wrapSpawn({
     command: executable,
     args,

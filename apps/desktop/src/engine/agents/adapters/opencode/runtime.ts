@@ -5,10 +5,10 @@ const version = "2.4.4";
 
 type OpenCodeTarget = AcpRuntimeTarget & { executableSha256: string };
 
-function target(platform: string, integrity: string, executableSha256: string): OpenCodeTarget {
+function target(platform: string, integrity: string, executableSha256: string, executable = "opencode"): OpenCodeTarget {
   return {
     archiveUrl: `https://registry.npmjs.org/@opencode/cli-${platform}/-/cli-${platform}-${version}.tgz`,
-    executablePath: "package/bin/opencode",
+    executablePath: `package/bin/${executable}`,
     integrity,
     executableSha256,
   };
@@ -35,5 +35,15 @@ export const openCodeRuntime: OpenCodeManifest = {
       "e723c791a60d354708fffa446f2201548f0841fb62687dc30662bfdda44e761a"),
     "linux-x64": target("linux-x64", "sha512-INPN459nna3+9qIsYpbUHL/lNRNFJG8xO6F80FGoVThDp/zsuLTdMpFRvzTvAp0qjA0q4Ob5b/ZJFopyEViYRQ==",
       "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40"),
+  },
+};
+
+// Keep the Windows target specific to the standalone host.
+export const openCodeHostRuntime: OpenCodeManifest = {
+  ...openCodeRuntime,
+  targets: {
+    ...openCodeRuntime.targets,
+    "win32-x64": target("windows-x64", "sha512-8Hvn4pQEMA3eomp4q9yh6JARa2erqI0ViOWVSUWSvIZfG/4+8tujsbpsG/dcmMfzX7FzoX940xQMHTzR7sjkjg==",
+      "09325decbff4915a45a2ec626b32eccfdee5579db088a6e8271c3d3ec11db824", "opencode.exe"),
   },
 };

@@ -13,6 +13,7 @@ import { HOST_LOGIN_COMMANDS } from "./agent-cli";
 import type { HostSignInTarget } from "./agent-inventory";
 import { HOST_LINK_SIGN_INS, type LinkCeremony, type LinkDriver } from "./agent-link-sign-in";
 import { verifiedExecutable } from "./pinned-executable";
+import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import type { HostLinkSignInProvider, HostSignInProvider } from "./operation-params";
 import { HostTerminals, type HostTerminalScope, type IsolatedShell } from "./terminals";
 
@@ -142,6 +143,7 @@ export type HostSignIn = { directory: string; shell: IsolatedShell; observed(): 
 export type SignInOptions = {
   spawn?: SignInSpawn;
   verify?: (file: { executable: string; sha256: string }) => void;
+  windowsStorage?: (base: string, file: string) => Promise<void>;
   platform?: NodeJS.Platform;
   /** Whether a file exists, for the BROWSER program: `existsSync` unless a test injects one. */
   exists?: (file: string) => boolean;
@@ -163,6 +165,8 @@ export async function prepareHostSignIn(provider: HostSignInProvider, target: Ho
   const { runtime } = target;
   if (runtime.provider !== provider) return null;
   if (provider === "opencode" && runtime.version !== openCodeRuntime.version) return "unsupported";
+  if (runtime.windowsStore && !await (options.windowsStorage ?? inspectWindowsManagedFile)(runtime.windowsStore, runtime.executable)
+    .then(() => true, () => false)) return null;
   const folder = await signInFolder(target, options.platform ?? process.platform, options.exists);
   if (!folder) return null;
   const { directory, env, cleanup } = folder;
