@@ -65,6 +65,9 @@ Use this read for Local and managed Cloud conversations that carry persisted
 message IDs, kinds, serialized payloads, timestamps and optional replacement
 or live feed metadata. Keep each payload intact. If the peer lacks this
 capability, retain the existing route without converting the rows to text.
+Shared Cloud windows can include a sender for each returned message or
+opening. A null sender means attribution is unknown. An absent entry
+provides no evidence of who sent that message.
 
 A latest window can extend back to the beginning of a turn, up to 1,000
 contiguous rows. A separate `turnOpening` can sit before a gap. To read

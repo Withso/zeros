@@ -147,10 +147,13 @@ const transcript = z.strictObject({
   turnOpening: WorkspaceMessageRowSchema.optional(),
   historyState: WorkspaceHistoryStateSchema.optional(),
   messageFeed: z.strictObject({ epoch: z.string().min(1).max(256), sequence: time }).optional(),
-}).refine(({ messages, turnOpening }) =>
-  distinct(messages.map(row => row.msgId)) &&
-  (!turnOpening || (messages.length > 0 && messages.every(row => row.msgId !== turnOpening.msgId))) &&
-  transcriptFits(turnOpening ? [turnOpening, ...messages] : messages));
+  senders: z.record(WorkspaceMessageRowSchema.shape.msgId, z.strictObject({ userId: z.uuid() }).nullable()).optional(),
+}).refine(({ messages, turnOpening, senders }) => {
+  if (turnOpening && !messages.length) return false;
+  const rows = turnOpening ? [turnOpening, ...messages] : messages;
+  const ids = new Set(rows.map(row => row.msgId));
+  return ids.size === rows.length && (!senders || Object.keys(senders).every(key => ids.has(key))) && transcriptFits(rows);
+});
 export type WorkspaceTranscriptWindow = z.infer<typeof transcript>;
 const view = z.strictObject({ revision: id, state: z.enum(["idle", "working", "needs-answer", "stopped", "error"]) });
 const event = z.strictObject({
@@ -263,11 +266,12 @@ export function acceptWorkspaceReply(
   if (body.method === "history" && req.method === "history" &&
       (body.messages.length > req.limit || body.before === req.before))
     return fail("invalid-frame");
-  // Only a latest window can extend back to the start of a turn or carry the live feed cursor.
-  if (body.method === "transcript" && req.method === "transcript" && req.beforeMsgId !== undefined) {
-    const { messages, turnOpening, messageFeed } = body.window;
-    if (turnOpening || messageFeed || messages.length > req.limit || messages.some(row => row.msgId === req.beforeMsgId))
-      return fail("invalid-frame");
+  if (body.method === "transcript" && req.method === "transcript") {
+    const { messages, turnOpening, messageFeed, senders } = body.window;
+    if (senders && req.scope.placement !== "cloud") return fail("invalid-frame");
+    // Only a latest window can extend back to the start of a turn or carry the live feed cursor.
+    if (req.beforeMsgId !== undefined && (turnOpening || messageFeed || messages.length > req.limit ||
+        messages.some(row => row.msgId === req.beforeMsgId))) return fail("invalid-frame");
   }
   if (body.method === "snapshot" && workspaceScopeKey(body.cursor.scope) !== workspaceScopeKey(current.scope))
     return fail("scope-changed");

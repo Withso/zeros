@@ -52,6 +52,19 @@ describe("existing Local and Cloud transcript windows", () => {
     expect(accept({ messages, turnOpening: { ...large, msgId: "d" } })).toEqual({ ok: false, code: "invalid-frame" });
   });
 
+  it("keeps shared Cloud senders with the matching rows and the separate turn opening", () => {
+    const known = { userId: crypto.randomUUID() };
+    const window = {
+      messages: [{ ...opening, msgId: "next" }, entry("tool")], turnOpening: opening,
+      senders: { first: known, next: null },
+    };
+    expect(accept(window)).toEqual({ ok: true, value: { method: "transcript", window } });
+    for (const senders of [{ unrelated: known }, { first: { userId: "" } }, { next: { ...known, other: true } }])
+      expect(accept({ ...window, senders })).toEqual({ ok: false, code: "invalid-frame" });
+    expect(acceptWorkspaceReply({ ...session, scope: local }, { ...read, scope: local },
+      { ...channel, scope: local, result: { method: "transcript", window } })).toEqual({ ok: false, code: "invalid-frame" });
+  });
+
   it.each([local, cloud] as WorkspaceScope[])("preserves a $placement opening, opaque payload and contiguous page separately", async scope => {
     const window = {
       turnOpening: opening, messages: [entry("next:2"), entry("last:3")],
