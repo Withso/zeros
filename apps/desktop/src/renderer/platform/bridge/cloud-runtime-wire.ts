@@ -201,7 +201,7 @@ function assertCloudRelayOperation(message: WireRecord, target: CloudWorkspaceTa
 function nativeValue(
   scope: CloudRuntimeScope,
   value: unknown,
-  path = false,
+  kind: "id" | "path" | "session" = "id",
 ): unknown {
   // Defense in depth for transports that translate without cloudRequestTarget.
   if (isRemoteDestinationValue(value)) throw remoteUnavailableError();
@@ -211,13 +211,14 @@ function nativeValue(
     throw new Error("Cloud workspace changed before dispatch");
   const id = parseCloudScopedId(value);
   if (id) {
+    if (kind !== "session") return id.id;
     const base = runSessionId(cloudWorkspaceKey(scope));
     return id.id === base || id.id.startsWith(`${base}-`)
       ? runSessionId(scope.root) + id.id.slice(base.length)
       : id.id;
   }
   const folder = parseCloudWorkspaceKey(value)!;
-  if (!path) return scope.engineWorkspaceId;
+  if (kind !== "path") return scope.engineWorkspaceId;
   return folder.relativePath
     ? `${scope.root.replace(/\/$/, "")}/${folder.relativePath}`
     : scope.root;
@@ -242,15 +243,16 @@ function mapFields(
     ...(chat ? ["id"] : ["sessionId", "executionId"]),
   ]) {
     if (typeof value[key] !== "string" || !value[key]) continue;
-    const base = runSessionId(scope.root);
-    const incoming =
-      value[key] === base || value[key].startsWith(`${base}-`)
-        ? runSessionId(cloudWorkspaceKey(scope)) + value[key].slice(base.length)
-        : value[key];
-    mapped[key] =
-      direction === "in"
-        ? cloudScopedId(scope, incoming)
-        : nativeValue(scope, value[key]);
+    const session = key === "sessionId" || key === "executionId";
+    if (direction === "out") {
+      mapped[key] = nativeValue(scope, value[key], session ? "session" : "id");
+      continue;
+    }
+    const base = session && runSessionId(scope.root);
+    const incoming = base && (value[key] === base || value[key].startsWith(`${base}-`))
+      ? runSessionId(cloudWorkspaceKey(scope)) + value[key].slice(base.length)
+      : value[key];
+    mapped[key] = cloudScopedId(scope, incoming);
   }
   if (typeof value.workspaceId === "string")
     mapped.workspaceId =
@@ -259,7 +261,7 @@ function mapFields(
         : nativeValue(scope, value.workspaceId);
   for (const key of ["cwd", "folder", "repoRoot"]) {
     if (typeof value[key] !== "string") continue;
-    if (direction === "out") mapped[key] = nativeValue(scope, value[key], true);
+    if (direction === "out") mapped[key] = nativeValue(scope, value[key], "path");
     else if (
       value[key] === scope.root ||
       value[key] === scope.engineWorkspaceId
@@ -284,7 +286,7 @@ function mapTurnIdentity(
   const chatId = nativeValue(scope, identity.chatId) as string;
   // Validate nested owners before replacing native identities with UI keys.
   nativeValue(scope, row.workspaceId);
-  nativeValue(scope, row.folder, true);
+  nativeValue(scope, row.folder, "path");
   const owner: WireRecord = {};
   if ("workspaceId" in row) owner.workspaceId = row.workspaceId;
   if ("folder" in row) owner.folder = row.folder;
@@ -327,7 +329,7 @@ export function cloudOutgoing(
       );
     if (Array.isArray(original.sessionIds))
       params.sessionIds = original.sessionIds.map((id) =>
-        nativeValue(scope, id),
+        nativeValue(scope, id, "session"),
       );
     if (Array.isArray(original.chatIds))
       params.chatIds = original.chatIds.map((id) => nativeValue(scope, id));
