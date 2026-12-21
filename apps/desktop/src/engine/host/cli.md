@@ -283,7 +283,9 @@ A room expires after 30 idle days unless a paired device's re-entry pass lasts l
 
 To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. If Relay already forgot the room, the command only removes the profile's record of it; a room Relay still keeps for another login is left alone. A later start with `--preview` reserves a new room and needs new pairings.
 
-For an internal Mac Dev build that only connects to Local and SSH hosts, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_DIRECT_HOSTS=1 pnpm electron:compile`. This build omits the Relay controller. To include Relay, replace `ZEROS_INTERNAL_DIRECT_HOSTS=1` with either `ZEROS_INTERNAL_RELAY_PORT=<port>` for a local Dev Relay or `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` for rooms reserved through the staging account service. These settings apply at build time. Choose one. Account, window, role, feature and pairing checks apply in every mode. Without an option no controller is included. Release builds reject all three options.
+To open a hosted Dev preview on a Mac with Local and SSH host support, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_DIRECT_HOSTS=1 pnpm electron:dev --env <slot>/<lease>`. The launcher uses the selected controller for the build and starts isolated copies without forwarding the build settings. The same two variables work with `pnpm electron:compile` for a standalone build.
+
+To include Relay, replace `ZEROS_INTERNAL_DIRECT_HOSTS=1` with either `ZEROS_INTERNAL_RELAY_PORT=<port>` for a loopback Dev Relay or `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` for the dedicated staging Worker. Choose one. These options do not deploy a Worker. The account, window, role, feature and pairing checks still apply. Without an option the build omits the controller. Release builds reject all three options.
 
 ## Resume a verified Dev Cloud mirror
 

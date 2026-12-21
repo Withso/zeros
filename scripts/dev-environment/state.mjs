@@ -265,3 +265,13 @@ export function systemEnvironment(source = process.env) {
     "ZEROS_WORKSPACE_CANONICAL_ID", "ZEROS_WORKSPACE_ROOT"];
   return Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
 }
+
+export function previewControllerBuild(source) {
+  const selected = ["ZEROS_INTERNAL_DIRECT_HOSTS", "ZEROS_INTERNAL_RELAY_PORT", "ZEROS_INTERNAL_RELAY_ORIGIN"]
+    .filter(name => source[name] !== undefined);
+  if (!selected.length) return {};
+  if (source.ZEROS_CHANNEL !== "dev" || selected.length !== 1)
+    throw new Error("Choose one internal host configuration and set ZEROS_CHANNEL=dev.");
+  const [key] = selected;
+  return { ZEROS_CHANNEL: "dev", [key]: source[key] };
+}
