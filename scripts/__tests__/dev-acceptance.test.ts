@@ -33,6 +33,18 @@ it("selects the full scenario offline and requires its own workspace and organiz
   expect(run("--cloud-workspace", "fixture title", "--cloud-organization", "fixture owner").status).toBe(1);
 });
 
+it("requires an explicit live interactive session and refuses ambiguous credentials before browser startup", () => {
+  const cli = fileURLToPath(new URL("../dev-acceptance.mjs", import.meta.url));
+  const run = (...flags: string[]) => spawnSync(process.execPath, [cli, "--dev-sign-in", ...flags], {
+    encoding: "utf8", env: { ...process.env, ZEROS_DEV_ACCEPTANCE_ACCESS_TOKEN: "test-only" },
+  });
+  expect(run().stderr).toContain("--dev-sign-in requires --live");
+  const ambiguous = run("--live");
+  expect(ambiguous.status).toBe(1);
+  expect(ambiguous.stderr).toContain("Choose one Dev connection");
+  expect(ambiguous.stderr).not.toContain("test-only");
+});
+
 function scenario(full = false) {
   const calls: string[] = [];
   const fixture = { email: "zd-test-1@zeros.build", password: "only-a-synthetic-fixture" };
