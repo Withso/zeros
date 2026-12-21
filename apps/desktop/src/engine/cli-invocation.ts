@@ -38,7 +38,7 @@ function sourceRuntimeArgs(args: readonly string[], cwd: string): string[] {
 
 /** Bun source execution still needs its entry script. Only a compiled engine
  * has no on-disk JS/TS entry (Bun may report its virtual $bunfs path instead). */
-export function engineCliInvocation(command: "local" | "design", runtime: EngineCliRuntime = {
+export function engineCliInvocation(command: "local" | "design" | "engine", runtime: EngineCliRuntime = {
   execPath: process.execPath,
   entry: process.argv[1],
   execArgv: process.execArgv,

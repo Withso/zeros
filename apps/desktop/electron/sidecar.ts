@@ -1118,7 +1118,6 @@ async function doSpawnEngine(
   if (independentEngine && state.child && state.root && state.root !== projectRoot)
     throw new Error("Stop the independent engine before changing its project root.");
   const { cmd, args: engineArgs } = resolveEngineSpawn();
-  if (independentEngine && !engineArgs.length) throw new Error("Independent Local requires Bun and the source CLI.");
   await killCurrentChild();
   attachedOwner = null;
   let attachedManifest: ReturnType<typeof parseOwnedEngineManifest> = null;

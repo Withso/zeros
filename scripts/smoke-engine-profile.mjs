@@ -1,5 +1,4 @@
-// Run with Node after build:engine. --bun <path> covers the source CLI used
-// by Local. Linux only: no fixture can write to a developer's login Keychain.
+// Linux only. The fixture must never write to a developer's login Keychain.
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
@@ -15,7 +14,8 @@ import { readRegularFile } from "./exclusive-file-lock.mjs";
 
 if (process.platform !== "linux") throw new Error("Use a disposable Linux test profile.");
 const bun = process.argv[2] === "--bun";
-const runtime = bun ? resolve(process.argv[3]) : process.execPath;
+const binary = process.argv[2] === "--binary";
+const runtime = bun || binary ? resolve(process.argv[3]) : process.execPath;
 const entry = resolve(bun ? "apps/desktop/src/cli.ts" : "dist-engine/cli.js");
 const root = mkdtempSync("/tmp/zp-");
 const dir = name => join(root, name);
@@ -50,7 +50,7 @@ function launch(command, extra = {}, project = repo) {
   const legacy = command === "serve";
   const pipe = legacy || command === "attach";
   const child = spawn(runtime, [
-    entry, ...(legacy ? ["serve"] : ["engine", command, "--allow-user-file"]),
+    ...(binary ? [] : [entry]), ...(legacy ? ["serve"] : ["engine", command, "--allow-user-file"]),
     "--root", project, "--port", env.ZEROS_ENGINE_BASE_PORT, "--port-span", "1",
   ], {
     env: { ...env, ...(pipe ? { ZEROS_CONTROL_FD: "3" } : {}), ...extra },
@@ -239,7 +239,7 @@ try {
   legacy.child.kill("SIGTERM");
   legacy.child.kill("SIGINT");
   check(await bounded(legacy.exit, "legacy shutdown") === 0 && !existsSync(lock), "legacy cleanup");
-  console.log("[profile] " + (bun ? "Bun source" : "Node bundle") + " passed race, admission, reconnect, crash recovery, shutdown and rollback.");
+  console.log("[profile] " + (binary ? "Standalone" : bun ? "Bun source" : "Node bundle") + " passed race, admission, reconnect, crash recovery, shutdown and rollback.");
 } catch (error) {
   console.error("[profile] failed during " + phase + " (" + (error instanceof FixtureError ? error.message : error.name) + ")");
   process.exitCode = 1;

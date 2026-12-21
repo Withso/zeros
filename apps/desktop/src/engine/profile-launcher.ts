@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fstatSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { engineCliInvocation } from "./cli-invocation";
 import { zerosDataDir } from "./db/paths";
 import { claimProfile, inspectProfileOwner } from "./profile-owner";
 import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
@@ -83,12 +83,13 @@ async function serve(options: Launch) {
 }
 
 function launch(options: Launch) {
+  const cli = engineCliInvocation("engine");
   const args = [
-    path.resolve(process.argv[1]!), "engine", "start", "--root", options.root,
+    ...cli.args, "start", "--root", options.root,
     "--port", String(options.port), "--port-start", String(options.portStart), "--port-span", String(options.portSpan),
   ];
   if (options.allowUserFile) args.push("--allow-user-file");
-  const child = spawn(process.execPath, args, { detached: true, stdio: "ignore" });
+  const child = spawn(cli.executable, args, { detached: true, stdio: "ignore" });
   child.unref();
   return child;
 }
