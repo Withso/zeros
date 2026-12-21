@@ -17,9 +17,15 @@ const ask = { permissionId: "edit", turnId: "first", resolverEpoch: 1, expiresAt
 
 type Result = WorkspaceReply["result"];
 
-async function attach(scope: WorkspaceScope, connectionId: string, ...replies: (Result | Promise<Result>)[]) {
+function attach(scope: WorkspaceScope, connectionId: string, ...replies: (Result | Promise<Result>)[]) {
+  return attachOffering(capabilities, scope, connectionId, ...replies);
+}
+
+async function attachOffering(
+  offered: WorkspaceCapability[], scope: WorkspaceScope, connectionId: string, ...replies: (Result | Promise<Result>)[]
+) {
   const channel = { scope, connectionId };
-  const hello: WorkspaceHello = { ...channel, protocol: WORKSPACE_CLIENT_PROTOCOL, versions: [1], capabilities };
+  const hello: WorkspaceHello = { ...channel, protocol: WORKSPACE_CLIENT_PROTOCOL, versions: [1], capabilities: offered };
   const sent: WorkspaceRequest[] = [];
   let current: WorkspaceSession | null = null;
   const transport: WorkspaceClientTransport = {
@@ -30,7 +36,7 @@ async function attach(scope: WorkspaceScope, connectionId: string, ...replies: (
     },
     async request(request) {
       assert(current);
-      const checked = checkWorkspaceRequest(current, request, 100);
+      const checked = checkWorkspaceRequest(current, request, 100, { scope, ...ask });
       assert(checked.ok);
       sent.push(checked.value);
       const result = await replies.shift();
@@ -117,6 +123,28 @@ describe("a suspended workspace client", () => {
     const status = { ...resumed.channel, method: "status", operationId: original.operationId, requestId: uuid(24) } as const;
     expect(await resumed.exchange(status)).toEqual({ ok: true, value: { method: "status", operationId, state: "succeeded" } });
     expect([...first.sent, ...resumed.sent]).toEqual([prompt, status]);
+    resumed.transport.close();
+  });
+
+  it("answers a permission only when a lost acknowledgement can be checked after resuming", async () => {
+    const operationId = uuid(50);
+    const decision = { method: "answer", operationId, permission: ask, decision: "allow-once" } as const;
+    const narrow = await attachOffering(["pending", "answer"], remote, uuid(51));
+    expect(narrow.session.capabilities).toEqual(["pending"]);
+    expect(checkWorkspaceRequest(narrow.session, { ...narrow.channel, ...decision, requestId: uuid(52) }, 100, { scope: remote, ...ask }))
+      .toEqual({ ok: false, code: "unsupported" });
+    narrow.transport.close();
+
+    const first = await attach(remote, uuid(53), { method: "answer", operationId, state: "accepted" });
+    const answer = { ...first.channel, ...decision, requestId: uuid(54) };
+    const acknowledgement = first.exchange(answer);
+    first.transport.close();
+    expect(await acknowledgement).toEqual({ ok: false, code: "stale-connection" });
+
+    const resumed = await attach(remote, uuid(55), { method: "status", operationId, state: "succeeded" });
+    const status = { ...resumed.channel, method: "status", operationId, requestId: uuid(56) } as const;
+    expect(await resumed.exchange(status)).toEqual({ ok: true, value: { method: "status", operationId, state: "succeeded" } });
+    expect([...narrow.sent, ...first.sent, ...resumed.sent]).toEqual([answer, status]);
     resumed.transport.close();
   });
 

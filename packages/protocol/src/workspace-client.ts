@@ -45,7 +45,7 @@ export type WorkspaceCapability = z.infer<typeof capability>;
 function supports(names: readonly string[], name: WorkspaceCapability): boolean {
   if (!names.includes(name)) return false;
   // A lost acknowledgement must be recoverable without another send.
-  if (name === "prompt") return names.includes("status");
+  if (name === "prompt" || name === "answer") return names.includes("status");
   // A snapshot carries the view, a page of messages and the pending asks.
   return name !== "snapshot" || (names.includes("view") && names.includes("history") && names.includes("pending"));
 }

@@ -31,9 +31,9 @@ never permits an attempt on a different destination.
    back to the same destination. Offer versions and capabilities. The server
    calls `negotiateWorkspaceSession` with its independently checked scope and
    available capabilities. Both peers must support status lookup to enable
-   prompt delivery. Status lookup can remain available on its own after a
-   reconnect. The client calls `acceptWorkspaceSession` with the
-   **current** offer. Discard the offer and session on suspension or revocation.
+   prompt delivery or permission answers. Status lookup can remain available
+   on its own after a reconnect. The client calls `acceptWorkspaceSession`
+   with the **current** offer. Discard the offer and session on suspension or revocation.
 3. Give every request a fresh request UUID. Preserve a separate operation UUID
    across receipt lookup and any authorized retry. Check each request with
    `checkWorkspaceRequest` and check the live destination grant before the effect.
@@ -67,7 +67,7 @@ never permits an attempt on a different destination.
 | An old attachment replies after A → B → A | Return `stale-connection`, including for a failed read. |
 | Operation ID mismatch or a replaced permission | Return `stale-request`. Never answer a later turn. |
 | A replay skips, repeats or changes streams | Return `resync-required`. Obtain a fresh authorized view. |
-| A prompt response is lost | Query `status` using the original operation ID. Only `unconfirmed` allows an explicit retry with the exact same ID and text. `unknown` may already have had an effect. |
+| A prompt or permission answer response is lost | Query `status` using the original operation ID. Only `unconfirmed` allows an explicit retry with the exact same ID and payload. `unknown` may already have had an effect. |
 | A provider advertises a login or setup option | Require separate authorization. Keep reusable keys in the credential service. Retain the selected payer and the initiating person's Git identity independently. |
 
 Browser tabs, previews, port access, Browser Use, Computer Use, iOS Simulator,

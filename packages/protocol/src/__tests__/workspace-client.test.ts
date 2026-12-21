@@ -102,6 +102,19 @@ describe("workspace client compatibility", () => {
     const recovery = negotiateWorkspaceSession(hello, remote, ["status"]);
     expect(recovery.ok && checkWorkspaceRequest(recovery.value, { ...frame, method: "status", operationId }, 1).ok).toBe(true);
   });
+
+  it("requires status lookup before answering a permission", () => {
+    const offer = { ...hello, capabilities: ["pending", "answer"] };
+    const limited: typeof session = { ...session, capabilities: ["pending", "answer"] };
+    for (const result of [negotiateWorkspaceSession(offer, remote, capabilities), negotiateWorkspaceSession(hello, remote, limited.capabilities)]) {
+      expect(result).toEqual({ ok: true, value: { ...session, capabilities: ["pending"] } });
+    }
+    expect(acceptWorkspaceSession(offer, limited)).toEqual(error("unsupported"));
+    const answer = { ...frame, method: "answer", operationId, permission: ask, decision: "deny" };
+    expect(checkWorkspaceRequest(limited, answer, 1, { scope: remote, ...ask })).toEqual(error("unsupported"));
+    const withStatus = negotiateWorkspaceSession({ ...offer, capabilities: ["pending", "answer", "status"] }, remote, capabilities);
+    expect(withStatus.ok && withStatus.value.capabilities).toEqual(["pending", "answer", "status"]);
+  });
 });
 
 describe("bounded client operations", () => {
