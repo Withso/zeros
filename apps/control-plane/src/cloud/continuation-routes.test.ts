@@ -17,18 +17,19 @@ function fixture(state: CloudV2Workspace["state"] = "running") {
   const proof = { accessEpoch: "3", loginRevision: "7" };
   const promptContext = vi.fn(async () => ({ workspace, proof }));
   const listChats = vi.fn(async () => ({ chats: [] }));
+  const assertHistoryAccess = vi.fn(async () => {});
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", { id: "user" } as never); await next(); });
   app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
   app.route("/", createCloudV2Routes({
-    store: { get, promptContext, prompts: { enqueue, list, stop }, issueToken, requestLifecycle, listChats },
+    store: { get, promptContext, prompts: { enqueue, list, stop }, issueToken, requestLifecycle, listChats, assertHistoryAccess },
     promptOutbox: true, authorizeSource, continueSource, bridgeBaseUrl: "wss://example.test",
   } as unknown as CloudV2RouteDeps));
   const request = (path: string, value?: unknown) => app.request(`/v1/cloud-v2/workspaces/${id}/${path}`, {
     method: value === undefined ? "GET" : "POST", headers: { "content-type": "application/json" },
     ...(value === undefined ? {} : { body: JSON.stringify(value) }),
   });
-  return { request, authorizeSource, continueSource, enqueue, list, stop, issueToken, requestLifecycle, get, promptContext, workspace, proof, listChats };
+  return { request, authorizeSource, continueSource, enqueue, list, stop, issueToken, requestLifecycle, get, promptContext, workspace, proof, listChats, assertHistoryAccess };
 }
 const prompt = { chatId: "chat", userMessageId: "message", agentId: "codex", startedAt: 1000, prompt: [{ type: "text", text: "Continue" }] };
 
@@ -81,11 +82,15 @@ it("reads running and stopped history without GitHub access", async () => {
   const active = fixture();
   expect((await active.request("history", { op: "chats.list", params: {} })).status).toBe(200);
   expect(active.listChats).toHaveBeenCalledOnce();
+  expect(active.assertHistoryAccess).toHaveBeenCalledWith(id, "org", { id: "user" });
+  expect(active.listChats).toHaveBeenCalledBefore(active.assertHistoryAccess);
   expect(active.authorizeSource).not.toHaveBeenCalled();
   expect(active.continueSource).not.toHaveBeenCalled();
   expect(active.promptContext).not.toHaveBeenCalled();
   const stopped = fixture("stopped");
   expect((await stopped.request("history", { op: "chats.list", params: {} })).status).toBe(200);
   expect(stopped.listChats).toHaveBeenCalledOnce();
+  expect(stopped.assertHistoryAccess).toHaveBeenCalledWith(id, "org", { id: "user" });
+  expect(stopped.listChats).toHaveBeenCalledBefore(stopped.assertHistoryAccess);
   expect(stopped.authorizeSource).not.toHaveBeenCalled();
 });
