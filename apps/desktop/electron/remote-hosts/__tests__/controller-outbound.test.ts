@@ -421,7 +421,7 @@ describe("an unsuccessful admission closes its run", () => {
 });
 
 describe("a create resolved through its status", () => {
-  it("teaches the controller the recovered workspace, so it can be used at once", async () => {
+  it.each([false, true])("settles a lost create without restoring a retired workspace (retired %s)", async retired => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
     const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
@@ -439,12 +439,20 @@ describe("a create resolved through its status", () => {
       hold.release();
     }
     await vi.waitFor(() => expect(hostReceipt(h, lost.operationId!)?.state).toBe("succeeded"));
-    // Same boot: it replays rather than resyncs, so only the status can teach it the new workspace.
     const back = await connected(c);
     expect(back.mode).toBe("replayed");
+    if (retired) {
+      const [binding] = h.bindings.list(HOST, back.principal.profileId);
+      expect(h.bindings.retire(binding!)).toBe(true);
+      expect(await back.read("workspace.list")).toEqual({ ok: true, result: { workspaces: [] } });
+    }
     const status = await back.statusOf(lost.operationId!) as { ok: true; result: { state: "succeeded"; result: { workspaceId: string } } };
     const { workspaceId } = status.result.result;
-    expect(await back.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: true });
+    expect(status.result.state).toBe("succeeded");
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(c.controller.repositoryOf(HOST, workspaceId)).toBe(retired ? undefined : "web");
+    expect(await back.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } }))
+      .toMatchObject(retired ? { ok: false, reason: "unknown-workspace" } : { ok: true });
   });
 });
 
@@ -690,6 +698,26 @@ describe("pairing deadlines and abandonment", () => {
 });
 
 describe("what a session learns and delivers", () => {
+  it("finds a create that completes after a newer empty list", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const hold = h.port.holdCreates();
+    const created = session.operate("workspace.create", repoDestination("web"), {});
+    await hold.entered;
+    try {
+      expect(await session.read("workspace.list")).toEqual({ ok: true, result: { workspaces: [] } });
+    } finally {
+      hold.release();
+    }
+    const reply = await created;
+    expect(reply.ok).toBe(true);
+    const { workspaceId } = reply.result as { workspaceId: string };
+    expect(c.controller.repositoryOf(HOST, workspaceId)).toBe("web");
+    expect(h.port.workspaces.size).toBe(1);
+  });
+
   it("keeps a workspace it created while an older list was out", async () => {
     const h = await deviceHarness();
     const c = await testController(socketCarrier(() => h.socketPath));

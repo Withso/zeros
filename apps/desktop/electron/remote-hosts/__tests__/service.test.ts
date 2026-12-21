@@ -181,6 +181,46 @@ describe("paired transcript delivery", () => {
     expect(c.controller.repositoryOf(HOST, workspaceId)).toBeUndefined();
   });
 
+  it.each(["workspace.list", "workspace.get"])("rejects a delayed %s after a newer empty list", async operation => {
+    const { c, service, h, workspaceId } = await conversation();
+    const gate = h.port.holdGets();
+    const pending = service.read(OWNER, HOST, operation,
+      operation === "workspace.get" ? workspaceDestination(workspaceId) : undefined, {});
+    await gate.entered;
+    try {
+      vi.spyOn(h.port, "getWorkspace").mockResolvedValueOnce(null);
+      expect(await service.read(OWNER, HOST, "workspace.list", undefined, {}))
+        .toEqual({ ok: true, result: { workspaces: [] } });
+    } finally {
+      gate.release();
+    }
+    expect(await pending).toEqual({ ok: false, reason: "binding-changed" });
+    expect(c.controller.repositoryOf(HOST, workspaceId)).toBeUndefined();
+  });
+
+  it.each([
+    { operation: "workspace.list", empty: true },
+    { operation: "workspace.list", empty: false },
+    { operation: "messages.window", empty: false },
+  ])("checks $operation again after account revalidation (empty $empty)", async ({ operation, empty }) => {
+    const { c, service, h, page, workspaceId } = await conversation();
+    if (empty) vi.spyOn(h.port, "getWorkspace").mockResolvedValueOnce(null);
+    const session = sessionOf(service);
+    const read = session.read.bind(session);
+    let token: number | null = null;
+    session.read = async (...args) => {
+      const result = await read(...args);
+      if (args[0] === operation && result.ok) token = service.suspend();
+      return result;
+    };
+    const pending = operation === "workspace.list" ? service.read(OWNER, HOST, operation, undefined, {}) : page();
+    await until(() => token !== null, "the authorized result");
+    c.controller.learnWorkspaces(HOST, empty ? [{ workspaceId, repository: { repositoryId: "web" } }] : [], true);
+    service.resume(token!);
+    expect(await pending).toEqual({ ok: false, reason: "binding-changed" });
+    expect(c.controller.repositoryOf(HOST, workspaceId)).toBe(empty ? "web" : undefined);
+  });
+
   it("accepts no binding hint from a window and sends no confirmation after sign-out", async () => {
     const { service, workspaceId, chatId, hold, sent, account, carrier, page } = await conversation();
     expect(await service.read(OWNER, HOST, "messages.window", workspaceDestination(workspaceId), {
@@ -867,6 +907,31 @@ describe("an authorization change being revalidated", () => {
     expect(events().at(-1)).toMatchObject({ kind: "hosts", enabled: true, hosts: [{ hostId: HOST, connected: false }] });
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     await until(() => JSON.stringify(events()).includes('"second"'), "the replayed event");
+  });
+
+  it.each([true, false])("checks the completed create after revalidation (entitled %s)", async allowed => {
+    const { service, h, c, sent, entitled } = await connectedService();
+    const hold = h.port.holdCreates();
+    const pending = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    await hold.entered;
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: true, result: { workspaces: [] } });
+    const token = service.suspend()!;
+    hold.release();
+    await until(() => c.controller.uncertainSends(HOST).length === 0, "the create receipt");
+    expect(reads(sent, "workspace.list")).toBe(1);
+    if (!allowed) entitled.delete(A.account);
+    service.resume(token);
+    const reply = await pending;
+    if (!allowed) {
+      expect(reply).toEqual({ ok: false, reason: "feature-off" });
+      expect(reads(sent, "workspace.list")).toBe(1);
+      return;
+    }
+    expect(reply.ok).toBe(true);
+    const { workspaceId } = reply.result as { workspaceId: string };
+    expect(await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: uuid(800) } }))
+      .toMatchObject({ ok: true });
+    expect(h.port.workspaces.size).toBe(1);
   });
 
   it("holds work in flight until the decision: a matching yes hands its result back, a no drops it and ends the admission", async () => {
