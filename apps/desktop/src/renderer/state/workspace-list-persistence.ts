@@ -11,7 +11,7 @@
 import type { PrState, Workspace, WorkspaceStatus } from "../platform/git";
 import { getSetting, removeSetting, setSetting } from "../platform/settings";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
-import { isRemoteDestinationValue } from "./remote-destination";
+import { isRemoteDestinationValue, isRemoteWorkspaceRow } from "./remote-destination";
 
 const STORAGE_KEY = "workspace-lists:v1";
 const MAX_REPOSITORIES = 32;
@@ -61,12 +61,6 @@ function nullableNumber(value: unknown): number | null | undefined {
   return value === null || (typeof value === "number" && Number.isFinite(value))
     ? value
     : undefined;
-}
-
-/** A remote host's row, whatever placement it claims. */
-function isRemoteWorkspaceRow(raw: Record<string, unknown>): boolean {
-  return raw.placement === "remote" ||
-    [raw.id, raw.path, raw.repoRoot, raw.repoSlug, raw.parentWorkspaceId].some(isRemoteDestinationValue);
 }
 
 /** Validate and copy a row so corrupt storage cannot leak an object with the
@@ -184,7 +178,7 @@ export function sanitizePersistedWorkspace(
 
 function isPersistableLocalRow(row: Workspace): boolean {
   return !isCloudWorkspace(row.path) && row.placement !== "cloud" &&
-    !isRemoteWorkspaceRow(row as unknown as Record<string, unknown>);
+    !isRemoteWorkspaceRow(row);
 }
 
 function sanitizeRows(value: unknown, repoSlug: string): Workspace[] | null {
