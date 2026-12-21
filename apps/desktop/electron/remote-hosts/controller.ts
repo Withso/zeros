@@ -229,6 +229,7 @@ export interface ConnectOptions {
    * dispatch, after every wait the send made.
    */
   mayDispatch?: () => boolean;
+  pendingRevalidation?: () => Promise<void> | undefined;
 }
 
 /**
@@ -1349,6 +1350,7 @@ export class RemoteHostController {
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
+        ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
         },
@@ -1580,6 +1582,7 @@ export interface RemoteHostSessionOptions {
   onEvent?: ConnectOptions["onEvent"];
   onSync?: ConnectOptions["onSync"];
   mayDispatch?: ConnectOptions["mayDispatch"];
+  pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
 
@@ -2270,8 +2273,16 @@ export class RemoteHostSession {
     const { workspaceId } = result as z.infer<(typeof OPERATION_RESULTS)["workspace.create"]>;
     if (this.controller.repositoryOf(this.host.hostId, workspaceId) !== undefined) return;
     // A receipt proves creation, but the workspace may since have been retired.
-    if (refresh) await this.read("workspace.list");
-    else this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
+    if (!refresh) {
+      this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
+      return;
+    }
+    for (;;) {
+      const pending = this.options.pendingRevalidation?.();
+      if (!pending) break;
+      await pending;
+    }
+    await this.read("workspace.list");
   }
 
   /**

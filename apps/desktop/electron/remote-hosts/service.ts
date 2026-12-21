@@ -663,6 +663,7 @@ export class RemoteHostsService {
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.
         mayDispatch: valid,
+        pendingRevalidation: () => this.generation === generation ? this.suspension?.settled : undefined,
       });
     } finally {
       if (this.connecting.get(hostId) === entry) this.connecting.delete(hostId);

@@ -909,6 +909,31 @@ describe("an authorization change being revalidated", () => {
     await until(() => JSON.stringify(events()).includes('"second"'), "the replayed event");
   });
 
+  it.each([true, false])("checks the completed create after revalidation (entitled %s)", async allowed => {
+    const { service, h, c, sent, entitled } = await connectedService();
+    const hold = h.port.holdCreates();
+    const pending = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    await hold.entered;
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: true, result: { workspaces: [] } });
+    const token = service.suspend()!;
+    hold.release();
+    await until(() => c.controller.uncertainSends(HOST).length === 0, "the create receipt");
+    expect(reads(sent, "workspace.list")).toBe(1);
+    if (!allowed) entitled.delete(A.account);
+    service.resume(token);
+    const reply = await pending;
+    if (!allowed) {
+      expect(reply).toEqual({ ok: false, reason: "feature-off" });
+      expect(reads(sent, "workspace.list")).toBe(1);
+      return;
+    }
+    expect(reply.ok).toBe(true);
+    const { workspaceId } = reply.result as { workspaceId: string };
+    expect(await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: uuid(800) } }))
+      .toMatchObject({ ok: true });
+    expect(h.port.workspaces.size).toBe(1);
+  });
+
   it("holds work in flight until the decision: a matching yes hands its result back, a no drops it and ends the admission", async () => {
     for (const verdict of ["yes", "no"] as const) {
       const { service, hold, carrier, entitled, events } = await connectedService();
