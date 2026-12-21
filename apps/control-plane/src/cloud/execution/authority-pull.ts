@@ -5,6 +5,8 @@ import type { CloudV2AuthorityReply, CloudV2ContextReason } from "../contract.js
 import type { AuthorityBarrier } from "./authority-barrier.js";
 import { revokeStaleBackgroundTurns } from "./background-turn.js";
 
+const MAX_WIRE_MS = 86_400_000;
+
 /** R2 worker pull. The barrier supplies freshness, scanning at most once per AUTHORITY_BARRIER_MS when known boots pull. Query the database on authority changes or worker-requested context checks. */
 export class AuthorityPull {
   constructor(private readonly pool: pg.Pool, readonly barrier: AuthorityBarrier) {}
@@ -27,8 +29,11 @@ export class AuthorityPull {
     // Never more than the rows persist: the scan's minimum for the boot, and the listed rows read just now (which
     // also covers a scan that failed before reaching a new row).
     const untilMs = Math.min(state.untilMs, read.persistedMs);
-    return { sequence: state.sequence.toString(), fresh: state.fresh && !pending, ageMs: state.ageMs,
-      untilMs: Math.max(-86_400_000, Math.min(86_400_000, Math.floor(untilMs))), ended: read.ended };
+    // The barrier's monotonic clock has sub-millisecond precision and the wire carries whole milliseconds: the age
+    // rounds up and the horizon down, and an age the contract cannot carry is not offered as freshness.
+    const ageMs = Math.ceil(state.ageMs), representable = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= MAX_WIRE_MS;
+    return { sequence: state.sequence.toString(), fresh: state.fresh && !pending && representable, ageMs: representable ? ageMs : MAX_WIRE_MS,
+      untilMs: Number.isNaN(untilMs) ? -MAX_WIRE_MS : Math.max(-MAX_WIRE_MS, Math.min(MAX_WIRE_MS, Math.floor(untilMs))), ended: read.ended };
   }
 
   private async acknowledge(token: string, bootId: string, acked: bigint): Promise<boolean> {

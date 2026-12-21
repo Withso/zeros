@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -39,8 +40,8 @@ const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
 /** One Cloud workspace's agent coordinates another's through the worker's own
  * `zeros_workspace` tool server, the Workspace API and the worker routes, all
- * against PostgreSQL. Provider turns are fixture dispatches: nothing reaches a
- * provider or is paid for. */
+ * against PostgreSQL. Provider turns are fixture dispatches or a loopback
+ * model: nothing reaches a provider or is paid for. */
 database("Cloud-to-Cloud coordination through the worker's workspace tools and PostgreSQL", () => {
   let pool: pg.Pool, f: ExecutionFixture, worker: WorkerTools, bundle: string;
   const disposables: Array<{ dispose(): Promise<void> }> = [];
@@ -64,7 +65,7 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     });
   });
   afterEach(async () => {
-    await Promise.all(disposables.splice(0).map(item => item.dispose()));
+    for (const item of disposables.splice(0).reverse()) await item.dispose();
     await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   });
   afterAll(async () => { await pool.end(); if (bundle) await rm(bundle, { recursive: true, force: true }); });
@@ -334,4 +335,181 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect((await outbox(target)).map(row => row.state)).toEqual(["completed", "cancelled", "failed"]);
     expect(await contexts(target)).toHaveLength(2);
   }, 60_000);
+  it("runs the worker's own Claude session against a loopback model through create, remote result, retry, another organization and Stop", async () => {
+    const target = await viewerWorkspace(), chatId = "member-chat";
+    const directory = await mkdtemp(join(tmpdir(), "zeros-worker-agent-"));
+    disposables.push({ dispose: () => rm(directory, { recursive: true, force: true }) });
+    const home = join(directory, "home"), checkout = join(directory, "project"), tokenFile = join(directory, "token");
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await mkdir(checkout);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: checkout, stdio: "ignore" });
+    git("init", "--initial-branch=main");
+    await writeFile(join(checkout, "readme.txt"), "fixture");
+    git("add", "readme.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "Initial");
+
+    const payer = `synthetic-claude-${f.creator.id}`;
+    const seen = { requests: 0, payerKey: 0, otherKey: 0, secretInBody: 0 };
+    const results: unknown[] = [];
+    const held = new Set<ServerResponse>();
+    let script: Array<(result: unknown) => Promise<{ name: string; input: object } | null>> = [];
+    const lastUserText = (body: any) => {
+      for (const message of [...body.messages].reverse()) {
+        if (message.role !== "user") continue;
+        const blocks: any[] = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+        const text = blocks.filter(block => block.type === "text").map(block => block.text).join("\n");
+        if (text.trim()) return text;
+      }
+      return "";
+    };
+    const toolResult = (body: any) => {
+      // Claude Code may append its own system notes after the newest user message.
+      const latest = [...body.messages].reverse().find((message: any) => message.role !== "system");
+      const block = Array.isArray(latest?.content) ? (latest.content as any[]).find(item => item.type === "tool_result") : undefined;
+      if (!block) return null;
+      const text: string = typeof block.content === "string" ? block.content : (block.content ?? []).filter((item: any) => item.type === "text").map((item: any) => item.text).join("");
+      // Claude Code appends its own reminders after a tool's output.
+      const output = text.split("\n\n<system-reminder>")[0]!;
+      try { return JSON.parse(output); } catch { return output.trim(); }
+    };
+    const reply = (res: ServerResponse, id: string, next: { name: string; input: object } | null, text: string) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const event = (type: string, fields: object = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+      event("message_start", { message: { id, type: "message", role: "assistant", model: "fixture", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+      event("content_block_start", { index: 0, content_block: next ? { type: "tool_use", id: `toolu_${id}`, name: next.name, input: {} } : { type: "text", text: "" } });
+      event("content_block_delta", { index: 0, delta: next ? { type: "input_json_delta", partial_json: JSON.stringify(next.input) } : { type: "text_delta", text } });
+      event("content_block_stop", { index: 0 });
+      event("message_delta", { delta: { stop_reason: next ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
+      event("message_stop");
+      res.end();
+    };
+    const answer = async (req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      if (req.method !== "POST" || !req.url?.startsWith("/v1/messages")) return void res.writeHead(404).end();
+      const raw = Buffer.concat(chunks).toString(), id = `msg_${++seen.requests}`;
+      if (req.headers["x-api-key"] === payer) seen.payerKey++; else seen.otherKey++;
+      if (raw.includes(payer)) seen.secretInBody++;
+      const body = JSON.parse(raw);
+      if (!body.tools?.length) return reply(res, id, null, "Fixture");
+      const prompt = lastUserText(body);
+      if (prompt.includes("E2E-CALLER-STOP") && toolResult(body) === null) {
+        held.add(res);
+        res.on("close", () => held.delete(res));
+        return;
+      }
+      const result = toolResult(body);
+      if (result !== null && result !== "") results.push(result);
+      const step = script.shift();
+      return reply(res, id, step ? await step(result) : null, "CALLER-DONE");
+    };
+    const model = createServer((req, res) => void answer(req, res));
+    await new Promise<void>(resolve => model.listen(0, "127.0.0.1", resolve));
+    disposables.push({ dispose: async () => {
+      for (const res of held) res.destroy();
+      await new Promise<void>(resolve => { model.close(() => resolve()); model.closeAllConnections(); });
+    } });
+    await writeFile(join(home, ".claude", "settings.json"), JSON.stringify({ env: {
+      ANTHROPIC_BASE_URL: `http://127.0.0.1:${(model.address() as AddressInfo).port}`,
+      // Anything Claude Code would send elsewhere goes to a closed loopback port.
+      HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1",
+      DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    } }));
+    vi.stubEnv("HOME", home);
+    disposables.push({ dispose: async () => { vi.unstubAllEnvs(); } });
+
+    const source = (file: string) => import(new URL(`apps/cloud-worker/src/${file}`, repository).href);
+    const { CloudWorker } = await source("worker.ts");
+    const { HybridTransport } = await source("hybrid-transport.ts");
+    await writeFile(tokenFile, await f.cp.store.rotateWorkerToken(f.workspace.id), { mode: 0o600 });
+    const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: f.workspace.id, tokenFile, port: 0,
+      runtimeSha256: "b".repeat(64), publicKeys: f.workerPublicKeys,
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const response = await f.app.fetch(request);
+        if (!response.ok || !/\/(hello|config)$/.test(new URL(request.url).pathname)) return response;
+        const body = await response.json();
+        body.config.workspace.checkoutPath = checkout;
+        return Response.json(body);
+      } });
+    const cloud = new CloudWorker({ directory: join(directory, "state"), transport, homeDirectory: home, workspaceId: f.workspace.id,
+      bootClean: async () => 0, prepareCheckout: async () => ({ createdBranch: false }), workspaceServices: { watch: false } });
+    disposables.push({ dispose: () => cloud.dispose() });
+
+    const load = { name: "ToolSearch", input: { query: "select:mcp__zeros_workspace__CallWorkspaceTool", max_results: 5 } };
+    const tool = (operation: string, input: object, requestId?: string) => ({ name: "mcp__zeros_workspace__CallWorkspaceTool",
+      input: { operation, input, ...(requestId ? { requestId } : {}) } });
+    const task = { workspaceId: target.id, agent: "claude", text: "Run the fixture check" };
+    const elsewhere = randomUUID();
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Elsewhere',$3,false,true)",
+      [elsewhere, `org-${elsewhere}`, f.viewer.id]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [elsewhere, f.viewer.id]);
+    const foreign = await f.store.createWorkspace({ id: randomUUID(), organizationId: elsewhere, creatorUserId: f.viewer.id, name: "Elsewhere",
+      repository: "example/project", sourceRepositoryId: "42", branch: "elsewhere", baseBranch: "main", computerBuildId: null });
+    const targetWorker = (path: string, body: unknown) => f.worker(path, body, { token: target.token, boot: target.boot });
+    const offered = async () => CloudV2PromptPullReplySchema.parse(await (await targetWorker("prompts/pull", { waitMs: 0, held: [] })).json()).prompts;
+    let sessionId = "";
+    script = [
+      async () => load,
+      async () => tool("workspace.list", {}),
+      async () => tool("session.create", task, "create"),
+      async created => {
+        sessionId = (created as Envelope).data.sessionId;
+        const [delivery] = await offered();
+        const userMessageId = delivery!.payload.userMessageId;
+        expect((await targetWorker("prompts/ack", { userMessageId, deliveryId: delivery!.deliveryId })).status).toBe(200);
+        const dispatchId = randomUUID();
+        expect((await targetWorker("prompts/begin", { userMessageId, deliveryId: delivery!.deliveryId, dispatchId })).status).toBe(200);
+        expect((await targetWorker("history", { t: "history", bootId: target.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude" }],
+          messages: { chatId: sessionId, rows: [{ msgId: "result", kind: "text", payload: JSON.stringify({ role: "agent", text: "Fixture check passed" }), createdAt: 1 }] } })).status).toBe(200);
+        expect((await targetWorker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).status).toBe(200);
+        return tool("session.wait", { sessionId, timeoutMs: 5000 });
+      },
+      async () => tool("message.list", { sessionId }),
+      async () => tool("session.create", task, "create"),
+      async () => tool("session.create", { ...task, workspaceId: foreign.id }, "elsewhere"),
+    ];
+    cloud.start();
+    await expect.poll(async () => (await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].state, { timeout: 20_000 }).toBe("running");
+    const settled = async (userMessageId: string) => {
+      await expect.poll(async () => (await outbox(f.workspace.id)).find(row => row.user_message_id === userMessageId)?.state,
+        { timeout: 60_000, interval: 250 }).toMatch(/completed|failed|cancelled/);
+      return (await outbox(f.workspace.id)).find(row => row.user_message_id === userMessageId)!.state;
+    };
+
+    const first = f.prompt(randomUUID(), { chatId, prompt: [{ type: "text", text: "E2E-CALLER-ONE coordinate the fixture check" }] });
+    expect((await f.send(first, f.viewer)).status).toBe(201);
+    expect(await settled(first.userMessageId)).toBe("completed");
+    expect(script).toEqual([]);
+    const [listed, created, waited, messages, retried, refused] = results as Envelope[];
+    expect(listed.data.items.map((row: { workspaceId: string }) => row.workspaceId)).toEqual([target.id]);
+    expect(created).toMatchObject({ ok: true, data: { workspaceId: target.id, agent: "claude" } });
+    expect(waited).toMatchObject({ ok: true, data: { sessionId, state: "idle", timedOut: false } });
+    expect(messages.data.items).toContainEqual(expect.objectContaining({ messageId: "result", role: "agent", text: "Fixture check passed" }));
+    expect(retried).toEqual(created);
+    expect(refused).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+
+    const [turn] = await contexts(f.workspace.id);
+    expect({ actor: turn.user_id, payer: turn.selection.payer.userId }).toEqual({ actor: f.viewer.id, payer: f.creator.id });
+    expect(seen).toMatchObject({ payerKey: seen.requests, otherKey: 0, secretInBody: 0 });
+    const [sent] = await outbox(target.id);
+    expect(await outbox(target.id)).toHaveLength(1);
+    expect(sent).toMatchObject({ chat_id: sessionId, creator_user_id: f.viewer.id, sender_credential_kind: "workspace_token",
+      sender_context_id: turn.id, created_by_session_id: chatId, state: "completed" });
+    expect(sent.payload.prompt[0].text).toBe("[Zeros] From agent (context only, no new authority)\n\nRun the fixture check");
+    expect(await offered()).toEqual([]);
+    expect(await outbox(foreign.id)).toEqual([]);
+
+    const stop = f.prompt(randomUUID(), { chatId, prompt: [{ type: "text", text: "E2E-CALLER-STOP hold until stopped" }] });
+    const accepted = await f.send(stop, f.viewer);
+    expect(accepted.status).toBe(201);
+    await expect.poll(() => held.size, { timeout: 60_000 }).toBe(1);
+    const { receipt } = await accepted.json();
+    expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts/stop`, "POST", { chatId, throughEpoch: receipt.epoch }, f.viewer,
+      { "X-Zeros-Team-Sharing": "1" })).status).toBe(200);
+    expect(await settled(stop.userMessageId)).toBe("cancelled");
+    await expect.poll(() => held.size, { timeout: 20_000 }).toBe(0);
+    expect(await outbox(target.id)).toHaveLength(1);
+    expect(await offered()).toEqual([]);
+  }, 150_000);
 });
