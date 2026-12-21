@@ -15,7 +15,8 @@ import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } fr
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { HostSignIns } from "./agent-sign-in";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
-import { linuxTerminalReadiness, linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
+import { checkedBubblewrap, DEFAULT_BUBBLEWRAP, linuxBubblewrap, type LinuxBubblewrap } from "./bubblewrap-setting";
+import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
 import { RealHostEnginePort } from "./engine-port";
@@ -103,6 +104,14 @@ async function runChild() {
   }
 }
 
+/** The parent's own pinned Bubblewrap (tests), else the profile's. */
+export async function relayBubblewrap(root: string, pinned: z.infer<typeof hostExecutable> | undefined, report: (line: string) => void,
+  fallback = DEFAULT_BUBBLEWRAP): Promise<LinuxBubblewrap> {
+  if (!pinned) return linuxBubblewrap(root, report, fallback);
+  const binary = verifiedExecutable(pinned);
+  return { confirm: () => checkedBubblewrap(binary, report) };
+}
+
 async function serve(options: z.infer<typeof installedRelayStart>, link: RelayChildLink) {
   const { id, root, mode, unlock, environment, token, roomId, roomKey } = options;
   // Safeguard 3: a session turn that repeats one of these, or a provider login, is stopped.
@@ -111,8 +120,12 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   sessions.tripwire.add("Relay room key", roomKey);
   if (options.publishing?.target.kind === "github") sessions.tripwire.add("publishing token", options.publishing.target.token);
   let ingress!: RelayIngress;
+  const expectRoot = checkRoot(options);
+  // The parent shows this child's errors to the owner; controllers are only told terminals are unavailable.
+  const bubblewrap = options.terminal && process.platform === "linux"
+    ? await relayBubblewrap(root, options.bubblewrap, message => process.stderr.write(`${message}\n`)) : undefined;
   const service = await serveHost(hostServeSteps({
-    root, expectRoot: checkRoot(options),
+    root, expectRoot,
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
@@ -133,9 +146,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       }
       if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns);
-      const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
-      // The parent shows this child's errors to the owner; controllers are only told terminals are unavailable.
-      void linuxTerminalReadiness(binary).then(message => { if (message) process.stderr.write(`${message}\n`); });
+      const binary = bubblewrap!.confirm();
       return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
         (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns);

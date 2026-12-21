@@ -11,7 +11,8 @@ import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostSignIns } from "./agent-sign-in";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
-import { linuxTerminalReadiness, linuxWorkspaceShell } from "./linux-workspace-shell";
+import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
+import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
 import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile } from "./profile";
@@ -28,7 +29,7 @@ import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-re
 
 type Options = HostCliDeps & {
   secret?: typeof hiddenLine; unlockStore?: HostUnlockStoreDeps;
-  /** Linux terminals' Bubblewrap; /usr/bin/bwrap outside tests. */
+  /** Linux terminals' Bubblewrap when the profile sets none; /usr/bin/bwrap outside tests. */
   bubblewrap?: string;
 };
 
@@ -183,6 +184,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
   if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
   if (action === "service") return manageHostService(args.slice(1), { io: deps.io, store: deps.unlockStore });
+  if (action === "bubblewrap") return manageBubblewrap(args.slice(1), { io: deps.io });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;
   const terminal = action === "start" && extra.includes("--terminal");
@@ -247,6 +249,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       if (phrase.length < 12 || phrase.length > 1024) throw new Error();
       unlockFor = profileId => hostUnlockKey(phrase, profileId);
     }
+    // Confirmed once the host holds its profile; only its owner reads why terminals can't start.
+    const bubblewrap = terminal && process.platform === "linux" ? await linuxBubblewrap(root, err, deps.bubblewrap) : undefined;
     return await runHostCli(args.slice(0, 3), {
       ...deps,
       // Another start can take the profile between reading the key and serving.
@@ -265,12 +269,9 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
           } finally { unlock.fill(0); }
         },
         createPort(repos, emit) {
-          const bubblewrap = deps.bubblewrap ?? "/usr/bin/bwrap";
           const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
-            : process.platform === "linux" ? linuxWorkspaceShell(bubblewrap) : undefined);
+            : bubblewrap ? linuxWorkspaceShell(bubblewrap.confirm()) : undefined);
           if (terminal && !shell) throw new Error();
-          // The host serves meanwhile; only its owner reads why terminals can't start.
-          if (terminal && process.platform === "linux") void linuxTerminalReadiness(() => bubblewrap).then(message => { if (message) err(message); });
           const agents = hostAgentInventory(hostPrivateRoots(repos));
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
             undefined, undefined, agents, sessions, new HostSignIns(agents));

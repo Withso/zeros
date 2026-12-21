@@ -35,6 +35,7 @@ async function main(args: string[]) {
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
     "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.\n" +
+    "For Linux terminals with a private Bubblewrap, use host bubblewrap set|status|clear --profile <folder>.\n" +
     "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.\n" +
     "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>.");
   return action === "--help" ? 0 : 2;
