@@ -246,15 +246,22 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
     it("decides every race between a renewal and a sweep by the row: a renewed lease is never swept, a swept one never renewed", async () => {
       for (let i = 0; i < 20; i++) {
         const a = processLease({ graceMs: 0 }), b = processLease({ graceMs: 0 }), c = processLease({ graceMs: 0 });
-        const id = await a.acquire(); await b.acquire(); await c.acquire();
+        // The first hold starts a tick. Join it before expiring the row, or the race can reuse a pre-expiry renewal.
         a.hold(randomUUID());
-        await kill(id, i % 2); // Expires now: A's renewal and the sweeps contend for the row.
+        const id = await a.acquire(), survivor = await b.acquire();
+        await c.acquire();
+        const before = await pool.query<{ deadline: string }>(
+          "SELECT expires_at::text AS deadline FROM cloud_control_plane_leases WHERE process_id=$1", [survivor]);
+        await kill(id, i % 2);
         await Promise.all([a.tick(), b.tick(), c.tick()]);
-        if (a.current === id) expect(await leaseRow(id)).toEqual({ live: true });
-        else {
-          expect((await leaseRow(id))?.live ?? false).toBe(false);
-          expect(await leaseRow(a.current!)).toEqual({ live: true });
-        }
+        expect(a.current).not.toBe(id);
+        expect(await leaseRow(id)).toBeUndefined();
+        expect(await leaseRow(a.current!)).toEqual({ live: true });
+        expect(b.current).toBe(survivor);
+        const after = await pool.query(
+          "SELECT expires_at>clock_timestamp() AS live, expires_at>$2 AS renewed FROM cloud_control_plane_leases WHERE process_id=$1",
+          [survivor, before.rows[0]!.deadline]);
+        expect(after.rows[0]).toEqual({ live: true, renewed: true });
         for (const lease of [a, b, c]) lease.close();
       }
     });

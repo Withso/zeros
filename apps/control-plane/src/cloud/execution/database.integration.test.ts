@@ -89,8 +89,13 @@ database("execution migration roles, erasure and zero-context cost", () => {
       SELECT gen_random_uuid(),$1,$2,$3,'client',gen_random_uuid(),0,0,gen_random_uuid(),decode(repeat('ab',32),'hex'),'{}',repeat('a',64),now(),'retired',now()
       FROM generate_series(1,5000)`, [f.workspace.id, f.organizationId, f.creator.id]);
     await pool.query("INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id) VALUES($1,'old-chat')", [f.workspace.id]);
-    await pool.query(`INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at)
-      SELECT $1,'old-'||n,'old-chat',$2,n,0,0,repeat('a',64),0,'{}','completed',now() FROM generate_series(1,5000) n`, [f.workspace.id, f.creator.id]);
+    const batch = 500;
+    for (let first = 1; first <= 5000; first += batch) {
+      const inserted = await pool.query(`INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at)
+        SELECT $1,'old-'||n,'old-chat',$2,n,0,0,repeat('a',64),0,'{}','completed',now() FROM generate_series($3::int,$4::int) n`,
+      [f.workspace.id, f.creator.id, first, first + batch - 1]);
+      expect(inserted.rowCount).toBe(batch);
+    }
     await pool.query("ANALYZE cloud_v2_execution_contexts"); await pool.query("ANALYZE cloud_v2_prompt_outbox");
   };
   it("uses indexed zero-row paths for empty authority and pending-outbox revocations", async () => {
