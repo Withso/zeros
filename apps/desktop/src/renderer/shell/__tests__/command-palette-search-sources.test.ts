@@ -189,6 +189,14 @@ describe("message search", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("does not substitute Local for a Cloud row missing its Cloud path", () => {
+    const incomplete = { ...cloud, path: local.path };
+    expect(messageSearchPlan("needle", [incomplete])).toBeNull();
+    expect(messageSearchPlan("needle", [incomplete, cloud])).toEqual({
+      query: "needle", local: false, cloudFolders: [cloud.path],
+    });
+  });
+
   const organizationLocal = workspace("legacy", { organizationId: "org-a", placement: "local" });
   it.each([
     { name: "Personal", rows: [local] },

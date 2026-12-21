@@ -34,7 +34,7 @@ export function messageSearchPlan(
   for (const workspace of workspaces) {
     if (isRemoteWorkspaceRow(workspace)) continue;
     if (isCloudWorkspace(workspace.path)) cloud.push(workspace);
-    else local = true;
+    else if (workspace.placement !== "cloud") local = true;
   }
   if (!local && !cloud.length) return null;
   cloud.sort(
