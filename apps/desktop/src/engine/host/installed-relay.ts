@@ -15,7 +15,7 @@ import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } fr
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { HostSignIns } from "./agent-sign-in";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
-import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
+import { linuxTerminalReadiness, linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
 import { RealHostEnginePort } from "./engine-port";
@@ -134,6 +134,8 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns);
       const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
+      // The parent shows this child's errors to the owner; controllers are only told terminals are unavailable.
+      void linuxTerminalReadiness(binary).then(message => { if (message) process.stderr.write(`${message}\n`); });
       return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
         (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns);

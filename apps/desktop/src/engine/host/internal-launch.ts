@@ -11,7 +11,7 @@ import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostSignIns } from "./agent-sign-in";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
-import { linuxWorkspaceShell } from "./linux-workspace-shell";
+import { linuxTerminalReadiness, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
 import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile } from "./profile";
@@ -26,7 +26,11 @@ import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
 
-type Options = HostCliDeps & { secret?: typeof hiddenLine; unlockStore?: HostUnlockStoreDeps };
+type Options = HostCliDeps & {
+  secret?: typeof hiddenLine; unlockStore?: HostUnlockStoreDeps;
+  /** Linux terminals' Bubblewrap; /usr/bin/bwrap outside tests. */
+  bubblewrap?: string;
+};
 
 export { hostUnlockKey } from "./unlock-store";
 
@@ -261,9 +265,12 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
           } finally { unlock.fill(0); }
         },
         createPort(repos, emit) {
+          const bubblewrap = deps.bubblewrap ?? "/usr/bin/bwrap";
           const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
-            : process.platform === "linux" ? linuxWorkspaceShell("/usr/bin/bwrap") : undefined);
+            : process.platform === "linux" ? linuxWorkspaceShell(bubblewrap) : undefined);
           if (terminal && !shell) throw new Error();
+          // The host serves meanwhile; only its owner reads why terminals can't start.
+          if (terminal && process.platform === "linux") void linuxTerminalReadiness(() => bubblewrap).then(message => { if (message) err(message); });
           const agents = hostAgentInventory(hostPrivateRoots(repos));
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
             undefined, undefined, agents, sessions, new HostSignIns(agents));

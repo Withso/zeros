@@ -6,11 +6,12 @@ Use synthetic checkouts without secrets. Run from the repository root. The tests
 
 ## Linux
 
-Use an unprivileged account with user namespaces, a trusted Bubblewrap executable (tested with 0.8 and 0.12), Bash, Python 3 and util-linux `script`.
+Use an unprivileged account with user namespaces, a trusted Bubblewrap executable (0.8 or later; tested with 0.8 and 0.12), Bash, Python 3 and util-linux `script`. Run without ambient or inherited capabilities, as a normal login has: Bubblewrap refuses to start with them. Optionally set `ZEROS_TEST_OLD_BWRAP` to a Bubblewrap older than 0.8 to check the start diagnostic names it.
 
 ```sh
 ZEROS_TEST_BWRAP=/usr/bin/bwrap ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git \
   apps/desktop/src/engine/host/__tests__/terminal.test.ts \
+  apps/desktop/src/engine/host/__tests__/linux-terminal-readiness.test.ts \
   apps/desktop/electron/remote-hosts/__tests__/child-workspace.test.ts
 ```
 
