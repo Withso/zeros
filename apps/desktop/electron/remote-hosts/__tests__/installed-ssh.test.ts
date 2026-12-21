@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { installOpenCode } from "./installed-opencode";
 import { installedDirectHost } from "./installed-direct-host";
 import { join } from "node:path";
@@ -96,6 +96,16 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1" && (!binary || process.pla
     expect(await read("git.remoteBranches")).toMatchObject({ ok: true, result: remote });
     expect(await read("git.listAllBranches")).toMatchObject({ ok: true, result: { local, remote } });
     expect(await read("git.tagList")).toMatchObject({ ok: true, result: { names: [], truncated: false } });
+    expect(await read("git.stashList")).toMatchObject({ ok: true, result: { stashes: [], truncated: false } });
+    writeFileSync(join(repo, "README.md"), "private body");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "stash", "push", "-m", "review");
+    const stash = git("rev-parse", "refs/stash").trim();
+    const page = await read("git.stashList", { limit: 1 });
+    expect(page).toMatchObject({ ok: true, result: { stashes: [
+      { index: 0, ref: "stash@{0}", sha: stash, date: expect.any(Number), message: "On main: review" },
+    ], truncated: false } });
+    expect(JSON.stringify(page)).not.toContain("private body");
+    expect(git("rev-parse", "refs/stash").trim()).toBe(stash);
     for (const operation of ["git.createBranch", "git.tagCreate"]) {
       expect(await service.operate(caller, hostId, operation, dest, { name: "refused", expectedHead: sha }))
         .toMatchObject({ ok: false, reason: "capability-not-granted" });

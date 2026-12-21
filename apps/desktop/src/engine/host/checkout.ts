@@ -287,6 +287,22 @@ export async function readCheckout(
       if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
       return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
     }
+    case "git.stashList": {
+      const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      const raw = await read("stash", "list", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ct%x00%gs",
+        "--max-count=" + (limit + 1), "--skip=" + offset);
+      const fields = raw.split("\0");
+      if (fields.pop() !== "" || fields.length % 3) throw new Error("Invalid Git stash list");
+      const stashes = [];
+      for (let i = 0; i < fields.length && i < 3 * limit; i += 3) {
+        const index = offset + i / 3;
+        const subject = fields[i + 2]!;
+        const message = subject.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "");
+        stashes.push({ index, ref: `stash@{${index}}`, sha: fields[i]!, date: Number(fields[i + 1]) * 1000,
+          message, ...(message.length < subject.length && { messageTruncated: true }) });
+      }
+      return { stashes, truncated: fields.length > 3 * limit };
+    }
     case "git.log": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
       const raw = await read("log", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%s",

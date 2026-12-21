@@ -238,6 +238,8 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     remote: { names: [] } } });
   expect(await resumed.read("git.remoteBranches", dest)).toMatchObject({ result: { names: [] } });
   expect(await resumed.read("git.tagList", dest)).toMatchObject({ result: { names: ["v1-candidate"] } });
+  expect(await resumed.read("git.stashList", dest)).toMatchObject({ ok: true, result: { stashes: [], truncated: false } });
+  expect(await resumed.read("git.stashList", dest, { repoRoot: folder })).toMatchObject({ ok: false });
   expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
   expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
   expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });

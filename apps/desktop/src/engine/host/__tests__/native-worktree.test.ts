@@ -60,6 +60,22 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
     expect(await port.workspaceCreation(reservation)).toBe("complete");
   }
   const checkout = getWorkspaceById(nativeWorkspaceId)!.path;
+  const stashes = (offset = 0) => port.readCheckout(nativeWorkspaceId, repositoryId, {
+    operation: "git.stashList", params: { offset, limit: 1 },
+  });
+  expect(await stashes()).toEqual({ stashes: [], truncated: false });
+  for (const subject of ["first", "second • [metadata]" + "⭐".repeat(1030)]) {
+    writeFileSync(join(checkout, "README.md"), subject);
+    git("-C", checkout, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "stash", "push", "-m", subject);
+  }
+  const stash = (index: number, text: string) => {
+    const ref = "stash@{" + index + "}";
+    const sha = execFileSync("git", ["rev-parse", ref], { cwd: repo, encoding: "utf8" }).trim();
+    return { index, ref, sha, date: expect.any(Number), message: expect.stringContaining(text) };
+  };
+  expect(await stashes()).toEqual({ stashes: [{ ...stash(0, "second • [metadata]"), messageTruncated: true }], truncated: true });
+  expect(await stashes(1)).toEqual({ stashes: [stash(1, "first")], truncated: false });
+  expect(await stashes(2)).toEqual({ stashes: [], truncated: false });
   const transient = join(checkout, "transient");
   writeFileSync(transient, "staged only");
   git("-C", checkout, "add", "transient");
