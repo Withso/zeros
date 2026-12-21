@@ -6,12 +6,18 @@ import { createMessage } from "@zeros/protocol";
 import { ControlPlaneError } from "@/renderer/features/team/control-plane";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { openWorkspaceReader, type WorkspaceScope } from "@zeros/protocol/workspace-client";
+import * as portable from "@zeros/protocol/workspace-client";
+import { windowMessagesSnapshot, windowOlderMessages } from "@/renderer/features/agent/agent-history-client";
+import { setActiveBridge } from "../active-bridge";
+import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import { RuntimeClient, type ConnectionStatus } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
 import { cloudScopedId, cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { setRemoteRouter } from "@/renderer/platform/bridge/remote-router";
 import { transcriptAttachment } from "@/renderer/platform/bridge/workspace-transcript-attachment";
 import * as wire from "@/renderer/platform/bridge/cloud-runtime-wire";
+import { closeZerosDb, setZerosDbPathForTesting } from "../../../../engine/db";
+import { upsertChatMessagesBulk, windowChatMessagesPage, windowOlderChatMessages } from "../../../../engine/db/messages";
 import { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
 import { ChatService } from "../../../../../../cloud-worker/src/workspace/chat-service";
 import { WorkspaceScope as WorkerScope } from "../../../../../../cloud-worker/src/workspace/scope";
@@ -505,12 +511,23 @@ describe("managed Cloud transcript attachment, running worker", () => {
       scope, release: () => {} } as unknown as CloudPeer;
     const readHistory: MirrorRead = vi.fn(async () => ({ chats: [], chatDeletions: [] }));
     const open = vi.fn(async () => peer);
-    const client = new WorkspaceRuntimeClient({ open, workspaces: () => [], readHistory: readHistory as never, historyRoot: () => directory });
+    const lifetime = new AbortController();
+    const client = new WorkspaceRuntimeClient({ open, workspaces: () => [], readHistory: readHistory as never, historyRoot: () => directory,
+      transcriptAuthority: () => ({ scope: () => cloud, signal: lifetime.signal }) });
     cleanups.push(() => client.dispose());
     client.on("DB_CHANGED", () => {});
     await client.warmWorkspace(scope);
     return { store, service, client, request, open, readHistory, directory };
   }
+
+  it("retains a connected worker's provenance through the desktop snapshot", async () => {
+    const w = await runningWorker();
+    await w.store.importMessages("chat", [opening, row("t2")]);
+    const page = await bridgeMessageWindowSnapshot(w.client, cloudScopedId(target, "chat"), 3);
+    expect(page).toMatchObject({ messages: [opening, row("t2")], complete: true, source: "worker", historyState: expect.any(Object) });
+    expect(w.request.mock.calls.filter(([wire]) => wire.op === "messages.window")).toHaveLength(1);
+    expect(w.readHistory.mock.calls.filter(([, op]) => op === "messages.window")).toHaveLength(0);
+  });
 
   it("stops retrying worker feed conflicts after the reader closes", async () => {
     const w = await runningWorker();
@@ -563,5 +580,222 @@ describe("managed Cloud transcript attachment, running worker", () => {
       ["messages.windowOlder", { chatId: "chat", beforeMsgId: "t3", limit: 2, maxBytes: expect.any(Number) }]]);
     // The running worker answers; the reader opens nothing further and never consults the mirror for these reads.
     expect([w.open.mock.calls.length - opened, w.readHistory.mock.calls.filter(call => call[1] !== "chats.list").length]).toEqual([0, 0]);
+  });
+});
+
+describe("desktop transcript pages", () => {
+  const cloudChat = cloudScopedId(target, "chat");
+  const message = (id: string) => ({
+    msgId: id, kind: "text", createdAt: 5, payload: JSON.stringify({ id, createdAt: 5, kind: "text", role: "agent", text: "saved " + id }),
+  });
+  const tail = { messages: [message("new")] };
+
+  function install(initial: WorkspaceScope | null, legacy = false) {
+    const owner = { scope: initial, life: new AbortController() };
+    const open = vi.fn(async () => { throw new Error("unexpected worker admission"); });
+    const readHistory = vi.fn(async (_target: unknown, op: string, _params: unknown) =>
+      op === "chats.list" ? { chats: [{ id: "chat", folder: root }] } :
+      op === "messages.windowOlder" ? { messages: [message("old")] } : { ...tail, historyState: { revision: 3 } });
+    const client = new WorkspaceRuntimeClient({
+      open, readHistory: readHistory as never, workspaces: () => [], historyRoot: () => root,
+      ...(!legacy && { transcriptAuthority: () => owner.scope && ({ scope: () => owner.scope, signal: owner.life.signal }) }),
+    });
+    setActiveBridge(client);
+    cleanups.push(() => { setActiveBridge(null); client.dispose(); });
+    const opened = vi.spyOn(portable, "openWorkspaceReader");
+    return { owner, client, open, readHistory, opened };
+  }
+
+  it.each([localPersonal, localOrganization, personalCloud, cloud])("reads $placement $owner history through the shared reader", async scope => {
+    const { opened, readHistory, open } = install(scope);
+    const engine = localEngine(({ op }) => op === "messages.windowOlder" ? { messages: [message("old")] } : tail);
+    const local = scope.placement === "local";
+    const id = local ? scope.chatId : cloudChat;
+    const page = await windowMessagesSnapshot(id, 2);
+    expect(page).toMatchObject({
+      messages: [{ id: "new", text: "saved new" }], source: local ? "local" : "control-plane",
+      ...(!local && { complete: true, historyState: { revision: 3 } }),
+    });
+    expect(await windowOlderMessages(id, 2, "new")).toMatchObject([{ id: "old", text: "saved old" }]);
+    expect(opened.mock.calls.map(call => call[1])).toEqual([scope, scope]);
+    const requests = local ? engine.mock.calls.map(([input]) => input) : readHistory.mock.calls.slice(1).map(([, op, params]) => ({ op, params }));
+    expect(requests).toMatchObject([
+      { op: "messages.window", params: { chatId: "chat", limit: 2 } },
+      { op: "messages.windowOlder", params: { chatId: "chat", beforeMsgId: "new", limit: 2 } },
+    ]);
+    expect(local ? readHistory : engine).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("reads Local SQLite in ordinal order and keeps the turn opening when the requested tail extends", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "local-history-"));
+    setZerosDbPathForTesting(join(dir, "history.db"));
+    cleanups.push(() => {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      return rm(dir, { recursive: true, force: true });
+    });
+    const user = { ...message("question"), payload: JSON.stringify({ id: "question", createdAt: 5, kind: "text", role: "user", text: "hi" }) };
+    upsertChatMessagesBulk("chat", [message("previous"), user, message("first"), message("last")]);
+    upsertChatMessagesBulk("sibling", [message("foreign")]);
+    install(localOrganization);
+    const engine = localEngine(({ op, params }) => op === "messages.window"
+      ? windowChatMessagesPage(String(params.chatId), Number(params.limit))
+      : { messages: windowOlderChatMessages(String(params.chatId), Number(params.limit), String(params.beforeMsgId)) });
+    const latest = await windowMessagesSnapshot("chat", 1);
+    expect(latest.messages.map(m => m.id)).toEqual(["question", "first", "last"]);
+    expect((await windowOlderMessages("chat", 1, latest.messages[0]!.id)).map(m => m.id)).toEqual(["previous"]);
+    expect(engine).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a concurrent Local page for the same authority without retaining it", async () => {
+    install(localPersonal);
+    const engine = localEngine(() => tail);
+    const read = () => windowMessagesSnapshot("chat", 1);
+    const [a, b] = await Promise.all([read(), read()]);
+    expect(a).toEqual(b);
+    expect(engine).toHaveBeenCalledOnce();
+    await read();
+    expect(engine).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an unscoped desktop page off an unopened Cloud connection", async () => {
+    const open = vi.fn(async () => { throw new Error("unexpected worker admission"); });
+    const client = new WorkspaceRuntimeClient({ open, workspaces: () => [] });
+    cleanups.push(() => client.dispose());
+    await expect(bridgeMessageWindowSnapshot(client, cloudChat, 1)).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("does not accept a reply from the previous native engine on an unscoped client", async () => {
+    const { client } = install(null, true);
+    const transport = client as unknown as { handleIncoming(message: unknown): void };
+    const ready = (n: number) => transport.handleIncoming({ type: "ENGINE_READY", instanceId: uuid(n) });
+    ready(5);
+    const engine = localEngine(() => { ready(6); return tail; });
+    await expect(windowMessagesSnapshot("chat", 2)).rejects.toThrow();
+    expect(engine).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an absent or mismatched authority before any dispatch", async () => {
+    const { owner, open, readHistory } = install(null);
+    const engine = localEngine(() => tail);
+    await expect(windowMessagesSnapshot("chat", 1)).rejects.toThrow();
+    owner.scope = cloud;
+    await expect(windowMessagesSnapshot("chat", 1)).rejects.toThrow();
+    await expect(windowMessagesSnapshot(cloudScopedId(target, "foreign"), 1)).rejects.toThrow();
+    await expect(windowMessagesSnapshot(cloudScopedId({ ...target, workspaceId: uuid(44) }, "chat"), 1)).rejects.toThrow();
+    await expect(windowMessagesSnapshot("remote:bad", 1)).rejects.toThrow();
+    owner.scope = localPersonal;
+    await expect(windowOlderMessages(cloudChat, 1, "new")).rejects.toThrow();
+    expect([engine, readHistory, open].map(fn => fn.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+
+  it.each(["membership", "abort", "account", "detach", "legacy detach"])("retires held Local reads on %s and permits a fresh read", async change => {
+    const { owner, client } = install(localPersonal, change === "legacy detach");
+    let release!: () => void;
+    const engine = localEngine(({ op }) => new Promise(resolve => {
+      release = () => resolve({ type: "WORKSPACE_RESPONSE", op, result: tail });
+    }));
+    const pending = windowMessagesSnapshot("chat", 1);
+    await vi.waitFor(() => expect(engine).toHaveBeenCalledTimes(1));
+    if (change === "membership") owner.scope = localOrganization;
+    else if (change === "abort") owner.life.abort();
+    else if (change === "account") client.clearCloudConnections();
+    else { setActiveBridge(null); setActiveBridge(client); }
+    release();
+    await expect(pending).rejects.toThrow();
+    owner.life = new AbortController();
+    engine.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "messages.window", result: tail } as never);
+    expect(await windowMessagesSnapshot("chat", 1)).toMatchObject({ messages: [{ id: "new" }] });
+    expect(engine).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])("stops before fetching the mirror page after detach (legacy %s)", async legacy => {
+    const { readHistory, open } = install(cloud, legacy);
+    let release!: () => void;
+    readHistory.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ chats: [] });
+    }));
+    const pending = windowMessagesSnapshot(cloudChat, 2);
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(readHistory).toHaveBeenCalledOnce());
+    setActiveBridge(null);
+    release();
+    await rejected;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(readHistory).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("drops a held mirror response when access changes and recovers with a fresh authority", async () => {
+    const { owner, readHistory, open } = install(cloud);
+    let release!: () => void;
+    readHistory.mockResolvedValueOnce({ chats: [] }).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(tail);
+    }));
+    const pending = windowMessagesSnapshot(cloudChat, 1);
+    await vi.waitFor(() => expect(readHistory).toHaveBeenCalledTimes(2));
+    owner.scope = null;
+    owner.life.abort();
+    await expect(pending).rejects.toThrow();
+    release();
+    await expect(windowMessagesSnapshot(cloudChat, 1)).rejects.toThrow();
+    owner.scope = { ...cloud, accessRevision: "again" };
+    owner.life = new AbortController();
+    expect(await windowMessagesSnapshot(cloudChat, 1)).toMatchObject({ source: "control-plane" });
+    expect(readHistory).toHaveBeenCalledTimes(3);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("checks a timestamp page against the access revision it started under", async () => {
+    const live = { ...localPersonal };
+    const { client } = install(live);
+    localEngine(() => { live.accessRevision = "changed"; return tail; });
+    await expect(bridgeMessageWindowSnapshot(client, "chat", 1, 100)).rejects.toThrow();
+  });
+
+  it("shares a mirror page only within its current access revision", async () => {
+    const { readHistory, owner, open } = install(cloud);
+    const read = () => windowMessagesSnapshot(cloudChat, 2);
+    const [first, joined] = await Promise.all([read(), read()]);
+    expect(joined).toEqual(first);
+    expect(readHistory.mock.calls.map(call => call[1])).toEqual(["chats.list", "messages.window"]);
+    owner.life.abort();
+    owner.life = new AbortController();
+    owner.scope = { ...cloud, accessRevision: "two" };
+    readHistory.mockResolvedValueOnce({ messages: [message("updated")] });
+    expect(await read()).toMatchObject({ messages: [{ id: "updated" }] });
+    expect(readHistory).toHaveBeenCalledTimes(3);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("keeps timestamp and extended native cursors on one exact native read each", async () => {
+    const { client, opened } = install(localPersonal);
+    const engine = localEngine(() => tail);
+    const cursor = "x".repeat(257);
+    await bridgeMessageWindowSnapshot(client, "chat", 2, 100, 4321);
+    await bridgeMessageWindowOlder(client, "chat", 2, cursor);
+    expect(engine.mock.calls.map(([input]) => input)).toMatchObject([
+      { op: "messages.window", params: { chatId: "chat", limit: 2, before: 100 } },
+      { op: "messages.windowOlder", params: { chatId: "chat", limit: 2, beforeMsgId: cursor } },
+    ]);
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("uses a single native read for older clients without a scope", async () => {
+    const { opened, open } = install(null, true);
+    const engine = localEngine(() => ({ ...tail, legacy: true }));
+    expect(await windowMessagesSnapshot("chat", 1)).toMatchObject({ source: "local", messages: [{ id: "new" }] });
+    expect(engine).toHaveBeenCalledOnce();
+    expect(opened).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat an unrepresentable reply through the native lane", async () => {
+    const { readHistory, open } = install(localPersonal);
+    const engine = localEngine(() => ({ messages: [message("same"), message("same")] }));
+    await expect(windowMessagesSnapshot("chat", 2)).rejects.toThrow();
+    expect([engine, readHistory, open].map(fn => fn.mock.calls.length)).toEqual([1, 0, 0]);
   });
 });

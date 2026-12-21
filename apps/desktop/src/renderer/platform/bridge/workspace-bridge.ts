@@ -1,3 +1,4 @@
+import { readDesktopTranscript } from "./workspace-transcript-attachment";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { AttachmentTransferOptions } from "@zeros/protocol/attachment-policy";
 import type { WorkspaceErrorMessage } from "@zeros/protocol";
@@ -879,10 +880,11 @@ function persistedMessageWire(value: unknown): PersistedMessageWire | undefined 
 }
 
 
-function messageWindowSnapshot(bridge: RuntimeClient, chatId: string, r: MessageWindowResponse): MessageWindowSnapshot {
+function messageWindowSnapshot(bridge: RuntimeClient, chatId: string, r: MessageWindowResponse, sourceHint?: "worker" | "control-plane"): MessageWindowSnapshot {
   const target = parseCloudScopedId(chatId);
   const turnOpening = persistedMessageWire(r?.turnOpening);
-  const source = target ? r && bridge instanceof WorkspaceRuntimeClient ? bridge.historySource(r) ?? "unknown" : "unknown" : "local";
+  const confirmed = sourceHint ?? (r && bridge instanceof WorkspaceRuntimeClient ? bridge.historySource(r) : undefined);
+  const source = target ? confirmed ?? "unknown" : "local";
   const historyState = target && r?.historyState !== undefined ? CloudV2HistoryStateSchema.parse(r.historyState) : undefined;
   return { messages: r?.messages ?? [], source, ...(historyState ? { historyState } : {}), ...(turnOpening ? { turnOpening } : {}) };
 }
@@ -908,6 +910,28 @@ export async function bridgeMessagePrompts(
   });
 }
 
+async function readTranscriptPage(
+  bridge: RuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string }, timeoutMs: number,
+): Promise<MessageWindowSnapshot> {
+  const op = cursor.beforeMsgId === undefined ? "messages.window" : "messages.windowOlder";
+  const params = { chatId, limit, ...cursor };
+  if (isRemoteDestinationValue(chatId)) throw remoteUnavailableError();
+  const snapshot = (raw: MessageWindowResponse, source?: "worker" | "control-plane") => {
+    const page = messageWindowSnapshot(bridge, chatId, raw, source);
+    if (op === "messages.window" && (page.source === "worker" || page.source === "control-plane"))
+      page.complete = cursor.before === undefined && !page.turnOpening && Array.isArray(raw?.messages) &&
+        raw.messages.length < Math.min(1000, Math.max(1, limit));
+    return page;
+  };
+  if (!(bridge instanceof WorkspaceRuntimeClient)) return snapshot(await workspaceOp(bridge, op, params, timeoutMs) as MessageWindowResponse);
+  const result = await readDesktopTranscript(bridge, chatId, limit, cursor, timeoutMs, async options => {
+    const reply = await bridge.request({ type: "WORKSPACE_REQUEST", op, params }, options) as WorkspaceResponseLike | WorkspaceErrorLike;
+    if (reply.type === "WORKSPACE_ERROR") throw new WorkspaceOpError(reply);
+    return reply.result as MessageWindowResponse;
+  });
+  return snapshot(result.window, result.source);
+}
+
 export async function bridgeMessageWindowSnapshot(
   bridge: RuntimeClient,
   chatId: string,
@@ -915,20 +939,7 @@ export async function bridgeMessageWindowSnapshot(
   before?: number,
   timeoutMs = CONTEXT_GRAPH_QUEUE_TIMEOUT_MS,
 ): Promise<MessageWindowSnapshot> {
-  const r = (await workspaceOp(
-    bridge,
-    "messages.window",
-    {
-      chatId,
-      limit,
-      ...(before !== undefined ? { before } : {}),
-    },
-    timeoutMs,
-  )) as MessageWindowResponse;
-  const snapshot = messageWindowSnapshot(bridge, chatId, r);
-  if (snapshot.source === "worker" || snapshot.source === "control-plane")
-    snapshot.complete = before === undefined && !snapshot.turnOpening && Array.isArray(r?.messages) && r.messages.length < Math.min(1000, Math.max(1, limit));
-  return snapshot;
+  return readTranscriptPage(bridge, chatId, limit, before === undefined ? {} : { before }, timeoutMs);
 }
 
 export async function bridgeMessageWindowOlder(
@@ -938,17 +949,7 @@ export async function bridgeMessageWindowOlder(
   beforeMsgId: string,
   timeoutMs = CONTEXT_GRAPH_QUEUE_TIMEOUT_MS,
 ): Promise<PersistedMessageWire[]> {
-  const r = (await workspaceOp(
-    bridge,
-    "messages.windowOlder",
-    {
-      chatId,
-      limit,
-      beforeMsgId,
-    },
-    timeoutMs,
-  )) as MessageWindowResponse;
-  return messageWindowSnapshot(bridge, chatId, r).messages;
+  return (await readTranscriptPage(bridge, chatId, limit, { beforeMsgId }, timeoutMs)).messages;
 }
 
 export async function bridgeMessageClear(

@@ -1,5 +1,7 @@
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
+import { workspaceScopeKey, type WorkspaceTranscriptWindow } from "@zeros/protocol/workspace-client";
+import type { TranscriptAuthority } from "./workspace-transcript-attachment";
 import type { BridgeMessage } from "./messages";
 import type { CloudPromptReceiptFrame, CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
@@ -46,13 +48,13 @@ export type ChatSnapshotRefresh = "all" | "local" | "retained" | readonly string
 type RequestOptions = Exclude<
   Parameters<RuntimeClient["request"]>[1],
   number | undefined
-> & { historyCurrent?: () => boolean };
+> & { historyCurrent?: () => boolean; historyScope?: string };
 
 /** A shared read can outlive its first caller. Ordinary history reads also authorize quiet retries. */
 class HistoryReaders {
   private guards?: Set<() => boolean>;
 
-  constructor(current?: () => boolean) {
+  constructor(current?: () => boolean, readonly scope?: string) {
     if (current) this.guards = new Set([current]);
   }
 
@@ -95,6 +97,9 @@ export interface CloudPeer {
   generation?: number;
 }
 export interface WorkspaceRuntimeOptions {
+  /** A live directory for qualified chat IDs. Omit for older clients, return "legacy" for an
+   * unsupported lane, or null for lost membership. A refused read never changes lanes. */
+  transcriptAuthority?: (qualifiedChatId: string) => TranscriptAuthority | "legacy" | null;
   open: (target: CloudWorkspaceTarget, options?: { signal: AbortSignal; wake?: boolean; reason?: "interaction"; wakeIntent?: CloudWorkspaceWakeIntent; dialNow?: AbortSignal }) => Promise<CloudPeer>;
   /** Account/catalog epoch and generation; never a credential or admission. */
   identity?: (target: CloudWorkspaceTarget) => string;
@@ -345,6 +350,33 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return this.historySources.get(snapshot);
   }
   get supportsPassiveHistory(): boolean { return !!this.routing.readHistory; }
+
+  private transcriptLifetime = new AbortController();
+  private readonly localPages = new Map<string, { signal: AbortSignal; page: Promise<WorkspaceTranscriptWindow> }>();
+
+  async localTranscriptPage(key: string, signal: AbortSignal, read: () => Promise<WorkspaceTranscriptWindow>) {
+    const pending = this.localPages.get(key);
+    if (pending?.signal === signal) return pending.page;
+    const page = read();
+    this.localPages.set(key, { signal, page });
+    try { return await page; }
+    finally { if (this.localPages.get(key)?.page === page) this.localPages.delete(key); }
+  }
+
+  transcriptAccess(chatId: string) {
+    const signal = this.transcriptLifetime.signal;
+    const authority = this.routing.transcriptAuthority ? this.routing.transcriptAuthority(chatId) : "legacy";
+    if (!authority || this.closed || signal.aborted) throw new Error("Transcript access is unavailable");
+    return { signal, authority };
+  }
+
+  retireTranscriptReads(): void {
+    this.localPages.clear();
+    const previous = this.transcriptLifetime;
+    this.transcriptLifetime = new AbortController();
+    previous.abort();
+  }
+
   private localEpoch = 0;
   private readonly localLists = new Map<string, LocalListEntry>();
   private readonly cloudRepositorySlugs = new Set<string>();
@@ -358,6 +390,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     // Only transport events invalidate Local lists; renderer publications must not invalidate themselves.
     this.stopLocalChanges = super.on("DB_CHANGED", message => {
       const { kinds } = message as unknown as WireRecord;
+      if (!Array.isArray(kinds) || kinds.includes("messages") || kinds.includes("chats")) this.localPages.clear();
       for (const entry of this.localLists.values())
         if (!Array.isArray(kinds) || kinds.includes(entry.kind)) entry.mutation++;
     });
@@ -763,8 +796,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return known.success ? { known: known.data } : undefined;
   }
 
-  private historyKey(target: CloudWorkspaceTarget, op: string, params: WireRecord): string {
-    return `${cloudWorkspaceKey(target)}\0${this.identity(target)}\0${op}\0${JSON.stringify(params)}`;
+  private historyKey(target: CloudWorkspaceTarget, op: string, params: WireRecord, scope?: string): string {
+    const base = `${cloudWorkspaceKey(target)}\0${this.identity(target)}\0${op}\0${JSON.stringify(params)}`;
+    return scope ? `${base}\0scope:${scope}` : base;
   }
   /** `reuseMs`: a passive warm accepts a confirmed snapshot this old (an invalidation still forces a re-read). */
   private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord, reuseMs = 0,
@@ -782,7 +816,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const peer = attached && attached.identity === identity && !attached.retired && attached.client.status === "connected"
       ? attached : undefined;
     const rows = op === "chats.list" ? "chats" : op === "messages.search" ? "hits" : "messages";
-    const cacheKey = this.historyKey(target, op, params) + (peer ? `\0runtime:${peer.runtimeId}` : "");
+    const cacheKey = this.historyKey(target, op, params, caller.scope) + (peer ? `\0runtime:${peer.runtimeId}` : "");
     // Serve the confirmed transcript during the quiet retry window.
     const retry = this.historyRetries.get(cacheKey);
     if (retry?.timer) {
@@ -1056,8 +1090,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (!entry || entry.retired || entry.identity !== this.identity(target) || entry.client.status !== "connected") return false;
     void executionId;
-    const key = this.historyKey(target, "messages.window", { chatId, limit }) + `\0runtime:${entry.runtimeId}`;
-    return this.history.peekSnapshot(key).data !== undefined;
+    try {
+      const { authority } = this.transcriptAccess(chatId);
+      const scope = authority === "legacy" ? undefined : authority.scope();
+      if (authority !== "legacy" && (!scope || authority.signal.aborted)) return false;
+      const key = this.historyKey(target, "messages.window", { chatId, limit }, scope ? workspaceScopeKey(scope) : undefined);
+      return this.history.peekSnapshot(key + `\0runtime:${entry.runtimeId}`).data !== undefined;
+    } catch { return false; }
   }
 
   /** One workspace's live connection pushes prompt receipt status (prompt-receipts-v1 negotiated and live). */
@@ -1867,11 +1906,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (["chats.list", "messages.window", "messages.windowOlder", "messages.search"].includes(String(wire.op)))
         return { type: "WORKSPACE_RESPONSE", op: wire.op,
           result: await this.readHistory(target, String(wire.op), wire.op === "chats.list" ? {} : record(wire.params),
-            0, new HistoryReaders(typeof options === "number" ? undefined : options.historyCurrent)),
+            0, new HistoryReaders(typeof options === "number" ? undefined : options.historyCurrent,
+              typeof options === "number" ? undefined : options.historyScope)),
         } as unknown as BridgeMessage;
     }
     this.claimPeer(cloudWorkspaceKey(target));
-    const entry = await this.peer(target);
+    const passive = typeof options !== "number" && options.historyCurrent;
+    if (passive && this.routing.readOnly?.(target)) throw new CloudWorkspaceReadOnlyError();
+    const entry = passive ? this.peers.get(cloudWorkspaceKey(target)) : await this.peer(target);
+    if (!entry || (passive && (!passive() || entry.retired || entry.client.status !== "connected")))
+      throw new Error("Cloud history is unavailable for this workspace");
     if (entry.epoch !== this.accountEpoch)
       throw new Error("Cloud account changed before dispatch");
     this.assertCurrent(entry);
@@ -2089,6 +2133,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   clearCloudConnections(): void {
     this.accountEpoch++;
+    this.retireTranscriptReads();
     this.cloudRepositorySlugs.clear();
     this.sawCloudCatalog = false;
     for (const pending of this.opening.values()) pending.controller.abort();
