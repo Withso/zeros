@@ -65,6 +65,17 @@ describe("existing Local and Cloud transcript windows", () => {
       { ...channel, scope: local, result: { method: "transcript", window } })).toEqual({ ok: false, code: "invalid-frame" });
   });
 
+  it("preserves sender keys that are also object property names", () => {
+    const ids = ["__proto__", "constructor", "toString"];
+    const senders = Object.fromEntries(ids.map(id => [id, { userId: crypto.randomUUID() }]));
+    const messages = ids.map(msgId => ({ ...opening, msgId }));
+    const delivered = accept({ messages, senders });
+    assert(delivered.ok && delivered.value.method === "transcript");
+    expect(Object.entries(delivered.value.window.senders!)).toEqual(Object.entries(senders));
+    expect(accept({ messages, senders: [] })).toEqual({ ok: false, code: "invalid-frame" });
+    expect(accept({ messages: messages.slice(1), senders })).toEqual({ ok: false, code: "invalid-frame" });
+  });
+
   it.each([local, cloud] as WorkspaceScope[])("preserves a $placement opening, opaque payload and contiguous page separately", async scope => {
     const window = {
       turnOpening: opening, messages: [entry("next:2"), entry("last:3")],

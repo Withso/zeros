@@ -142,12 +142,17 @@ const page = {
   messages: z.array(message).max(100).refine(rows => distinct(rows.map(row => row.id))),
   before: id.nullable(),
 };
+// Message IDs can be object property names. Record parsing can silently drop such keys.
+const transcriptSenders = z.preprocess(
+  value => value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null,
+  z.array(z.tuple([WorkspaceMessageRowSchema.shape.msgId, z.strictObject({ userId: z.uuid() }).nullable()])).max(transcriptLimit + 1),
+).transform(entries => Object.fromEntries(entries));
 const transcript = z.strictObject({
   messages: z.array(WorkspaceMessageRowSchema).max(transcriptLimit),
   turnOpening: WorkspaceMessageRowSchema.optional(),
   historyState: WorkspaceHistoryStateSchema.optional(),
   messageFeed: z.strictObject({ epoch: z.string().min(1).max(256), sequence: time }).optional(),
-  senders: z.record(WorkspaceMessageRowSchema.shape.msgId, z.strictObject({ userId: z.uuid() }).nullable()).optional(),
+  senders: transcriptSenders.optional(),
 }).refine(({ messages, turnOpening, senders }) => {
   if (turnOpening && !messages.length) return false;
   const rows = turnOpening ? [turnOpening, ...messages] : messages;
