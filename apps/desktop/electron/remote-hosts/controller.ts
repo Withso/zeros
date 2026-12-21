@@ -372,7 +372,7 @@ export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
 /**
  * An event as a consumer receives it. Only a connection that announced agent
  * sessions (`ConnectOptions.announce`) can be given an `update` or a stop
- * reason other than `end_turn` and `cancelled`; the app announces nothing.
+ * reason other than `end_turn` and `cancelled`.
  */
 export type RemoteHostEventView = z.infer<typeof RemoteAgentSessionEventSchema>;
 const eventFrame = (event: z.ZodType<RemoteHostEventView>) => z.object({
@@ -448,11 +448,6 @@ const AGENT_CHOICES: ReadonlySet<string> = new Set(["AGENT_SET_MODE", "AGENT_SET
 /** Operations and reads only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
 const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS, ...AGENT_CHOICES]);
 
-/**
- * What this app's controller announces after admission
- * (`session.capabilities`): nothing, until its renderer shows agent sessions.
- * Only a development driver announces more, through `ConnectOptions.announce`.
- */
 export const CONTROLLER_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([]);
 
 const PendingResultSchema = z.object({ requests: z.array(PromptSchema) }).strict();

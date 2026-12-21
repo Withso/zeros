@@ -1,7 +1,3 @@
-// Gate 2.6b: a host's content in the window is built only from main's stream:
-// snapshot first, events in delivery order. Only a gap in main's delivery
-// number, an unknown stream or a replay with no baseline asks for a resync; a
-// jump in the host's own sequence never does.
 import { describe, expect, it } from "vitest";
 import { applyRemoteStream, type RemoteHostContent } from "../remote-host-stream";
 
@@ -34,6 +30,46 @@ function run(messages: unknown[], start: RemoteHostContent | null = null) {
 }
 
 describe("a host's stream in the window", () => {
+  it.each(["failed", "interrupted"])("keeps agent activity across replay and records the %s outcome", stopReason => {
+    const update = { sessionUpdate: "tool_call", toolCallId: "a", title: "Inspect" };
+    const chunk = { sessionUpdate: "agent_message_chunk", text: "Reply" };
+    const messages = [
+      resync(),
+      event(S1, 1, 8, { kind: "update", update }),
+      replay(S2, [permission]),
+      event(S2, 1, 9, { kind: "update", update: { ...chunk, parentToolId: "a", text: "Subtask" } }),
+      event(S2, 2, 10, { kind: "update", update: chunk }),
+      event(S2, 3, 11, { kind: "done", stopReason }),
+    ];
+    const { content, outcomes } = run(messages);
+    expect(outcomes).toEqual(messages.map(() => "applied"));
+    expect(content!.live[TURN]).toMatchObject({ done: stopReason, text: "Reply", updates: [update, { text: "Subtask" }, chunk] });
+    expect(content!.prompts).toEqual({});
+    const entries = [{ seq: 1, turnId: TURN, recordedAt: 1, kind: "update", update }];
+    const replacement = { ...resync(), snapshot: { ...snapshot, transcripts: [{ ...snapshot.transcripts[0], entries }] } };
+    expect(run([replacement]).content?.transcripts[CHAT].entries).toEqual(entries);
+  });
+
+  it("bounds recent activity without losing earlier reply text", () => {
+    const chunks = Array.from({ length: 65 }, (_, i) => event(S1, i + 1, i + 8, {
+      kind: "update", update: { sessionUpdate: "agent_message_chunk", text: String(i) },
+    }));
+    const turn = run([resync(), ...chunks]).content!.live[TURN];
+    expect(turn.text).toBe(Array.from({ length: 65 }, (_, i) => i).join(""));
+    expect(turn.updatesTruncated).toBe(true);
+    expect(turn.updates).toHaveLength(64);
+    expect(turn.updates?.[0]).toMatchObject({ text: "1" });
+  });
+
+  it("refuses malformed updates and cross-chat reuse of a live turn without advancing the stream", () => {
+    const initial = run([resync(), event(S1, 1, 8, { kind: "text", text: "owner" })]).content;
+    for (const body of [
+      { kind: "update", update: { sessionUpdate: "agent_message_chunk", text: "a".repeat(32_769) } },
+      { kind: "text", chatId: id(99), text: "other chat" },
+      { kind: "text", workspaceId: id(99), text: "other workspace" },
+    ]) expect(run([event(S1, 2, 9, body)], initial)).toEqual({ content: initial, outcomes: ["resync:invalid"] });
+  });
+
   it("starts from the snapshot, with its truncation flags, and applies events in delivery order", () => {
     const { content, outcomes } = run([
       resync(),

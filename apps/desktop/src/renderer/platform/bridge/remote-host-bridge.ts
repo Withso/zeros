@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RemoteAgentUpdateSchema } from "@zeros/protocol/remote-agents";
 import { checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
@@ -135,6 +136,7 @@ const entry = { seq: count, turnId: uuid, recordedAt: time };
 export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
   z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),

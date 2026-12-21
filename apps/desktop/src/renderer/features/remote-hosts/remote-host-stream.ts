@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
+} from "@zeros/protocol/remote-agents";
+import {
   RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema, type RemoteTranscriptEntry,
 } from "../../platform/bridge/remote-host-bridge";
 
@@ -27,7 +30,8 @@ const PromptSchema = z.discriminatedUnion("kind", [
 const HostEventSchema = z.discriminatedUnion("kind", [
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
-  z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
+  z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 const SnapshotWorkspaceSchema = RemoteWorkspaceRowSchema.extend({
@@ -65,17 +69,16 @@ export interface RemoteTranscriptView {
 
 export type RemoteRefusalView = { capability: "edit"; reason: "capability-not-granted" };
 
-/**
- * A turn's activity seen live since the snapshot: its text in arrival order,
- * what the host refused it in arrival order (kept like a transcript entry),
- * and how it ended once it did.
- */
+const MAX_LIVE_UPDATES = 64;
+
 export interface RemoteLiveTurn {
   workspaceId: string;
   chatId: string;
   text: string;
   refusals: readonly RemoteRefusalView[];
-  done: "end_turn" | "cancelled" | null;
+  updates?: readonly RemoteAgentUpdate[];
+  updatesTruncated?: true;
+  done: RemoteStopReason | null;
 }
 
 export interface RemoteHostContent {
@@ -147,7 +150,18 @@ export function applyRemoteStream(
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
   const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
+  if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
+    return { content, outcome: { kind: "resync", reason: "invalid" } };
   switch (event.kind) {
+    case "update": {
+      const updates = [...(turn.updates ?? []), event.update];
+      const text = turn.text + (remoteUpdateText(event.update) ?? "");
+      const current = updates.length > MAX_LIVE_UPDATES
+        ? { ...turn, text, updates: updates.slice(-MAX_LIVE_UPDATES), updatesTruncated: true as const }
+        : { ...turn, text, updates };
+      next.live = { ...content.live, [event.turnId]: current };
+      break;
+    }
     case "text":
       next.live = { ...content.live, [event.turnId]: { ...turn, text: turn.text + event.text } };
       break;

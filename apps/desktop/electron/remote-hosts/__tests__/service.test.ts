@@ -135,6 +135,28 @@ async function workspace(service: RemoteHostsService, caller = OWNER) {
 }
 
 describe("main owns admission", () => {
+  it("delivers provider updates and failed turns to the owning document and its transcript", async () => {
+    const { service, events, sent, h } = await connectedService();
+    const destination = workspaceDestination(await workspace(service));
+    const chatId = uuid(82);
+    expect(await service.operate(OWNER, HOST, "chats.upsert", destination, { chat: { chatId } })).toMatchObject({ ok: true });
+    const result = await service.operate(OWNER, HOST, "AGENT_PROMPT", destination, { chatId, prompt: "go" });
+    const { turnId } = result.result as { turnId: string };
+    const update = { sessionUpdate: "tool_call", toolCallId: "x", title: "Read", kind: "read" } as const;
+    h.port.emit({ kind: "update", turnId, update });
+    h.port.emit({ kind: "done", turnId, stopReason: "failed" });
+    await expect.poll(() => events().filter(frame => frame.kind === "event")).toHaveLength(2);
+    expect(events().filter(frame => frame.kind === "event")).toMatchObject([
+      { seq: 1, event: { kind: "update", turnId, update } },
+      { seq: 2, event: { kind: "done", turnId, stopReason: "failed" } },
+    ]);
+    expect(reads(sent, "session.capabilities")).toBe(1);
+    expect(await service.read(SECOND, HOST, "messages.window", destination, { chatId })).toMatchObject({ ok: false });
+    expect(await service.read(OWNER, HOST, "messages.window", destination, { chatId })).toMatchObject({
+      ok: true, result: { entries: expect.arrayContaining([expect.objectContaining({ kind: "update", update })]) },
+    });
+  });
+
   it("refuses everything, opens nothing and builds no controller while the gate is off", async () => {
     const { service, opened, built, sent } = await setup();
     const destination = workspaceDestination(uuid(90));

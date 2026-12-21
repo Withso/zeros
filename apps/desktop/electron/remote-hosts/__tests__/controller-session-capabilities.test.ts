@@ -67,7 +67,7 @@ async function failedTurn(h: Harness, session: RemoteHostSession) {
 }
 
 describe("a controller's session capabilities", () => {
-  it("announces nothing from the app, so its frames after admission are exactly the ones it always sent", async () => {
+  it("sends no capability request when the caller omits its announcement", async () => {
     expect(CONTROLLER_SESSION_CAPABILITIES).toEqual([]);
     expect(Object.isFrozen(CONTROLLER_SESSION_CAPABILITIES)).toBe(true);
     const { sent, connect } = await setup();
@@ -284,7 +284,7 @@ describe("session capabilities over Relay", () => {
 });
 
 describe("agent sessions are negotiated, never read from a version", () => {
-  it("has no version comparison that stands for them, and only the driver announces them", () => {
+  it("has no version comparison that stands for them, and limits announcements to the service and driver", () => {
     const root = path.join(__dirname, "../../../../..");
     const sources = (...dirs: string[]) => dirs.flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" })
       .filter(file => file.endsWith(".ts") && !file.includes("__tests__"))
@@ -293,9 +293,9 @@ describe("agent sessions are negotiated, never read from a version", () => {
     expect(remote.length).toBeGreaterThan(50);
     for (const file of remote)
       expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/speaksAgentSessions|AGENT_SESSIONS_VERSION|version\s*>=\s*4\b/);
-    // The app's main process connects with the default (`CONTROLLER_SESSION_CAPABILITIES`): only the controller and the driver name what to announce.
     const app = sources("apps/desktop/electron").filter(file =>
-      !file.endsWith(path.join("remote-hosts", "controller.ts")) && !file.includes(path.join("remote-hosts", "driver")));
+      !file.endsWith(path.join("remote-hosts", "controller.ts"))
+      && !file.endsWith(path.join("remote-hosts", "service.ts")) && !file.includes(path.join("remote-hosts", "driver")));
     expect(app.length).toBeGreaterThan(50);
     for (const file of app) expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/\bannounce\s*:/);
   });
