@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
-import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
+import { TRANSCRIPT_ENTRY_MAX_BYTES, TRANSCRIPT_WINDOW_LIMIT } from "./operation-params";
 import { RemoteAgentUpdateSchema, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
 
 /**
@@ -40,10 +40,8 @@ export interface HostTranscriptWindow {
   hasOlder: boolean;
 }
 
-export { TRANSCRIPT_ENTRY_MAX_BYTES };
+export { TRANSCRIPT_ENTRY_MAX_BYTES, TRANSCRIPT_WINDOW_LIMIT };
 
-/** The most entries one read returns, and the most text it carries. */
-export const TRANSCRIPT_WINDOW_LIMIT = 200;
 export const TRANSCRIPT_WINDOW_MAX_BYTES = 256 * 1024;
 
 type Row = { seq: number; turn_id: string; kind: HostTranscriptEntry["kind"]; body: string; recorded_at: number };

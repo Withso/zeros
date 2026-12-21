@@ -745,7 +745,7 @@ export class RemoteHostsService {
   }
 
   /** Main supplies the live project membership. Only the paired host supplies the workspace binding. */
-  private async attachChat(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
+  private async attachChat(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined, capability: "read" | "run-agent") {
     if (this.refusal(caller)) return null;
     let initial: ChatAttachment | undefined;
     try { initial = current(); } catch { return null; }
@@ -757,7 +757,7 @@ export class RemoteHostsService {
     const generation = this.generation;
     const stream = this.draftStreams.get(hostId);
     if (!controller || !session || !stream || !Object.hasOwn(session.grant.repositories, repositoryId) ||
-        !session.grant.repositories[repositoryId]!.includes("run-agent")) return null;
+        !session.grant.repositories[repositoryId]!.includes(capability)) return null;
     const reply = await this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, {
       promptTarget: { chatId },
     });
@@ -789,18 +789,24 @@ export class RemoteHostsService {
 
   async openChatReader(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
     const suspensions = this.suspensions;
-    const attachment = await this.attachChat(caller, current);
+    const attachment = await this.attachChat(caller, current, "read");
     if (!attachment) return null;
     const { scope, active, session } = attachment;
     const { hostId, workspaceId, chatId, bindingGeneration } = scope;
     const grants = session.grant.repositories[scope.repositoryId]!;
-    const canRun = session.agentSessions && grants.includes("edit") && grants.includes("terminal");
+    const mayPrompt = grants.includes("run-agent");
+    const canRun = mayPrompt && session.agentSessions && grants.includes("edit") && grants.includes("terminal");
+    const destination = { kind: "workspace" as const, hostId, workspaceId };
     return openHostReader(scope, {
       current: () => this.suspensions === suspensions && this.sessions.get(hostId) === session && !session.closed ? active() : undefined,
-      confirm: async () => (await this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, {
+      confirm: async () => (await this.read(caller, hostId, "workspace.get", destination, {
         promptTarget: { chatId, bindingGeneration },
       })).ok,
-      pending: () => this.pending(caller, hostId),
+      // Legacy sessions omit provider updates and can leave a page with no usable cursor.
+      ...(session.agentSessions ? {
+        transcript: page => this.read(caller, hostId, "messages.window", destination, { ...page, chatId }),
+      } : {}),
+      ...(mayPrompt ? { pending: () => this.pending(caller, hostId) } : {}),
       stillPending: prompt => session.stillPending(prompt),
       ...(canRun ? { agents: () => this.read(caller, hostId, "agents.list", undefined, {}) } : {}),
       now: () => this.now(),
@@ -808,7 +814,7 @@ export class RemoteHostsService {
   }
 
   async openPromptQueue(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
-    const attachment = await this.attachChat(caller, current);
+    const attachment = await this.attachChat(caller, current, "run-agent");
     if (!attachment) return null;
     const { scope, active, controller } = attachment;
     try {

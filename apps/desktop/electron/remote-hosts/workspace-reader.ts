@@ -4,11 +4,14 @@ import {
   type WorkspaceReply, type WorkspaceSession,
 } from "@zeros/protocol/workspace-client";
 import type { RemoteCallResult, RemoteHostPrompt, RemoteScope } from "./controller";
+import type { HostTranscriptWindow } from "../../src/engine/host/transcript";
+import { TRANSCRIPT_WINDOW_LIMIT } from "../../src/engine/host/operation-params";
 
 interface ChatReads {
   current(): RemoteScope | undefined;
   confirm(): Promise<boolean>;
-  pending(): Promise<RemoteCallResult>;
+  transcript?(page: { limit: number; before?: number }): Promise<RemoteCallResult>;
+  pending?(): Promise<RemoteCallResult>;
   stillPending(prompt: RemoteHostPrompt): boolean;
   agents?: () => Promise<RemoteCallResult>;
   now(): number;
@@ -16,7 +19,11 @@ interface ChatReads {
 
 export async function openHostReader(scope: RemoteScope, reads: ChatReads) {
   let session: WorkspaceSession | undefined;
-  const capabilities = reads.agents ? ["pending", "runtime"] as const : ["pending"] as const;
+  const capabilities: ("pending" | "runtime" | "transcript")[] = [];
+  if (reads.transcript) capabilities.push("transcript");
+  if (reads.pending) capabilities.push("pending");
+  if (reads.agents) capabilities.push("runtime");
+  const prefix = `${scope.hostId}:${scope.workspaceId}:${scope.bindingGeneration}:${scope.chatId}:`;
   const opened = await openWorkspaceReader({
     async connect(offer) {
       const live = reads.current();
@@ -34,11 +41,34 @@ export async function openHostReader(scope: RemoteScope, reads: ChatReads) {
       if (!session || !reads.current()) return changed();
       const checked = checkWorkspaceRequest(session, input, reads.now());
       if (!checked.ok) return reply({ method: "error", code: checked.code });
-      const { method } = checked.value;
-      const result = method === "pending" ? await reads.pending() : method === "runtime" ? await reads.agents?.() : undefined;
-      // Both existing reads are host-wide. Recheck the exact chat after the host finishes.
+      const request = checked.value;
+      const { method } = request;
+      let result: RemoteCallResult | undefined;
+      let before: number | undefined;
+      if (request.method === "transcript") {
+        if (request.beforeMsgId !== undefined) {
+          before = Number(request.beforeMsgId.slice(prefix.length));
+          if (!Number.isSafeInteger(before) || before <= 0 || request.beforeMsgId !== prefix + before)
+            return reply({ method: "error", code: "invalid-frame" });
+        }
+        result = await reads.transcript?.({ limit: Math.min(request.limit, TRANSCRIPT_WINDOW_LIMIT), ...(before !== undefined && { before }) });
+      } else if (method === "pending") result = await reads.pending?.();
+      else if (method === "runtime") result = await reads.agents?.();
+      // Membership and the host binding can change while the read is in flight.
       if (!session || !reads.current() || !await reads.confirm() || !session || !reads.current()) return changed();
       if (!result?.ok) return reply({ method: "error", code: "unavailable" });
+      if (request.method === "transcript") {
+        const window = result.result as HostTranscriptWindow & { chatId: string; unrecorded?: number };
+        if (window.chatId !== scope.chatId) return changed();
+        if (window.unrecorded || (window.hasOlder && !window.entries.length))
+          return reply({ method: "error", code: "resync-required" });
+        if (window.entries.length > Math.min(request.limit, TRANSCRIPT_WINDOW_LIMIT) || window.entries.some((entry, index) =>
+          entry.seq <= (window.entries[index - 1]?.seq ?? 0) || (before !== undefined && entry.seq >= before)))
+          return reply({ method: "error", code: "invalid-frame" });
+        return reply({ method: "transcript", window: { messages: window.entries.map(entry => ({
+          msgId: prefix + entry.seq, kind: entry.kind, createdAt: entry.recordedAt, payload: JSON.stringify(entry),
+        })) } });
+      }
       if (method === "pending") {
         const { requests } = result.result as { requests: RemoteHostPrompt[] };
         const now = reads.now();
