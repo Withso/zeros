@@ -14,8 +14,10 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec|measure)\.[cm]?[jt]sx?$/;
 const SOURCE = /\.[cm]?[jt]sx?$/;
+function isSource(path) {
+  return SOURCE.test(path) && !path.split("/").includes("__tests__") && !/\.(test|spec|measure)\.[cm]?[jt]sx?$/.test(path);
+}
 
 const all = (source, pattern) => [...source.matchAll(pattern)];
 
@@ -66,7 +68,7 @@ function routePath(expression, values) {
 export const SURFACES = [
   {
     surface: "electron.command",
-    owns: path => path.startsWith("apps/desktop/electron/") && SOURCE.test(path) && !TEST_FILE.test(path),
+    owns: path => path.startsWith("apps/desktop/electron/") && isSource(path),
     rows(source, read, path) {
       const router = "apps/desktop/electron/ipc/router.ts";
       const allowlist = read("apps/desktop/electron/preload.ts");
@@ -78,7 +80,7 @@ export const SURFACES = [
   },
   {
     surface: "electron.ipc",
-    owns: path => path.startsWith("apps/desktop/electron/") && SOURCE.test(path) && !TEST_FILE.test(path),
+    owns: path => path.startsWith("apps/desktop/electron/") && isSource(path),
     rows: source => all(source, /ipcMain\.(handle|handleOnce|on|once)\(\s*["'`]([^"'`]+)["'`]/g)
       .map(m => ({ key: m[2], attrs: { kind: m[1] } })),
   },
@@ -142,7 +144,7 @@ export const SURFACES = [
   },
   {
     surface: "worker.op",
-    owns: path => path.startsWith("apps/cloud-worker/src/") && SOURCE.test(path) && !TEST_FILE.test(path),
+    owns: path => path.startsWith("apps/cloud-worker/src/") && isSource(path),
     rows: source => all(source, /(?:case |op === |op !== )"([a-z][A-Za-z]*(?:\.[A-Za-z]+)+)"/g).map(m => ({ key: m[1] })),
   },
   {
@@ -155,7 +157,7 @@ export const SURFACES = [
   },
   {
     surface: "control-plane.route",
-    owns: path => path.startsWith("apps/control-plane/src/") && SOURCE.test(path) && !TEST_FILE.test(path),
+    owns: path => path.startsWith("apps/control-plane/src/") && isSource(path),
     rows(source) {
       const values = constants(source);
       const calls = all(source, new RegExp(String.raw`\b([A-Za-z_$][\w$]*)\.(get|post|put|patch|delete|all)\(\s*(${PATH_ARGUMENT})\s*,`, "g"));
@@ -185,8 +187,8 @@ export const SURFACES = [
   },
   {
     surface: "web.function",
-    owns: path => path.startsWith("apps/web/functions/") && SOURCE.test(path) && !TEST_FILE.test(path),
-    rows: (_source, _read, path) => [{ key: path.slice("apps/web/functions".length).replace(/\.[cm]?[jt]sx?$/, "") }],
+    owns: path => path.startsWith("apps/web/functions/") && isSource(path),
+    rows: (_source, _read, path) => [{ key: path.slice("apps/web/functions".length).replace(SOURCE, "") }],
   },
 ];
 
@@ -194,14 +196,14 @@ function git(cwd, args, input) {
   return execFileSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1 << 30 });
 }
 
-function blobs(cwd, rev, paths) {
-  if (!paths.length) return new Map();
+function blobs(cwd, objects) {
+  if (!objects.size) return new Map();
   const output = execFileSync("git", ["cat-file", "--batch"], {
-    cwd, input: paths.map(path => `${rev}:${path}`).join("\n") + "\n", maxBuffer: 1 << 30,
+    cwd, input: [...objects.values()].join("\n") + "\n", maxBuffer: 1 << 30,
   });
   const files = new Map();
   let offset = 0;
-  for (const path of paths) {
+  for (const path of objects.keys()) {
     const end = output.indexOf(10, offset);
     const header = output.subarray(offset, end).toString("utf8");
     offset = end + 1;
@@ -215,9 +217,15 @@ function blobs(cwd, rev, paths) {
 
 export function inventory({ cwd = process.cwd(), rev = "HEAD" } = {}) {
   const revision = git(cwd, ["rev-parse", "--verify", `${rev}^{commit}`]).trim();
-  const tree = git(cwd, ["ls-tree", "-r", "--name-only", revision]).split("\n").filter(Boolean);
-  const owned = tree.filter(path => SURFACES.some(spec => spec.owns(path)));
-  const files = blobs(cwd, revision, [...new Set([...owned, "apps/desktop/electron/preload.ts"])]);
+  const objects = new Map();
+  for (const entry of git(cwd, ["ls-tree", "-rz", revision]).split("\0")) {
+    if (!entry) continue;
+    const tab = entry.indexOf("\t");
+    const path = entry.slice(tab + 1);
+    if (SURFACES.some(spec => spec.owns(path))) objects.set(path, entry.slice(0, tab).split(" ")[2]);
+  }
+  const files = blobs(cwd, objects);
+  const owned = [...objects.keys()];
   const read = path => files.get(path) ?? "";
   const rows = [];
   for (const spec of SURFACES) {
@@ -263,7 +271,7 @@ export function diffInventories(base, head, changedFiles = []) {
 export function diffRevisions({ cwd = process.cwd(), base, head = "HEAD" }) {
   const before = inventory({ cwd, rev: base });
   const after = inventory({ cwd, rev: head });
-  const changedFiles = git(cwd, ["diff", "--name-only", before.revision, after.revision]).split("\n").filter(Boolean);
+  const changedFiles = git(cwd, ["diff", "--name-only", "-z", before.revision, after.revision]).split("\0").filter(Boolean);
   return diffInventories(before, after, changedFiles);
 }
 
