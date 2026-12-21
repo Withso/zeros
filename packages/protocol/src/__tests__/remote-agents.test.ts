@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptedSessionCapabilities, authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_UPDATE_MAX_BYTES, REMOTE_RELAY_RECOVERY_PASS_READ, REMOTE_SESSION_CAPABILITIES_READ,
   RemoteSessionCapabilitiesParamsSchema, RemoteSessionCapabilitiesResultSchema,
+  RemoteMessageSearchResultSchema, answersRemoteSearch,
   RemoteAgentPathSchema, RemoteAgentRowSchema, RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema,
   RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
   remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
@@ -55,6 +56,21 @@ describe('session capabilities', () => {
   it('registers agents.list under Run agent', () => {
     expect(remoteOperationCapability('agents.list')).toBe('run-agent');
   });
+});
+
+it('bounds search results on the wire and identifies each hit by chat and sequence', () => {
+  const workspaceId = uuid(8);
+  const hit = { chatId: uuid(9), seq: 2, recordedAt: NOW, text: 'match' };
+  const result = { workspaceId, bindingGeneration: 1, hits: [hit], incomplete: false, truncated: false };
+  expect(RemoteMessageSearchResultSchema.parse(result)).toEqual(result);
+  expect(answersRemoteSearch(result, workspaceId, 1)).toBe(true);
+  expect(answersRemoteSearch(result, uuid(10), 1)).toBe(false);
+  expect(answersRemoteSearch({ ...result, hits: [hit, hit] }, workspaceId)).toBe(false);
+  const two = { ...result, hits: [hit, { ...hit, chatId: uuid(11) }] };
+  expect(answersRemoteSearch(two, workspaceId)).toBe(true);
+  expect(answersRemoteSearch(two, workspaceId, 1)).toBe(false);
+  for (const invalid of [{ text: '界'.repeat(90_000) }, { text: '\n'.repeat(140_000) }, { seq: 0 }, { path: '/local' }])
+    expect(RemoteMessageSearchResultSchema.safeParse({ ...result, hits: [{ ...hit, ...invalid }] }).success).toBe(false);
 });
 
 describe('real provider session authority', () => {

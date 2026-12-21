@@ -136,16 +136,25 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await bridge.messages(chatKey, { before: tail.entries[0]!.seq, limit: 2 })).toEqual({
         key: chatKey, entries: before.entries.slice(0, 1), hasOlder: false,
       });
-      // The host pages by sequence. The Local message and folder reads have no host handlers.
       for (const [operation, params] of [
         ["messages.windowOlder", { chatId, beforeMsgId: String(tail.entries[0]!.seq), limit: 2 }],
-        ["messages.search", { query: id, folder: key }],
         ["chats.titleSeeds", { chatIds: [chatId], workspaceId }],
         ["chats.summariesForFolder", { folder: key }],
       ] as const) {
         expect(await app.read(caller, hostId, operation, target, params), operation).toEqual({ ok: false, reason: "not-available" });
       }
+      expect(await app.read(caller, hostId, "messages.search", target, { query: id, folder: key }))
+        .toEqual({ ok: false, reason: "invalid-params" });
+      const found = await bridge.searchMessages(key, id);
+      expect(found).toEqual({
+        key, bindingGeneration: 1, incomplete: false, truncated: false,
+        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: before.entries[0]!.recordedAt, text: marker }],
+      });
+      await expect(limited.bridge.searchMessages(key, "hello")).rejects.toMatchObject({ reason: "unknown-workspace" });
       expect(await limited.bridge.workspaces(hostId)).toMatchObject([{ workspaceId, key }]);
+      expect(await limited.bridge.searchMessages(key, "hello")).toMatchObject({
+        hits: [{ key: chatKey, seq: before.entries[1]!.seq, text: "Hello" }],
+      });
       const denied = await limited.bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: "denied" });
       expect(denied).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
       expect(await history()).toEqual(before);
@@ -162,6 +171,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const scoped = await paired(host, cleanup, "Scoped", "read edit create-workspace run-agent terminal", true);
       expect(await scoped.bridge.workspaces(hostId)).toEqual([]);
       expect(await scoped.app.read(caller, hostId, "messages.window", target, { chatId })).toEqual({ ok: false, reason: "unknown-workspace" });
+      await expect(scoped.bridge.searchMessages(key, id)).rejects.toMatchObject({ reason: "unknown-workspace" });
       const created = await scoped.bridge.operate({ kind: "repository", hostId, repositoryId: "web" }, "workspace.create", { agentId: "opencode" });
       const rows = await scoped.bridge.workspaces(hostId);
       expect(rows).toHaveLength(1);
@@ -184,6 +194,9 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
         { turnId: otherTurn, kind: "user", text: prompt }, { turnId: otherTurn, kind: "update", update },
         { turnId: otherTurn, kind: "done", stopReason: "end_turn" },
       ]);
+      expect(await scoped.bridge.searchMessages(other.key, id)).toMatchObject({ hits: [] });
+      expect(await scoped.bridge.searchMessages(other.key, prompt)).toMatchObject({ hits: [{ key: otherKey, text: prompt }] });
+      expect(await bridge.searchMessages(key, prompt)).toMatchObject({ hits: [] });
       expect(await scoped.bridge.chats(other.key)).toMatchObject([{ key: otherKey, ...chat }]);
       expect(await scoped.app.read(caller, hostId, "messages.window", destination, { chatId })).toEqual({ ok: false, reason: "invalid-request" });
       expect(await bridge.chats(key)).toEqual(chats);
@@ -204,6 +217,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const viewing = () => ({ ...attachment, accountId: "Viewer" });
       const readOnly = await viewer.app.openChatReader(caller, viewing);
       if (!readOnly) throw new Error("Missing read-only history");
+      expect(await viewer.bridge.searchMessages(key, id)).toEqual(found);
       expect(readOnly.capabilities).toEqual(["transcript"]);
       expect(await readOnly.read({ method: "transcript", limit: 200 })).toEqual(page);
       expect(await readOnly.read({ method: "pending" })).toEqual({ ok: false, code: "unsupported" });
@@ -236,10 +250,12 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await queue.list()).toEqual([{ ...draft, state: "unsent" }]);
       const restarted = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
+      expect(await bridge.searchMessages(key, id)).toEqual(found);
       expect(await history()).toEqual(before);
       expect(await scoped.bridge.connect(hostId)).toMatchObject({ ok: true });
       expect(await scoped.bridge.workspaces(hostId)).toMatchObject([{ key: other.key }]);
       expect(await scoped.bridge.messages(otherKey)).toEqual(transcript);
+      expect(await scoped.bridge.searchMessages(other.key, id)).toMatchObject({ hits: [] });
       const restored = scoped.bridge.content(hostId)?.transcripts;
       expect(Object.keys(restored ?? {})).toEqual([chat.chatId]);
       expect(restored?.[chat.chatId]?.entries).toEqual(transcript.entries);

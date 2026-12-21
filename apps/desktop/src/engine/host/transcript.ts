@@ -2,7 +2,12 @@ import type Database from "better-sqlite3";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
 import { TRANSCRIPT_ENTRY_MAX_BYTES, TRANSCRIPT_WINDOW_LIMIT } from "./operation-params";
-import { RemoteAgentUpdateSchema, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
+import {
+  RemoteAgentUpdateSchema, remoteUpdateText, REMOTE_SEARCH_DEFAULT_LIMIT, REMOTE_SEARCH_MAX_BYTES,
+  type RemoteAgentUpdate, type RemoteMessageSearchResult,
+} from "@zeros/protocol/remote-agents";
+import { MessageSearchError, MessageSearchIndex, messageSearchInput } from "@zeros/protocol/agent-messages";
+import { openSqlite } from "../db/sqlite";
 
 /**
  * The host-owned transcript (host.db schema 6; refusals from schema 8; provider session updates from schema 15). Each chat's entries are kept
@@ -119,6 +124,85 @@ export class HostTranscript {
       if (input.kind === "done") this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(input.turnId);
       return seq;
     });
+  }
+
+  search(input: {
+    workspaceId: string; bindingGeneration: number; chatIds: ReadonlySet<string>; query: string; limit?: number;
+  }): RemoteMessageSearchResult | null {
+    const { workspaceId, bindingGeneration, chatIds } = input;
+    const limit = input.limit ?? REMOTE_SEARCH_DEFAULT_LIMIT;
+    const query = messageSearchInput(input.query, limit + 1);
+    const memory = openSqlite(":memory:");
+    type Hit = RemoteMessageSearchResult["hits"][number];
+    const index = new MessageSearchIndex<Hit>({
+      exec: sql => memory.exec(sql),
+      prepare: sql => memory.prepare<(string | number)[], Record<string, unknown>>(sql),
+      close: () => memory.close(),
+    });
+    try {
+      const page = this.db.prepare<[string, string, number, number], Row>(`SELECT seq, turn_id, kind, body, recorded_at
+        FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND seq > ?
+        ORDER BY seq LIMIT 32`);
+      const messages: Hit[] = [];
+      let scanned = 0, bytes = 0, incomplete = false;
+      index.checkBatch(chatIds.size, 0);
+      for (const chatId of chatIds) {
+        let seq = 0;
+        const keyed = new Map<string, Hit>();
+        let trailing: { turnId: string; hit: Hit } | undefined;
+        for (;;) {
+          index.remaining();
+          const rows = page.all(workspaceId, chatId, bindingGeneration, seq);
+          if (!rows.length) break;
+          scanned += rows.length;
+          bytes += rows.reduce((sum, row) => sum + Buffer.byteLength(row.body), 0);
+          // Charge even filtered updates to the scan budget.
+          index.checkBatch(scanned, bytes);
+          for (const row of rows) {
+            const entry = entryOf(row);
+            seq = entry.seq;
+            if (entry.kind === "gap") {
+              incomplete = true;
+              keyed.clear();
+            }
+            const text = entry.kind === "user" || entry.kind === "text" ? entry.text :
+              entry.kind === "update" ? remoteUpdateText(entry.update) : null;
+            if (!text) { trailing = undefined; continue; }
+            // Keyed provider deltas can straddle tools. Unkeyed text only extends the trailing reply.
+            const messageId = entry.kind === "update" && entry.update.sessionUpdate === "agent_message_chunk"
+              ? entry.update.messageId : undefined;
+            const key = messageId && JSON.stringify([entry.turnId, messageId]);
+            const previous: Hit | undefined = key ? keyed.get(key)
+              : entry.kind !== "user" && trailing?.turnId === entry.turnId ? trailing.hit : undefined;
+            const hit: Hit = previous ?? { chatId, seq, recordedAt: entry.recordedAt, text: "" };
+            hit.text += text;
+            if (!previous) messages.push(hit);
+            if (key) keyed.set(key, hit);
+            trailing = key || entry.kind === "user" ? undefined : { turnId: entry.turnId, hit };
+          }
+        }
+      }
+      for (const hit of messages) index.add(hit, JSON.stringify({ text: hit.text }));
+      const matches = index.search(query);
+      const result: RemoteMessageSearchResult = { workspaceId, bindingGeneration, hits: [], incomplete, truncated: false };
+      let size = Buffer.byteLength(JSON.stringify(result));
+      for (const hit of matches) {
+        size += Buffer.byteLength(JSON.stringify(hit)) + 1;
+        if (result.hits.length >= limit || size > REMOTE_SEARCH_MAX_BYTES) {
+          if (result.hits.length === 0) return null;
+          result.truncated = true;
+          break;
+        }
+        result.hits.push(hit);
+      }
+      index.remaining();
+      return result;
+    } catch (error) {
+      if (error instanceof MessageSearchError && error.code === "SEARCH_LIMIT") return null;
+      throw error;
+    } finally {
+      index.close();
+    }
   }
 
   /**

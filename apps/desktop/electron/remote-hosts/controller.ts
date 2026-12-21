@@ -44,6 +44,7 @@ import {
   RemoteAgentSignInLinkResultSchema,
   RemoteAgentSignInStateSchema,
   RemoteAgentsListResultSchema,
+  RemoteMessageSearchResultSchema, answersRemoteSearch, type RemoteMessageSearchResult,
   RemoteAgentUpdateSchema,
   RemoteSessionCapabilitiesResultSchema,
   RemoteStopReasonSchema,
@@ -436,6 +437,7 @@ const READ_RESULTS = {
     patch: z.string(),
     truncated: z.boolean(),
   }).strict(),
+  "messages.search": RemoteMessageSearchResultSchema,
   "messages.window": z.object(transcriptWindow).strict(),
   "agents.list": RemoteAgentsListResultSchema,
   "agents.signIn": RemoteAgentSignInStateSchema,
@@ -1706,6 +1708,9 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);
     case "workspace.get":
       return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
+    case "messages.search":
+      return destination?.kind === "workspace" &&
+        answersRemoteSearch(result as RemoteMessageSearchResult, destination.workspaceId, (params as { limit?: number }).limit);
     case "messages.window":
       return (result as { chatId: string }).chatId === asked.chatId;
     case "chats.upsert":

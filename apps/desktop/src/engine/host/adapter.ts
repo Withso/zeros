@@ -316,8 +316,7 @@ export interface HostAdapterDeps {
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
-  /** The host-owned transcript (host.db). Without it `messages.window` is not available. */
-  transcript?: Pick<HostTranscript, "append" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
+  transcript?: Pick<HostTranscript, "append" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** The host's own log; see HostDiagnostic. */
@@ -1339,6 +1338,29 @@ export class HostAdapter {
           patch: diff.patch, truncated: diff.truncated,
         },
       };
+    }
+    if (operation === "messages.search") {
+      if (!this.deps.transcript) return refuse("not-available");
+      const { query, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.search"]>;
+      const list = () => this.deps.port.listChats(binding.nativeWorkspaceId);
+      const chats = await list();
+      const chatIds = new Set(chats.map(chat => chat.chatId));
+      const current = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!current.ok) return refuse(current.reason);
+      const result = this.deps.transcript.search({
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation, chatIds, query, limit,
+      });
+      if (!result) return refuse("not-available");
+      // The next append can move a gap from memory to disk during the next await.
+      result.incomplete ||= chats.some(chat => !!this.unrecordedOf(binding.workspaceId, binding.generation, chat.chatId).unrecorded);
+      const approved = this.recheck(session, "read", target, binding.workspaceId);
+      if (!approved.ok) return refuse(approved.reason);
+      // A deleted chat can affect the ranking even when none of its hits were returned.
+      const remaining = await list();
+      const unchanged = remaining.length === chatIds.size && remaining.every(chat => chatIds.has(chat.chatId));
+      const delivering = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!delivering.ok) return refuse(delivering.reason);
+      return unchanged ? { ok: true, result } : refuse("invalid-request");
     }
     if (operation === "messages.window") {
       const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
