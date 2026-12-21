@@ -78,6 +78,15 @@ UTF-8 payload budget is 16 MiB, including the opening. The managed mirror
 keeps its existing per-row limit. The transport still enforces its frame
 limits before decoding.
 
+For a paired host, `transcript` requires the repository's read grant. Each
+payload is the complete serialized host entry, including its turn ID and
+sequence. Provider updates, refusals and recorded gaps keep their original
+kinds. The host returns up to 200 entries per request. Pass the first
+message ID back as `beforeMsgId` until the page is empty. Treat that ID as
+opaque and keep it with the host, workspace binding and chat that issued it.
+Unrecorded activity requires a resync. Reading a transcript grants no access
+to pending approvals, agent setup or prompt delivery.
+
 ## Failure examples
 
 | Input or observation | Required handling |

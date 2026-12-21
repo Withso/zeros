@@ -83,6 +83,8 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
 } as const;
 
+export const TRANSCRIPT_WINDOW_LIMIT = 200;
+
 export const HOST_READ_PARAMS = {
   ...checkoutReads,
   PTY_LIST: terminalQuery,
@@ -101,7 +103,7 @@ export const HOST_READ_PARAMS = {
   "messages.window": z.object({
     chatId: uuid,
     before: z.number().int().positive().safe().optional(),
-    limit: z.number().int().min(1).max(200).optional(),
+    limit: z.number().int().min(1).max(TRANSCRIPT_WINDOW_LIMIT).optional(),
   }).strict(),
 } as const;
 

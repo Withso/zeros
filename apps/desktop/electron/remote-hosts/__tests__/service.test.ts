@@ -250,6 +250,68 @@ describe("main-process draft attachments", () => {
     expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "stale-connection" });
   });
 
+  it("pages only the selected host transcript and refuses foreign or invalid cursors before dispatch", async () => {
+    const { service, h, current, view, sent } = await open();
+    const destination = workspaceDestination(view.workspaceId);
+    const result = await service.operate(OWNER, HOST, "AGENT_PROMPT", destination, { chatId: view.chatId, prompt: "one" });
+    const { turnId } = result.result as { turnId: string };
+    h.port.emit({ kind: "text", turnId, text: "answer" });
+    h.port.emit({ kind: "done", turnId, stopReason: "end_turn" });
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing chat reader");
+    const page = async (beforeMsgId?: string) => {
+      const reply = await reader.read({ method: "transcript", limit: 1, beforeMsgId });
+      if (!reply.ok || reply.value.method !== "transcript") throw new Error("missing transcript");
+      return reply.value.window.messages;
+    };
+    const [done] = await page();
+    expect(JSON.parse(done!.payload)).toMatchObject({ kind: "done", turnId, stopReason: "end_turn" });
+    const [answer] = await page(done!.msgId);
+    expect(JSON.parse(answer!.payload)).toMatchObject({ kind: "text", turnId, text: "answer" });
+    const [user] = await page(answer!.msgId);
+    expect(JSON.parse(user!.payload)).toMatchObject({ kind: "user", turnId, text: "one" });
+    expect(await page(user!.msgId)).toEqual([]);
+    const count = sent.length;
+    for (const beforeMsgId of [done!.msgId.replace(view.chatId, uuid(123)), done!.msgId + "e1", "0", "../other"]) {
+      expect(await reader.read({ method: "transcript", limit: 1, beforeMsgId })).toMatchObject({ ok: false });
+    }
+    expect(sent).toHaveLength(count);
+    const old = h.bindings.get(view.workspaceId)!;
+    h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
+    expect(await reader.read({ method: "transcript", limit: 10 })).toEqual({ ok: false, code: "scope-changed" });
+    expect(await reader.read({ method: "transcript", limit: 1 })).toEqual({ ok: false, code: "stale-connection" });
+  });
+
+  it("discards an in-flight transcript after the controller loses its view", async () => {
+    const { service, current, hold, carrier, view } = await open();
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing chat reader");
+    hold.type = "read";
+    const pending = reader.read({ method: "transcript", limit: 2 });
+    await until(() => hold.held, "the history response");
+    view.accessRevision = "two";
+    hold.type = null;
+    carrier.release();
+    expect(await pending).toEqual({ ok: false, code: "scope-changed" });
+    expect(await reader.read({ method: "transcript", limit: 2 })).toEqual({ ok: false, code: "stale-connection" });
+  });
+
+  it("refuses incomplete or unordered host history and bounds the request at the host limit", async () => {
+    const { service, current, view } = await open();
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing chat reader");
+    const read = vi.spyOn(sessionOf(service), "read");
+    const page = { chatId: view.chatId, entries: [], hasOlder: false };
+    read.mockResolvedValueOnce({ ok: true, result: { ...page, unrecorded: 1 } });
+    expect(await reader.read({ method: "transcript", limit: 1000 })).toEqual({ ok: false, code: "resync-required" });
+    expect(read).toHaveBeenCalledWith("messages.window", workspaceDestination(view.workspaceId), { chatId: view.chatId, limit: 200 });
+    const entry = { kind: "text", text: "partial", seq: 2, turnId: uuid(340), recordedAt: 1 };
+    read.mockResolvedValueOnce({ ok: true, result: { ...page, entries: [entry, { ...entry, seq: 1 }] } });
+    expect(await reader.read({ method: "transcript", limit: 2 })).toEqual({ ok: false, code: "invalid-frame" });
+    read.mockRestore();
+    reader.close();
+  });
+
   it.each(["membership", "suspension"] as const)("drops a late portable read after a %s change", async change => {
     const { service, carrier, current, view, hold } = await open();
     const reader = await service.openChatReader(OWNER, current);
