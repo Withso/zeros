@@ -270,3 +270,14 @@ it("distinguishes disabled prompt delivery from a send whose outcome is unknown"
     expect(t.out()).not.toContain("private response");
   }
 });
+
+it("names a missing agent login as required authorization, not a busy target", async () => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions": () => ({ status: 409, body: { error: { code: "agent_login_required", agent: "claude", loginRequiredFrom: "creator", message: "private response" } } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
+  const input = { workspaceId: WORKSPACE, agent: "claude", model: "default", text: "Test" };
+  expect(await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify(input)], t.io)).toBe(3);
+  expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code: "AUTH_REQUIRED", retryable: false } });
+  expect(t.out()).not.toContain("private response");
+});
