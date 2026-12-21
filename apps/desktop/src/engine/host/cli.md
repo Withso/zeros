@@ -398,7 +398,7 @@ ZEROS_TEST_INSTALLED_RELAY=1 pnpm test:git installed-relay.test.ts
 ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
 ```
 
-The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
+The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler. Its native helper serves only checkouts in the `workspaces` folder of a private host profile and refuses other folders.
 
 ### Remote Git checks
 

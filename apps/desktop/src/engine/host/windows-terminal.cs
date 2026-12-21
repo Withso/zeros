@@ -1,4 +1,4 @@
-// Development-only ConPTY helper for a private, disposable NTFS worktree.
+// ConPTY helper for a host checkout inside a private host profile on NTFS.
 // Compile with the trusted .NET Framework x64 compiler. No inherited shell
 // environment, application handles, network capabilities or profile reuse.
 using System;
@@ -216,24 +216,35 @@ internal static class WorkspaceTerminal {
             }
         }
     }
+    // As the host creates and checks its profile: owned by this account, and
+    // one protected, inheritable FullControl rule for this account alone.
+    static bool Private(DirectoryInfo folder, SecurityIdentifier me) {
+        var acl = folder.GetAccessControl();
+        if (!acl.AreAccessRulesProtected || !me.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) return false;
+        var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        if (rules.Count != 1) return false;
+        var rule = (FileSystemAccessRule)rules[0];
+        return rule.AccessControlType == AccessControlType.Allow && me.Equals(rule.IdentityReference) &&
+            rule.FileSystemRights == FileSystemRights.FullControl && rule.PropagationFlags == PropagationFlags.None &&
+            rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+    }
     static int Main(string[] args) {
         try {
             if (args.Length != 3 || !Environment.Is64BitProcess) return 2;
             string root = Path.GetFullPath(args[0]);
             if (root != args[0] || root.StartsWith(@"\\") || !File.Exists(Path.Combine(root, ".git"))) return 2;
-            // The harness owns this disposable folder. Never change the ACL of
-            // an existing user checkout, even if the helper is run directly.
-            var work = new DirectoryInfo(root);
-            var owner = work.Parent;
-            if (work.Name != "work tree") {
-                while (owner != null && owner.Name != "workspaces") owner = owner.Parent;
-                if (owner != null) owner = owner.Parent;
-            }
-            if (owner == null || owner.Name != "private" || owner.Parent == null ||
-                !owner.Parent.Name.StartsWith("win-shell-") || !owner.GetAccessControl().AreAccessRulesProtected ||
-                (File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
+            var drive = new DriveInfo(Path.GetPathRoot(root));
+            if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS") return 2;
+            if ((File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
             for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent)
                 if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return 2;
+            // This changes the checkout's access list while it runs, so it serves
+            // only the host's own checkouts in <profile>\workspaces, never a user's.
+            var me = WindowsIdentity.GetCurrent().User;
+            DirectoryInfo profile = null;
+            for (var dir = new DirectoryInfo(root).Parent; profile == null && dir != null && dir.Parent != null; dir = dir.Parent)
+                if (String.Equals(dir.Name, "workspaces", StringComparison.OrdinalIgnoreCase) && Private(dir.Parent, me)) profile = dir.Parent;
+            if (profile == null) return 2;
             Run(root, Size(args[1], args[2]));
             return 0;
         } catch (Exception error) {

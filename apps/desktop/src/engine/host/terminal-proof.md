@@ -31,24 +31,23 @@ Expect four passes and one non-Mac case skipped. The checks cover the controllin
 
 ## Windows
 
-Use a disposable x64 guest with ConPTY, .NET Framework 4.8 and a private temporary folder on NTFS. Compile the reviewed helper in this checkout. Never substitute a downloaded executable. Run in PowerShell.
+Use a disposable x64 guest with ConPTY and .NET Framework 4.8, signed in as an ordinary account without administrator rights. Build the internal host package in this checkout, which compiles the reviewed helper with the Framework compiler, and test the `terminal.exe` it ships. Never substitute a downloaded executable. Run in PowerShell without changing TEMP or preparing a folder.
 
 ```powershell
-$temp = New-Item -Type Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+$pkg = Join-Path $env:USERPROFILE ("zeros-host-" + [guid]::NewGuid().ToString("N"))
 try {
-  $helper = Join-Path $temp.FullName "terminal.exe"
-  & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe "/out:$helper" apps/desktop/src/engine/host/windows-terminal.cs
+  node scripts/build-internal-host.mjs $pkg
   if ($LASTEXITCODE) { throw "Build failed" }
-  $env:ZEROS_TEST_WINDOWS_PTY = $helper
+  $env:ZEROS_TEST_WINDOWS_PTY = Join-Path $pkg "terminal.exe"
   pnpm test:git windows-terminal.test.ts native-worktree.test.ts --maxWorkers=1
   if ($LASTEXITCODE) { throw "Tests failed" }
 } finally {
   Remove-Item Env:ZEROS_TEST_WINDOWS_PTY -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $temp.FullName -Recurse
+  Remove-Item -LiteralPath $pkg -Recurse -ErrorAction SilentlyContinue
 }
 ```
 
-Expect two passes and one non-Windows case skipped. The helper creates a temporary AppContainer, grants access to the disposable checkout, protects the Git link and uses a job object for shutdown. Check that no helper, test worktree or temporary container remains. This covers the terminal and engine port. Windows agent tools and a cross-machine terminal are separate checks.
+Expect four passes and one non-Windows case skipped. The profiles are made in `%USERPROFILE%` as `host init` makes one. The helper serves only a checkout inside the `workspaces` folder of a host profile that is owned by this account and admits only it. It refuses any other folder, including a profile whose access list another account was added to, without changing an access list. For each terminal it creates a temporary AppContainer, grants it access to the checkout, protects the Git link and runs the shell in a job object. Closing the terminal or stopping the host ends the shell, removes that grant and deletes the container. Check that no helper, test folder or `Zeros.Workspace.*` container remains. This covers the terminal and engine port. Windows agent tools and a cross-machine terminal are separate checks.
 
 ## Claude Code session on Linux or macOS
 
