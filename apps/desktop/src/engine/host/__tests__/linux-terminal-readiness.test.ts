@@ -1,8 +1,25 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { linuxTerminalReadiness, linuxWorkspaceCommand } from "../linux-workspace-shell";
+
+const failing = vi.hoisted(() => ({ write: false, remove: false }));
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  const error = (code: string) => Object.assign(new Error(code), { code });
+  return {
+    ...fs,
+    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
+      if (failing.write) throw error("ENOSPC");
+      return fs.writeFileSync(...args);
+    },
+    rmSync: (...args: Parameters<typeof fs.rmSync>) => {
+      fs.rmSync(...args);
+      if (failing.remove) throw error("EBUSY");
+    },
+  };
+});
 
 /** A temporary folder of this test's own for the check, and what it leaves there. */
 function privateTemp() {
@@ -20,11 +37,10 @@ function folder() {
   return dir;
 }
 
-/** A stand-in Bubblewrap: it answers `--version`, records its arguments, then runs `body`. */
+/** A stand-in Bubblewrap: it records its arguments, then runs `body`. */
 function bubblewrap(dir: string, version: string, body: string) {
   const file = join(dir, `bwrap-${version}`);
   writeFileSync(file, `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "bubblewrap ${version}"; exit 0; fi
 printf '%s\\n' "$@" > "$0.args"
 ${body}
 `);
@@ -47,14 +63,14 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
   it("names a Bubblewrap too old for the isolation, with what it said", async () => {
     const old = bubblewrap(folder(), "0.6.1", tooOld);
     expect(await linuxTerminalReadiness(() => old)).toBe(
-      `Isolated terminals are unavailable on this host: Bubblewrap 0.6.1 at ${old} is older than 0.8, which isolated terminals require ` +
+      `Isolated terminals are unavailable on this host: Bubblewrap at ${old} is older than 0.8, which isolated terminals require ` +
       `(bwrap: Unknown option --disable-userns). Install Bubblewrap 0.8 or later, then restart the host. Files, Git and chats keep working.`);
   });
 
   it("points a recent Bubblewrap that can't start a sandbox at user namespaces", async () => {
     const restricted = bubblewrap(folder(), "0.9.0", `echo "bwrap: setting up uid map: Permission denied" >&2; exit 1`);
     expect(await linuxTerminalReadiness(() => restricted)).toBe(
-      `Isolated terminals are unavailable on this host: Bubblewrap 0.9.0 at ${restricted} couldn't start an isolated shell ` +
+      `Isolated terminals are unavailable on this host: Bubblewrap at ${restricted} couldn't start an isolated shell ` +
       "(bwrap: setting up uid map: Permission denied). Check that this account may create user namespaces, and that " +
       "/usr/bin/python3, /usr/bin/script and /bin/bash are installed, then restart the host. Files, Git and chats keep working.");
   });
@@ -70,6 +86,33 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
     process.env.TMPDIR = join(folder(), "missing");
     expect(await linuxTerminalReadiness(() => "/usr/bin/bwrap")).toBe("Isolated terminals are unavailable on this host: the host couldn't " +
       "create a private temporary folder to check Bubblewrap. Check the temporary folder, then restart the host. Files, Git and chats keep working.");
+  });
+
+  it("never rejects when the check's folder can't be prepared, and removes it", async () => {
+    const left = privateTemp();
+    failing.write = true;
+    onTestFinished(() => { failing.write = false; });
+    expect(await linuxTerminalReadiness(() => "/usr/bin/bwrap")).toBe("Isolated terminals are unavailable on this host: the host couldn't " +
+      "prepare a private folder to check Bubblewrap. Check free space in the temporary folder, then restart the host. Files, Git and chats keep working.");
+    failing.write = false;
+    expect(left()).toEqual([]);
+  });
+
+  it("never rejects when removing the check's folder fails", async () => {
+    const working = bubblewrap(folder(), "0.12.0", passThrough);
+    const left = privateTemp();
+    failing.remove = true;
+    onTestFinished(() => { failing.remove = false; });
+    expect(await linuxTerminalReadiness(() => working)).toBeNull();
+    failing.remove = false;
+    expect(left()).toEqual([]);
+  });
+
+  it("launches Bubblewrap once, whatever the outcome", async () => {
+    const old = join(folder(), "bwrap");
+    writeFileSync(old, `#!/bin/sh\necho launched >> "$0.count"\n${tooOld}\n`, { mode: 0o755 });
+    await linuxTerminalReadiness(() => old);
+    expect(readFileSync(`${old}.count`, "utf8")).toBe("launched\n");
   });
 
   it("launches with exactly the isolation a shell and a command get, in a private folder it removes", async () => {
@@ -92,7 +135,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
 
   it("reports a host where the shell's tools are missing inside the sandbox", async () => {
     const empty = bubblewrap(folder(), "0.12.0", `exit 0`);
-    expect(await linuxTerminalReadiness(() => empty)).toMatch(/^Isolated terminals are unavailable on this host: Bubblewrap 0\.12\.0 at .* couldn't start an isolated shell\. Check/);
+    expect(await linuxTerminalReadiness(() => empty)).toMatch(/^Isolated terminals are unavailable on this host: Bubblewrap at .* couldn't start an isolated shell\. Check/);
   });
 });
 
@@ -105,8 +148,8 @@ describe.runIf(linux)("Linux terminal readiness with a real Bubblewrap", () => {
     expect(await linuxTerminalReadiness(() => working!)).toBeNull();
     expect(left()).toEqual([]);
   });
-  it.skipIf(!old)("names one older than 0.8 with its own version", async () => {
+  it.skipIf(!old)("names one older than 0.8", async () => {
     expect(await linuxTerminalReadiness(() => old!)).toMatch(
-      /^Isolated terminals are unavailable on this host: Bubblewrap 0\.[0-7]\.\d+ at .* is older than 0\.8, which isolated terminals require \(bwrap: Unknown option --disable-userns\)\./);
+      /^Isolated terminals are unavailable on this host: Bubblewrap at .* is older than 0\.8, which isolated terminals require \(bwrap: Unknown option --disable-userns\)\./);
   });
 });

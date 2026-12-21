@@ -96,14 +96,8 @@ function run(bwrap: string, args: string[], cwd: string) {
   });
 }
 
-/**
- * Launches the configured Bubblewrap once, with the isolation every shell and
- * command gets, in a private empty folder. Null when it starts; otherwise
- * what the host owner can fix, for the owner's console only: it names host
- * paths, so it never reaches a controller, which is only told that terminals
- * are unavailable. The isolation needs --disable-userns, which Bubblewrap
- * gained in 0.8; Ubuntu 22.04 ships 0.6.1. Nothing is installed or replaced.
- */
+/** One launch with the shell isolation in an empty private folder: null when it starts, else an owner-only reason. Never rejects.
+ * --disable-userns needs Bubblewrap 0.8; Ubuntu 22.04 ships 0.6.1. */
 export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<string | null> {
   const unavailable = (reason: string) => `Isolated terminals are unavailable on this host: ${reason} Files, Git and chats keep working.`;
   if (process.getuid?.() === 0) return unavailable("the host runs as root. Run it as an unprivileged account.");
@@ -114,20 +108,22 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   try { folder = mkdtempSync(join(realpathSync(tmpdir()), "zeros-terminal-probe-")); }
   catch { return unavailable("the host couldn't create a private temporary folder to check Bubblewrap. Check the temporary folder, then restart the host."); }
   try {
-    writeFileSync(join(folder, ".git"), "");
+    try { writeFileSync(join(folder, ".git"), ""); }
+    catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in the temporary folder, then restart the host."); }
     const launched = await run(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", probe], folder);
     if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
     if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap 0.8 or later there, then restart the host.`);
-    const version = /^bubblewrap (\d+)\.(\d+)\.\d+/.exec((await run(bwrap, ["--version"], folder)).stdout);
     const detail = said(launched.stderr);
-    if (version && Number(version[1]) === 0 && Number(version[2]) < 8) {
-      return unavailable(`Bubblewrap ${version[0].slice(11)} at ${bwrap} is older than 0.8, which isolated terminals require${detail}. ` +
+    if (launched.stderr.includes("--disable-userns")) {
+      return unavailable(`Bubblewrap at ${bwrap} is older than 0.8, which isolated terminals require${detail}. ` +
         "Install Bubblewrap 0.8 or later, then restart the host.");
     }
-    return unavailable(`Bubblewrap ${version ? `${version[0].slice(11)} ` : ""}at ${bwrap} couldn't start an isolated shell${detail}. ` +
+    return unavailable(`Bubblewrap at ${bwrap} couldn't start an isolated shell${detail}. ` +
       "Check that this account may create user namespaces, and that /usr/bin/python3, /usr/bin/script and /bin/bash are installed, " +
       "then restart the host.");
+  } catch {
+    return unavailable(`the host couldn't check Bubblewrap at ${bwrap}. Restart the host to check again.`);
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    try { rmSync(folder, { recursive: true, force: true }); } catch { /* the temporary folder's own cleanup removes it */ }
   }
 }

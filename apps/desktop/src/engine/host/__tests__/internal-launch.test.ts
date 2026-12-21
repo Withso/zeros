@@ -148,8 +148,8 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("tells the o
   const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
   expect(await runInternalHost(["init", "--profile", path], { io, secret: async () => phrase })).toBe(0);
   const install = (version: string, body: string) => writeFileSync(bwrap,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "bubblewrap ${version}"; exit 0; fi\n${body}\n`, { mode: 0o755 });
-  const tooOld = "Isolated terminals are unavailable on this host: Bubblewrap 0.6.1";
+    `#!/bin/sh\n# Bubblewrap ${version}\n${body}\n`, { mode: 0o755 });
+  const tooOld = `Isolated terminals are unavailable on this host: Bubblewrap at ${bwrap} is older than 0.8`;
   const start = (untilStopped: () => Promise<void>) => runInternalHost(["start", "--profile", path, "--terminal"], {
     io, bubblewrap: bwrap, secret: async () => phrase, untilStopped,
   });
@@ -162,7 +162,7 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("tells the o
     await vi.waitFor(() => expect(lines.some(line => line.startsWith(tooOld))).toBe(true), { timeout: 10_000 });
   })).toBe(0);
   expect(ready).toHaveBeenCalled();
-  expect(lines.filter(line => line.startsWith("Isolated terminals"))).toEqual([expect.stringContaining(`at ${bwrap} is older than 0.8`)]);
+  expect(lines.filter(line => line.startsWith("Isolated terminals"))).toEqual([expect.stringContaining("(bwrap: Unknown option --disable-userns)")]);
 
   // Restarted after an upgrade: the check passes and says nothing.
   lines.length = 0;
