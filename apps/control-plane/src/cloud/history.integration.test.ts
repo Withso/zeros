@@ -17,14 +17,17 @@ import { mirrorMessageWindow } from "./history.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 suite("offline native history paging", () => {
-  let pool: pg.Pool, store: CloudV2Store, workspace: CloudV2Workspace, creator: string;
+  let pool: pg.Pool, store: CloudV2Store, workspace: CloudV2Workspace, creator: string, revision: number;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 3 }); });
   afterAll(async () => pool.end());
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
     store = new CloudV2Store(pool); creator = randomUUID();
     const org = randomUUID();
-    await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'User')", [creator, `${creator}@example.test`]);
+    revision = Number((await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'User') RETURNING auth_revision",
+      [creator, `${creator}@example.test`])).rows[0].auth_revision);
+    await pool.query("INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)",
+      [creator, `user_${creator}`, `${creator}@example.test`]);
     await grantTestPro(pool, creator);
     await pool.query(`INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
       VALUES($1,$2,'Org',$3,false,true)`, [org, `org-${org}`, creator]);
@@ -43,7 +46,11 @@ suite("offline native history paging", () => {
   const named = () => ({ workspace: { id: workspace.id, organizationId: workspace.organizationId } });
   function read(op: string, params: object = {}, userId = creator) {
     const app = new Hono();
-    app.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
+    app.use("*", async (c, next) => {
+      c.set("user", { id: userId, identity: { provider: "workos", subject: `user_${userId}` }, accountRevision: revision,
+        authentication: { sessionId: null, tokenExpiresAt: null } } as never);
+      await next();
+    });
     app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: { code: "internal" } }, 500));
     app.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test" } as CloudV2RouteDeps));
     return app.request(`/v1/cloud-v2/workspaces/${workspace.id}/history`, { method: "POST",
