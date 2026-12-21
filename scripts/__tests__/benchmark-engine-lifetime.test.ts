@@ -7,8 +7,10 @@ import { describe, expect, it } from "vitest";
 import {
   benchmarkOptions,
   engineEnvironment,
+  launchTimings,
   readSnapshot,
   summarize,
+  summarizeRuns,
   verifyHistory,
 } from "../load/benchmark-engine-lifetime.mjs";
 
@@ -79,6 +81,52 @@ describe("engine lifetime benchmark", () => {
       healthy: { n: 20, p50Ms: 10, p95Ms: 19, maxMs: 20 },
       history: { n: 40, p50Ms: 2, p95Ms: 4, maxMs: 500 },
     });
+  });
+
+  it("times the ready line independently of late launch authority and the verified health response", () => {
+    const marks = { start: 100, output: 112, authority: 170, ready: 160, healthy: 181, firstRead: 196, diagnostic: "private" };
+    expect(launchTimings(marks)).toEqual({
+      spawnToFirstOutput: 12, spawnToAuthority: 70, spawnToReady: 60,
+      spawnToHealthy: 81, spawnToFirstRead: 96,
+      firstOutputToReady: 48, readyToHealthy: 21, healthyToFirstRead: 15, readyToFirstRead: 36,
+    });
+    expect(launchTimings({ ...marks, authority: 135 }).spawnToReady).toBe(60);
+    for (const invalid of [{ authority: 182 }, { ready: 111 }, { firstRead: 180 }, { output: NaN }, { firstRead: Infinity }]) {
+      expect(() => launchTimings({ ...marks, ...invalid })).toThrow();
+    }
+  });
+
+  it("pairs matching launches before computing percentiles and preserves late outliers", () => {
+    const run = (order: number, ready: number) => ({
+      order, reload: 12, stop: 10,
+      startup: launchTimings({ start: 0, output: 10, authority: 50, ready, healthy: ready + 2, firstRead: ready + 5 }),
+    });
+    const ref = "reference/empty/cold", cand = "candidate/empty/cold";
+    const reference = [run(1, 100), run(4, 300), run(5, 200)];
+    const candidate = [run(2, 105), run(3, 290), run(6, 500)];
+    const { groups, launches, paired } = summarizeRuns({ [ref]: reference, [cand]: candidate });
+    expect(groups).toEqual({
+      [ref]: expect.any(Object),
+      [cand]: {
+        spawnToHealthy: expect.any(Object), reload: expect.any(Object), stop: expect.any(Object),
+        spawnToFirstRead: { n: 3, p50Ms: 295, p95Ms: 505, maxMs: 505 },
+      },
+    });
+    expect(launches).toMatchObject({
+      [cand]: {
+        summary: { readyToFirstRead: { p95Ms: 5 } },
+        samples: [
+          { sample: 1, order: 2, ms: { spawnToReady: 105 } },
+          { sample: 2, order: 3, ms: { spawnToReady: 290 } },
+          { sample: 3, order: 6, ms: { spawnToReady: 500 } },
+        ],
+      },
+    });
+    expect(paired).toMatchObject({ "empty/cold": { spawnToReady: { n: 3, p50Ms: 5, p95Ms: 300, maxMs: 300 } } });
+    expect(summarizeRuns({ [ref]: candidate, [cand]: reference }).paired)
+      .toMatchObject({ "empty/cold": { spawnToReady: { p50Ms: -5 } } });
+    expect(summarizeRuns({ [cand]: candidate }).paired).toEqual({});
+    expect(() => summarizeRuns({ [ref]: reference, [cand]: candidate.slice(1) })).toThrow();
   });
 
   it("checks the workspace, checkout and exact chat on every connection", async () => {

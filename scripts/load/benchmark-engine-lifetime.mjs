@@ -130,6 +130,47 @@ export function summarize(rows) {
   }));
 }
 
+// The control pipe and stdout can arrive in either order. Use the parent's
+// monotonic clock for both, independent of the engine's wall-clock duration.
+export function launchTimings({ start, output, authority, ready, healthy, firstRead }) {
+  check([start, output, authority, ready, healthy, firstRead].every(Number.isFinite) &&
+    start <= output && output <= ready && ready <= healthy && healthy <= firstRead &&
+    start <= authority && authority <= healthy, "Invalid launch timings");
+  return {
+    spawnToFirstOutput: output - start, spawnToAuthority: authority - start, spawnToReady: ready - start,
+    spawnToHealthy: healthy - start, spawnToFirstRead: firstRead - start,
+    firstOutputToReady: ready - output, readyToHealthy: healthy - ready,
+    healthyToFirstRead: firstRead - healthy, readyToFirstRead: firstRead - ready,
+  };
+}
+
+export function summarizeRuns(runs) {
+  const groups = {}, launches = {}, paired = {};
+  for (const [key, rows] of Object.entries(runs)) {
+    // Preserve the original groups for consumers that enumerate the metrics.
+    groups[key] = summarize(rows.map(({ startup, reload, history, stop }) => ({
+      spawnToHealthy: startup.spawnToHealthy, spawnToFirstRead: startup.spawnToFirstRead,
+      reload, ...(history ? { history } : {}), stop,
+    })));
+    const timings = rows.map(row => row.startup);
+    launches[key] = {
+      summary: summarize(timings),
+      samples: rows.map(({ order, startup }, i) => ({ sample: i + 1, order, ms: startup })),
+    };
+
+    // Pair candidate minus reference by iteration before sorting. Subtracting two p95s
+    // may compare different launches, especially when the build order reverses.
+    if (!key.startsWith("reference/")) continue;
+    const profile = key.slice("reference/".length);
+    const candidate = runs["candidate/" + profile];
+    check(candidate?.length === rows.length, "Incomplete launch pairs");
+    paired[profile] = summarize(timings.map((ref, i) => Object.fromEntries(
+      Object.keys(ref).map(metric => [metric, candidate[i].startup[metric] - ref[metric]]),
+    )));
+  }
+  return { groups, launches, paired };
+}
+
 async function waitLine(stream, signal, match) {
   const lines = createInterface({ input: stream });
   for await (const [line] of on(lines, "line", { signal, close: ["close"] })) {
@@ -214,13 +255,17 @@ async function launch(build, root, profile, cancel) {
   };
   let stage = "startup";
   try {
-    const [token] = await Promise.all([
+    let output;
+    const [{ token, authority }, { ready }] = await Promise.all([
       waitLine(child.stdio[3], signal, line => {
         const msg = JSON.parse(line);
         return msg.type === "engine.localAuthority" && typeof msg.token === "string" &&
-          /^[a-f0-9]{64}$/.test(msg.token) && msg.token;
+          /^[a-f0-9]{64}$/.test(msg.token) && { token: msg.token, authority: performance.now() };
       }),
-      waitLine(child.stdout, signal, line => line.includes("Engine ready on port " + port + " ")),
+      waitLine(child.stdout, signal, line => {
+        output ??= performance.now();
+        return line.includes("Engine ready on port " + port + " ") && { ready: performance.now() };
+      }),
     ]);
     stage = "health";
     const engines = join(data, "engines");
@@ -229,12 +274,13 @@ async function launch(build, root, profile, cancel) {
     const health = await probeHealth(port, signal);
     check(owner.pid === child.pid && owner.port === port && owner.root === repo && owner.instance &&
       health.status === "ok" && health.instance === owner.instance && existsSync(lock), "Wrong engine identity");
-    const row = { spawnToHealthy: performance.now() - start };
+    const healthy = performance.now();
+    const row = {};
     stage = "first read";
     const populated = profile === "populated";
     await withClient(port, token, signal, async request => {
       await readSnapshot(request, repo, populated);
-      row.spawnToFirstRead = performance.now() - start;
+      row.startup = launchTimings({ start, output, authority, ready, healthy, firstRead: performance.now() });
       if (profile === "seed") {
         const chat = { id: chatId, folder: repo, title, createdAt: 1, updatedAt: messageCount };
         check((await request("chats.upsert", { chat })).ok, "Chat creation failed");
@@ -302,7 +348,8 @@ async function benchmark({ samples, candidate, reference, bundle }) {
 
     // Restore to the same absolute paths for both builds. Cold resets the profile,
     // never the OS file cache. Warm restarts the engine on the preceding cold run.
-    const groups = {};
+    const runs = {};
+    let order = 0;
     for (let i = 0; i < samples; i++) {
       for (const profile of ["empty", "populated"]) {
         for (const build of i % 2 ? builds.toReversed() : builds) {
@@ -310,7 +357,8 @@ async function benchmark({ samples, candidate, reference, bundle }) {
           cpSync(join(sandbox, profile), root, { recursive: true, verbatimSymlinks: true });
           for (const state of ["cold", "warm"]) {
             const key = [build.label, profile, state].join("/");
-            (groups[key] ??= []).push(await launch(build, root, profile, abort.signal));
+            const row = await launch(build, root, profile, abort.signal);
+            (runs[key] ??= []).push({ order: ++order, ...row });
           }
         }
       }
@@ -322,7 +370,7 @@ async function benchmark({ samples, candidate, reference, bundle }) {
       sha256: Object.fromEntries(builds.map(build => [
         build.label, createHash("sha256").update(readFileSync(build.engine)).digest("hex"),
       ])),
-      groups: Object.fromEntries(Object.entries(groups).map(([key, rows]) => [key, summarize(rows)])),
+      ...summarizeRuns(runs),
     };
   } finally {
     clearTimeout(deadline);
