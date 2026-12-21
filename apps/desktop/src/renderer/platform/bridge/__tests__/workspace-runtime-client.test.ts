@@ -1169,6 +1169,59 @@ describe("workspace runtime routing", () => {
 });
 
 describe("cloud v2 history ownership", () => {
+  it.each(["ordinary", "bounded", "windowPart", "rowPart", "error"] as const)(
+    "rejects a mismatched %s reply before publishing a worker window", async kind => {
+      const peer = fakePeer(a);
+      const readHistory = vi.fn(async () => ({ chats: [], chatDeletions: [] }));
+      const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [] });
+      const read = () => client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(a, "chat") } });
+      try {
+        await client.warmWorkspace(a);
+        readHistory.mockClear();
+        const at = { epoch: "worker", after: 2 };
+        const row = { msgId: "old", kind: "text", payload: "old", createdAt: 1 };
+        if (kind === "windowPart") peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "messages.window",
+          result: { messages: [], continuation: { ...at, start: 0, end: 1 } } });
+        if (kind === "rowPart") peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "messages.window",
+          result: { messages: [{ msgId: row.msgId, payloadLength: row.payload.length }], at } });
+        const result = kind === "rowPart" ? { chunk: row.payload, done: true }
+          : { messages: [row], ...(kind === "bounded" ? { at } : {}) };
+        const op = kind === "windowPart" || kind === "rowPart" ? "messages.window" : "messages.windowOlder";
+        peer.request.mockResolvedValueOnce(kind === "error"
+          ? { type: "WORKSPACE_ERROR", op, code: "history_too_large" }
+          : { type: "WORKSPACE_RESPONSE", op, result });
+        await expect(read()).rejects.toThrow(/operation/i);
+        expect(readHistory).not.toHaveBeenCalled();
+
+        // A legacy worker can omit the operation. The refused page must not satisfy the retry from cache.
+        peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", result: { messages: [] } });
+        expect(await read()).toMatchObject({ result: { messages: [] } });
+      } finally { client.dispose(); }
+    },
+  );
+
+  it("keeps the last confirmed feed position when a delta names another operation", async () => {
+    const peer = fakePeer(a);
+    const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, workspaces: () => [],
+      readHistory: async () => ({ chats: [], chatDeletions: [] }), historyRoot: () => MIRROR_ROOT });
+    client.on("DB_CHANGED", () => {});
+    const read = () => client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(a, "chat") } });
+    try {
+      await client.warmWorkspace(a);
+      const initial = { messages: [], messageFeed: { epoch: "worker", sequence: 1 } };
+      peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "messages.window", result: initial });
+      expect(await read()).toMatchObject({ result: initial });
+      peer.emit("DB_CHANGED", { kinds: ["messages"], chatIds: ["chat"] });
+      const delta = { unchanged: true, messageFeed: { epoch: "worker", sequence: 2 } };
+      peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "messages.window", result: delta });
+      await expect(read()).rejects.toThrow(/operation/i);
+      peer.emit("DB_CHANGED", { kinds: ["messages"], chatIds: ["chat"] });
+      peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "messages.changes", result: delta });
+      expect(await read()).toMatchObject({ result: { messages: [], messageFeed: delta.messageFeed } });
+      expect(peer.request.mock.calls.at(-1)?.[0]).toMatchObject({ op: "messages.changes", params: { after: 1 } });
+    } finally { client.dispose(); }
+  });
+
   it("replaces a held sleeping search with current worker results and follows streamed edits", async () => {
     const peer = fakePeer(a), pending = deferred<Record<string, unknown>>();
     let payload = '{"text":"live needle"}';
