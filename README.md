@@ -41,6 +41,13 @@ Use `pnpm electron:local --engine-stop` to shut down the writer before
 reopening with the default launcher. If a secure save is outstanding,
 reattach the desktop and retry. This preview does not install a login service.
 
+On a disposable Mac or Linux desktop with Bun, run
+`pnpm electron:dev:prep` in a dedicated checkout, then
+`node scripts/electron-local-history.mjs`. The check starts the Local app
+with its usual sidecar and a temporary profile. It verifies two chat
+histories after reload and relaunch. On Mac it also closes and reopens the
+window while the writer stays active. It uses a test Keychain on Mac.
+
 Zeros Dev (`pnpm electron:dev`) runs this branch's headless control plane and
 database for cloud workspace development. It requires a private Dev profile
 and never silently connects a new clone to Alpha.
