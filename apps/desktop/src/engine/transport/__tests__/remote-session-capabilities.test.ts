@@ -51,6 +51,30 @@ async function failedTurn(h: Harness, client: Client, principal: RemotePrincipal
 }
 
 describe("session capabilities", () => {
+  it("exposes only the public transcript binding and only on the connection that negotiated it", async () => {
+    const h = await host();
+    const issued = h.controllers.issue({ repositories: { web: AGENT } });
+    const { client, principal } = await admit(h, issued.controllerId, issued.secret);
+    expect(await client.call("read", capabilities(principal, ["transcript-binding"])))
+      .toEqual({ ok: true, result: { accepted: ["transcript-binding"] } });
+    expect(await client.call("resume", {})).toMatchObject({ ok: true });
+    const { workspaceId, chatId } = await startTurn(client, principal, "web");
+    const request = { principal, operation: "messages.window", destination: workspaceDestination(workspaceId), params: { chatId } };
+    const page = await client.call("read", { request });
+    expect(page.ok).toBe(true);
+    expect(page.result).not.toHaveProperty("binding");
+    const bound = await client.call("read", { request, includeTranscriptBinding: true });
+    expect(bound.ok).toBe(true);
+    expect((bound.result as { binding: unknown }).binding).toEqual({
+      workspaceId, repositoryId: "web", generation: h.bindings.get(workspaceId)!.generation,
+    });
+    await client.close();
+    const next = await admit(h, issued.controllerId, issued.secret);
+    expect(await next.client.call("resume", {})).toMatchObject({ ok: true });
+    expect(await next.client.call("read", { request, includeTranscriptBinding: true }))
+      .toEqual({ ok: false, reason: "not-available" });
+  });
+
   it("leaves a session that announces nothing as it was: no agent sessions", async () => {
     const h = await host();
     const issued = h.controllers.issue({ repositories: { web: AGENT } });

@@ -70,7 +70,7 @@ export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
 
 /** What a session may negotiate with `session.capabilities` on this host; `relay-recovery` only with a Relay that issues recovery passes. */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -119,7 +119,7 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
   }),
   /** Read-only: what the host recorded for an operation already sent. Never claims or starts it. */
   z.object({ type: z.literal("status"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
-  z.object({ type: z.literal("read"), id: requestId, request: z.unknown() }).strict(),
+  z.object({ type: z.literal("read"), id: requestId, request: z.unknown(), includeTranscriptBinding: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("answer"), id: requestId, request: z.unknown() }).strict(),
   z.object({ type: z.literal("resume"), id: requestId, bootId: uuid.optional(), cursor: z.unknown().optional() }).strict(),
   /** The controller's own unanswered prompts as the host holds them now, with their original deadlines. */
@@ -342,6 +342,7 @@ type Session = {
   agentSessions: boolean;
   /** This session already sent `session.capabilities`: it is answered once. */
   negotiated?: boolean;
+  transcriptBinding?: boolean;
   /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
   relayRecovery?: boolean;
   /** Receives events only after it resumed or started fresh. */
@@ -895,7 +896,9 @@ export class RemoteHostTransport {
       case "read": {
         if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
         const refused = operationForSession(request.request, session.agentSessions);
-        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request)
+        if (request.includeTranscriptBinding && !session.transcriptBinding)
+          return Promise.resolve({ ok: false, reason: "not-available" });
+        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding)
           .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
       }
       case "answer":
@@ -994,6 +997,7 @@ export class RemoteHostTransport {
     const implemented = (this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES).filter(name => name !== "relay-recovery" || recovers);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
     session.agentSessions = accepted.includes("agent-sessions");
+    session.transcriptBinding = accepted.includes("transcript-binding");
     session.relayRecovery = accepted.includes("relay-recovery");
     return { ok: true, result: { accepted } };
   }

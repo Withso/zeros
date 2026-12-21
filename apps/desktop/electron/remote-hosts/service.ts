@@ -642,7 +642,7 @@ export class RemoteHostsService {
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["agent-sessions"],
+        announce: ["agent-sessions", "transcript-binding"],
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -756,7 +756,8 @@ export class RemoteHostsService {
     const session = this.sessions.get(hostId);
     const generation = this.generation;
     const stream = this.draftStreams.get(hostId);
-    if (!controller || !session || !stream || !Object.hasOwn(session.grant.repositories, repositoryId) ||
+    if (!controller?.ownsAccount(attached.accountId) || controller.repositoryOf(hostId, workspaceId) !== repositoryId ||
+        !session || !stream || !Object.hasOwn(session.grant.repositories, repositoryId) ||
         !session.grant.repositories[repositoryId]!.includes(capability)) return null;
     const reply = await this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, {
       promptTarget: { chatId },
@@ -772,6 +773,7 @@ export class RemoteHostsService {
     const scope = Object.freeze({ ...attached, ...binding });
     const active = () => {
       if (this.generation !== generation || this.refusal(caller) || this.controller !== controller ||
+          controller.repositoryOf(hostId, workspaceId) !== repositoryId ||
           this.draftStreams.get(hostId) !== stream || this.connecting.has(hostId)) return;
       const selected = current();
       if (!selected) return;
@@ -804,7 +806,8 @@ export class RemoteHostsService {
       })).ok,
       // Legacy sessions omit provider updates and can leave a page with no usable cursor.
       ...(session.agentSessions ? {
-        transcript: page => this.read(caller, hostId, "messages.window", destination, { ...page, chatId }),
+        transcript: page => this.on(caller, hostId, destination, "read",
+          live => live.read("messages.window", destination, { ...page, chatId })),
       } : {}),
       ...(mayPrompt ? { pending: () => this.pending(caller, hostId) } : {}),
       stillPending: prompt => session.stillPending(prompt),
@@ -864,7 +867,9 @@ export class RemoteHostsService {
   async read(
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>,
   ): Promise<RemoteCallResult> {
-    return this.on(caller, hostId, destination, "read", session => session.read(operation, destination, params));
+    return this.on(caller, hostId, destination, "read", session => operation === "messages.window"
+      ? session.read(operation, destination, params, "confirm-transcript")
+      : session.read(operation, destination, params));
   }
 
   async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<RemoteCallResult> {

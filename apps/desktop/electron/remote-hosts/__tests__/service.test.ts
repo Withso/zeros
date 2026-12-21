@@ -60,7 +60,7 @@ const entitling = (...accounts: string[]) => ({ entitled: (identity: RemoteHosts
 const ownerOf = (caller: RemoteHostsCaller, identity: RemoteHostsIdentity) => ({ contents: caller.contents, document: caller.document, ...identity });
 
 /** A paired controller over a device harness, with every frame it sends counted and results holdable. */
-type SetupOptions = { expiresAt?: number; sessionCapabilities?: readonly [] | null };
+type SetupOptions = { expiresAt?: number; sessionCapabilities?: readonly ["agent-sessions"] | readonly [] | null };
 async function setup(options: SetupOptions = {}) {
   const hostDir = tempDir();
   roots.push(hostDir);
@@ -135,6 +135,77 @@ async function workspace(service: RemoteHostsService, caller = OWNER) {
   return (created.result as { workspaceId: string }).workspaceId;
 }
 
+describe("paired transcript delivery", () => {
+  async function conversation(options: SetupOptions = {}) {
+    const fixture = await connectedService(options);
+    const { service, h } = fixture;
+    const workspaceId = await workspace(service);
+    const chatId = uuid(313), destination = workspaceDestination(workspaceId);
+    expect(await service.operate(OWNER, HOST, "chats.upsert", destination, { chat: { chatId } })).toMatchObject({ ok: true });
+    const turn = await service.operate(OWNER, HOST, "AGENT_PROMPT", destination, { chatId, prompt: "one" });
+    const { turnId } = turn.result as { turnId: string };
+    h.port.emit({ kind: "text", turnId, text: "answer" });
+    h.port.emit({ kind: "done", turnId, stopReason: "end_turn" });
+    fixture.sent.length = 0;
+    const page = (before?: number) => service.read(OWNER, HOST, "messages.window", destination, {
+      chatId, limit: 1, ...(before !== undefined && { before }),
+    });
+    return { ...fixture, workspaceId, chatId, page };
+  }
+
+  it.each(["remapped", "deleted"])("drops the held page when the binding is %s", async change => {
+    const { page, workspaceId, chatId, h, carrier, hold, sent } = await conversation();
+    hold.type = "read";
+    const pending = page();
+    await until(() => hold.held, "the transcript reply");
+    expect(reads(sent, "messages.window")).toBe(1);
+    if (change === "deleted") h.port.chats.delete(chatId);
+    else {
+      const binding = h.bindings.get(workspaceId)!;
+      h.bindings.remap(workspaceId, binding.generation, { repositoryId: "web", nativeWorkspaceId: binding.nativeWorkspaceId });
+    }
+    hold.type = null;
+    carrier.release();
+    expect(await pending).toEqual({ ok: false, reason: change === "deleted" ? "invalid-request" : "binding-changed" });
+    expect(reads(sent, "messages.window")).toBe(1);
+  });
+
+  it("does not let a delayed confirmation replace a newer repository observation", async () => {
+    const { c, h, page, workspaceId } = await conversation();
+    const gate = h.port.holdGets();
+    const pending = page();
+    await gate.entered;
+    c.controller.learnWorkspaces(HOST, [], true);
+    gate.release();
+    expect(await pending).toEqual({ ok: false, reason: "binding-changed" });
+    expect(c.controller.repositoryOf(HOST, workspaceId)).toBeUndefined();
+  });
+
+  it("accepts no binding hint from a window and sends no confirmation after sign-out", async () => {
+    const { service, workspaceId, chatId, hold, sent, account, carrier, page } = await conversation();
+    expect(await service.read(OWNER, HOST, "messages.window", workspaceDestination(workspaceId), {
+      chatId, includeTranscriptBinding: true,
+    })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(reads(sent, "messages.window")).toBe(0);
+    hold.type = "read";
+    const pending = page();
+    await until(() => hold.held, "the transcript reply");
+    account.key = null;
+    hold.type = null;
+    carrier.release();
+    expect(await pending).toMatchObject({ ok: false });
+    expect(reads(sent, "workspace.get")).toBe(0);
+  });
+
+  it.each([true, false])("keeps numeric paging and the caller's reply shape (binding confirmation %s)", async confirmed => {
+    const { page, chatId, sent } = await conversation(confirmed ? {} : { sessionCapabilities: ["agent-sessions"] });
+    expect(await page()).toEqual({ ok: true, result: { chatId, hasOlder: true, entries: [expect.objectContaining({ kind: "done", seq: 3 })] } });
+    expect(await page(3)).toEqual({ ok: true, result: { chatId, hasOlder: true, entries: [expect.objectContaining({ text: "answer", seq: 2 })] } });
+    expect(await page(2)).toEqual({ ok: true, result: { chatId, hasOlder: false, entries: [expect.objectContaining({ text: "one", seq: 1 })] } });
+    expect(reads(sent, "workspace.get")).toBe(confirmed ? 3 : 0);
+  });
+});
+
 describe("main-process draft attachments", () => {
   async function open(options: SetupOptions = {}) {
     const c = await connectedService(options);
@@ -153,6 +224,18 @@ describe("main-process draft attachments", () => {
     expect(await drafts.putUnsent(draft)).toBe(true);
     return { ...c, current, view, drafts, draft };
   }
+
+  it("retires attached readers and drafts when main loses the host repository mapping", async () => {
+    const { c, current, drafts, service, sent } = await open();
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing reader");
+    const count = sent.length;
+    c.controller.learnWorkspaces(HOST, [], true);
+    expect(await drafts.list()).toBeNull();
+    expect(await reader.read({ method: "transcript", limit: 1 })).toEqual({ ok: false, code: "scope-changed" });
+    expect(sent).toHaveLength(count);
+    reader.close();
+  });
 
   it("refuses attachment without contacting the host when the membership lookup fails", async () => {
     const { service, sent } = await connectedService();
