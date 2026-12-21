@@ -7,7 +7,8 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { openCodeHostRuntime } from "../../agents/adapters/opencode/runtime";
 import { agentCli, managedOpenCode } from "../agent-cli";
 import { HostAgentInventory } from "../agent-inventory";
-import { assertWindowsManagedFile, windowsManagedRoot } from "../windows-managed-runtime";
+import { prepareHostSignIn } from "../agent-sign-in";
+import { inspectWindowsManagedFile, windowsManagedRoot } from "../windows-managed-runtime";
 
 // Opt-in on Windows x64: ZEROS_TEST_OPENCODE_WINDOWS_ARCHIVE names a local copy of
 // @opencode/cli-windows-x64 2.4.4. Served in place of the registry; the real tar.exe,
@@ -40,7 +41,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64" && !!archi
       const listed = inventory(other);
       return { row: (await listed.list()).agents.find(agent => agent.provider === "opencode")!, runtime: listed.runtime("opencode") };
     };
-    return { home, base, managed, fetch, lines, row, install: () => agentCli(["install", "opencode"], io) };
+    return { home, base, managed, fetch, lines, row, inventory, install: () => agentCli(["install", "opencode"], io) };
   }
 
   it("installs the verified opencode.exe into private storage once, then reuses it", async () => {
@@ -48,7 +49,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64" && !!archi
     expect(managed.executable).toBe(join(base, "agent-runtimes", "opencode", "2.4.4", "win32-x64", "package", "bin", "opencode.exe"));
     expect(await install()).toBe(0);
     expect(createHash("sha256").update(readFileSync(managed.executable)).digest("hex")).toBe(target.executableSha256);
-    expect(() => assertWindowsManagedFile(base, managed.executable)).not.toThrow();
+    await expect(inspectWindowsManagedFile(base, managed.executable)).resolves.toBeUndefined();
     expect(await install()).toBe(0);
     expect(fetch).toHaveBeenCalledTimes(1);
     const { row: listed, runtime } = await row();
@@ -104,6 +105,29 @@ describe.runIf(process.platform === "win32" && process.arch === "x64" && !!archi
     expect(second.fetch).not.toHaveBeenCalled();
     expect(readdirSync(root)).toEqual([]);
     expect(sddl(root)).toBe(inherited);
+  }, 300_000);
+
+  it("refuses a session start and sign-in on a pinned runtime whose storage another account can now read", async () => {
+    const { base, managed, install, inventory } = prepare();
+    expect(await install()).toBe(0);
+    const listed = inventory();
+    await listed.list();
+    const runtime = listed.runtime("opencode")!;
+    expect(runtime).toMatchObject({ executable: managed.executable, windowsStore: base });
+    const signIn = listed.signInTarget("opencode")!;
+    await expect(inspectWindowsManagedFile(runtime.windowsStore!, runtime.executable)).resolves.toBeUndefined();
+    const bin = dirname(managed.executable);
+    grantEveryoneRead(bin);
+    const loosened = sddl(bin);
+    // What a session start checks before it verifies and spawns the pinned file.
+    await expect(inspectWindowsManagedFile(runtime.windowsStore!, runtime.executable)).rejects.toThrow();
+    const spawn = vi.fn();
+    expect(await prepareHostSignIn("opencode", signIn, { spawn })).toBeNull();
+    expect(spawn).not.toHaveBeenCalled();
+    listed.invalidate();
+    expect((await listed.list()).agents.find(agent => agent.provider === "opencode")?.unavailable).toContain("changed");
+    expect(listed.runtime("opencode")).toBeUndefined();
+    expect(sddl(bin)).toBe(loosened);
   }, 300_000);
 
   it("installs the current version beside an older one and leaves the older one alone", async () => {

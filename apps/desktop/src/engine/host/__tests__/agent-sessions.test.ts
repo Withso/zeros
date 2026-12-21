@@ -154,7 +154,8 @@ function choiceStore(initial: Record<string, { modeId?: string | null; modelId?:
 }
 
 function harness(options: { runtime?: false | HostAgentRuntime; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
-  tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices } = {}) {
+  tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices;
+  windowsStorage?: (base: string, file: string) => Promise<void> } = {}) {
   const gateway = options.gateway ?? new FakeGateway();
   const events: HostAgentEvent[] = [];
   const log: string[] = [];
@@ -170,6 +171,7 @@ function harness(options: { runtime?: false | HostAgentRuntime; verify?: (file: 
     options.bindings,
     line => log.push(line),
     options.choices,
+    options.windowsStorage ?? (async () => { throw new Error("Unexpected Windows storage check"); }),
   );
   const start = (patch: Partial<Parameters<HostAgentSessions["start"]>[0]> = {}) => {
     const turnId = patch.turnId ?? randomUUID();
@@ -278,6 +280,49 @@ describe("host agent sessions", () => {
     const { turnId } = h.start();
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
+    expect(h.gateway.sessions).toEqual([]);
+  });
+
+  it("checks a managed Windows runtime's private storage again before it opens, and refuses the turn when it isn't private", async () => {
+    const windowsStore = "C:\\Users\\ada\\.zeros-host";
+    const verify = vi.fn();
+    const windowsStorage = vi.fn(async () => { throw new Error("not private"); });
+    const h = harness({ runtime: { ...RUNTIME, windowsStore }, verify, windowsStorage });
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(windowsStorage).toHaveBeenCalledWith(windowsStore, RUNTIME.executable);
+    expect(verify).not.toHaveBeenCalled();
+    expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
+    expect(h.gateway.sessions).toEqual([]);
+  });
+
+  it("waits for that check without holding the host, then checks the pinned file and opens", async () => {
+    let release!: () => void;
+    const checked: string[] = [];
+    const windowsStorage = vi.fn(() => { checked.push("storage"); return new Promise<void>(resolve => { release = resolve; }); });
+    const h = harness({ runtime: { ...RUNTIME, windowsStore: "C:\\Users\\ada\\.zeros-host" }, verify: () => { checked.push("verify"); }, windowsStorage });
+    h.start();
+    await vi.waitFor(() => expect(windowsStorage).toHaveBeenCalled());
+    let ticked = false;
+    setTimeout(() => { ticked = true; }, 5);
+    await vi.waitFor(() => expect(ticked).toBe(true));
+    expect(h.gateway.sessions).toEqual([]);
+    release();
+    await h.session();
+    expect(checked).toEqual(["storage", "verify"]);
+  });
+
+  it("opens nothing when access ends while the storage check runs", async () => {
+    let release!: () => void;
+    const verify = vi.fn();
+    const windowsStorage = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    const h = harness({ runtime: { ...RUNTIME, windowsStore: "C:\\Users\\ada\\.zeros-host" }, verify, windowsStorage });
+    const { turnId } = h.start();
+    await vi.waitFor(() => expect(windowsStorage).toHaveBeenCalled());
+    h.revoke();
+    release();
+    await h.done(turnId);
+    expect(verify).not.toHaveBeenCalled();
     expect(h.gateway.sessions).toEqual([]);
   });
 

@@ -12,7 +12,7 @@ import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
-import { assertWindowsManagedFile, prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
+import { inspectWindowsManagedFile, prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
 import { acpRuntimeLocation, resolveAcpRuntime } from "../agents/adapters/acp/runtime";
 import { openCodeHostRuntime } from "../agents/adapters/opencode/runtime";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
@@ -153,12 +153,12 @@ async function installOpenCode(io: IO) {
     try {
       const result = await resolveAcpRuntime(openCode, existing ?? undefined, undefined, {
         dataDir: base, cwd: scratch,
-        ...(windows && { tar: windowsTar(), protectedBy: "access-list" as const }),
+        ...(windows && { ...windowsTar(), protectedBy: "access-list" as const }),
         async trusted(file) {
           if (!await trustedOpenCode(file, "/usr/bin:/bin")) return false;
           // The archive check covers extraction only. Check the member before probing either staging or a reused installation.
           if (managed && (!existing || existing === managed.executable)) {
-            if (windows) assertWindowsManagedFile(base, file);
+            if (windows) await inspectWindowsManagedFile(base, file);
             verifiedExecutable({ executable: file, sha256: managed.sha256 })();
           }
           return true;
@@ -209,7 +209,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
     if (!paths) return 1;
     if (provider === "opencode" && !await trustedOpenCode(executable, paths.PATH)) return 1;
     const managed = provider === "opencode" ? managedOpenCode(io.home) : undefined;
-    if (windows && managed?.executable === executable) assertWindowsManagedFile(dirname(hostAgentSettingsFile(io.home)), executable);
+    if (windows && managed?.executable === executable) await inspectWindowsManagedFile(dirname(hostAgentSettingsFile(io.home)), executable);
     const recheck = managed?.executable === executable ? verifiedExecutable(managed) : undefined;
     recheck?.();
     const homes = provider === "opencode" ? hostProviderHomes() : undefined;

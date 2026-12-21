@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
@@ -70,26 +70,50 @@ Add-Type -Namespace Zeros -Name Publish -MemberDefinition '
 if (![Zeros.Publish]::MoveFileEx($inputPaths.paths[0], $inputPaths.paths[1], 8)) { throw 'failed to publish' }
 `;
 
-function run(action: typeof inspect | typeof create | typeof publish, root: string, paths: string[]) {
+type Action = typeof inspect | typeof create | typeof publish;
+
+function command(action: Action, root: string, paths: string[]) {
   const system = process.env.SystemRoot;
   if (process.platform !== "win32" || !system || !/^[a-z]:\\Windows$/i.test(system) ||
       ![root, ...paths].every(localWindowsPath)) throw new Error("Unsupported Windows host location.");
   const bin = path.join(system, "System32");
   const shell = path.join(bin, "WindowsPowerShell", "v1.0");
   const temp = action === publish ? root : bin;
-  try {
-    // Fixed program and script. Paths arrive solely as data on stdin.
-    const result = execFileSync(path.join(shell, "powershell.exe"), [
-      "-NoProfile", "-NonInteractive", "-NoLogo", "-Command",
-      "[Console]::InputEncoding = [Text.Encoding]::UTF8\n" + base + action + "\n[Console]::Write('OK')",
-    ], {
+  // Fixed program and script. Paths arrive solely as data on stdin.
+  return {
+    file: path.join(shell, "powershell.exe"),
+    args: ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command",
+      "[Console]::InputEncoding = [Text.Encoding]::UTF8\n" + base + action + "\n[Console]::Write('OK')"],
+    options: {
       env: { SystemRoot: system, WINDIR: system, PATH: bin, PSModulePath: path.join(shell, "Modules"), TEMP: temp, TMP: temp },
-      cwd: bin, windowsHide: true, timeout: 15_000, maxBuffer: 4096, encoding: "utf8",
-      input: JSON.stringify({ root, paths }), stdio: ["pipe", "pipe", "pipe"],
-    });
-    if (result.trim() === "OK") return;
+      cwd: bin, windowsHide: true, timeout: 15_000, maxBuffer: 4096, encoding: "utf8" as const,
+    },
+    input: JSON.stringify({ root, paths }),
+  };
+}
+
+const refused = () => new Error("Windows could not verify or provision private host storage.");
+
+function run(action: Action, root: string, paths: string[]) {
+  const { file, args, options, input } = command(action, root, paths);
+  try {
+    if (execFileSync(file, args, { ...options, input, stdio: ["pipe", "pipe", "pipe"] }).trim() === "OK") return;
   } catch { /* Never expose shell diagnostics or profile contents. */ }
-  throw new Error("Windows could not verify or provision private host storage.");
+  throw refused();
+}
+
+/**
+ * The access-list inspection `assertWindowsStorage` runs, read afresh and
+ * without blocking the host while PowerShell starts. Nothing is remembered.
+ */
+export async function inspectWindowsStorage(root: string, children: string[]): Promise<void> {
+  const { file, args, options, input } = command(inspect, root, children);
+  const output = await new Promise<string | null>(resolve => {
+    const child = execFile(file, args, options, (error, stdout) => resolve(error ? null : stdout));
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(input);
+  });
+  if (output?.trim() !== "OK") throw refused();
 }
 
 /** Source harness only. The normal host never changes an existing ACL. */

@@ -1,15 +1,15 @@
 import { lstat, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { assertWindowsStorage, createPrivateWindowsProfile, localWindowsPath } from "./windows-profile";
+import { createPrivateWindowsProfile, inspectWindowsStorage, localWindowsPath } from "./windows-profile";
 
 export interface WindowsManagedStorage {
   /** Makes a new folder whose access list admits only this account. */
   create(root: string): void;
-  /** Throws unless `root` and `children` are this account's alone by their access lists. */
-  assert(root: string, children: string[]): void;
+  /** Rejects unless `root` and `children` are this account's alone by their access lists as read now. */
+  inspect(root: string, children: string[]): Promise<void>;
 }
 
-const native: WindowsManagedStorage = { create: createPrivateWindowsProfile, assert: assertWindowsStorage };
+const native: WindowsManagedStorage = { create: createPrivateWindowsProfile, inspect: inspectWindowsStorage };
 
 /** Where under a host's `.zeros-host` folder it keeps managed runtimes on Windows. */
 export function windowsManagedRoot(base: string) {
@@ -52,20 +52,20 @@ export async function prepareWindowsManagedFolder(base: string, target: string, 
       if (!await existingFolder(root)) throw error;
     }
   }
-  storage.assert(root, []);
+  await storage.inspect(root, []);
   for (const folder of chain) await folderCreated(folder);
-  storage.assert(root, chain);
+  await storage.inspect(root, chain);
 }
 
-/** Throws unless `file` and every folder above it up to the private root are this account's alone. */
-export function assertWindowsManagedFile(base: string, file: string, storage = native) {
+/** Rejects unless `file` and every folder above it up to the private root are this account's alone. */
+export async function inspectWindowsManagedFile(base: string, file: string, storage = native) {
   const root = windowsManagedRoot(base);
-  storage.assert(root, inside(root, file));
+  await storage.inspect(root, inside(root, file));
 }
 
-/** Windows' own tar.exe, which runs with only the system folder on its PATH. */
+/** Windows' own tar.exe, and the environment it and the version check run with: only the system folder on PATH. */
 export function windowsTar(system = process.env.SystemRoot) {
   if (!system || !/^[a-z]:\\Windows$/i.test(system) || !localWindowsPath(system)) throw new Error("Unsupported Windows host location.");
   const bin = path.win32.join(system, "System32");
-  return { command: path.win32.join(bin, "tar.exe"), env: { SystemRoot: system, PATH: bin } };
+  return { tar: path.win32.join(bin, "tar.exe"), env: { SystemRoot: system, PATH: bin } };
 }

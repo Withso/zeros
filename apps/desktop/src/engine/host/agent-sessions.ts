@@ -14,6 +14,7 @@ import type { HostAgentRuntime } from "./agent-inventory";
 import { remoteToolUpdate } from "./agent-updates";
 import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
 import { verifiedExecutable } from "./pinned-executable";
+import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { permissionText } from "./permission-text";
 import { HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
@@ -348,6 +349,7 @@ export class HostAgentSessions {
     private readonly bindings?: HostSessionBindings,
     private readonly log: (line: string) => void = line => console.error(line),
     private readonly choices?: HostChatChoices,
+    private readonly windowsStorage: (base: string, file: string) => Promise<void> = inspectWindowsManagedFile,
   ) {}
 
   /**
@@ -888,6 +890,10 @@ export class HostAgentSessions {
       this.requireAccess(turn);
     }
     this.endIdleBeyond(gateway, HOST_IDLE_SESSIONS - 1);
+    if (runtime.windowsStore) {
+      await this.windowsStorage(runtime.windowsStore, runtime.executable);
+      this.requireAccess(turn);
+    }
     this.verify(runtime);
     // A script runs under the interpreter it was pinned with: that file must be unchanged too.
     if (runtime.interpreter) this.verify(runtime.interpreter);
