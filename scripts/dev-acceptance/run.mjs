@@ -1,4 +1,5 @@
 import { constants, generateKeyPairSync, privateDecrypt } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { parsePreviewTarget } from "../dev-preview-profile.mjs";
 import { fullStages, runFullScenario } from "./full.mjs";
@@ -14,7 +15,7 @@ const sweepProviders = ["railway", "planetscale", "boat", "r2", "github", "worko
 export class Unverified extends Error {}
 
 function verifyRevision(preview, revision, id) {
-  if (preview.id !== id || preview.branch !== revision.branch || !sha.test(revision.commit) ||
+  if ((preview.environment !== undefined && preview.environment !== "dev") || preview.id !== id || preview.branch !== revision.branch || !sha.test(revision.commit) ||
       preview.commit_sha !== revision.commit || preview.mode !== "standard") throw new Error("preview_revision_mismatch");
 }
 
@@ -54,13 +55,14 @@ function sweepCounts(data) {
   }));
 }
 
-export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, cloudOrganization, full = false, signal,
+export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, cloudOrganization, full = false, paid = false, main, signal,
   wait = delay, timeout = 900_000 }) {
   const names = full ? [...probeNames.filter(name => name !== "home" && name !== "cloud"), ...fullStages] : probeNames;
   const steps = Object.fromEntries(names.map(name => [name, { status: "unverified", reason: "prerequisite_not_completed", ms: 0 }]));
   if (!full && !cloudWorkspace) steps.cloud.reason = "not_requested";
   steps.sweep.reason = "exact_deletion_receipt_unavailable";
   let gateway, id, desktop, down, observedTarget, deletedAt;
+  let generation, mismatched = false;
   let providers = sweepCounts();
   const report = { schema: "zeros.dev-acceptance/v1", environment: "dev", commit: revision.commit, steps };
   if (full) report.scenario = "full";
@@ -81,8 +83,29 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
   function observeTarget(preview) {
     if (preview.lease_generation == null) return;
     const current = leaseTarget(preview);
-    if (observedTarget && observedTarget.value !== current.value) throw new Error("preview_lease_mismatch");
+    if (generation && (generation !== preview.lease_generation || observedTarget.value !== current.value)) {
+      mismatched = true;
+      throw new Error("preview_lease_mismatch");
+    }
+    generation = preview.lease_generation;
     observedTarget = current;
+  }
+  let retired = false;
+  const matchesMain = () => sha.test(revision.commit) && (typeof main === "function" ? main() : main) === revision.commit;
+  async function currentLease() {
+    if (retired || mismatched) throw new Unverified();
+    try {
+      signal?.throwIfAborted();
+      const preview = await call("zeros_dev_status", { ...env, id });
+      verifyRevision(preview, revision, id);
+      observeTarget(preview);
+      if (!matchesMain() || preview.status !== "ready" || preview.lease_generation !== generation ||
+          targetFor(preview).slot !== "zd-" + id || preview.prompt_delivery !== true) throw new Unverified();
+    } catch (error) {
+      // A recovered status must not resume spending after a lease or checkout change.
+      retired = true;
+      throw error;
+    }
   }
   try {
     await step("whoami", "dev_access_or_grants_unavailable", async () => {
@@ -90,7 +113,11 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
       const caller = await call("whoami", {});
       if (typeof caller.principal !== "string" || !caller.principal || !Array.isArray(caller.environments) ||
           caller.environments.length !== 1 || caller.environments[0] !== "dev" || !Array.isArray(caller.grants?.dev) ||
-          !requiredTools.every(tool => caller.grants.dev.includes(tool))) throw new Unverified();
+          !requiredTools.every(tool => caller.grants.dev.includes(tool)) ||
+          (full && !["zeros_dev_grant", "zeros_dev_github_assign", "zeros_dev_agent_keys_register"].every(tool => caller.grants.dev.includes(tool)))) throw new Unverified();
+    });
+    if (full) await step("admission", "paid_opt_in_and_current_main_required", async () => {
+      if (paid !== true || !matchesMain() || !cloudWorkspace || cloudOrganization) throw new Unverified();
     });
     if (full && !gateway.fullFixtures) {
       await step("fixture", "two_synthetic_credentials_unavailable", async () => { throw new Unverified(); });
@@ -98,10 +125,10 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
     await step("up", "preview_admission_or_identity_failed", async () => {
       signal?.throwIfAborted();
       // A timeout can leave admission queued; do not retry an ambiguous create.
-      const preview = await gateway.call("zeros_dev_up", { ...env, ...revision, mode: "standard" });
+      const preview = await gateway.call("zeros_dev_up", { ...env, branch: revision.branch, commit: revision.commit, mode: "standard", ...(full && { prompt_delivery: true }) });
       if (!previewId.test(preview.id)) throw new Error("preview_id_missing");
+      verifyRevision(preview, revision, preview.id);
       id = preview.id;
-      verifyRevision(preview, revision, id);
       observeTarget(preview);
       if (preview.provisioning_configured !== true) throw new Unverified();
     });
@@ -114,6 +141,7 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
         observeTarget(preview);
         if (preview.status === "ready") {
           const target = targetFor(preview);
+          if (full && (target.slot !== "zd-" + id || preview.prompt_delivery !== true)) throw new Unverified();
           const state = await health(target);
           const observed = state?.development;
           if (state?.ok !== true || observed?.kind !== "preview" || observed.id !== id ||
@@ -135,9 +163,13 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
         throw new Error("distinct_fixture_users_required");
       return fixtures;
     });
-    desktop = await step("desktop", "two_native_sign_ins_unverified", () => launch(target, fixture));
+    desktop = await step("desktop", "two_native_sign_ins_unverified", async () => {
+      if (full) await currentLease();
+      return launch(target, fixture);
+    });
     if (full) {
-      await runFullScenario({ id, target, gateway, desktop, cloudWorkspace, step, Unverified, report, signal });
+      await runFullScenario({ id, target, gateway, desktop, cloudWorkspace, step, Unverified, report, signal,
+        generation, commit: revision.commit, current: currentLease });
     } else {
       await step("home", "home_chat_sync_or_reconnect_failed", () => desktop.home()).catch(() => {});
       if (cloudWorkspace)
@@ -147,10 +179,21 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
     // Reports contain only fixed reason codes, never provider or Playwright errors.
   } finally {
     if (desktop) await step("desktop_stop", "native_shutdown_failed", () => desktop.close()).catch(() => {});
+    // The GitHub tester stays reserved until preview teardown confirms fixture cleanup.
     if (id) {
       await step("down", "deletion_unconfirmed", async () => {
         const deadline = Date.now() + Math.min(timeout, 240_000);
-        do {
+        for (;;) {
+          if (mismatched) throw new Unverified();
+          if (full) {
+            // Down accepts only an id. Never retry against a different lease generation.
+            const latest = await gateway.call("zeros_dev_status", { ...env, id });
+            verifyRevision(latest, revision, id);
+            if (!generation) throw new Unverified();
+            observeTarget(latest);
+            if (latest.railway_slot !== observedTarget.slot ||
+                (!latest.lease_generation && !["deleted", "deleting"].includes(latest.status))) throw new Unverified();
+          }
           const result = await gateway.call("zeros_dev_down", { ...env, id });
           verifyRevision(result, revision, id);
           observeTarget(result);
@@ -164,7 +207,7 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
           }
           if (Date.now() >= deadline) break;
           await wait(3000);
-        } while (true);
+        }
         throw new Error("deletion_unconfirmed");
       }).catch(() => {});
       if (observedTarget && typeof deletedAt === "string" && Number.isFinite(Date.parse(deletedAt))) {

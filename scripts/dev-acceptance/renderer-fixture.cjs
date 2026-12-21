@@ -11,9 +11,10 @@ async function fixtureAction(action, value) {
   const bridge = getActiveBridge();
   if (!bridge || getActiveWorkspaceFolder() !== key || !doc || doc.privateOwnerUserId || doc.repositories?.length ||
       !["ready", "busy"].includes(doc.status) || doc.sharing?.viewerRole !== "creator" || !doc.capabilities.canWrite ||
-      doc.repository.forge !== "github" || `${doc.repository.owner}/${doc.repository.name}` !== value.repository ||
-      !/^[A-Za-z0-9_.-]{1,100}\/zd-fixture-1$/.test(value.repository) ||
-      !/^zd-[a-z0-9]{8}-[A-Za-z0-9_-]{1,60}$/.test(value.branch) || doc.github?.branch !== value.branch ||
+      doc.repository.forge !== "github.com" || `${doc.repository.owner}/${doc.repository.name}` !== value.repository ||
+      !/^[1-9][0-9]*$/.test(value.repositoryId) || doc.github?.repositoryId !== value.repositoryId ||
+      !/^zeros-dev-tester-[12]\/zd-fixture-1$/.test(value.repository) ||
+      !/^zd-[a-z0-9]{8}-[a-f0-9]{32}$/.test(value.branch) || doc.github?.branch !== value.branch ||
       doc.github?.baseBranch !== value.baseBranch || value.branch === value.baseBranch ||
       !/^[0-9a-f]{24}$/.test(value.marker)) return null;
   const path = `zd-acceptance-${value.marker}.txt`;
@@ -29,8 +30,8 @@ async function fixtureAction(action, value) {
   }
   if (action === "terminal") {
     const pty = await import("/apps/desktop/src/renderer/platform/bridge/pty-bridge.ts");
-    const sessionId = crypto.randomUUID();
-    const token = crypto.randomUUID();
+    const sessionId = globalThis.crypto.randomUUID();
+    const token = globalThis.crypto.randomUUID();
     const receipt = `\n${token} 0\n`;
     let output = "", off = () => {}, timer;
     try {

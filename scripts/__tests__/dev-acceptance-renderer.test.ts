@@ -87,11 +87,26 @@ it("confirms the exact cloud owner through the organization switcher before adva
     return createElement(DropdownMenu, null,
       createElement(DropdownMenuTrigger, { "aria-label": "Switch organization" }, owner),
       createElement(DropdownMenuContent, null, ...["Fixture", "Fixture Demo"].map(name =>
-        createElement(DropdownMenuItem, { key: name, onSelect: () => select(name) }, name))));
+        createElement(DropdownMenuItem, { key: name, onSelect: () => select(name) },
+          createElement("span", null, name), createElement("span", { "aria-hidden": true }, "New")))));
   }
   render(createElement(OwnerFixture));
 
   expect(probe("select-organization", "Fixture")).toBe(false);
   expect(probe("select-organization", "Fixture")).toBe(false);
   expect(probe("select-organization", "Fixture")).toBe(true);
+});
+
+it("opens exactly the seeded Cloud key even when the first chat has changed its title", () => {
+  const key = "cloud://org/selected";
+  const clicked = vi.fn();
+  for (const id of ["cloud://other/selected", key]) {
+    const row = document.createElement("div");
+    row.dataset.dashboardWorkspace = id;
+    row.innerHTML = '<button aria-label="Open Untitled"></button><span role="img" aria-label="Cloud"></span>';
+    row.onclick = () => clicked(id);
+    document.body.append(row);
+  }
+  expect(inspect("open-shared", key)).toBe(key);
+  expect(clicked.mock.calls).toEqual([[key]]);
 });
