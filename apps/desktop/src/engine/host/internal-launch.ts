@@ -8,6 +8,7 @@ import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
+import { HostSignIns } from "./agent-sign-in";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
@@ -263,8 +264,9 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
           const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
             : process.platform === "linux" ? linuxWorkspaceShell("/usr/bin/bwrap") : undefined);
           if (terminal && !shell) throw new Error();
+          const agents = hostAgentInventory(hostPrivateRoots(repos));
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
-            undefined, undefined, hostAgentInventory(hostPrivateRoots(repos)), sessions);
+            undefined, undefined, agents, sessions, new HostSignIns(agents));
         },
       },
     });
