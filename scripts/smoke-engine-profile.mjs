@@ -105,6 +105,10 @@ async function attach(legacy = false) {
     socket.on("message", frame => {
       const msg = JSON.parse(frame);
       if (msg.type === "ENGINE_READY") {
+        if (!msg.instanceId || msg.instanceId !== health.instance) {
+          reject(new FixtureError("Local bridge did not identify the serving engine"));
+          return;
+        }
         send({ type: "CONNECTED", capabilities: [], protocolVersion: 3 });
         resolve();
       }

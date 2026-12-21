@@ -60,7 +60,11 @@ describe("review attribution and invalidation through WORKSPACE_REQUEST", () => 
 
   it.each(["local", "cloud"] as const)("advertises review deletion to a %s transport client", async (kind) => {
     const client: TransportClient = { id: `${kind}-view`, kind, send: vi.fn(), close: vi.fn() };
-    await connect.call({ root, framework: "unknown", actualPort: 9999 }, client);
+    const instanceNonce = "35ef3559-bfe6-4c0b-8f93-6ce3c3be348a";
+    await connect.call({ root, framework: "unknown", actualPort: 9999, local: { instanceNonce } }, client);
+    const ready = vi.mocked(client.send).mock.calls[0]![0];
+    if (kind === "local") expect(ready).toMatchObject({ instanceId: instanceNonce });
+    else expect(ready).not.toHaveProperty("instanceId");
     expect(client.send).toHaveBeenCalledWith(expect.objectContaining({
       type: "ENGINE_READY",
       root: kind === "local" ? root : "",

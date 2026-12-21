@@ -10207,18 +10207,14 @@ export class ZerosEngine {
   private async handleConnect(client: TransportClient): Promise<void> {
     console.log("[Zeros] Browser connected");
 
-    // Don't leak the host's absolute project path to a remote client. ENGINE_READY
-    // is sent on connect — BEFORE the account-binding gate runs on the later
-    // CONNECTED frame — so a paired-but-unbound (ZEROS_REQUIRE_ACCOUNT=1) client
-    // would otherwise receive the host path before the second factor. A remote
-    // client operates via workspaceId and never needs the host path, so withhold
-    // it; local (loopback) clients get it as before.
+    // ENGINE_READY precedes account binding. Keep the Local path and boot ID on loopback.
     client.send(
       createMessage({
         type: "ENGINE_READY",
         source: "engine",
         version: VERSION,
         root: client.kind === "local" ? this.root : "",
+        ...(client.kind === "local" ? { instanceId: this.local.instanceNonce } : {}),
         framework: this.framework,
         port: this.actualPort,
         protocolVersion: PROTOCOL_VERSION,

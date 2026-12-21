@@ -82,6 +82,19 @@ describe("local sidecar transport after the cloud handshake changes", () => {
     socket.answer(sent); await pending;
   });
 
+  it("tracks the serving engine on Local readiness and accepts an older engine without an ID", async () => {
+    await client.connect();
+    const socket = LocalSocket.instances[0]!;
+    socket.open();
+    for (const instanceId of ["local-boot-1", "local-boot-2", undefined]) {
+      socket.onmessage?.({ data: JSON.stringify({
+        id: "ready", source: "engine", timestamp: Date.now(), type: "ENGINE_READY", version: "1",
+        root: "/local/personal", framework: "unknown", port: 29920, instanceId,
+      }) });
+      expect(client.engineInstanceId).toBe(instanceId);
+    }
+  });
+
   it.each(["/local/personal", "/local/organization"])("reconnects %s explicitly after a terminal rejection and a sidecar replacement", async cwd => {
     await client.connect();
     const previous = LocalSocket.instances[0]; previous.open();
