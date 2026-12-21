@@ -32,11 +32,8 @@ type RuntimeContext = Pick<AcpLaunchContext, "cwd" | "executionBoundary"> & {
 };
 type HostInstall = {
   trusted(file: string): Promise<boolean>;
-  /** The extractor; by default `tar` found on `env`'s PATH. */
   tar?: string;
-  /** The whole environment of the extractor and the version check; by default only PATH=/usr/bin:/bin. */
   env?: Record<string, string>;
-  /** An access list, not mode bits, keeps the installation unchanged, so modes are left as extracted. */
   protectedBy?: "access-list";
 };
 const hostEnvironment = (host: HostInstall) => host.env ?? { PATH: "/usr/bin:/bin" };
@@ -195,13 +192,15 @@ async function install(
         file,
       ]);
     }
-    const modes = context?.hostInstall?.protectedBy !== "access-list";
-    if (modes) await chmod(file, 0o555);
+    const useFileModes = host?.protectedBy !== "access-list";
+    if (useFileModes) await chmod(file, 0o555);
     await probeVersion(provider, file, true, context);
-    for (let folder = dirname(file); modes; folder = dirname(folder)) {
-      await chmod(folder, 0o555);
-      locked.push(folder);
-      if (folder === stage) break;
+    if (useFileModes) {
+      for (let folder = dirname(file); ; folder = dirname(folder)) {
+        await chmod(folder, 0o555);
+        locked.push(folder);
+        if (folder === stage) break;
+      }
     }
     try {
       await rename(stage, root);

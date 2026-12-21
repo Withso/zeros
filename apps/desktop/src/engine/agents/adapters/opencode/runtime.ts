@@ -38,7 +38,7 @@ export const openCodeRuntime: OpenCodeManifest = {
   },
 };
 
-/** Local desktop manages no OpenCode on Windows; a host installs this one there. */
+// Keep the Windows target specific to the standalone host.
 export const openCodeHostRuntime: OpenCodeManifest = {
   ...openCodeRuntime,
   targets: {

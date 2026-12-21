@@ -102,10 +102,7 @@ function run(action: Action, root: string, paths: string[]) {
   throw refused();
 }
 
-/**
- * The access-list inspection `assertWindowsStorage` runs, read afresh and
- * without blocking the host while PowerShell starts. Nothing is remembered.
- */
+// Recheck on every launch without blocking the host on PowerShell.
 export async function inspectWindowsStorage(root: string, children: string[]): Promise<void> {
   const { file, args, options, input } = command(inspect, root, children);
   const output = await new Promise<string | null>(resolve => {
@@ -116,7 +113,6 @@ export async function inspectWindowsStorage(root: string, children: string[]): P
   if (output?.trim() !== "OK") throw refused();
 }
 
-/** Source harness only. The normal host never changes an existing ACL. */
 export function createPrivateWindowsProfile(root: string): void {
   run(create, root, [path.join(path.dirname(root), ".host-" + randomUUID())]);
   assertWindowsStorage(root, []);

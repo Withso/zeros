@@ -88,7 +88,6 @@ export type HostAgentInventoryOptions = {
   trusted?: (filename: string, name: string) => Promise<boolean>;
   version?: (provider: Provider, executable: string) => Promise<string | null>;
   signIn?: (provider: Provider, executable: string, version: string | null) => Promise<RemoteAgentSignIn>;
-  /** On Windows, rejects unless a managed file's storage under `base` is this account's alone. */
   windowsStorage?: (base: string, file: string) => Promise<void>;
 };
 
@@ -205,7 +204,6 @@ export class HostAgentInventory {
   private inflight: Promise<RemoteAgentsList> | null = null;
   private readonly now: () => number;
 
-  /** Where a Windows host keeps its managed runtimes, whose access lists are checked rather than its mode bits. */
   private get windowsStore() {
     return (this.options.platform ?? process.platform) === "win32" ? dirname(hostAgentSettingsFile(this.options.home)) : undefined;
   }

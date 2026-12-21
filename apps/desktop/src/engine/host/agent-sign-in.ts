@@ -143,7 +143,6 @@ export type HostSignIn = { directory: string; shell: IsolatedShell; observed(): 
 export type SignInOptions = {
   spawn?: SignInSpawn;
   verify?: (file: { executable: string; sha256: string }) => void;
-  /** Rejects unless a managed Windows runtime's storage is still this account's alone. */
   windowsStorage?: (base: string, file: string) => Promise<void>;
   platform?: NodeJS.Platform;
   /** Whether a file exists, for the BROWSER program: `existsSync` unless a test injects one. */
