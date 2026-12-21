@@ -2,20 +2,67 @@ import { execFileSync, fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { expect, it, vi } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
 import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
 import { forwardCloudText, grantCloudText } from "../../../src/engine/host/cloud-text";
 import { nodeRemoteCrypto, generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { RelayChildLink } from "../../../src/engine/transport/relay-child";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { hostLaunchKeys } from "../host-launch-keys";
+import * as identity from "../controller-identity";
 import { internalController } from "../internal-controller";
 import { startGitFixture } from "./git-http-fixture";
 import { fixtureSealing } from "./controller-fixtures";
+
+// The Windows guest hosts the real package. Its loopback peer has no Mac keychain or POSIX directory sync.
+function fixturePeer(root: string) {
+  if (process.platform === "win32") createPrivateWindowsProfile(root);
+  else mkdirSync(root, { mode: 0o700 });
+  const { accountControllerProfile, changeDirectory, readPrivateFile, writeNewPrivateFile } = identity;
+  const signers = new Map<string, ReturnType<typeof generateDeviceKey>["signer"]>();
+  vi.spyOn(identity, "accountControllerProfile").mockImplementation((dir, account) => {
+    if (dir !== root) return accountControllerProfile(dir, account);
+    expect(account).toBe("peer");
+    return { root, keys: root, hosts: join(root, "hosts.json"), pins: root, sshRuns: root, uncertain: root };
+  });
+  vi.spyOn(identity, "sealedPairingKeys").mockReturnValue({
+    async create(alias) {
+      if (signers.has(alias)) throw new Error("Duplicate test pairing");
+      const { signer } = generateDeviceKey();
+      signers.set(alias, signer);
+      return signer;
+    },
+    async load(alias) {
+      const signer = signers.get(alias);
+      if (!signer) throw new Error("Missing test pairing");
+      return signer;
+    },
+    forget(alias) { signers.delete(alias); },
+  });
+  vi.spyOn(identity, "changeDirectory").mockImplementation((dir, change) => {
+    return dir === root ? change() : changeDirectory(dir, change);
+  });
+  vi.spyOn(identity, "readPrivateFile").mockImplementation((file, limit = identity.CONTROLLER_FILE_LIMIT) => {
+    if (dirname(file) !== root) return readPrivateFile(file, limit);
+    try {
+      const bytes = readFileSync(file);
+      if (bytes.length > limit) throw new Error("Oversized peer record");
+      return bytes.toString("utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  });
+  vi.spyOn(identity, "writeNewPrivateFile").mockImplementation((file, text) => {
+    if (dirname(file) !== root) return writeNewPrivateFile(file, text);
+    writeFileSync(file, text, { flag: "wx", mode: 0o600 });
+  });
+}
 
 it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay, resumes without a controller socket and takes owner commands while running", async () => {
   const signer = generateDeviceKey().signer;
@@ -55,6 +102,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     writeFileSync(join(repo, "README.md"), "initial");
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "seed");
+    mkdirSync(profile.userData, { mode: 0o700 });
+    expect(realpathSync.native(profile.userData)).toBe(profile.userData);
     const provisioned = await hostLaunchKeys(profile, "provision");
     const slot = await rehearsal(origin, run).reserveFor(0, provisioned.roomKey.publicKey);
     remove = slot.remove;
@@ -113,7 +162,9 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     await first.admin("approve-repository", { repositoryId: "web", root: repo });
     const { invitation } = await first.admin("invite");
     const seal = fixtureSealing();
-    const controller = () => internalController(join(dir, "peer"), "peer", seal, { staging: { origin, signer: peer } });
+    const peerDir = join(dir, "peer");
+    if (process.platform === "win32" || process.env.ZEROS_TEST_PORTABLE_PEER === "1") fixturePeer(peerDir);
+    const controller = () => internalController(peerDir, "peer", seal, { staging: { origin, signer: peer } });
     client = controller();
     let code = "";
     const pairing = client.pairRelay({ invitation, label: "Host", source: "copied-text", controllerName: "Peer",
@@ -338,6 +389,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     expect(await session.ended).toMatchObject({ state: "access-revoked" });
   } finally {
     client?.shutdown();
+    vi.restoreAllMocks();
     try { await cleanup?.(); } finally {
       try { await remove?.(); } finally {
         await upstream?.close();
