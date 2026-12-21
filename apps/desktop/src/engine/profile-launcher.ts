@@ -1,9 +1,11 @@
+import { installedDevProfile } from "../../shared/installed-dev-profile";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fstatSync, writeFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { engineCliInvocation } from "./cli-invocation";
-import { zerosDataDir } from "./db/paths";
+import { zerosDataDir, zerosStateRoot } from "./db/paths";
 import { claimProfile, inspectProfileOwner } from "./profile-owner";
 import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
 import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
@@ -146,8 +148,20 @@ async function forwardDesktop(send: (line: string) => void) {
   }
 }
 
+export function resolveProfileRoot(root: string | undefined, currentProject: () => string): string {
+  if (!installedDevProfile()) return path.resolve(root ?? currentProject());
+  const profileRoot = path.join(zerosStateRoot(), "default-project");
+  if (root !== undefined && path.resolve(root) !== profileRoot)
+    throw new Error("Use the installed profile root.");
+  return profileRoot;
+}
+
 export async function runProfileCommand(action: string | undefined, options: Launch) {
   requireProfileRuntime();
+  if (installedDevProfile()) {
+    if (options.allowUserFile) throw new Error("The installed profile requires Keychain.");
+    process.env.ZEROS_REQUIRE_ACCOUNT = "1";
+  }
   const access = takeDesktopAccess();
   const control = process.env.ZEROS_CONTROL_FD;
   delete process.env.ZEROS_CONTROL_FD;

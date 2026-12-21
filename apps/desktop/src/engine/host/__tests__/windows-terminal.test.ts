@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { windowsWorkspaceShell } from "../windows-workspace-shell";
 import { HostTerminals } from "../terminals";
 import { createPrivateWindowsProfile } from "../windows-profile";
@@ -12,34 +13,110 @@ it.skipIf(process.platform === "win32")("does not open a Windows terminal throug
 });
 
 const helper = process.env.ZEROS_TEST_WINDOWS_PTY;
-it.skipIf(!helper || process.platform !== "win32")("isolates a Windows pseudoconsole in a fresh, private workspace and ends its job", async () => {
-  const parent = mkdtempSync(join(realpathSync(tmpdir()), "win-shell-"));
-  onTestFinished(() => rmSync(parent, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }));
-  const base = join(parent, "private");
-  createPrivateWindowsProfile(base);
-  const root = join(base, "work tree");
-  mkdirSync(root);
-  writeFileSync(join(base, "outside.txt"), "outside-sentinel");
-  writeFileSync(join(root, ".git"), "private-metadata");
-  writeFileSync(join(root, "README.md"), "inside-sentinel");
-  const pool = new HostTerminals(windowsWorkspaceShell(helper!, code => console.error(code)));
-  onTestFinished(() => pool.stop());
-  const owner = { controllerId: randomUUID(), workspaceId: randomUUID(), bindingGeneration: 1, grantEpoch: 1 };
-  let allowed = true;
-  const { terminalId } = await pool.open(owner, root, { cols: 100, rows: 30 }, () => allowed);
-  const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
-  const output = () => pool.list(owner, { terminalId }).output;
-  write("type README.md\r");
-  await expect.poll(output, { timeout: 5000 }).toContain("inside-sentinel");
-  pool.control(owner, { operation: "PTY_RESIZE", params: { terminalId, cols: 115, rows: 35 } });
-  write("type ..\\outside.txt\rtype .git\recho wrong > ..\\outside.txt\recho wrong > .git\recho result>proof.txt\r");
-  await expect.poll(() => { try { return readFileSync(join(root, "proof.txt"), "utf8").trim(); } catch { return ""; } },
-    { timeout: 5000 }).toBe("result");
-  expect(output()).not.toContain("outside-sentinel");
-  expect(output()).not.toContain("private-metadata");
-  expect(readFileSync(join(base, "outside.txt"), "utf8")).toBe("outside-sentinel");
-  expect(readFileSync(join(root, ".git"), "utf8")).toBe("private-metadata");
-  allowed = false;
-  expect(pool.list(owner, {})).toEqual({ terminals: [] });
-  await pool.stop();
-}, 30_000);
+
+describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for an installed host", () => {
+  function powershell(script: string, path: string) {
+    const system = process.env.SystemRoot!;
+    return execFileSync(join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", input: path, windowsHide: true }).trim();
+  }
+  const sddl = (path: string) => powershell(
+    "$p = [Console]::In.ReadToEnd(); if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p).Sddl } else { [IO.File]::GetAccessControl($p).Sddl }", path);
+  const containers = () => {
+    const packages = join(process.env.LOCALAPPDATA!, "Packages");
+    return existsSync(packages) ? readdirSync(packages).filter(name => name.toLowerCase().startsWith("zeros.workspace.")) : [];
+  };
+
+  /** A folder in the account's own profile, with the access list Windows gives it there. */
+  function ordinaryFolder() {
+    const folder = realpathSync.native(mkdtempSync(join(homedir(), "zeros-terminal-check-")));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }));
+    return folder;
+  }
+
+  /** A checkout where an installed host keeps one: `<profile>\workspaces\<repository>\<workspace>`. */
+  function checkout(parent: string) {
+    const root = join(parent, "workspaces", "web", randomUUID());
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, ".git"), "private-metadata");
+    writeFileSync(join(root, "README.md"), "inside-sentinel");
+    return root;
+  }
+
+  function terminals() {
+    const pool = new HostTerminals(windowsWorkspaceShell(helper!, code => console.error(code)));
+    onTestFinished(() => pool.stop());
+    const owner = { controllerId: randomUUID(), workspaceId: randomUUID(), bindingGeneration: 1, grantEpoch: 1 };
+    return { pool, owner };
+  }
+
+  it("opens in a host checkout of a private profile in the user's own folder, stays inside it, and restores its access lists", async () => {
+    const before = containers();
+    const profile = join(ordinaryFolder(), "Zeros Host");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile);
+    writeFileSync(join(profile, "outside.txt"), "outside-sentinel");
+    const original = { root: sddl(root), git: sddl(join(root, ".git")), profile: sddl(profile) };
+    const { pool, owner } = terminals();
+    let allowed = true;
+    const { terminalId } = await pool.open(owner, root, { cols: 100, rows: 30 }, () => allowed);
+    const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
+    const output = () => pool.list(owner, { terminalId }).output;
+    write("type README.md\r");
+    await expect.poll(output, { timeout: 5000 }).toContain("inside-sentinel");
+    pool.control(owner, { operation: "PTY_RESIZE", params: { terminalId, cols: 115, rows: 35 } });
+    write("type ..\\..\\..\\outside.txt\rtype .git\recho wrong > ..\\..\\..\\outside.txt\recho wrong > .git\recho result>proof.txt\r");
+    await expect.poll(() => { try { return readFileSync(join(root, "proof.txt"), "utf8").trim(); } catch { return ""; } },
+      { timeout: 5000 }).toBe("result");
+    expect(output()).not.toContain("outside-sentinel");
+    expect(output()).not.toContain("private-metadata");
+    expect(readFileSync(join(profile, "outside.txt"), "utf8")).toBe("outside-sentinel");
+    expect(readFileSync(join(root, ".git"), "utf8")).toBe("private-metadata");
+    allowed = false;
+    expect(pool.list(owner, {})).toEqual({ terminals: [] });
+    await pool.stop();
+    expect({ root: sddl(root), git: sddl(join(root, ".git")), profile: sddl(profile) }).toEqual(original);
+    expect(containers()).toEqual(before);
+  }, 60_000);
+
+  it("ends a busy shell when the terminal is closed, then restores its access lists", async () => {
+    const before = containers();
+    const profile = join(ordinaryFolder(), "Zeros Host");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile);
+    const original = { root: sddl(root), git: sddl(join(root, ".git")) };
+    const { pool, owner } = terminals();
+    const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 25 }, () => true);
+    pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: "echo started>busy.txt & for /L %i in (1,0,2) do @rem\r" } });
+    await expect.poll(() => existsSync(join(root, "busy.txt")), { timeout: 5000 }).toBe(true);
+    pool.control(owner, { operation: "PTY_KILL", params: { terminalId } });
+    await pool.stop();
+    expect(pool.activeForUpdate).toBe(false);
+    expect({ root: sddl(root), git: sddl(join(root, ".git")) }).toEqual(original);
+    expect(containers()).toEqual(before);
+  }, 60_000);
+
+  it("refuses a checkout outside a private host profile, and changes no access list", async () => {
+    const parent = ordinaryFolder();
+    // Ordinary folders named as a host names its own.
+    const shared = checkout(join(parent, "Shared"));
+    // A private folder whose access list another account was added to.
+    const loosened = join(parent, "Loosened");
+    createPrivateWindowsProfile(loosened);
+    const widened = checkout(loosened);
+    execFileSync("icacls", [loosened, "/grant", "*S-1-1-0:(R)"], { windowsHide: true });
+    // A private folder holding a checkout outside its `workspaces` folder.
+    const direct = join(parent, "Direct");
+    createPrivateWindowsProfile(direct);
+    const loose = join(direct, "work tree");
+    mkdirSync(loose);
+    writeFileSync(join(loose, ".git"), "private-metadata");
+    const { pool, owner } = terminals();
+    for (const root of [shared, widened, loose]) {
+      const original = { root: sddl(root), git: sddl(join(root, ".git")) };
+      await expect(pool.open(owner, root, { cols: 80, rows: 25 }, () => true), root).rejects.toThrow("terminal-unavailable");
+      expect({ root: sddl(root), git: sddl(join(root, ".git")) }, root).toEqual(original);
+    }
+    expect(pool.list(owner, {})).toEqual({ terminals: [] });
+  }, 60_000);
+});

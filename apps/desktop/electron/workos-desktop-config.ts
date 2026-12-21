@@ -1,3 +1,4 @@
+import { installedDevProfile } from "../shared/installed-dev-profile";
 // Desktop authentication configuration. Public WorkOS values are baked into
 // Electron main at release compile time; secrets are neither accepted nor
 // represented by this module. A build without them has no sign-in.
@@ -81,38 +82,39 @@ function baked(value: unknown): string {
 }
 
 export function desktopAuthConfig(): DesktopAuthConfig {
+  const env: NodeJS.ProcessEnv = installedDevProfile() ? {} : process.env;
   return resolveDesktopAuthConfig({
     provider:
-      process.env.ZEROS_AUTH_PROVIDER?.trim() ||
-      process.env.AUTH_PROVIDER?.trim() ||
+      env.ZEROS_AUTH_PROVIDER?.trim() ||
+      env.AUTH_PROVIDER?.trim() ||
       baked(
         typeof __ZEROS_AUTH_PROVIDER_BAKED__ === "string"
           ? __ZEROS_AUTH_PROVIDER_BAKED__
           : "",
       ),
     desktopClientId:
-      process.env.AUTH_DESKTOP_CLIENT_ID?.trim() ||
+      env.AUTH_DESKTOP_CLIENT_ID?.trim() ||
       baked(
         typeof __ZEROS_AUTH_DESKTOP_CLIENT_ID_BAKED__ === "string"
           ? __ZEROS_AUTH_DESKTOP_CLIENT_ID_BAKED__
           : "",
       ),
     issuer:
-      process.env.AUTH_ISSUER?.trim() ||
+      env.AUTH_ISSUER?.trim() ||
       baked(
         typeof __ZEROS_AUTH_ISSUER_BAKED__ === "string"
           ? __ZEROS_AUTH_ISSUER_BAKED__
           : "",
       ),
     jwksUrl:
-      process.env.AUTH_JWKS_URL?.trim() ||
+      env.AUTH_JWKS_URL?.trim() ||
       baked(
         typeof __ZEROS_AUTH_JWKS_URL_BAKED__ === "string"
           ? __ZEROS_AUTH_JWKS_URL_BAKED__
           : "",
       ),
     audience:
-      process.env.AUTH_AUDIENCE?.trim() ||
+      env.AUTH_AUDIENCE?.trim() ||
       baked(
         typeof __ZEROS_AUTH_AUDIENCE_BAKED__ === "string"
           ? __ZEROS_AUTH_AUDIENCE_BAKED__

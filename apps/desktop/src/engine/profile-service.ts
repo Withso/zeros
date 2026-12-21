@@ -17,11 +17,11 @@ const desktop = z.strictObject({
   captureUrl: value, captureToken: value, renderer: value, recorder: value,
   vitePort: z.int().min(1).max(65535).optional(),
 });
-const hello = identity.extend({ method, desktop: desktop.optional() });
+const hello = identity.extend({ method, deployment: hash.optional(), desktop: desktop.optional() });
 const ready = identity.extend({ port: z.int().min(1).max(65535), instance: z.string().min(1).max(128) });
 type Identity = z.infer<typeof identity>;
 export type DesktopAccess = z.infer<typeof desktop>;
-export type ServiceEndpoint = Omit<Identity, "version"> & { path: string; key: Buffer; cleanup?: () => void };
+export type ServiceEndpoint = Omit<Identity, "version"> & { path: string; key: Buffer; deployment?: string; cleanup?: () => void };
 export interface DesktopController {
   accept(line: string): void;
   detach(): void;
@@ -64,7 +64,9 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     verify(endpoint, request);
     ownership.verify();
     if (stopping || draining || socket.destroyed || ownership.bootId !== endpoint.bootId) return;
-    if (request.method === "attach" && controller) return;
+    // A replacement desktop may stop a previous owner, but it must never attach
+    // account services to an engine launched for a different preview.
+    if (request.method === "attach" && (controller || request.deployment !== endpoint.deployment)) return;
     admitted();
     const ready = () => channel.send(JSON.stringify({ ...address(endpoint), port: runtime.port, instance: runtime.instance }));
     if (request.method === "stop") {
@@ -183,7 +185,10 @@ export async function connectProfile(endpoint: ServiceEndpoint, action: z.infer<
   try {
     await once(socket, "connect");
     const channel = await openProfileChannel(socket, endpoint.key, "client");
-    channel.send(JSON.stringify({ ...address(endpoint), method: action, desktop: access }));
+    channel.send(JSON.stringify({
+      ...address(endpoint), method: action, desktop: access,
+      deployment: action === "attach" ? endpoint.deployment : undefined,
+    }));
     const response = ready.parse(JSON.parse(await channel.receive()));
     verify(endpoint, response);
     admitted();

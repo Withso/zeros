@@ -1,8 +1,48 @@
 # Internal host installation
 
-This is an offline distribution check for operators. The target machine needs Node 24, Git and a matching OS and architecture. It needs no source checkout, build tools or provider secrets to install the base package. Production admission stays disabled. Keep login, profile and workspace folders outside the installation directory.
+These packages are for internal verification. Production admission stays disabled. Choose the build matching the target OS and architecture. The machine needs Git. Keep the login, host profile and workspaces outside the installation directory.
 
-## Build and verify
+## Standalone installation
+
+Use a trusted build machine with the complete official Node 24 distribution, including its license, and frozen repository dependencies. Supply the signing key on standard input as described below. Add `--standalone` after the new package directory when running `scripts/build-internal-release.mjs`. The build prints the SHA-256 of the platform installer. Deliver that digest independently through a trusted channel. Verify the installer against it before running any file from the package.
+
+The target needs no separately installed Node, Bun, source checkout or build tools. On macOS or Linux use a new absolute path on local storage.
+
+```sh
+"$PACKAGE/install" "$INSTALL"
+"$INSTALL/zeros" host doctor --json
+"$INSTALL/zeros" host init --profile "$PROFILE"
+```
+
+On Windows use a new absolute path on a fixed NTFS volume and follow the machine's PowerShell execution policy.
+
+```powershell
+& "$Package\install.ps1" $Install
+& "$Install\zeros.ps1" host doctor --json
+& "$Install\zeros.ps1" host init --profile $Profile
+```
+
+The verified bootstrap includes its private Node executable, platform launcher, manager and Node license. Use the installed `zeros` or `zeros.ps1` in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
+
+Run `node scripts/check-internal-release.mjs --standalone` on each build platform. This checks the installed launcher with Node removed from the consumer's search path. On a disposable macOS or Linux account with a login service manager and secure storage, `node scripts/check-internal-service-update.mjs --standalone` also exercises updates to a registered service.
+
+## Installed Mac desktop
+
+From a clean checkout on Apple silicon run `ZEROS_CHANNEL=dev node scripts/electron-builder-run.mjs --dev-dir` for an offline package. Append `--env <slot>/<lease>` to build for an authorized Dev preview. The output is an ad hoc signed directory build under `.tmp/dev-desktop/mac-arm64/`. It has its own Dev identity and URL scheme. It cannot publish or update a release channel.
+
+The app attaches to the independent Dev profile. Closing windows and quitting the client preserve the engine. To check or stop it, use the same macOS account and instance as the app.
+
+```sh
+ENGINE=".tmp/dev-desktop/mac-arm64/Zeros Dev.app/Contents/Resources/zeros-engine"
+"$ENGINE" engine status
+"$ENGINE" engine stop
+```
+
+Wait for a confirmed stop before switching to a compatible earlier launcher. If the engine reports outstanding saves, reattach and finish them first. Never start another writer or remove a lock manually. Test on an isolated macOS account with an unlocked login Keychain using `node scripts/smoke-installed-engine.mjs --disposable-mac ".tmp/dev-desktop/mac-arm64/Zeros Dev.app"`. The check exercises the installed app and a populated profile. Authenticated workspace and cross-machine acceptance are separate runs.
+
+## Distribution for machines with Node 24
+
+### Build and verify
 
 Run `node scripts/check-internal-release.mjs` for the disposable end-to-end test. It generates two unrelated test issuers in memory. It exercises the installed program, checks that a failed update leaves the old version usable, verifies the new version, and checks that uninstall refuses an unrelated file. On Windows the CLI lifecycle check covers provisioning and integrity. On macOS and Linux it also starts, stops and restarts the host.
 
@@ -10,7 +50,7 @@ Build a distribution on the target platform from a trusted checkout with frozen 
 
 Send the **bootstrap digest** via an independently authenticated channel. Verify the digest of `manager.cjs` on the target before first use. Never run a new package's manager to update an existing installation. Use the previously trusted installed launcher. A party that can replace that trusted launcher or control the OS user can change what runs.
 
-## Operate
+### Operate
 
 Use physical, absolute paths on local storage. Pick a new private installation path and a separate new host profile. On Windows use NTFS.
 

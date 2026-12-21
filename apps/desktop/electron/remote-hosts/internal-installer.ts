@@ -13,8 +13,13 @@ import { lockHostInstallation } from "./host-install";
 import { serviceAwareUpdate, UpdateRefused, type PublishedVersion } from "./internal-service-update";
 
 declare const __ZEROS_INTERNAL_ISSUER__: string;
+declare const __ZEROS_INTERNAL_STANDALONE__: boolean;
 const issuer = createPublicKey({ type: "spki", format: "der", key: Buffer.from(__ZEROS_INTERNAL_ISSUER__, "base64") });
 const windows = process.platform === "win32";
+const standalone = typeof __ZEROS_INTERNAL_STANDALONE__ !== "undefined" && __ZEROS_INTERNAL_STANDALONE__;
+const runtime = windows ? "node.exe" : "node";
+const launcher = windows ? "zeros.ps1" : "zeros";
+const bootstrapNames = standalone ? ["bootstrap.json", runtime, "NODE-LICENSE", launcher] : [];
 const unavailable = () => new Error("Host package unavailable");
 const names = z.enum(["zeros.cjs", "host.cjs", "host-process-supervisor.mjs", "sqlite.node", "pty.node", "terminal.exe", "spawn-helper",
   "claude", "claude.cjs", "codex", "cursor.cjs", "cursor-host.cjs", "cursor-rg", "cursor-rg.exe", "cursor-sandbox", "cursor-sandbox.exe"]);
@@ -22,6 +27,10 @@ const asset = z.strictObject({ name: names, bytes: z.int().positive().max(512 * 
   digest: z.string().regex(/^[a-f0-9]{64}$/) });
 const manifest = z.tuple([z.literal("zeros.internal.release.v1"), z.literal(process.platform), z.literal(process.arch),
   z.int().positive(), z.array(asset).min(4).max(names.options.length)]);
+const bootstrapManifest = z.tuple([z.literal("zeros.internal.bootstrap.v1"), z.literal(process.platform), z.literal(process.arch),
+  asset.shape.digest, asset.shape.digest, z.tuple([
+    asset.extend({ name: z.literal(runtime) }), asset.extend({ name: z.literal("NODE-LICENSE") }), asset.extend({ name: z.literal(launcher) }),
+  ])]);
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 function read(file: string, max = 16384) {
@@ -37,14 +46,27 @@ function read(file: string, max = 16384) {
   } finally { closeSync(fd); }
 }
 
-function inspect(dir: string, installed: boolean) {
-  if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
-  const record = read(join(dir, "release.json"));
+function signed(file: string) {
+  const record = read(file);
   const { payload, signature } = z.strictObject({ payload: z.string(),
     signature: z.string().regex(/^[\w-]{86}$/) }).parse(JSON.parse(record.toString()));
   const sig = Buffer.from(signature, "base64url");
   if (sig.toString("base64url") !== signature || !verify(null, Buffer.from(payload), issuer, sig)) throw unavailable();
-  const [, , , version, files] = manifest.parse(JSON.parse(payload));
+  return { record, contents: JSON.parse(payload) as unknown };
+}
+
+// Services retain this executable path across host updates and rollback.
+function bootstrap(dir: string, release: Buffer, manager: Buffer) {
+  const { record, contents } = signed(join(dir, "bootstrap.json"));
+  const [, , , first, hash, files] = bootstrapManifest.parse(contents);
+  if (first !== digest(release) || hash !== digest(manager)) throw unavailable();
+  return [{ name: "bootstrap.json", data: record }, ...files.map(file => ({ name: file.name, data: checked(dir, file) }))];
+}
+
+function inspect(dir: string, installed: boolean) {
+  if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
+  const { record, contents } = signed(join(dir, "release.json"));
+  const [, , , version, files] = manifest.parse(contents);
   const inventory = new Set<string>(files.map(file => file.name));
   if (inventory.size !== files.length || !["zeros.cjs", "host.cjs", "sqlite.node", windows ? "terminal.exe" : "pty.node"]
     .every(name => inventory.has(name))) throw unavailable();
@@ -57,7 +79,7 @@ function inspect(dir: string, installed: boolean) {
   return { record, version, files };
 }
 
-function checked(dir: string, item: z.infer<typeof asset>) {
+function checked(dir: string, item: { name: string; bytes: number; digest: string }) {
   const data = read(join(dir, item.name), item.bytes);
   if (data.length !== item.bytes || digest(data) !== item.digest) throw unavailable();
   return data;
@@ -68,8 +90,9 @@ function save(path: string, data: Buffer, executable = false) {
   try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-function publish(root: string, from: string, current: number, owned: () => void, publication: { version?: number } = {}) {
-  const { version, files, record } = inspect(from, false);
+function publish(root: string, from: string, release: ReturnType<typeof inspect>, current: number, owned: () => void,
+  publication: { version?: number } = {}) {
+  const { version, files, record } = release;
   if (version <= current) throw unavailable();
   const staging = join(root, ".stage-" + randomUUID());
   owned();
@@ -108,7 +131,10 @@ function publish(root: string, from: string, current: number, owned: () => void,
 }
 
 function installedVersions(root: string) {
-  const versions = readdirSync(root).filter(name => !["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED].includes(name)).map(name => {
+  const entries = readdirSync(root);
+  if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
+  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, ...bootstrapNames];
+  const versions = entries.filter(name => !fixed.includes(name)).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -199,12 +225,12 @@ function publishNext(root: string, source: string, retry: boolean): PublishedVer
   try {
     return locked(root, (owned, latest) => {
       const rejected = readRejected(root);
-      const { version: next } = inspect(source, false);
-      if (rejected?.version === next && !retry) {
-        throw new UpdateRefused(`Version ${next} was rolled back at ${rejected.at} because a service did not serve on it. ` +
+      const next = inspect(source, false);
+      if (rejected?.version === next.version && !retry) {
+        throw new UpdateRefused(`Version ${next.version} was rolled back at ${rejected.at} because a service did not serve on it. ` +
           "Add --retry to try it again.");
       }
-      const version = publish(root, source, latest, owned, publication);
+      const version = publish(root, source, next, latest, owned, publication);
       if (rejected && version >= rejected.version) writeRejected(root, null);
       const path = join(root, "build-" + version);
       const made = lstatSync(path, { bigint: true });
@@ -238,17 +264,23 @@ function main(args: string[]) {
   }
   const installing = action === "install" && args.length === 3;
   const root = installing ? dest! : dirname(__filename);
-  if (installing) {
-    inspect(source!, false);
-    if (lstatSync(root, { throwIfNoEntry: false })) throw unavailable();
-  } else if (__filename !== join(root, "zeros.cjs")) throw unavailable();
+  if (!installing && __filename !== join(root, "zeros.cjs")) throw unavailable();
+  const install = installing ? inspect(source!, false) : null;
+  if (install && lstatSync(root, { throwIfNoEntry: false })) throw unavailable();
+  const manager = install ? read(__filename, 8 * 1024 * 1024) : null;
+  const support = standalone && install && manager ? bootstrap(source!, install.record, manager) : [];
   const { lock, owned } = lockHostInstallation(root, installing);
   try {
-    if (installing) {
+    if (install && manager) {
       if (readdirSync(root).some(name => name !== "install.lock")) throw unavailable();
-      const version = publish(root, source!, 0, owned);
+      const version = publish(root, source!, install, 0, owned);
       owned();
-      save(join(root, "zeros.cjs"), read(__filename, 8 * 1024 * 1024), true);
+      save(join(root, "zeros.cjs"), manager, true);
+      for (const file of support) {
+        owned();
+        save(join(root, file.name), file.data, file.name === runtime || file.name === launcher);
+      }
+      if (windows && standalone) assertWindowsStorage(root, [...bootstrapNames, "zeros.cjs"].map(name => join(root, name)));
       if (!windows) syncDirectory(root);
       return console.log("Installed internal host version", version);
     }
@@ -262,10 +294,17 @@ function main(args: string[]) {
       ? acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "run.lock") }) : undefined;
     try {
       if (action === "uninstall" && args.length === 1) {
+        if (standalone) bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(__filename, 8 * 1024 * 1024));
         // Every version is checked before any is removed.
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
         for (const n of versions) removeVersion(join(root, "build-" + n), n, owned);
         writeRejected(root, null);
+        owned();
+        for (const name of bootstrapNames) {
+          // Windows keeps the running image locked until its PowerShell caller resumes.
+          if (windows && name === runtime && process.execPath === join(root, runtime)) continue;
+          unlinkSync(join(root, name));
+        }
         unlinkSync(__filename);
         return console.log("Uninstalled internal host. Profiles retained.");
       }

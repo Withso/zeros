@@ -1,5 +1,4 @@
-// before-quit must call shutdown() so the owned child releases its listening port.
-
+import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
@@ -77,16 +76,11 @@ import { desktopAuthConfig } from "./workos-desktop-config";
 import { loginShellVariables } from "./shell-path";
 import { packageVersionAbove } from "./agent-runtime-versions";
 
-// Resolve lazily: main.ts imports this module before its body seeds the release
-// channel baked into a packaged build. Every actual sidecar operation runs after
-// that seed, so deferring the lookup preserves one source of truth in
-// apps/desktop/src/engine/runtime.ts and gives Stable, Alpha, Dev, and per-worktree overrides
-// the exact same block in both host and engine.
-// Only the unpackaged Local launcher can request the independent owner.
-// The supervised child is then a disposable attachment, never the writer.
-const independentEngine = IS_LOCAL_DEVELOPMENT && process.platform === "darwin" &&
-  process.env.ZEROS_INDEPENDENT_ENGINE === "1";
+const installedProfile = installedDevProfile();
+const independentEngine = installedProfile ||
+  (IS_LOCAL_DEVELOPMENT && process.platform === "darwin" && process.env.ZEROS_INDEPENDENT_ENGINE === "1");
 let attachedOwner: { child: ChildProcess; pid: number } | null = null;
+// main.ts seeds the channel after module initialization.
 let resolvedEngineBasePort: number | null = null;
 function currentEngineBasePort(): number {
   resolvedEngineBasePort ??= engineBasePort();
@@ -994,6 +988,13 @@ function enqueueEngineSpawn<T>(attempt: () => Promise<T>): Promise<T> {
 const launchTimeline = createLaunchTimeline();
 
 export function spawnEngine(projectRoot: string): Promise<number> {
+  if (installedProfile) {
+    // Project selection registers the repository on the existing bridge. A
+    // relaunch or deep link must never replace the writer with a project root.
+    projectRoot = defaultProjectRoot();
+    const live = currentPort();
+    if (live !== null && !pendingSpawn) return Promise.resolve(live);
+  }
   if (pendingSpawnRoot === projectRoot && pendingSpawn) {
     return pendingSpawn;
   }
@@ -1689,11 +1690,8 @@ export function shutdown(): void {
   }
   const child = state.child;
   if (child && !child.killed) {
-    // Group SIGTERM: the engine is now a detached group leader, so it no longer
-    // dies automatically when Electron main exits — we must fell the whole tree
-    // (engine + cursor/pty hosts) or it orphans. SIGTERM lets the engine run its
-    // 3s-capped clean stop() and the hosts reap their detached agent groups; a
-    // stranded leftover is caught by reapOrphanEngines() on the next cold start.
+    // For an independent profile the group contains only the attachment.
+    // The owner has its own session and outlives this desktop.
     signalEngineTree(child, child.pid, "SIGTERM");
     console.log(independentEngine ? "[Zeros] engine detached" : "[Zeros] engine stopped");
   }
@@ -2306,6 +2304,7 @@ export function isSystemDir(dir: string): boolean {
 export function defaultProjectRoot(): string {
   // The CLI binds this exact trusted checkout even on an external volume.
   // A Finder launch with an untrusted cwd still uses the normal sentinel.
+  if (installedProfile) return sentinelRoot();
   if (independentEngine) return path.resolve(__dirname, "..");
   const cwd = process.cwd();
 

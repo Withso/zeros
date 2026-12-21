@@ -99,6 +99,8 @@ const cmdArgs = [
   // The remote host's plaintext fixture key store is for source runs only.
   "--define",
   "__ZEROS_HOST_FIXTURE_KEYS_BAKED__=false",
+  "--define",
+  `__ZEROS_INSTALLED_DEV_PROFILE__=${process.env.ZEROS_CHANNEL === "dev" && process.env.ZEROS_LOCAL_DEVELOPMENT !== "1"}`,
   "--outfile",
   outfile,
 ];

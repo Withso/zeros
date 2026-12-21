@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { linuxTerminalReadiness, linuxWorkspaceCommand } from "../linux-workspace-shell";
+import { userNamespaceFilter } from "../linux-userns-filter";
 
 const failing = vi.hoisted(() => ({ write: false, remove: false }));
 vi.mock("node:fs", async original => {
@@ -57,7 +58,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
     const missing = join(folder(), "bwrap");
     expect(await linuxTerminalReadiness(() => missing)).toBe(
       `Isolated terminals are unavailable on this host: Bubblewrap isn't installed at ${missing}. ` +
-      "Install Bubblewrap 0.8 or later there, then restart the host. Files, Git and chats keep working.");
+      "Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host. Files, Git and chats keep working.");
   });
 
   it("names a Bubblewrap too old for the isolation, with what it said", async () => {
@@ -108,11 +109,34 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
     expect(left()).toEqual([]);
   });
 
-  it("launches Bubblewrap once, whatever the outcome", async () => {
+  it("asks Bubblewrap what it offers once and launches the sandbox once, whatever the outcome", async () => {
     const old = join(folder(), "bwrap");
-    writeFileSync(old, `#!/bin/sh\necho launched >> "$0.count"\n${tooOld}\n`, { mode: 0o755 });
+    writeFileSync(old, `#!/bin/sh\necho "$1" >> "$0.count"\n${tooOld}\n`, { mode: 0o755 });
     await linuxTerminalReadiness(() => old);
-    expect(readFileSync(`${old}.count`, "utf8")).toBe("launched\n");
+    expect(readFileSync(`${old}.count`, "utf8")).toBe("--help\n--unshare-user\n");
+  });
+
+  it("without --disable-userns, starts Bubblewrap with the user namespace filter on descriptor 3 instead, and without --size when it lacks that too", async () => {
+    const dir = folder();
+    const stock = bubblewrap(dir, "0.6.1", `[ "$1" = --help ] && { printf '    --seccomp FD   Load and use seccomp rules from FD\\n'; exit 0; }
+cat <&3 > "$0.filter"
+${passThrough}`);
+    expect(await linuxTerminalReadiness(() => stock)).toBe(
+      `Isolated terminals are unavailable on this host: Bubblewrap at ${stock} couldn't start an isolated shell. Check that this account may create ` +
+      "user namespaces, and that /usr/bin/python3, /usr/bin/script and /bin/bash are installed, then restart the host. Files, Git and chats keep working.");
+    const args = readFileSync(`${stock}.args`, "utf8").split("\n");
+    const sandbox = args.slice(0, args.indexOf("/usr/bin/python3"));
+    expect(sandbox).toEqual(expect.arrayContaining(["--seccomp", "3", "--unshare-net", "--clearenv", "--cap-drop", "ALL"]));
+    expect(sandbox).not.toContain("--disable-userns");
+    expect(sandbox).not.toContain("--size");
+    expect(readFileSync(`${stock}.filter`)).toEqual(userNamespaceFilter());
+
+    const checkout = join(dir, "checkout");
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, ".git"), "gitdir: private");
+    await linuxWorkspaceCommand(stock)(checkout, "true", new AbortController().signal, () => true);
+    const commanded = readFileSync(`${stock}.args`, "utf8").split("\n");
+    expect(commanded.slice(0, commanded.indexOf("/usr/bin/python3"))).toEqual(sandbox);
   });
 
   it("launches with exactly the isolation a shell and a command get, in a private folder it removes", async () => {
@@ -139,7 +163,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
   });
 });
 
-// Real builds, from the terminal checks: ZEROS_TEST_BWRAP works; ZEROS_TEST_OLD_BWRAP predates 0.8.
+// Real builds, from the terminal checks: ZEROS_TEST_BWRAP has --disable-userns; ZEROS_TEST_OLD_BWRAP, such as Ubuntu 22.04's 0.6.1, doesn't.
 describe.runIf(linux)("Linux terminal readiness with a real Bubblewrap", () => {
   const working = process.env.ZEROS_TEST_BWRAP;
   const old = process.env.ZEROS_TEST_OLD_BWRAP;
@@ -148,8 +172,9 @@ describe.runIf(linux)("Linux terminal readiness with a real Bubblewrap", () => {
     expect(await linuxTerminalReadiness(() => working!)).toBeNull();
     expect(left()).toEqual([]);
   });
-  it.skipIf(!old)("names one older than 0.8", async () => {
-    expect(await linuxTerminalReadiness(() => old!)).toMatch(
-      /^Isolated terminals are unavailable on this host: Bubblewrap at .* is older than 0\.8, which isolated terminals require \(bwrap: Unknown option --disable-userns\)\./);
+  it.skipIf(!old)("finds one without --disable-userns ready, and leaves nothing behind", async () => {
+    const left = privateTemp();
+    expect(await linuxTerminalReadiness(() => old!)).toBeNull();
+    expect(left()).toEqual([]);
   });
 });

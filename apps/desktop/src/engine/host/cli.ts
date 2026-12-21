@@ -13,6 +13,9 @@ import { HostProfileBusyError } from "./profile-lock";
 import { HostRepositories, type RepositoryState } from "./repositories";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { openHostProfile } from "./start";
+import { registerDirectHost } from "./direct-registration";
+
+declare const __ZEROS_HOST_PACKAGE__: boolean;
 
 export interface HostCliIo {
   out(line: string): void;
@@ -237,11 +240,16 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
     requestStop,
     profileRoot: running.profile.layout.root, runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow,
   });
+  let unregister: (() => void) | undefined;
   try {
     try {
       await admitting.start();
       channel = admitting;
       const ready = statusNow();
+      if (typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ && deps.launch?.deviceAdmission) {
+        try { unregister = registerDirectHost(ready.profileRoot, ready.profileId); }
+        catch { io.err("Local desktop discovery unavailable. The host can still accept direct connections."); }
+      }
       io.out(`Zeros host is running for ${ready.profileRoot} (host ${ready.hostId}). Press Ctrl-C to stop.`);
       if (!deps.untilStopped) {
         process.once("SIGTERM", requestStop);
@@ -255,6 +263,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
         process.off("SIGINT", requestStop);
       }
     } finally {
+      try { unregister?.(); } catch { io.err("Could not remove the local desktop registration."); }
       // Admin first, then controllers. A failure closing the admin channel
       // must never skip draining controllers and releasing the profile, so
       // the host is stopped in its own finally; its own close failure still

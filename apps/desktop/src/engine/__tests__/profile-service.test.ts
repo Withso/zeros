@@ -9,14 +9,14 @@ import { listenForDesktop, connectProfile, type ServiceEndpoint } from "../profi
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const stop of cleanup.splice(0).reverse()) await stop(); });
 
-async function fixture() {
+async function fixture(deployment?: string) {
   const root = mkdtempSync(join(tmpdir(), "zeros-service-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const owner = claimProfile(root, "service");
   cleanup.push(owner.release);
   const endpoint: ServiceEndpoint = {
     path: join(root, "owner.sock"), key: randomBytes(32), bootId: owner.bootId,
-    profile: "a".repeat(64), root: "b".repeat(64), schema: 56, protocol: 22,
+    profile: "a".repeat(64), root: "b".repeat(64), schema: 56, protocol: 22, deployment,
   };
   const shutdown = vi.fn();
   const prepareShutdown = vi.fn();
@@ -29,6 +29,21 @@ async function fixture() {
 }
 
 describe.skipIf(process.platform === "win32")("private engine admission", () => {
+  it("refuses an attachment across Dev preview leases while allowing same-profile status and stop", async () => {
+    const { endpoint, attach, shutdown } = await fixture("c".repeat(64));
+    const other = { ...endpoint, deployment: "d".repeat(64) };
+    await expect(connectProfile(other, "attach")).rejects.toThrow();
+    await expect(connectProfile({ ...endpoint, deployment: undefined }, "attach")).rejects.toThrow();
+    expect(attach).not.toHaveBeenCalled();
+    const current = await connectProfile(endpoint, "attach");
+    cleanup.push(current.close);
+    const status = await connectProfile(other, "status");
+    status.close();
+    const stop = await connectProfile(other, "stop");
+    stop.close();
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
   it("does not publish readiness for a failed desktop attachment", async () => {
     const { endpoint, attach } = await fixture();
     attach.mockImplementationOnce(() => { throw new Error("controller unavailable"); });

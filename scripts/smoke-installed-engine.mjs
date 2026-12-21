@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+// Run on a disposable macOS account with an unlocked login Keychain.
+import assert from "node:assert/strict";
+import { basename, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { setTimeout as wait } from "node:timers/promises";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { ownerAlive, readRegularFile } from "./exclusive-file-lock.mjs";
+import { pickLocalPorts } from "./electron-local.mjs";
+
+export function assertBuild(plist) {
+  assert.equal(plist.CFBundleIdentifier, "com.zeros.dev");
+  assert.equal(plist.CFBundleExecutable, "Zeros Dev");
+  assert.deepEqual(plist.CFBundleURLTypes.flatMap(entry => entry.CFBundleURLSchemes), ["zeros-dev"]);
+}
+
+export function isolatedEnvironment(root, port) {
+  const home = join(root, "home");
+  const slug = basename(root).toLowerCase();
+  const data = process.platform === "darwin"
+    ? join(home, "Library", "Application Support", "com.zeros.dev." + slug)
+    : join(home, ".local", "share", "zeros-dev-" + slug);
+  return {
+    data,
+    project: join(home, ".zeros-dev", "default-project"),
+    env: {
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, CFFIXED_USER_HOME: home, TMPDIR: root,
+      SHELL: "/bin/sh", LANG: "en_US.UTF-8", GIT_CONFIG_NOSYSTEM: "1",
+      ZEROS_ISOLATE: "1", ZEROS_CHANNEL: "dev", ZEROS_INSTANCE: slug, ZEROS_ENGINE_BASE_PORT: String(port),
+    },
+  };
+}
+
+export function checkOwner(lock, manifest, health, port) {
+  assert(lock.mode === "service" && Number.isSafeInteger(lock.pid) && lock.pid > 1);
+  assert(typeof lock.bootId === "string" && lock.bootId && lock.bootId === manifest.ownerBootId && lock.pid === manifest.pid);
+  assert(Number.isInteger(port) && port > 0 && port <= 65535 && manifest.port === port);
+  assert(health.status === "ok" && typeof health.instance === "string" && health.instance && health.instance === manifest.instance);
+}
+
+export function storedWorkspace({ data, env }) {
+  const file = join(data, "zeros.db");
+  assert(realpathSync(file) === file && lstatSync(file).isFile());
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare(`SELECT w.id, w.canonical_id, w.path, c.id AS chat
+      FROM workspaces w JOIN chats c ON c.folder = w.path
+      WHERE w.organization_id IS NULL AND w.placement = 'local' AND c.title = 'Existing work'`).all();
+    assert.equal(rows.length, 1);
+    const row = rows[0];
+    assert(row.id && row.chat && row.canonical_id);
+    const worktree = realpathSync(row.path);
+    assert(worktree === row.path && worktree.startsWith(env.HOME + "/"));
+    assert(readRegularFile(join(worktree, "README.md")) === row.id + "\n");
+    return { ...row, inode: lstatSync(file, { bigint: true }).ino };
+  } finally {
+    db.close();
+  }
+}
+
+function packagedApp(bundle) {
+  const app = realpathSync(bundle);
+  const contents = join(app, "Contents");
+  const stdio = ["ignore", "pipe", "ignore"];
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], { stdio, timeout: 60_000 });
+  const plist = execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { stdio });
+  assertBuild(JSON.parse(plist));
+  return { executablePath: join(contents, "MacOS", "Zeros Dev"), engine: join(contents, "Resources", "zeros-engine") };
+}
+
+async function bounded(operation, timeout = 45_000) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Deadline exceeded")), timeout);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function smoke(bundle) {
+  assert(process.platform === "darwin" && process.arch === "arm64" && process.getuid() !== 0);
+  const { executablePath, engine } = packagedApp(bundle);
+  const { _electron } = await import("@playwright/test");
+  const { engineBase } = await pickLocalPorts(randomUUID());
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
+  const fixture = isolatedEnvironment(root, engineBase);
+  const { data, project, env } = fixture;
+  const lockFile = join(data, "engine-owner.lock");
+  const keyFile = join(data, "engine-service", "desktop.key");
+  const options = { env, cwd: root, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 45_000 };
+  const control = { ...env };
+  delete control.ZEROS_CHANNEL;
+  const command = action => execFileSync(engine, ["engine", action], { ...options, env: control }).trim();
+  const profileTask = action => execFileSync("bun", ["--no-env-file",
+    fileURLToPath(new URL("./fixtures/installed-engine-profile.ts", import.meta.url)), action], {
+    ...options, env: { ...env, PATH: process.env.PATH },
+  });
+
+  let app;
+  let snapshot;
+  async function owner(port) {
+    const lock = JSON.parse(readRegularFile(lockFile));
+    assert(lock.directory === data && ownerAlive(lock) && lock.pid !== app?.process().pid);
+    const directory = join(data, "engines");
+    const paths = readdirSync(directory).map(name => join(directory, name, "engine.json")).filter(existsSync);
+    assert.equal(paths.length, 1);
+    const manifest = JSON.parse(readRegularFile(paths[0]));
+    assert.equal(manifest.root, project);
+    assert(Number.isInteger(manifest.port) && manifest.port >= engineBase && manifest.port < engineBase + 8);
+    assert(command("status").startsWith("Engine running • PID " + lock.pid + " "));
+    const response = await fetch("http://127.0.0.1:" + manifest.port + "/health",
+      { redirect: "error", signal: globalThis.AbortSignal.timeout(3000) });
+    checkOwner(lock, manifest, await response.json(), port ?? manifest.port);
+    assert.deepEqual(storedWorkspace(fixture), snapshot);
+    return { pid: lock.pid, boot: lock.bootId, instance: manifest.instance };
+  }
+
+  async function windowOwner(win) {
+    await win.waitForSelector("#root > *", { state: "attached", timeout: 40_000 });
+    const state = await bounded(win.evaluate(async () => {
+      const native = globalThis.__ZEROS_NATIVE__;
+      return {
+        document: globalThis.location.protocol, local: native.localDevelopment,
+        info: await native.invoke("app_info"), port: await native.invoke("get_engine_port"),
+        project: await native.invoke("get_engine_root"),
+      };
+    }), 80_000);
+    assert(state.document === "file:" && !state.local && state.info.channel === "dev" && state.info.runtimeMode === "prod");
+    assert(state.project === project && Number.isInteger(state.port));
+    return owner(state.port);
+  }
+
+  async function launch() {
+    // Leave the channel to main's compile-time setting, as on a Finder launch.
+    const desktop = { ...env };
+    delete desktop.ZEROS_CHANNEL;
+    app = await _electron.launch({ executablePath, env: desktop, cwd: root, timeout: 80_000 });
+    const paths = await bounded(app.evaluate(({ app }) => ({
+      packaged: app.isPackaged, data: app.getPath("userData"), session: app.getPath("sessionData"),
+    })));
+    assert(paths.packaged && realpathSync(paths.data) === data && realpathSync(paths.session).startsWith(env.HOME + "/"));
+    return app.firstWindow({ timeout: 60_000 });
+  }
+
+  async function quit() {
+    const child = app.process();
+    const exited = new Promise(resolve => child.once("exit", resolve));
+    await bounded(app.close());
+    assert.equal(await bounded(exited), 0);
+    app = undefined;
+  }
+
+  async function stop() {
+    const lock = JSON.parse(readRegularFile(lockFile));
+    assert(lock.directory === data && lock.mode === "service");
+    assert.equal(command("stop"), "Engine stopped");
+    const deadline = Date.now() + 10_000;
+    while (ownerAlive(lock) && Date.now() < deadline) await wait(100);
+    assert(!ownerAlive(lock));
+    assert.equal(command("status"), "Engine stopped");
+    assert(!existsSync(lockFile));
+  }
+
+  try {
+    mkdirSync(env.HOME, { mode: 0o700 });
+    console.log("[installed] prepare isolated worktree");
+    profileTask("seed");
+    snapshot = storedWorkspace(fixture);
+    assert(!existsSync(lockFile) && !existsSync(keyFile));
+    console.log("[installed] launch signed Dev app");
+    const first = await launch();
+    const live = await windowOwner(first);
+    assert(existsSync(keyFile));
+    console.log("[installed] close and reopen window");
+    await bounded(Promise.all([first.waitForEvent("close"), first.close({ runBeforeUnload: true })]));
+    assert.deepEqual(await owner(), live);
+    const [next] = await bounded(Promise.all([
+      app.waitForEvent("window", { timeout: 30_000 }),
+      app.evaluate(({ app }) => { app.emit("activate"); }),
+    ]));
+    assert.deepEqual(await windowOwner(next), live);
+    console.log("[installed] quit and reattach");
+    await quit();
+    assert.deepEqual(await owner(), live);
+    assert.deepEqual(await windowOwner(await launch()), live);
+    console.log("[installed] stop active owner and recover");
+    await stop();
+    await quit();
+    const restarted = await windowOwner(await launch());
+    assert(restarted.boot !== live.boot && restarted.instance !== live.instance);
+    await quit();
+    assert.deepEqual(await owner(), restarted);
+    await stop();
+    assert.deepEqual(storedWorkspace(fixture), snapshot);
+  } finally {
+    if (app) {
+      const child = app.process();
+      try { await quit(); } catch {
+        if (child.exitCode === null && !child.signalCode) {
+          child.kill("SIGKILL");
+          await bounded(new Promise(resolve => child.once("exit", resolve)), 5000);
+        }
+      }
+    }
+    if (existsSync(lockFile)) await stop();
+    if (existsSync(keyFile)) profileTask("cleanup");
+    assert(!existsSync(keyFile) && !existsSync(lockFile));
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    assert(process.argv.length === 4 && process.argv[2] === "--disposable-mac");
+    await smoke(process.argv[3]);
+    console.log("[installed] PASS signed app, single writer, persisted workspace, quit, restart and cleanup");
+  } catch {
+    console.error("[installed] failed. Use node scripts/smoke-installed-engine.mjs --disposable-mac '<Dev app>.app' on a disposable Apple Silicon Mac.");
+    process.exitCode = 1;
+  }
+}

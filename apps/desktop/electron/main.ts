@@ -1,3 +1,4 @@
+import { assertInstalledDevProfile, installedDevProfile } from "../shared/installed-dev-profile";
 import { isGithubCredentialAccount } from "./github-credential-store";
 import { runQuitSteps } from "./quit-barrier";
 import {
@@ -342,6 +343,12 @@ if (IS_LOCAL_DEVELOPMENT) {
         ? "dev"
         : "stable";
   }
+}
+
+if (installedDevProfile()) {
+  assertInstalledDevProfile();
+  process.env.ZEROS_ISOLATE = "1";
+  delete process.env.ZEROS_SHARED_SECRETS_DIR;
 }
 
 // Cloud workspaces are a release/build capability, not a user preference. A

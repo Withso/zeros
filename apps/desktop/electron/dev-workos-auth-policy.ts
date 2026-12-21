@@ -2,7 +2,7 @@ import type { DesktopAuthConfig } from "./workos-desktop-config";
 
 const ALPHA_APP_ORIGIN = "https://app-alpha.zeros.build";
 const ALPHA_API_ORIGIN = "https://api-alpha.zeros.build";
-const PREVIEW_APP_ORIGIN = "https://dev-app.zeros.build";
+export const PREVIEW_APP_ORIGIN = "https://dev-app.zeros.build";
 const PREVIEW_AUDIENCE = "https://dev-api.zeros.build";
 /** The router path of one Zeros Dev preview lease: `/p/<slot>/<lease>`. */
 const PREVIEW_ROUTE = "/p/zd-(?:[1-9][0-9]?|[a-z0-9]{8})/[0-9a-f]{12}";

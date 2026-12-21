@@ -316,10 +316,9 @@ export function lockOwnerState(file) {
   }
 }
 
-const LAUNCHER_MARKERS = ["electron-local.mjs", "dev-environment/launcher.mjs"];
+const LAUNCHER_MARKERS = ["electron-local.mjs", "dev-environment/launcher.mjs", "electron-builder-run.mjs"];
 
-/** One lock per checkout, shared by `electron:local` and `electron:alpha`:
- * both rebuild the checkout's dist-electron and dist-engine. */
+/** Local, hosted Dev and internal packaging all overwrite dist-electron. */
 export function acquireCheckoutLauncherLock(root, record = {}) {
   return acquireExclusiveLock({
     file: path.join(root, ".context", "zeros-local", "launcher.lock"),

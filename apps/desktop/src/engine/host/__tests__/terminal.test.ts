@@ -116,6 +116,57 @@ it.skipIf(!binary || process.platform !== "linux")("runs agent commands without 
   await expect(run(root, "exit 0", stop.signal, ok)).rejects.toThrow();
 }, 15_000);
 
+// A distribution's Bubblewrap without --disable-userns, such as Ubuntu 22.04's 0.6.1.
+const stock = process.env.ZEROS_TEST_OLD_BWRAP;
+const nested = `import ctypes, os, threading
+libc = ctypes.CDLL(None, use_errno=True)
+def attempt(call):
+    result = call()
+    if result == 0:
+        os._exit(0)
+    return "ok" if result > 0 else str(ctypes.get_errno())
+clone = {"x86_64": 56, "aarch64": 220}[os.uname().machine]
+def descriptor():
+    try:
+        os.fstat(3)
+        return "open"
+    except OSError:
+        return "closed"
+thread = threading.Thread(target=lambda: None)
+thread.start()
+thread.join()
+print(attempt(lambda: libc.unshare(0x10000000)), attempt(lambda: libc.syscall(clone, 0x10000000 | 17, 0, 0, 0, 0)),
+      attempt(lambda: libc.syscall(435, 0, 0)), attempt(lambda: libc.syscall(clone, 17, 0, 0, 0, 0)),
+      descriptor())`;
+
+it.skipIf(!stock || process.platform !== "linux")("runs a shell and an agent command on a Bubblewrap without --disable-userns, refusing nested user namespaces", async () => {
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "zs-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const root = join(folder, "checkout");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(root);
+  writeFileSync(join(root, ".git"), "gitdir: private");
+  writeFileSync(join(root, "nested.py"), nested);
+  writeFileSync(join(folder, "outside"), "sentinel");
+  const expected = "1 1 38 ok closed\n";
+
+  const pool = new HostTerminals(linuxWorkspaceShell(stock!));
+  onTestFinished(() => pool.stop());
+  const owner = scope();
+  const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 24 }, () => true);
+  const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
+  await expect.poll(() => pool.list(owner, { terminalId }).output).toContain("bash-");
+  write(`test ! -r '${folder}/outside' && test ! -s .git && test ! -e /proc/1 && python3 -I -S nested.py > shell\r`);
+  await expect.poll(() => { try { return readFileSync(join(root, "shell"), "utf8"); } catch { return ""; } }).toBe(expected);
+  await pool.stop();
+
+  const { linuxWorkspaceCommand } = await import("../linux-workspace-shell");
+  expect(await linuxWorkspaceCommand(stock!)(root, "python3 -I -S nested.py", new AbortController().signal, () => true))
+    .toEqual({ exitCode: 0, output: expected });
+  expect(readFileSync(join(folder, "outside"), "utf8")).toBe("sentinel");
+  expect(readFileSync(join(root, ".git"), "utf8")).toBe("gitdir: private");
+}, 20_000);
+
 it("does not hand out a terminal before isolation succeeds or if it closes during launch", async () => {
   let exited!: () => void;
   let fail!: () => void;

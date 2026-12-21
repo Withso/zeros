@@ -21,6 +21,7 @@ vi.mock("node:child_process", async (importOriginal) => {
         if (pidProbe.mode === "failed")
           throw new Error("synthetic exited PID probe");
         if (pidProbe.mode === "empty") return "";
+        if (pidProbe.mode === "packaging") return "node scripts/electron-builder-run.mjs --dev-dir";
       }
       return actual.execFileSync(...args);
     }) as typeof actual.execFileSync,
@@ -104,10 +105,10 @@ describe("Local launcher lock ownership", { timeout: 30_000 }, () => {
     expect(code).toBe(1);
     expect(fs.existsSync(lockPath(root))).toBe(false);
   });
-  it("keeps a live owner when its command line cannot be read", async () => {
+  it.each(["failed", "packaging"])("does not replace a live owner when the command probe is %s", async mode => {
     const root = directory();
     fs.writeFileSync(lockPath(root), JSON.stringify({ pid: process.ppid, slug: "old", token: "unknown-command" }));
-    pidProbe.mode = "failed";
+    pidProbe.mode = mode;
     let entered = false;
     await expect(runLocalDevelopment({
       root, home: directory(), platform: "darwin", environment: {}, listProcesses: () => "", portProber: async () => true,

@@ -2,11 +2,17 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
-const dir = mkdtempSync(join(realpathSync(tmpdir()), "host kit "));
+const standalone = process.argv[2] === "--standalone";
+assert.equal(process.argv.length, standalone ? 3 : 2, "Expected only [--standalone]");
+const windows = process.platform === "win32";
+const node = windows ? "node.exe" : "node";
+const command = windows ? "zeros.ps1" : "zeros";
+
+const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "host kit "));
 const root = join(dir, "install");
 const profile = join(dir, "profile");
 const key = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
@@ -14,27 +20,72 @@ const approved = key();
 const clean = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, USERPROFILE: dir,
   ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
     ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"] }) };
+const consumer = standalone ? { ...clean, PATH: clean.PATH.split(delimiter)
+  .filter(part => part && !existsSync(join(part, node))).join(delimiter) } : clean;
 const build = (n, name, signer = approved) => {
   const folder = join(dir, name);
-  const child = spawnSync(process.execPath, ["scripts/build-internal-release.mjs", String(n), folder], {
+  const args = ["scripts/build-internal-release.mjs", String(n), folder];
+  if (standalone && n <= 2) args.push("--standalone");
+  const child = spawnSync(process.execPath, args, {
     input: signer, encoding: "utf8", timeout: 120_000, env: clean,
   });
   assert.equal(child.status, 0, "release build");
   return folder;
 };
 const invoke = (script, args, expectSuccess) => {
-  const child = spawnSync(process.execPath, ["--no-global-search-paths", script, ...args], {
-    cwd: dir, env: clean, encoding: "utf8", timeout: 120_000,
+  const [binary, ...argv] = !standalone ? [process.execPath, "--no-global-search-paths", script]
+    : windows ? [join(clean.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-File", script]
+    : [script];
+  const child = spawnSync(binary, [...argv, ...args], {
+    cwd: dir, env: consumer, encoding: "utf8", timeout: 120_000,
   });
   assert.equal(child.status, expectSuccess ? 0 : 1, args[0]);
   return child.stdout + child.stderr;
 };
 try {
   const a = build(1, "a"), b = build(2, "b"), other = build(3, "other", key());
-  const trusted = join(a, "manager.cjs"), installed = join(root, "zeros.cjs");
+  const trusted = join(a, "manager.cjs"), installed = join(root, standalone ? command : "zeros.cjs");
   const run = (...args) => invoke(installed, args, true);
-  invoke(trusted, ["install", root, other], false);
-  invoke(trusted, ["install", root, a], true);
+  if (standalone) {
+    if (!windows && !consumer.PATH.split(delimiter).some(part => existsSync(join(part, "git")))) {
+      const tools = join(dir, "tools");
+      mkdirSync(tools);
+      symlinkSync(clean.PATH.split(delimiter).map(part => join(part, "git")).find(existsSync), join(tools, "git"));
+      consumer.PATH = [tools, consumer.PATH].filter(Boolean).join(delimiter);
+    }
+    assert.equal(spawnSync("node", ["--version"], { cwd: dir, env: consumer }).error?.code, "ENOENT");
+    const install = join(a, windows ? "install.ps1" : "install");
+    for (const name of [node, "manager.cjs", "NODE-LICENSE", command]) {
+      const path = join(a, name), size = statSync(path).size;
+      appendFileSync(path, "changed");
+      invoke(install, [root], false);
+      assert.equal(existsSync(root), false, "Rejected invalid " + name + " before installation");
+      truncateSync(path, size);
+    }
+    const nextInstaller = join(b, windows ? "install.ps1" : "install");
+    writeFileSync(nextInstaller, readFileSync(install));
+    invoke(nextInstaller, [root], false);
+    assert.equal(existsSync(root), false, "The trusted installer must pin this exact release");
+    const receipt = join(a, "bootstrap.json"), record = readFileSync(receipt);
+    const altered = JSON.parse(record);
+    altered.signature = (altered.signature.startsWith("a") ? "b" : "a") + altered.signature.slice(1);
+    writeFileSync(receipt, JSON.stringify(altered));
+    invoke(install, [root], false);
+    assert.equal(existsSync(root), false);
+    writeFileSync(receipt, record);
+    invoke(install, [root], true);
+    // Linux refuses in-place writes once a host process has mapped the executable.
+    const runtime = join(root, node), size = statSync(runtime).size;
+    appendFileSync(runtime, "damaged");
+    invoke(installed, ["--help"], false);
+    truncateSync(runtime, size);
+    assert.deepEqual(readFileSync(join(root, "NODE-LICENSE")), readFileSync(join(a, "NODE-LICENSE")));
+    for (const folder of [a, b]) for (const name of [node, "manager.cjs", command]) rmSync(join(folder, name));
+    assert.equal(JSON.parse(run("host", "doctor", "--json")).git, true);
+  } else {
+    invoke(trusted, ["install", root, other], false);
+    invoke(trusted, ["install", root, a], true);
+  }
   assert.match(run("--help"), /Zeros internal CLI/);
   assert.match(run("build-version"), /version 1/);
   const file = join(b, "host.cjs");
@@ -49,8 +100,8 @@ try {
   // The host fixture still needs a profile short enough for its Unix sockets.
   const smokeRoot = process.platform === "win32" ? dir : join(dir, "installed host with a deliberately long temporary folder");
   if (smokeRoot !== dir) mkdirSync(smokeRoot, { mode: 0o700 });
-  const smoke = spawnSync(process.execPath, ["scripts/check-internal-host.mjs", root, "--managed"], {
-    timeout: 300_000, env: { ...clean, TMPDIR: smokeRoot }, stdio: "pipe",
+  const smoke = spawnSync(standalone ? join(root, node) : process.execPath, ["scripts/check-internal-host.mjs", root, "--managed"], {
+    timeout: 300_000, env: { ...consumer, TMPDIR: smokeRoot }, stdio: "pipe",
   });
   assert.equal(smoke.status, 0, "Installed host lifecycle");
   invoke(installed, ["update", a], false);
@@ -77,9 +128,18 @@ try {
   assert.equal(readFileSync(unrelated, "utf8"), "preserve me");
   rmSync(unrelated);
   writeFileSync(profile, "untouched");
+  if (standalone) {
+    const license = join(root, "NODE-LICENSE"), original = readFileSync(license);
+    writeFileSync(license, "changed");
+    invoke(installed, ["uninstall"], false);
+    assert.equal(existsSync(live), true);
+    writeFileSync(license, original);
+  }
   run("uninstall");
+  if (standalone) for (const name of [node, command, "NODE-LICENSE", "zeros.cjs", "bootstrap.json"])
+    assert.equal(existsSync(join(root, name)), false, name);
   assert.equal(readFileSync(profile, "utf8"), "untouched");
-  console.log("Verified install, signer, native integrity, update, downgrade refusal, roll-back and uninstall on", process.platform);
+  console.log("Verified", standalone ? "standalone" : "managed", "install, signer, native integrity, update, downgrade refusal, roll-back and uninstall on", process.platform);
 } finally {
   rmSync(dir, { force: true, recursive: true, maxRetries: 3 });
 }

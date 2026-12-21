@@ -1,0 +1,79 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  assertBuild,
+  checkOwner,
+  isolatedEnvironment,
+  storedWorkspace,
+} from "../smoke-installed-engine.mjs";
+
+const dirs: string[] = [];
+function profile() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
+  dirs.push(root);
+  mkdirSync(join(root, "home"), { mode: 0o700 });
+  return isolatedEnvironment(root, 31300);
+}
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const root of dirs.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("installed Mac engine rehearsal", () => {
+  it("rejects another channel, executable or additional URL claims before launch", () => {
+    const plist = {
+      CFBundleIdentifier: "com.zeros.dev",
+      CFBundleExecutable: "Zeros Dev",
+      CFBundleURLTypes: [{ CFBundleURLSchemes: ["zeros-dev"] }],
+    };
+    expect(() => assertBuild(plist)).not.toThrow();
+    for (const other of [
+      { CFBundleIdentifier: "com.zeros.alpha" },
+      { CFBundleExecutable: "Zeros" },
+      { CFBundleURLTypes: [{ CFBundleURLSchemes: ["zeros"] }] },
+      { CFBundleURLTypes: [...plist.CFBundleURLTypes, { CFBundleURLSchemes: ["zeros"] }] },
+    ]) expect(() => assertBuild({ ...plist, ...other })).toThrow();
+  });
+
+  it("isolates every rehearsal and inherits no project, login or launcher override", () => {
+    for (const name of ["ZEROS_LOCAL_DEVELOPMENT", "ZEROS_DATA_DIR", "ZEROS_SHARED_SECRETS_DIR",
+      "ZEROS_DEV", "ZEROS_REQUIRE_ACCOUNT", "ZEROS_ENGINE_BASE_PORT", "ELECTRON_RUN_AS_NODE", "SSH_AUTH_SOCK"])
+      vi.stubEnv(name, "inherited");
+    const first = profile(), second = profile();
+    expect(first.env).toMatchObject({ ZEROS_ISOLATE: "1", ZEROS_ENGINE_BASE_PORT: "31300" });
+    expect(Object.values(first.env)).not.toContain("inherited");
+    expect(first.env.HOME).not.toBe(second.env.HOME);
+    expect(first.env.ZEROS_INSTANCE).not.toBe(second.env.ZEROS_INSTANCE);
+    expect(first.data.startsWith(first.env.HOME + "/")).toBe(true);
+    expect(basename(first.project)).toBe("default-project");
+  });
+
+  it("requires matching service lock, discovery, health and renderer identity", () => {
+    const lock = { mode: "service", pid: 132, bootId: crypto.randomUUID() };
+    const manifest = { pid: lock.pid, ownerBootId: lock.bootId, instance: crypto.randomUUID(), port: 31500 };
+    const health = { status: "ok", instance: manifest.instance };
+    expect(() => checkOwner(lock, manifest, health, 31500)).not.toThrow();
+    expect(() => checkOwner({ ...lock, mode: "sidecar" }, manifest, health, 31500)).toThrow();
+    expect(() => checkOwner({ ...lock, pid: 133 }, manifest, health, 31500)).toThrow();
+    expect(() => checkOwner({ ...lock, bootId: crypto.randomUUID() }, manifest, health, 31500)).toThrow();
+    expect(() => checkOwner(lock, manifest, { ...health, instance: "stale" }, 31500)).toThrow();
+    expect(() => checkOwner(lock, manifest, health, 31501)).toThrow();
+    expect(() => checkOwner({}, {}, {}, undefined)).toThrow();
+  });
+
+  it.skipIf(process.platform !== "linux")("prepares a real isolated worktree and rejects a changed checkout", () => {
+    const fixture = profile();
+    const { env } = fixture;
+    const seed = spawnSync(process.execPath, ["--import", "tsx", "scripts/fixtures/installed-engine-profile.ts", "seed"],
+      { env, encoding: "utf8", timeout: 30_000 });
+    expect(seed.status, seed.stderr).toBe(0);
+    const workspace = storedWorkspace(fixture);
+    expect(workspace.path.startsWith(env.HOME + "/")).toBe(true);
+    expect(storedWorkspace(fixture)).toEqual(workspace);
+    writeFileSync(join(workspace.path, "README.md"), "replaced");
+    expect(() => storedWorkspace(fixture)).toThrow();
+  }, 35_000);
+});

@@ -1,3 +1,4 @@
+import { installedDevProfile } from "../shared/installed-dev-profile";
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { IS_DEV } from "./runtime-mode";
 import { mainCloudRequestCensus } from "./cloud-request-census";
@@ -109,6 +110,12 @@ export function controlPlaneBaseUrl(): string {
     typeof __ZEROS_CONTROL_PLANE_URL_BAKED__ === "string"
       ? __ZEROS_CONTROL_PLANE_URL_BAKED__
       : "";
+  if (installedDevProfile()) {
+    if (baked === "https://control.invalid") return baked;
+    const target = previewControlPlaneBase(new URL(baked));
+    if (!target) throw new Error("An installed Dev build needs its Dev preview origin.");
+    return target;
+  }
   const raw =
     process.env.ZEROS_CONTROL_PLANE_URL?.trim() ||
     process.env.VITE_CONTROL_PLANE_URL?.trim() ||

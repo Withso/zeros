@@ -1,3 +1,4 @@
+import { assertInstalledDevProfile, installedDevProfile } from "../../shared/installed-dev-profile";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
 import path from "node:path";
@@ -31,6 +32,7 @@ function privateDirectory(directory: string, create: boolean) {
 }
 
 export function requireProfileRuntime(): void {
+  if (installedDevProfile()) return assertInstalledDevProfile();
   if (!isLocalDevelopmentRuntime() || process.env.ZEROS_HOST_PROFILE ||
       (process.platform !== "darwin" && process.platform !== "linux"))
     throw new Error("The profile service is available only in Local development.");
@@ -54,7 +56,12 @@ export async function discoverProfile(
   const location = path.join(socketDir, filename);
   if (!ownership && !lstatSync(location, { throwIfNoEntry: false })?.isSocket())
     throw Object.assign(new Error("Profile service is not yet listening."), { code: "ENOENT" });
-  const binding = { bootId, path: location, profile, root: digest([realpathSync(project)]),
+  const deployment = installedDevProfile() ? digest([
+    process.env.ZEROS_CONTROL_PLANE_URL ?? "", process.env.ZEROS_ACCOUNT_JWT_ISS ?? "",
+    process.env.ZEROS_ACCOUNT_JWT_AUD ?? "", process.env.ZEROS_ACCOUNT_JWT_CLIENT_ID ?? "",
+    process.env.ZEROS_ACCOUNT_JWT_JWKS_URL ?? "", process.env.ZEROS_ACCOUNT_JWT_CONTRACT ?? "",
+  ]) : undefined;
+  const binding = { bootId, path: location, profile, deployment, root: digest([realpathSync(project)]),
     cleanup: socketDir !== dir && ownership ? () => {
       try { rmdirSync(socketDir); } catch { /* never remove any remaining contents */ }
     } : undefined,
