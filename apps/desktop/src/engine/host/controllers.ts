@@ -56,6 +56,7 @@ export interface DeviceRegistration extends DeviceApproval {
 }
 
 export type WorkspaceScope = "repository" | "created";
+export type ListedController = RemoteGrant & { ownWorkspaces?: true };
 
 export interface IssuedController {
   controllerId: string;
@@ -218,10 +219,14 @@ export class HostControllers implements ControllerAuthority {
   }
 
   /** Admin only. Every controller this profile admitted, revoked ones included. */
-  list(): RemoteGrant[] {
+  list(): ListedController[] {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
-    return rows.flatMap(row => this.fromRow(row) ?? []);
+    return rows.flatMap<ListedController>(row => {
+      const grant = this.fromRow(row);
+      if (!grant) return [];
+      return row.workspace_scope === "created" ? { ...grant, ownWorkspaces: true } : grant;
+    });
   }
 
   /** Admin only. The stored grant, revoked or not. */

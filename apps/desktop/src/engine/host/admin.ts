@@ -1,5 +1,5 @@
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
-import type { DeviceApproval, HostControllers, IssuedController } from "./controllers";
+import type { DeviceApproval, HostControllers, IssuedController, ListedController } from "./controllers";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRelayAdmission } from "./relay-admission";
 import type { HostRepositories, RepositoryState } from "./repositories";
@@ -17,7 +17,7 @@ export interface HostAdmin {
   regrantController(controllerId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): RemoteGrant;
   /** Takes effect at once: the epoch moves on and the controller's connections close. */
   revokeController(controllerId: string): RemoteGrant | undefined;
-  listControllers(): RemoteGrant[];
+  listControllers(): ListedController[];
   approveRepository(repositoryId: string, root: string): string;
   retireRepository(repositoryId: string): boolean;
   listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }>;

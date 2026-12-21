@@ -117,7 +117,25 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches a second desk
     cli("host", "stop");
     expect(await fixture.host.exit).toBe(0);
 
+    const checkLimits = () => {
+      const id = limited.controller.paired()[0]!.controllerId;
+      const row = cli("devices").split("\n").find(line => line.startsWith(id));
+      expect(row).toContain("own workspaces only");
+      const { grants } = JSON.parse(cli("host", "grants", "list", "--json")) as {
+        grants: { controllerId: string; ownWorkspaces?: true }[];
+      };
+      expect(grants.filter(g => g.ownWorkspaces).map(g => g.controllerId)).toEqual([id]);
+    };
+    checkLimits();
     const restarted = await fixture.start();
+    checkLimits();
+    const regular = open("first");
+    expect(await regular.app.connect(caller, hostId)).toMatchObject({ ok: true });
+    const rows = await regular.app.read(caller, hostId, "workspace.list", undefined, {});
+    expect(rows).toMatchObject({ ok: true, result: { workspaces: expect.arrayContaining([
+      expect.objectContaining({ workspaceId }), expect.objectContaining({ workspaceId: ownId }),
+    ]) } });
+    expect(await regular.app.read(caller, hostId, "checkout.read", dest, { path: "preserved.txt" })).toMatchObject({ result: { text } });
     const resumed = open("limited");
     expect(await resumed.app.connect(caller, hostId)).toMatchObject({ ok: true });
     expect(await resumed.app.read(caller, hostId, "workspace.list", undefined, {}))

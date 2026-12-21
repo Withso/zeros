@@ -5,7 +5,7 @@ import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import { hostApprovalCode, OWN_WORKSPACES_NOTICE } from "./approval-args";
 import type { PairingView } from "./pairing";
-import { HostControllers } from "./controllers";
+import { HostControllers, type ListedController } from "./controllers";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
 import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
@@ -326,16 +326,17 @@ async function withGrants<T>(
   }
 }
 
-function describeGrant(grant: RemoteGrant): string {
+function describeGrant(grant: ListedController): string {
   const repositories = Object.entries(grant.repositories).map(([id, caps]) => `${id} (${caps.join(", ")})`).join("; ");
   const state = grant.revokedAt !== undefined ? `revoked ${new Date(grant.revokedAt).toISOString()}`
     : grant.expiresAt !== undefined ? `expires ${new Date(grant.expiresAt).toISOString()}` : "no expiry";
-  return `${grant.controllerId}  epoch ${grant.epoch}  ${state}  ${repositories}`;
+  const scope = grant.ownWorkspaces ? "  own workspaces only" : "";
+  return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}  ${repositories}`;
 }
 
 async function grantsList(profile: string, json: boolean, io: HostCliIo, devicesOnly = false): Promise<number> {
   const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.list" }), controllers => controllers.list());
-  let grants: RemoteGrant[];
+  let grants: ListedController[];
   if ("offline" in outcome) grants = outcome.offline;
   else if (outcome.online.ok && "grants" in outcome.online) grants = outcome.online.grants;
   else throw new Error("The host could not list its grants.");

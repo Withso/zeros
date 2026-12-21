@@ -12,6 +12,7 @@ import {
   type ControllerSocketLocation,
 } from "../transport/remote-host";
 import type { HostAdmin, RelayOffer } from "./admin";
+import type { ListedController } from "./controllers";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
@@ -66,7 +67,7 @@ export function describeHost(input: {
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
-  | { ok: true; grants: RemoteGrant[] }
+  | { ok: true; grants: ListedController[] }
   | { ok: true; grant: RemoteGrant | null }
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
