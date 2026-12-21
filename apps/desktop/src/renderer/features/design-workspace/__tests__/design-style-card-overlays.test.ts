@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, createRef, type ReactNode } from "react";
+import { act, createElement, createRef, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -50,7 +50,7 @@ const lockedOrigins: typeof origins = {
         : null,
 };
 
-function mount(active: boolean, readOnly = false, fieldOrigins = origins) {
+function mount(active: boolean, readOnly = false, fieldOrigins = origins, onRender?: () => void) {
   const rootRef = createRef<HTMLElement>();
   const panel = (children: ReactNode) =>
     createElement(TooltipProvider, {
@@ -85,7 +85,8 @@ function mount(active: boolean, readOnly = false, fieldOrigins = origins) {
   ];
   act(() => {
     root ??= createRoot(host);
-    root.render(createElement("div", null, panel(children), createElement("button", { type: "button", id: "outside" }, "Outside")));
+    const content = createElement("div", null, panel(children), createElement("button", { type: "button", id: "outside" }, "Outside"));
+    root.render(onRender ? createElement(Profiler, { id: "panel", onRender }, content) : content);
   });
 }
 
@@ -104,6 +105,24 @@ describe("the panel's overlays", () => {
     api = null;
     host.remove();
     vi.useRealTimers();
+  });
+
+  it("dismisses a pointer-opened card on its first Escape before the canvas can leave the selection", () => {
+    const card = () => document.querySelector("[data-design-style-card]");
+    const escape = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    const first = escape();
+    let opened = false;
+    // The portal is visible in this commit, before Radix registers its document listener.
+    mount(true, false, lockedOrigins, () => {
+      if (opened || !card()) return;
+      opened = true;
+      document.body.dispatchEvent(first);
+    });
+    act(() => { byId("width-scrub").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); });
+    expect(opened).toBe(true);
+    expect(first.defaultPrevented).toBe(true);
+    expect(card()).toBeNull();
+    expect(document.body.dispatchEvent(escape())).toBe(true);
   });
 
   it("keeps edits out of a computed field and opens its card at once on a press or Enter", () => {

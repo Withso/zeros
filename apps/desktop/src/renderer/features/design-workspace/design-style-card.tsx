@@ -7,6 +7,7 @@ import React, {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -162,6 +163,20 @@ export function DesignFieldOverlays({
     clearTimers();
     setCard(null);
   }, []);
+
+  // A locked field's press can leave focus on body. Before Radix registers
+  // the visible card, Escape would reach the canvas and change the selection.
+  useLayoutEffect(() => {
+    if (!active || !card || card.focus || !card.field.matches(LOCKED)) return;
+    const doc = card.field.ownerDocument;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.target !== doc.body || !cardRef.current) return;
+      event.preventDefault();
+      closeCard();
+    };
+    doc.addEventListener("keydown", escape);
+    return () => doc.removeEventListener("keydown", escape);
+  }, [active, card, closeCard]);
 
   // The card describes the focused control while it is open from keyboard.
   useEffect(() => {
