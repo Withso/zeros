@@ -30,9 +30,7 @@ import {
  * the owner it entitled. Arguments are checked strictly, against the same
  * operation and read schemas the host admits, before anything else happens.
  * Entitlement comes from the account's `/v1/me` staff role, read once per
- * account session in main. Live device admission is not enabled in any
- * build: the production service has no controller, so an entitled account
- * sees no hosts and reaches none.
+ * account session in main. Only explicitly configured Dev builds supply a controller.
  */
 export const REMOTE_HOSTS_EVENT = "remote-hosts";
 
@@ -273,7 +271,7 @@ const OperateArgs = z.object({
 const ReadArgs = z.object({
   hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
 }).strict().superRefine((args, context) => {
-  const listed = args.operation === "workspace.list";
+  const listed = args.operation === "workspace.list" || args.operation === "agents.list";
   if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });

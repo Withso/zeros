@@ -50,6 +50,17 @@ describe("a host's stream in the window", () => {
     expect(run([replacement]).content?.transcripts[CHAT].entries).toEqual(entries);
   });
 
+  it("bounds completed turns while keeping an older active turn", () => {
+    const { content } = run([
+      resync(), event(S1, 1, 8, { kind: "text", text: "active" }),
+      ...Array.from({ length: 17 }, (_, i) => event(S1, i + 2, i + 9, { turnId: id(i + 100), kind: "done", stopReason: "end_turn" })),
+    ]);
+    expect(content!.live[TURN]?.text).toBe("active");
+    expect(content!.live[id(100)]).toBeUndefined();
+    expect(content!.live[id(116)]?.done).toBe("end_turn");
+    expect(content!.transcriptsTruncated).toBe(true);
+  });
+
   it("bounds recent activity without losing earlier reply text", () => {
     const chunks = Array.from({ length: 65 }, (_, i) => event(S1, i + 1, i + 8, {
       kind: "update", update: { sessionUpdate: "agent_message_chunk", text: String(i) },
