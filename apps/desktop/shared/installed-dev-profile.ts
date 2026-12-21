@@ -6,8 +6,7 @@ export function installedDevProfile(): boolean {
     !(process as NodeJS.Process & { defaultApp?: boolean }).defaultApp;
 }
 
-export function assertInstalledDevProfile(): void {
-  const env = process.env;
+export function assertInstalledDevProfile(env: NodeJS.ProcessEnv = process.env): void {
   if (env.ZEROS_CHANNEL !== "dev" || env.ZEROS_DEV === "1" || env.ZEROS_RUNTIME_MODE === "dev" ||
       env.ZEROS_LOCAL_DEVELOPMENT === "1" || env.ZEROS_HOST_PROFILE || env.ZEROS_DATA_DIR ||
       env.ZEROS_STATE_ROOT || env.ZEROS_USER_SETTINGS_DIR || env.ZEROS_WORKSPACES_DIR ||
