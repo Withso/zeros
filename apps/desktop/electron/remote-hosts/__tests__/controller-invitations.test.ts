@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { FULL, HOST } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { RemotePairingClient } from "../../../src/renderer/platform/bridge/remote-host-pairing";
 import { RemoteHostController, type PairCodeView, type RelayPairInput } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
 import { profileText, socketCarrier, testController } from "./controller-fixtures";
@@ -223,31 +224,51 @@ it("admits from the owning window's invitation and restores the Relay connection
   const { internalController } = await import("../internal-controller");
   const { RemoteHostsService } = await import("../service");
   const owner = { contents: 1, document: 3, appWindow: true };
-  let code = "";
+  const unexpected = async () => { throw new Error("Unexpected pairing command"); };
+  const client = new RemotePairingClient({
+    active: () => true,
+    commands: {
+      pair: async request => {
+        if (!("carrier" in request) || request.carrier !== "relay") throw new Error("Expected Relay");
+        return service.startPairing(owner, request);
+      },
+      answer: async (id, go) => service.answerPairing(owner, id, go),
+      sshIdentity: unexpected, scanSshHost: unexpected, cancel: unexpected, pairings: unexpected,
+      recover: unexpected, abandon: unexpected, forget: unexpected,
+    },
+  });
   const service = new RemoteHostsService({
     controller: account => internalController(dir, account, sealing, { port }),
     identity: () => ({ account: "current", session: "1" }),
     authorizer: { entitled: () => true },
     emit(_, event) {
       expect(JSON.stringify(event)).not.toContain(invitation.secret);
-      if (event.kind === "pairing" && event.progress.step === "confirm-code") code = event.progress.code.code;
+      client.apply(event);
     },
   });
   onTestFinished(() => { service.setEnabled(owner, false); });
   service.setEnabled(owner, true);
-  const result = service.startPairing(owner, {
+  const id = await client.pair({
     carrier: "relay", invitation, controllerName: "Controller", label: "Linux", source: "copied-text",
   });
-  expect(result.ok).toBe(true);
-  await expect.poll(() => code).toHaveLength(6);
-  expect(service.answerPairing({ ...owner, document: 4 }, result.pairingId!, true).ok).toBe(false);
-  expect(service.answerPairing(owner, result.pairingId!, true).ok).toBe(true);
+  const progress = () => client.snapshot().pairings.find(pairing => pairing.pairingId === id)?.progress;
+  await expect.poll(progress).toMatchObject({ step: "confirm-code" });
+  const step = progress();
+  if (step?.step !== "confirm-code") throw new Error("Missing comparison code");
+  const { code } = step.code;
+  expect(code).toHaveLength(6);
+  expect(service.answerPairing({ ...owner, document: 4 }, id, true).ok).toBe(false);
+  await client.answer(id, true);
   await expect.poll(() => authority.review()).toMatchObject({ confirmed: true });
   const offer = authority.review();
   if (offer?.state !== "connected") throw new Error("missing offer");
   authority.approve(offer.pairingId, code, { repositories: { web: FULL } });
   await expect.poll(() => service.hosts(owner).hosts).toHaveLength(1);
+  await expect.poll(progress).toMatchObject({ step: "approved", host: { hostId: HOST, carrier: "relay" } });
+  expect(JSON.stringify(client.snapshot())).not.toContain(invitation.secret);
   service.setEnabled(owner, false);
+  expect(client.snapshot().pairings).toEqual([]);
+  await expect(client.pair({ carrier: "relay", resume: "zeros-" + id, controllerName: "Controller" })).rejects.toThrow();
   service.setEnabled(owner, true);
   expect(service.hosts(owner).hosts).toMatchObject([{ hostId: HOST, carrier: "relay", name: "Linux" }]);
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
