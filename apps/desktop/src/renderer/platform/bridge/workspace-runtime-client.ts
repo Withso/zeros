@@ -776,6 +776,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         const scope = this.mirrorScope(target);
         const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
         const known = await this.knownHistoryReady(target, op, params);
+        // The revision lookup can read the mirror; an account or destination change while it waits ends this read.
+        assertAccess();
         const reply = await (known ? this.routing.readHistory!(target, op, native, known) : this.routing.readHistory!(target, op, native));
         return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
       };

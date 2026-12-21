@@ -78,4 +78,23 @@ describe("stopped cloud workspace mirror identities", () => {
       expect(readHistory).not.toHaveBeenCalled();
     } finally { client.dispose(); }
   });
+
+  it("sends no transcript read after the account changes A → B → A during its revision lookup", async () => {
+    let release!: (value: unknown) => void;
+    const list = new Promise(resolve => { release = resolve; });
+    const readHistory = vi.fn().mockReturnValueOnce(list).mockResolvedValue({ messages: [] });
+    const open = vi.fn();
+    let account = "A";
+    const client = new WorkspaceRuntimeClient({ open, readHistory, identity: () => account, historyRoot: () => root, workspaces: () => [] });
+    try {
+      const page = client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(target, "native-chat"), limit: 50 } });
+      await vi.waitFor(() => expect(readHistory).toHaveBeenCalledOnce());
+      account = "B"; client.clearCloudConnections();
+      account = "A"; client.clearCloudConnections();
+      release({ chats: [{ id: "native-chat", folder: root, title: "Saved" }] });
+      await expect(page).rejects.toThrow("Cloud history access changed");
+      expect(readHistory.mock.calls.map(call => call[1])).toEqual(["chats.list"]);
+      expect(open).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
 });
