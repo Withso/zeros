@@ -29,17 +29,21 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
   const steps = ["deny", "cancel", "allow", "revoke"] as const;
   const contextSeen: string[][] = [];
   const approved = `${marker}-${steps.indexOf("allow") + 1}`;
+  let modelSelected = true;
+  let accountSelected = true;
   const model = createServer(async (req, res) => {
     if (!req.url?.endsWith("/chat/completions")) return void res.writeHead(404).end();
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = JSON.parse(Buffer.concat(chunks).toString()) as { tools?: unknown[]; messages: Array<{ role: string }> };
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { model?: string; tools?: unknown[]; messages: Array<{ role: string }> };
+    modelSelected &&= body.model === "qwenlocal";
+    accountSelected &&= req.headers.authorization === "Bearer local-only";
     const send = (delta: object, finish: string | null = null) =>
       res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
         choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (body.tools?.length && body.messages.at(-1)?.role !== "tool") {
-      const messages = JSON.stringify(body.messages);
+      const messages = JSON.stringify(body.messages.filter(message => message.role === "user"));
       contextSeen.push(steps.filter(step => messages.includes(`Run local check ${step}`)));
       const command = `printf %s ${marker}-${contextSeen.length} > ${path}`;
       send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${contextSeen.length}`, type: "function",
@@ -72,7 +76,7 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     writeFileSync(join(config, "opencode.json"), JSON.stringify({
       enabled_providers: ["localtest"], model: id, small_model: id, share: "disabled", autoupdate: false,
       provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
-        options: { baseURL: `http://127.0.0.1:${address.port}/v1`, apiKey: "local-only" },
+        options: { baseURL: `http://127.0.0.1:${address.port}/v1` },
         models: { qwenlocal: { name: "Local Qwen" } } } },
     }), { flag: "wx", mode: 0o600 });
     execFileSync(executable, ["auth", "import", "--standalone"], {
@@ -99,6 +103,13 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     if (decision === "deny") {
       expect(await app.operate(caller, hostId, "chats.upsert", dest, { chat: { chatId, title: "Local test", agentId: "opencode" } }))
         .toMatchObject({ ok: true });
+      for (const [operation, params] of [
+        ["AGENT_SET_MODE", { chatId, modeId: "plan" }],
+        ["AGENT_SET_MODEL", { chatId, modelId: "localtest/qwenlocal" }],
+      ] as const) {
+        expect(await app.operate(caller, hostId, operation, dest, params))
+          .toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      }
     }
     const started = await app.operate(caller, hostId, "AGENT_PROMPT", dest, { chatId, prompt: `Run local check ${decision}` });
     expect(started).toMatchObject({ ok: true });
@@ -107,6 +118,10 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     await expect.poll(() => activity().some(e => e.kind === "permission" || e.kind === "done"), { timeout: 35_000 }).toBe(true);
     const permission = activity().find(e => e.kind === "permission");
     if (!permission || permission.kind !== "permission") throw new Error("OpenCode completed before permission");
+    const ordinal = steps.indexOf(decision) + 1;
+    expect(modelSelected, "selected loopback model").toBe(true);
+    expect(accountSelected, "selected test account").toBe(true);
+    expect(permission.title.includes(`printf %s ${marker}-${ordinal} > ${path}`), "command shown for approval").toBe(true);
     const answer = { destination: { hostId, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" };
     if (decision === "deny") {
       app.contentsEnded(caller.contents);
@@ -116,14 +131,20 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     }
     const pending = await app.pending(caller, hostId);
     const requests = (pending.result as { requests: RemoteHostPrompt[] }).requests;
-    expect(requests).toMatchObject([{ kind: "permission", requestId: permission.requestId, turnId, chatId, workspaceId }]);
-    const ordinal = steps.indexOf(decision) + 1;
+    expect(requests).toMatchObject([{ kind: "permission", requestId: permission.requestId, turnId, chatId, workspaceId,
+      title: permission.title, resolverEpoch: permission.resolverEpoch }]);
     expect(contextSeen).toHaveLength(ordinal);
     expect(contextSeen.at(-1)).toEqual(steps.slice(0, ordinal));
     if (decision === "revoke") {
       expect(readFileSync(join(edited, path), "utf8")).toBe(approved);
-      return async () => {
+      return async (observer: RemoteHostsService) => {
         expect(await app.answer(caller, hostId, answer, { decision: "allow" })).toMatchObject({ ok: false });
+        // Check through a different device before shutdown can cancel the turn itself.
+        await expect.poll(async () => {
+          const window = await observer.read(caller, hostId, "messages.window", dest, { chatId });
+          const history = window.result as { entries: { kind: string; turnId: string; stopReason?: string }[] };
+          return history.entries.find(entry => entry.kind === "done" && entry.turnId === turnId)?.stopReason;
+        }, { timeout: 15_000, interval: 250 }).toBe("cancelled");
       };
     }
     expect(readFileSync(join(edited, path), "utf8")).toBe(text);
