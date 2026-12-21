@@ -261,6 +261,53 @@ database("private Bot conversations", () => {
     expect((await history()).queue).toEqual([]);
   });
 
+  it.each(["project change", "source denial"])("lets the owner stop an active turn after %s without restoring access", async loss => {
+    const { worker, config, answer, finish } = await running();
+    const { queued } = await (await send("later", randomUUID())).json();
+    const { revision } = await profile();
+    const authorize = vi.spyOn(f.cp.routes.bots!, "authorize");
+    if (loss === "project change") {
+      await new CloudProjects(pool).update(f.organizationId, f.creator.id, projectId, {
+        repositories: [{ repositoryId: "42", repository: "example/project", defaultBranch: "other" }],
+      });
+    } else {
+      authorize.mockRejectedValue(new HttpError(403, "access_denied", "Source access denied."));
+    }
+    expect((await control("stop", revision, f.admin)).status).toBe(404);
+    expect((await control("stop", revision - 1)).status).toBe(409);
+    expect((await control("stop", revision)).status).toBe(200);
+    expect(authorize).not.toHaveBeenCalled();
+    const pull = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(pull).toMatchObject({ prompts: [], stops: [{ chatId: config.botParent.chatId }] });
+    expect((await control("stop", revision)).status).toBe(409);
+    const denied = loss === "project change" ? 409 : 403;
+    expect((await f.call(path)).status).toBe(denied);
+    expect((await answer()).status).toBe(denied);
+    expect((await finish("cancelled")).status).toBe(200);
+    expect((await queue(queued, "send")).status).toBe(denied);
+    expect((await send("new", randomUUID())).status).toBe(denied);
+    expect((await control("archive", revision + 1)).status).toBe(denied);
+    expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
+    if (loss === "source denial") {
+      authorize.mockRestore();
+      expect(await history()).toMatchObject({ queue: [queued], lifecycle: "active" });
+      expect((await queue(queued, "send")).status).toBe(200);
+      expect((await history()).messages.at(-1)).toMatchObject({ id: queued.id });
+    }
+  });
+
+  it.each(["session", "membership"])("refuses Stop after the owner loses their %s", async loss => {
+    const { id } = await running();
+    const { revision } = await profile();
+    if (loss === "session")
+      await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", [f.creator.id]);
+    else
+      await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]);
+    expect((await control("stop", revision)).status).toBe(loss === "session" ? 401 : 404);
+    expect((await pool.query("SELECT cancel_requested FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id])).rows)
+      .toEqual([{ cancel_requested: false }]);
+  });
+
   it.each(["stop", "pause", "archive"])("%s preserves unsent work, invalidates stale commands and prevents automatic sends", async action => {
     const { answer, finish } = await running();
     const queued = (await (await send("later", randomUUID())).json()).queued;
