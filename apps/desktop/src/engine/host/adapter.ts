@@ -1302,7 +1302,7 @@ export class HostAdapter {
     if (operation === "workspace.get") {
       const { promptTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
       if (promptTarget) {
-        if (binding.generation !== promptTarget.bindingGeneration) return refuse("binding-changed");
+        if (promptTarget.bindingGeneration !== undefined && binding.generation !== promptTarget.bindingGeneration) return refuse("binding-changed");
         if (await this.deps.port.chatWorkspace(promptTarget.chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
         const current = this.recheck(session, "read", target, binding.workspaceId);
         if (!current.ok) return refuse(current.reason);
@@ -1310,7 +1310,12 @@ export class HostAdapter {
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
-      return view ? { ok: true, result: workspaceResult(binding.workspaceId, view, binding.repositoryId) } : refuse("unknown-workspace");
+      if (!view) return refuse("unknown-workspace");
+      const result = workspaceResult(binding.workspaceId, view, binding.repositoryId);
+      if (promptTarget && promptTarget.bindingGeneration === undefined) {
+        return { ok: true, result: { ...result, promptTarget: { chatId: promptTarget.chatId, bindingGeneration: binding.generation } } };
+      }
+      return { ok: true, result };
     }
     if (Object.hasOwn(checkoutReads, operation)) {
       if (!this.deps.port.readCheckout) return refuse("not-available");

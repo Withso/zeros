@@ -682,6 +682,17 @@ describe("account-bound queued delivery", () => {
     expect(await reopened.cancelUnsent(invalid, draft.operationId)).toBe(true);
   });
 
+  it("reads the host binding generation for the selected chat without changing ordinary workspace replies", async () => {
+    const { h, session, scope } = await queued();
+    const binding = h.bindings.get(scope.workspaceId)!;
+    const destination = workspaceDestination(scope.workspaceId);
+    h.bindings.remap(scope.workspaceId, binding.generation, { repositoryId: scope.repositoryId, nativeWorkspaceId: binding.nativeWorkspaceId });
+    expect((await session.read("workspace.get", destination)).result).not.toHaveProperty("promptTarget");
+    const promptTarget = { chatId: scope.chatId };
+    expect(await session.read("workspace.get", destination, { promptTarget }))
+      .toMatchObject({ ok: true, result: { promptTarget: { ...promptTarget, bindingGeneration: binding.generation + 1 } } });
+  });
+
   it.each(["rebound", "missing-chat"] as const)("leaves a %s target unsent until its host confirms the chat and binding", async kind => {
     const { h, session, scope, draft, queue, s } = await queued();
     const target = kind === "missing-chat" ? { ...scope, chatId: randomUUID() } : scope;

@@ -1,3 +1,4 @@
+import { createWorkspaceStorage } from "./workspace-storage";
 import { RemoteHostController } from "./controller";
 import { accountControllerProfile, sealedPairingKeys, type DeviceKeySealing } from "./controller-identity";
 import { DevControllerRelay } from "./controller-relay";
@@ -14,6 +15,7 @@ export function internalController(userData: string, account: string, sealing: D
   const store = new PairedHostStore(profile.hosts);
   const keys = sealedPairingKeys(profile, sealing);
   return new RemoteHostController({
+    promptQueue: () => createWorkspaceStorage(profile.root, sealing).queue,
     account, profile, store, keys,
     notices: new UncertainSendStore(profile.uncertain, sealing),
     relay: new DevControllerRelay({ ...target, enabled: true, keys, store, sealing }),

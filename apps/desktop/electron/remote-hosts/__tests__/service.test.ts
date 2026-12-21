@@ -134,6 +134,82 @@ async function workspace(service: RemoteHostsService, caller = OWNER) {
   return (created.result as { workspaceId: string }).workspaceId;
 }
 
+describe("main-process draft attachments", () => {
+  async function open() {
+    const c = await connectedService();
+    const workspaceId = await workspace(c.service);
+    const chatId = uuid(313);
+    expect(await c.service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } }))
+      .toMatchObject({ ok: true });
+    const view = {
+      hostId: HOST, workspaceId, chatId, accountId: A.account, owner: "personal" as const,
+      ownerId: A.account, projectId: "project", repositoryId: "web", accessRevision: "one",
+    };
+    const current = () => view;
+    const drafts = await c.service.openPromptQueue(OWNER, current);
+    if (!drafts) throw new Error("missing chat attachment");
+    const draft = { operationId: uuid(412), text: "message for this binding" };
+    expect(await drafts.putUnsent(draft)).toBe(true);
+    return { ...c, current, view, drafts, draft };
+  }
+
+  it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
+    const { service, h, drafts, view, current } = await open();
+    const old = h.bindings.get(view.workspaceId)!;
+    h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
+    expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
+    const next = await service.openPromptQueue(OWNER, current);
+    if (!next) throw new Error("missing new binding");
+    expect(await next.list()).toEqual([]);
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.deliver()).toMatchObject({ ok: false });
+    expect(h.port.turns.size).toBe(0);
+  });
+
+  it("reconciles the original receipt after the document closes before the reply arrives", async () => {
+    const { service, h, drafts, draft, hold, sent, current, carrier } = await open();
+    hold.type = "operate";
+    const send = drafts.deliver();
+    await until(() => hold.held, "a queued send to be accepted");
+    service.contentsEnded(OWNER.contents);
+    await send;
+    hold.type = null;
+    carrier.release();
+    expect(await drafts.list()).toBeNull();
+    expect(service.setEnabled(RELOADED, true)).toMatchObject({ enabled: true });
+    expect(await service.connect(RELOADED, HOST)).toMatchObject({ ok: true });
+    const next = await service.openPromptQueue(RELOADED, current);
+    if (!next) throw new Error("missing reopened queue");
+    expect(await next.list()).toMatchObject([{ ...draft, state: "uncertain" }]);
+    expect(await next.deliver()).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    expect(await next.list()).toEqual([]);
+    expect(sent.filter(f => f.type === "operate" && (f.request as Frame).operationId === draft.operationId)).toHaveLength(1);
+    expect(h.port.turns.size).toBe(1);
+  });
+
+  it("drops a sealed draft read when the grant is revoked", async () => {
+    const { drafts, h, c, host, draft } = await open();
+    h.controllers.revoke(host.controllerId);
+    await until(() => c.controller.status(HOST).reading?.state === "access-revoked", "the controller revocation");
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.putUnsent(draft)).toBe(false);
+    expect(await drafts.deliver()).toMatchObject({ ok: false });
+    expect(h.port.turns.size).toBe(0);
+  });
+
+  it("withdraws draft access during revalidation and on account change", async () => {
+    const { service, drafts, draft, account } = await open();
+    const token = service.suspend()!;
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.cancelUnsent(draft.operationId)).toBe(false);
+    service.resume(token);
+    expect(await drafts.list()).toEqual([{ ...draft, state: "unsent" }]);
+    account.key = B;
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.cancelUnsent(draft.operationId)).toBe(false);
+  });
+});
+
 describe("main owns admission", () => {
   it("delivers provider updates and failed turns to the owning document and its transcript", async () => {
     const { service, events, sent, h } = await connectedService();
