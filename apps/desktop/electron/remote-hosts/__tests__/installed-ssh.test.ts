@@ -1,15 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node-pty";
 import { expect, it } from "vitest";
 import { fixtureSealing } from "./controller-fixtures";
 import { internalController } from "../internal-controller";
+import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { holdLoopbackSshd, startLoopbackSshd } from "./loopback-sshd";
 import { waitConfirmed } from "./journey";
 
-it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone protected host, restricted SSH attachment and native controller", async () => {
+it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects and revokes an installed SSH host through the app service", async () => {
   const release = await holdLoopbackSshd();
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
   const folder = join(staging, "it's a folder");
@@ -40,7 +41,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone prot
     return { exit, ready: () => log.includes("Zeros host is running") };
   }
   let daemon: Awaited<ReturnType<typeof startLoopbackSshd>> | undefined;
-  let controller: ReturnType<typeof internalController> | undefined;
+  const caller = { contents: 7, document: 1, appWindow: true };
+  let service: RemoteHostsService | undefined;
   try {
     execFileSync(node, ["scripts/build-internal-host.mjs", pkg], { timeout: 60000 });
     const repo = join(folder, "repo");
@@ -69,44 +71,85 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone prot
     });
     process.env.SSH_AUTH_SOCK = daemon.agentSocket;
     const sealing = fixtureSealing();
-    const open = () => internalController(join(staging, "controller home"), "test", sealing, { port: 8765 });
-    controller = open();
-    let code = "";
-    const pairing = controller.pair({
+    const home = join(staging, "controller home");
+    const identity = { account: "test", session: "one" };
+    const events: RemoteHostsEvent[] = [];
+    const open = () => {
+      const controller = internalController(home, identity.account, sealing, { port: 8765 });
+      const app = new RemoteHostsService({
+        identity: () => identity,
+        authorizer: { entitled: who => who.account === "test" },
+        controller: account => account === "test" ? controller : null,
+        emit: (_, event) => events.push(event),
+      });
+      expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
+      return { app, controller };
+    };
+    const first = open();
+    service = first.app;
+    const { pairingId } = service.startPairing(caller, {
       controllerName: "Test", ssh: { user: daemon.user, host: "127.0.0.1", identityFile: daemon.identityFile, port: daemon.port },
-      sshPin: daemon.hostKey, confirmCode: async value => { code = value.code; return true; },
+      sshPin: daemon.hostKey,
     });
+    expect(pairingId).toBeTruthy();
+    const pairCode = () => {
+      const event = events.find(e => e.kind === "pairing" && e.pairingId === pairingId && e.progress.step === "confirm-code");
+      return event?.kind === "pairing" && event.progress.step === "confirm-code" ? event.progress.code.code : undefined;
+    };
+    await expect.poll(pairCode, { timeout: 15000 }).toBeTruthy();
+    expect(service.answerPairing(caller, pairingId!, true)).toEqual({ ok: true });
     await waitConfirmed(profile);
-    const approve = terminal(["connect", code], [["Capabilities for web", "read edit create-workspace"], ["Type yes to approve", "yes"]]);
+    const approve = terminal(["connect", pairCode()!], [["Capabilities for web", "read edit create-workspace"], ["Type yes to approve", "yes"]]);
     expect(await approve.exit).toBe(0);
-    const peer = await pairing;
-    if (!peer.ok) throw new Error(peer.reason);
-    const { hostId, controllerId } = peer.host;
-    const connected = await controller.connect(hostId);
-    if (!connected.ok) throw new Error(connected.reading.state);
-    const result = await connected.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
+    await expect.poll(() => first.app.hosts(caller).hosts, { timeout: 15000 }).toHaveLength(1);
+    const { hostId, controllerId } = first.controller.paired()[0]!;
+    expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
+    const repository = { kind: "repository" as const, hostId, repositoryId: "web" };
+    expect(await service.operate({ ...caller, document: 2 }, hostId, "workspace.create", repository, {}))
+      .toMatchObject({ ok: false, reason: "not-authorized" });
+    expect(await service.operate(caller, hostId, "workspace.create", { ...repository, hostId: randomUUID() }, {}))
+      .toMatchObject({ ok: false, reason: "wrong-host" });
+    const result = await service.operate(caller, hostId, "workspace.create", repository, {});
     expect(result.ok).toBe(true);
     const { workspaceId } = result.result as { workspaceId: string };
     const dest = { kind: "workspace" as const, hostId, workspaceId };
-    const text = "saved ✓";
-    expect(await connected.session.operate("checkout.create", dest, { path: "example.txt", text })).toMatchObject({ ok: true });
+    const text = "saved ✓ " + randomUUID();
+    const original = await service.read(caller, hostId, "checkout.read", dest, { path: "README.md" });
+    expect(original).toMatchObject({ ok: true, result: { text: "original" } });
+    const { digest } = original.result as { digest: string };
+    expect(await service.operate(caller, hostId, "checkout.write", dest, { path: "README.md", text, expectedDigest: digest }))
+      .toMatchObject({ ok: true });
+    expect(await service.operate(caller, hostId, "checkout.create", dest, { path: "example.txt", text })).toMatchObject({ ok: true });
+    expect(await service.read(caller, hostId, "git.diff", dest, {}))
+      .toMatchObject({ ok: true, result: { patch: expect.stringContaining("+" + text) } });
+    const worktrees = git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree "));
+    expect(worktrees).toHaveLength(2);
+    const edited = worktrees[1]!.slice("worktree ".length);
+    expect(readFileSync(join(edited, "README.md"), "utf8")).toBe(text);
+    expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("original");
+    expect(existsSync(join(home, "example.txt"))).toBe(false);
+
+    service.contentsEnded(caller.contents);
+    expect(await service.read(caller, hostId, "workspace.get", dest, {})).toMatchObject({ ok: false, reason: "feature-off" });
+    events.length = 0;
+    service = open().app;
+    expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
+    expect(await service.read(caller, hostId, "checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
     cli("host", "stop");
     expect(await host.exit).toBe(0);
-    await connected.session.ended;
-    controller.shutdown();
-    controller = open();
+    await expect.poll(() => service!.hosts(caller).hosts[0]?.connected).toBe(false);
+    events.length = 0;
     const resumed = await start();
-    const next = await controller.connect(hostId);
-    if (!next.ok) throw new Error(next.reading.state);
-    expect(next.session.mode).toBe("resynced");
-    expect(await next.session.read("checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
+    expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
+    expect(events).toContainEqual(expect.objectContaining({ kind: "sync", mode: "resynced", hostId }));
+    expect(await service.read(caller, hostId, "checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
     cli("disconnect", controllerId);
-    expect(await next.session.ended).toMatchObject({ state: "access-revoked" });
-    expect(await controller.connect(hostId)).toMatchObject({ ok: false, reading: { state: "access-revoked" } });
+    await expect.poll(() => service!.hosts(caller).hosts[0]?.state).toBe("access-revoked");
+    expect(await service.connect(caller, hostId)).toMatchObject({ ok: false, reason: "access-revoked" });
     cli("host", "stop");
     expect(await resumed.exit).toBe(0);
   } finally {
-    controller?.shutdown();
+    service?.contentsEnded(caller.contents);
     if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
     else process.env.SSH_AUTH_SOCK = previous;
     for (const child of procs) child.kill();
