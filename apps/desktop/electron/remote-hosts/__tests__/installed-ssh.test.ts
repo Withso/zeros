@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { installedDirectHost } from "./installed-direct-host";
 import { join } from "node:path";
@@ -72,12 +72,36 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
     expect(result.ok).toBe(true);
     const { workspaceId } = result.result as { workspaceId: string };
     const dest = { kind: "workspace" as const, hostId, workspaceId };
+    const sha = git("rev-parse", "HEAD").trim();
+    const read = (op: string, params: Record<string, unknown> = {}) => first.app.read(caller, hostId, op, dest, params);
+    expect(await read("checkout.list")).toMatchObject({ ok: true, result: { paths: ["README.md"], truncated: false } });
+    expect(await read("git.hasChanges")).toMatchObject({ ok: true, result: { changed: false } });
+    expect(await read("git.log", { limit: 1 })).toMatchObject({ result: { commits: [{ sha, subject: "test" }] } });
+    expect(await read("git.blame", { sha, path: "README.md" })).toMatchObject({ result: { lines: [{ line: 1, sha }] } });
+    const local = { names: git("for-each-ref", "--format=%(refname:short)", "refs/heads").trim().split("\n"), truncated: false };
+    const remote = { names: [], truncated: false };
+    expect(await read("git.branches")).toMatchObject({ ok: true, result: local });
+    expect(await read("git.remoteBranches")).toMatchObject({ ok: true, result: remote });
+    expect(await read("git.listAllBranches")).toMatchObject({ ok: true, result: { local, remote } });
+    expect(await read("git.tagList")).toMatchObject({ ok: true, result: { names: [], truncated: false } });
+    for (const operation of ["git.createBranch", "git.tagCreate"]) {
+      expect(await service.operate(caller, hostId, operation, dest, { name: "refused", expectedHead: sha }))
+        .toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(git("for-each-ref", "refs/heads/refused", "refs/tags/refused")).toBe("");
     const text = "saved ✓ " + randomUUID();
     const original = await service.read(caller, hostId, "checkout.read", dest, { path: "README.md" });
     expect(original).toMatchObject({ ok: true, result: { text: "original" } });
     const { digest } = original.result as { digest: string };
     expect(await service.operate(caller, hostId, "checkout.write", dest, { path: "README.md", text, expectedDigest: digest }))
       .toMatchObject({ ok: true });
+    expect(await read("git.hasChanges")).toMatchObject({ result: { changed: true } });
+    const paths = ["README.md"];
+    expect(await service.operate(caller, hostId, "git.stage", dest, { paths })).toMatchObject({ ok: true });
+    expect(await read("git.changeCounts")).toMatchObject({ result: { all: 1, uncommitted: 1, staged: 1, unstaged: 0 } });
+    expect(await read("git.changeLineCounts")).toMatchObject({ result: { additions: 1, deletions: 1 } });
+    expect(await service.operate(caller, hostId, "git.unstage", dest, { paths })).toMatchObject({ ok: true });
+    expect(await read("git.changeCounts")).toMatchObject({ result: { all: 1, uncommitted: 1, staged: 0, unstaged: 1 } });
     expect(await service.operate(caller, hostId, "checkout.create", dest, { path: "example.txt", text })).toMatchObject({ ok: true });
     expect(await service.read(caller, hostId, "git.diff", dest, {}))
       .toMatchObject({ ok: true, result: { patch: expect.stringContaining("+" + text) } });
@@ -87,12 +111,36 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
     expect(readFileSync(join(edited, "README.md"), "utf8")).toBe(text);
     expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("original");
     expect(existsSync(join(home, "example.txt"))).toBe(false);
+    const bytes = Buffer.from([0, 255, 17, 4, 33, 95]);
+    const upload = {
+      uploadId: randomUUID(), path: "asset.bin", size: bytes.length,
+      digest: createHash("sha256").update(bytes).digest("hex"), encoding: "base64",
+    };
+    const chunk = { ...upload, offset: 0, base64: bytes.subarray(0, 3).toString("base64") };
+    expect(await service.operate(caller, hostId, "checkout.upload", dest, chunk))
+      .toMatchObject({ ok: true, result: { state: "receiving", received: 3 } });
+    expect(existsSync(join(edited, upload.path))).toBe(false);
 
     service.contentsEnded(caller.contents);
     expect(await service.read(caller, hostId, "workspace.get", dest, {})).toMatchObject({ ok: false, reason: "feature-off" });
     events.length = 0;
     service = open().app;
     expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
+    expect(await service.operate(caller, hostId, "checkout.upload", dest, chunk))
+      .toMatchObject({ ok: true, result: { state: "receiving", received: 3 } });
+    expect(await service.operate(caller, hostId, "checkout.upload", dest, {
+      ...upload, offset: 3, base64: bytes.subarray(3).toString("base64"),
+    })).toMatchObject({ ok: true, result: { state: "written", digest: upload.digest } });
+    const rename = { path: upload.path, to: "transferred.bin", expectedDigest: upload.digest };
+    expect(await service.operate(caller, hostId, "checkout.rename", dest, { ...rename, expectedDigest: digest }))
+      .toMatchObject({ ok: false });
+    expect(await service.operate(caller, hostId, "checkout.rename", dest, rename)).toMatchObject({ ok: true });
+    expect(existsSync(join(edited, upload.path))).toBe(false);
+    expect(readFileSync(join(edited, rename.to))).toEqual(bytes);
+    for (const root of [home, repo]) {
+      expect(existsSync(join(root, upload.path))).toBe(false);
+      expect(existsSync(join(root, rename.to))).toBe(false);
+    }
     expect(await service.read(caller, hostId, "checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
     cli("host", "stop");
     expect(await host.exit).toBe(0);
@@ -101,6 +149,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
     const resumed = await start();
     expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
     expect(events).toContainEqual(expect.objectContaining({ kind: "sync", mode: "resynced", hostId }));
+    expect(await service.read(caller, hostId, "checkout.read", dest, { path: rename.to, encoding: "base64" }))
+      .toMatchObject({ ok: true, result: { digest: upload.digest, base64: bytes.toString("base64") } });
     expect(await service.read(caller, hostId, "checkout.read", dest, { path: "example.txt" })).toMatchObject({ result: { text } });
     cli("disconnect", controllerId);
     await expect.poll(() => service!.hosts(caller).hosts[0]?.state).toBe("access-revoked");
