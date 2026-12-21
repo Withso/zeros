@@ -87,22 +87,25 @@ describe.runIf(process.platform === "win32" && process.arch === "x64" && !!archi
     expect(fetch).toHaveBeenCalledTimes(1);
   }, 300_000);
 
-  it("refuses storage another account can read once installed, and existing storage it didn't make private, without changing either", async () => {
-    const first = prepare();
-    expect(await first.install()).toBe(0);
-    const bin = dirname(first.managed.executable);
+  it("refuses a previously private installation after another account gains read access", async () => {
+    const { install, managed, row, fetch } = prepare();
+    expect(await install()).toBe(0);
+    const bin = dirname(managed.executable);
     grantEveryoneRead(bin);
     const loosened = sddl(bin);
-    expect(await first.install()).toBe(1);
-    expect((await first.row()).row.unavailable).toContain("untrusted-location");
+    expect(await install()).toBe(1);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect((await row()).row.unavailable).toContain("untrusted-location");
     expect(sddl(bin)).toBe(loosened);
+  }, 300_000);
 
-    const second = prepare();
-    const root = windowsManagedRoot(second.base);
+  it("refuses an existing root with inherited permissions before downloading or changing it", async () => {
+    const { base, install, fetch } = prepare();
+    const root = windowsManagedRoot(base);
     mkdirSync(root, { recursive: true });
     const inherited = sddl(root);
-    expect(await second.install()).toBe(1);
-    expect(second.fetch).not.toHaveBeenCalled();
+    expect(await install()).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
     expect(readdirSync(root)).toEqual([]);
     expect(sddl(root)).toBe(inherited);
   }, 300_000);
