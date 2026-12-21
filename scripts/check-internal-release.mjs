@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, ftruncateSync, mkdirSync, mkdtempSync, openSync,
-  readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -18,32 +17,18 @@ const root = join(dir, "install");
 const profile = join(dir, "profile");
 const key = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
 const approved = key();
+
 function withDamagedFile(file, check) {
-  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  const fd = openSync(file, flags);
-  let original;
+  const original = join(dir, "saved-original");
+  renameSync(file, original);
   try {
-    original = fstatSync(fd, { bigint: true });
-    assert(original.isFile() && original.nlink === 1n);
-    assert.equal(writeSync(fd, "changed"), 7);
-  } finally {
-    // PowerShell must be able to open the file without sharing write access.
-    closeSync(fd);
-  }
-  try {
+    writeFileSync(file, "damaged fixture", { mode: 0o700, flag: "wx" });
     check();
   } finally {
-    const restore = openSync(file, flags);
-    try {
-      const current = fstatSync(restore, { bigint: true });
-      assert(current.isFile() && current.nlink === 1n && current.dev === original.dev &&
-        current.ino === original.ino && current.size === original.size + 7n);
-      ftruncateSync(restore, Number(original.size));
-    } finally {
-      closeSync(restore);
-    }
+    renameSync(original, file);
   }
 }
+
 const clean = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, USERPROFILE: dir,
   ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
     ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"] }) };
@@ -98,7 +83,6 @@ try {
     assert.equal(existsSync(root), false);
     writeFileSync(receipt, record);
     invoke(install, [root], true);
-    // Linux refuses in-place writes once a host process has mapped the executable.
     withDamagedFile(join(root, node), () => {
       assert.match(invoke(installed, ["--help"], false), /Cannot verify the Zeros launcher/);
     });
