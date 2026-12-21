@@ -18,7 +18,7 @@ import { sql, SqlFragment } from "../sql-fragment.js";
 import type { AuthedUser } from "../auth.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import type { DevChatWriteProbe } from "./dev-chat-write-probe.js";
-import { securityStreamAuthority } from "../security-events.js";
+import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParameters } from "../security-events.js";
 import { HttpError } from "../authz.js";
 import { CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
@@ -748,15 +748,21 @@ function workerSessionFrom(row: SessionRow | undefined): CloudV2WorkerSession | 
 export async function cloudV2OwnedWorkspace(tx: Tx, id: string, userId: string): Promise<CloudV2Workspace> {
   return workspace(await ownedRow(tx, id, userId));
 }
+const creatorAccess = (id: SqlFragment, userId: SqlFragment) => sql`w.id = ${id} AND w.bot_parent IS NULL
+  AND w.creator_user_id = ${userId} AND w.state <> 'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}`;
+
 async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promise<Row & { access_epoch: string; login_revision: string }> {
   const { rows } = await tx.query<Row & { access_epoch: string; login_revision: string }>(
     `SELECT ${COLUMNS}, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
-     WHERE w.id = $1 AND w.bot_parent IS NULL AND w.creator_user_id = $2 AND w.state <> 'deleted'
-       AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}
+     WHERE ${creatorAccess(sql`$1`, sql`$2`).text}
      ${lock ? "FOR UPDATE OF w" : ""}`,
     [id, userId],
   );
   if (rows[0]) return rows[0];
+  return denyCreatorAccess(tx, id, userId);
+}
+
+async function denyCreatorAccess(tx: Tx, id: string, userId: string): Promise<never> {
   // Tell a creator on Hold why their own workspace is unavailable, and the owner
   // of a Personal organization whose Pro ended (only with the switch on).
   const reason = (await tx.query<{ held: boolean; pro_required: boolean }>(
@@ -1077,12 +1083,18 @@ export class CloudV2Store {
     return workspace(await withSystemTx(this.pool, tx => ownedRow(tx, id, userId)));
   }
 
-  /** get() for a reply already read: the request's session and account must still be current. */
-  async getCurrent(id: string, user: AuthedUser): Promise<CloudV2Workspace> {
-    return workspace(await withSystemTx(this.pool, async tx => {
-      if (!await securityStreamAuthority(tx, user)) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
-      return ownedRow(tx, id, user.id);
-    }));
+  async assertHistoryAccess(id: string, organizationId: string, user: AuthedUser): Promise<void> {
+    await withSystemTx(this.pool, async tx => {
+      // Both checks need the same snapshot after the mirror read has finished.
+      const { rows: [current] } = await tx.query<{ live: boolean; org_id: string | null }>(
+        `SELECT ${SECURITY_STREAM_AUTHORITY} AS live,
+          (SELECT w.org_id FROM cloud_v2_workspaces w WHERE ${creatorAccess(sql`$7`, sql`$1`).text}) AS org_id`,
+        [...securityStreamParameters(user), id],
+      );
+      if (!current?.live) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
+      if (!current.org_id) return denyCreatorAccess(tx, id, user.id);
+      if (current.org_id !== organizationId) throw notFound();
+    });
   }
 
   /** The workspace an organization's page names (`<slug>/w/<n>`), with the

@@ -74,11 +74,21 @@ suite("a history read answers only while its reader still holds the workspace", 
     expect(reply).toEqual({ status: 404, body: { error: { code: "not_found" } } });
   });
 
-  it("answers a Personal read when nothing changed during it", async () => {
+  it("checks session and workspace in one database snapshot after reading Personal history", async () => {
     const f = await seeded(true);
-    const reply = await during(f, f.creator, async () => {});
+    const query = vi.spyOn(pg.Client.prototype, "query");
+    const read = f.store.messageSince.bind(f.store);
+    vi.spyOn(f.store, "messageSince").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      query.mockClear();
+      return result;
+    });
+    const reply = await history(f, f.creator);
     expect(reply.status).toBe(200);
-    expect(reply.body.workspace).toEqual({ id: f.workspace.id, organizationId: f.organizationId });
+    const checks = query.mock.calls.map(([text]) => String(text)).filter(text => /auth_sessions|cloud_v2_workspaces/.test(text));
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toContain("auth_sessions");
+    expect(checks[0]).toContain("cloud_v2_workspaces");
   });
 
   it("answers a team viewer, and refuses one whose membership or session ends during the read", async () => {
