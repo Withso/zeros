@@ -9,13 +9,18 @@
 // controller, so nothing can read it later: the create ends there, truthfully,
 // and holds its scope until the person lets it go. A Mac that becomes
 // unavailable stops the sequence where it is; nothing falls back to This Mac.
+import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
+import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
 export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 
 export interface RemoteCreateOps {
+  /** Only offline fixture callers omit the admitted host and its inventory. */
+  host?(hostId: string): Pick<RemoteHostView, "hostId" | "connected" | "pairing" | "grant"> | undefined;
+  agents?: RemoteHostBridge["agents"];
   operate(destination: RemoteDestination, operation: string, params: Record<string, unknown>): Promise<RemoteCallResult>;
   checkStatus(hostId: string, operationId: string): Promise<RemoteCallResult>;
   retry(hostId: string, operationId: string): Promise<RemoteCallResult>;
@@ -49,6 +54,7 @@ export interface RemoteCreateInput {
   /** The chat the host creates for this workspace; chosen here so every step names it. */
   chatId: string;
   prompt: string;
+  agentId?: RemoteAgentProvider;
   baseBranch?: string;
   title?: string;
 }
@@ -86,8 +92,7 @@ export function remotePromptFits(prompt: string): boolean {
   return new TextEncoder().encode(prompt).byteLength <= REMOTE_PROMPT_MAX_BYTES;
 }
 
-/** The fixture agent is the only agent a host starts in this gate. */
-const AGENT_ID = "fixture";
+const FIXTURE_AGENT = "fixture";
 
 const isUuidRecord = (value: unknown, field: string): string | null => {
   if (typeof value !== "object" || value === null) return null;
@@ -110,10 +115,12 @@ export function classifySend(result: RemoteCallResult): RemoteCreateStep {
 
 export class RemoteCreateFlow {
   private state: RemoteCreateState;
+  private readonly pairing: string | undefined;
   private running: Promise<RemoteCreateState> | null = null;
   private readonly listeners = new Set<(state: RemoteCreateState) => void>();
 
   constructor(private readonly ops: RemoteCreateOps, input: RemoteCreateInput) {
+    this.pairing = ops.host?.(input.hostId)?.pairing;
     // Frozen copies throughout: what a caller passed in or was handed back can't change what is sent.
     this.state = Object.freeze({
       input: Object.freeze({ ...input }),
@@ -187,7 +194,7 @@ export class RemoteCreateFlow {
     return this.exclusive(async () => {
       const step = this.state.steps[name];
       if (step.status !== "uncertain" || !this.stepActions(name).includes("retry") || !this.live()) return this.snapshot();
-      const reply = await this.call(() => this.ops.retry(this.state.input.hostId, step.operationId));
+      const reply = await this.call(() => this.send(name, step.operationId));
       // A retry refused here (no id: revalidating, not connected, expired) never left: the step keeps its id and evidence.
       if (reply !== null && (reply.ok || reply.operationId !== undefined)) this.applySend(name, reply);
       return this.advance();
@@ -282,21 +289,42 @@ export class RemoteCreateFlow {
     return REMOTE_CREATE_STEPS.slice(index + 1).some(next => this.state.steps[next].status !== "done");
   }
 
-  private send(name: RemoteCreateStepName): Promise<RemoteCallResult> {
-    const { hostId, repositoryId, chatId, prompt, baseBranch, title } = this.state.input;
+  private admitted(): boolean {
+    const { hostId, repositoryId } = this.state.input;
+    const host = this.ops.host?.(hostId);
+    if (!host?.connected || host.hostId !== hostId || !this.pairing || host.pairing !== this.pairing) return false;
+    const caps = host.grant.repositories[repositoryId];
+    return Array.isArray(caps) && REMOTE_AGENT_CAPABILITIES.every(cap => caps.includes(cap));
+  }
+
+  private async send(name: RemoteCreateStepName, retryId?: string): Promise<RemoteCallResult> {
+    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId } = this.state.input;
+    const fixture = agentId === undefined && !this.ops.agents && !this.ops.host;
+    if (!fixture) {
+      const unavailable = { ok: false, reason: "agent-unavailable" };
+      if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
+      if (name === "workspace") {
+        // The host's allowed flag includes session support. A login alone cannot make a provider selectable.
+        const list = await this.ops.agents(hostId, { refresh: true }).catch(() => null);
+        const row = list?.agents.find(agent => agent.provider === agentId);
+        if (!row?.allowed || !row.runtime?.supported || row.unavailable.length ||
+            (row.signIn !== "signed-in" && row.signIn !== "configured") || !this.live() || !this.admitted()) return unavailable;
+      }
+    }
+    if (retryId !== undefined) return this.ops.retry(hostId, retryId);
     if (name === "workspace") {
       // The prompt goes in its own step, so it is never folded into the create.
       return this.ops.operate({ kind: "repository", hostId, repositoryId }, "workspace.create", {
-        agentId: AGENT_ID,
+        agentId: agentId ?? FIXTURE_AGENT,
         ...(baseBranch ? { baseBranch } : {}),
       });
     }
     const workspaceId = this.state.workspaceId;
-    if (workspaceId === null) return Promise.resolve({ ok: false, reason: "invalid-request" });
+    if (workspaceId === null) return { ok: false, reason: "invalid-request" };
     const destination: RemoteDestination = { kind: "workspace", hostId, workspaceId };
     if (name === "chat") {
       return this.ops.operate(destination, "chats.upsert", {
-        chat: { chatId, agentId: AGENT_ID, ...(title ? { title } : {}) },
+        chat: { chatId, agentId: agentId ?? FIXTURE_AGENT, ...(title ? { title } : {}) },
       });
     }
     return this.ops.operate(destination, "AGENT_PROMPT", { chatId, prompt });
@@ -351,10 +379,12 @@ export class RemoteCreateFlow {
       this.state = Object.freeze({ ...this.state, turnId });
       return true;
     }
-    // The chat must come back as the one this create named: a success with no chat in it (access changed
-    // while it was out) leaves the prompt unsent, as the chat may not be this window's to prompt.
+    // Only the legacy fixture can omit its agent id. Never send a prompt to a different provider.
     const chat = typeof result === "object" && result !== null ? (result as { chat?: unknown }).chat : undefined;
-    return isUuidRecord(chat, "chatId") === this.state.input.chatId;
+    const { chatId, agentId } = this.state.input;
+    if (isUuidRecord(chat, "chatId") !== chatId) return false;
+    const actual = (chat as { agentId?: unknown }).agentId;
+    return agentId === undefined ? actual === undefined || actual === FIXTURE_AGENT : actual === agentId;
   }
 
   private set(name: RemoteCreateStepName, step: RemoteCreateStep): void {
@@ -482,9 +512,12 @@ export interface RemoteCreateStartDeps {
  * repository to use, and whether they can take a create now, is the caller's
  * to decide before this; nothing here falls back to This Mac or Cloud.
  */
-export function startRemoteCreate(given: RemoteDraftScope & { repositoryId: string }, deps: RemoteCreateStartDeps, title?: string): RemoteCreateStart {
+export function startRemoteCreate(
+  given: RemoteDraftScope & { repositoryId: string; agentId?: RemoteAgentProvider }, deps: RemoteCreateStartDeps, title?: string,
+): RemoteCreateStart {
   // A copy: the draft this create takes, and later clears, is the one named now, whatever happens to `given`.
   const scope = Object.freeze({ account: given.account, hostId: given.hostId, repositoryId: given.repositoryId });
+  const { agentId } = given;
   const prompt = deps.drafts.get(scope)?.text ?? "";
   // Checked before anything is sent: a workspace is never made for a prompt or title the host would refuse.
   if (!remotePromptFits(prompt)) return { ok: false, reason: "prompt-too-long" };
@@ -494,6 +527,7 @@ export function startRemoteCreate(given: RemoteDraftScope & { repositoryId: stri
     repositoryId: scope.repositoryId,
     chatId: deps.id(),
     prompt,
+    ...(agentId === undefined ? {} : { agentId }),
     ...(title ? { title } : {}),
   });
   if (flow === null) return { ok: false, reason: "create-in-progress" };

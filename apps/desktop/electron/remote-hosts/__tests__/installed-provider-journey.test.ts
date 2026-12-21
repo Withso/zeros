@@ -1,0 +1,165 @@
+import { randomUUID } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
+import { trustedExecutable } from "../../../src/engine/host/trusted-executable";
+import { RemoteHostBridge } from "../../../src/renderer/platform/bridge/remote-host-bridge";
+import { RemoteHostsService, type RemoteHostsEvent } from "../service";
+import { socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
+import { installedDirectHost } from "./installed-direct-host";
+import { waitConfirmed } from "./journey";
+
+type Host = Awaited<ReturnType<typeof installedDirectHost>>;
+const caller = { contents: 7, document: 1, appWindow: true };
+
+async function installFixture({ folder, node }: Host) {
+  const bin = join(folder, ".local", "bin");
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const interpreter = realpathSync(node);
+  expect(interpreter).not.toMatch(/\s/);
+  expect(await trustedExecutable(interpreter, "node")).toBe(true);
+  copyFileSync("apps/desktop/src/engine/agents/adapters/acp/__tests__/fake-agent.mjs", join(bin, "fixture.mjs"));
+  // Inventory probes every provider, including standard folders outside the disposable HOME.
+  for (const name of ["claude", "codex", "cursor-agent", "agy", "opencode"]) {
+    const file = join(bin, name);
+    writeFileSync(file, name === "opencode" ? `#!${interpreter}
+if (process.argv[2] !== "--version" && process.env.HOME !== ${JSON.stringify(folder)}) process.exit(2);
+switch (process.argv.slice(2).join(" ")) {
+  case "--version": console.log("${openCodeRuntime.version}"); break;
+  case "auth list --format json --standalone":
+    console.log(JSON.stringify([{ id: "fixture", connections: [{ type: "credential", method: "key" }] }]));
+    break;
+  case "acp":
+    process.env.FIXTURE_AUDIT = "1";
+    process.env.FIXTURE_CAPTURE_PROMPT = "1";
+    import("./fixture.mjs");
+    break;
+  default: process.exit(2);
+}
+` : "#!/bin/sh\nexit 1\n", { flag: "wx", mode: 0o700 });
+    expect(await trustedExecutable(file, name)).toBe(true);
+  }
+}
+
+async function paired(host: Host, cleanup: (() => void)[], name: string, capabilities: string) {
+  const { hostId, controllerSocket } = JSON.parse(host.cli("host", "status", "--json")) as { hostId: string; controllerSocket: string };
+  const identity = { account: name, session: "test" };
+  // The installed host admits each controller on its private socket without an SSH daemon.
+  const { controller } = await testController(socketCarrier(() => controllerSocket), {
+    dir: join(host.staging, name), account: name, timeoutMs: 15_000,
+  });
+  const events: RemoteHostsEvent[] = [];
+  const app = new RemoteHostsService({
+    identity: () => identity, authorizer: { entitled: who => who.account === name },
+    controller: account => account === name ? controller : null,
+    emit: (_, event) => { events.push(event); bridge.apply(event); },
+  });
+  const bridge = new RemoteHostBridge({
+    active: () => true,
+    commands: {
+      list: async () => app.hosts(caller),
+      connect: id => app.connect(caller, id),
+      read: (...args) => app.read(caller, ...args),
+      operate: (...args) => app.operate(caller, ...args),
+      checkStatus: (...args) => app.checkStatus(caller, ...args),
+      retry: (...args) => app.retry(caller, ...args),
+      resync: id => app.resync(caller, id),
+      pending: id => app.pending(caller, id),
+      uncertain: async id => app.uncertain(caller, id),
+      dismiss: async (...args) => app.dismiss(caller, ...args),
+      answer: async () => { throw new Error("Unexpected permission request"); },
+    },
+  });
+  cleanup.push(() => { bridge.close(); app.contentsEnded(caller.contents); });
+  expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
+  const { pairingId } = app.startPairing(caller, { controllerName: name, ssh: SSH, sshPin: SSH_PIN });
+  expect(pairingId).toBeTruthy();
+  const code = () => {
+    const notice = events.find(e => e.kind === "pairing" && e.pairingId === pairingId && e.progress.step === "confirm-code");
+    return notice?.kind === "pairing" && notice.progress.step === "confirm-code" ? notice.progress.code.code : undefined;
+  };
+  await expect.poll(code, { timeout: 10_000 }).toBeTruthy();
+  expect(app.answerPairing(caller, pairingId!, true)).toEqual({ ok: true });
+  await waitConfirmed(host.profile);
+  const approval = host.terminal(["connect", code()!], [["Capabilities for web", capabilities], ["Type yes to approve", "yes"]]);
+  expect(await approval.exit).toBe(0);
+  await expect.poll(() => app.hosts(caller).hosts[0]?.hostId, { timeout: 10_000 }).toBe(hostId);
+  await bridge.refresh();
+  expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
+  expect(app.hosts(caller).hosts[0]?.grant.repositories).toEqual({ web: capabilities.split(" ") });
+  return { bridge, hostId };
+}
+
+// macOS also probes the login Keychain, which changing HOME does not isolate.
+it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")(
+  "creates through the desktop bridge with a synthetic ACP provider on the installed host and restores its history", async () => {
+    const host = await installedDirectHost();
+    const cleanup: (() => void)[] = [];
+    try {
+      await installFixture(host);
+      writeFileSync(join(host.repo, "calls.jsonl"), "", { flag: "wx" });
+      host.git("add", "calls.jsonl");
+      host.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "track fixture audit");
+      const { bridge, hostId } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
+      const limited = await paired(host, cleanup, "Limited", "read edit create-workspace run-agent");
+      // The draft store's type graph includes browser components. Keep it in the renderer test program.
+      const { createOnInstalledHost } = await vi.importActual<{
+        createOnInstalledHost(owner: RemoteHostBridge, limited: RemoteHostBridge, hostId: string, marker: string, worktrees: () => number):
+          Promise<{ workspaceId: string; chatId: string; turnId: string }>;
+      }>("../../../src/renderer/features/remote-hosts/__tests__/remote-create-journey");
+      const id = randomUUID();
+      const marker = id + "🌐".repeat((100_000 - id.length) / 4);
+      expect(Buffer.byteLength(marker)).toBe(100_000);
+      const { workspaceId, chatId, turnId } = await createOnInstalledHost(bridge, limited.bridge, hostId, marker,
+        () => host.git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length ?? 0);
+      const workspaces = await bridge.workspaces(hostId);
+      expect(workspaces).toMatchObject([{ workspaceId, repository: { repositoryId: "web" } }]);
+      const key = workspaces[0]!.key;
+      const chats = await bridge.chats(key);
+      expect(chats).toMatchObject([{ chatId, title: "Synthetic turn", agentId: "opencode" }]);
+      const live = () => bridge.content(hostId)?.live[turnId];
+      await expect.poll(() => live()?.done, { timeout: 20_000 }).toBe("end_turn");
+      const update = { sessionUpdate: "agent_message_chunk", text: "Hello" };
+      expect(live()).toMatchObject({ workspaceId, chatId, text: "Hello", updates: [update] });
+      const history = () => bridge.messages(chats[0]!.key);
+      const before = await history();
+      expect(before.entries).toMatchObject([
+        { turnId, kind: "user", text: marker }, { turnId, kind: "update", update }, { turnId, kind: "done", stopReason: "end_turn" },
+      ]);
+      expect(await limited.bridge.workspaces(hostId)).toMatchObject([{ workspaceId, key }]);
+      const denied = await limited.bridge.operate({ kind: "workspace", hostId, workspaceId }, "AGENT_PROMPT", { chatId, prompt: "denied" });
+      expect(denied).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+      expect(await history()).toEqual(before);
+      const prompts = async () => {
+        const result = await bridge.checkout(key, "checkout.read", { path: "calls.jsonl", encoding: "base64" });
+        if (!("base64" in result)) throw new Error("Expected the fixture audit");
+        return Buffer.from(result.base64, "base64").toString("utf8").trim().split("\n").map(line => JSON.parse(line)).filter(entry => entry.method === "session/prompt");
+      };
+      const sent = await prompts();
+      expect(sent).toHaveLength(1);
+      expect(sent[0].wirePrompt).toContainEqual({ type: "text", text: marker });
+      expect(readFileSync(join(host.repo, "calls.jsonl"), "utf8")).toBe("");
+      host.cli("host", "stop");
+      expect(await host.host.exit).toBe(0);
+      await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
+      const restarted = await host.start();
+      expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
+      expect(await history()).toEqual(before);
+      expect(bridge.content(hostId)?.transcripts[chatId]?.entries).toEqual(before.entries);
+      // Host shutdown may append session/close. Reconnecting must not deliver another prompt.
+      expect(await prompts()).toEqual(sent);
+      host.cli("host", "stop");
+      expect(await restarted.exit).toBe(0);
+    } finally {
+      for (const close of cleanup) close();
+      // The host installs its permission plugin in a read-only directory, even for a synthetic ACP process.
+      const plugins = join(host.profile, "data", "agent-runtimes", "opencode", "permission-defaults");
+      if (existsSync(plugins)) {
+        for (const entry of readdirSync(plugins, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name)) chmodSync(join(plugins, entry.name), 0o700);
+        }
+      }
+      host.cleanup();
+    }
+  }, 90_000);
