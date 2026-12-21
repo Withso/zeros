@@ -7,6 +7,9 @@ const MAX_CHATS = 64, MAX_PER_CHAT = 2_000;
 const chats = new Map<string, Map<string, string | null>>();
 const listeners = new Set<() => void>();
 let version = 0;
+/** Advances on every account change. A sender read started under an earlier account is never published. */
+let account = 0;
+export const chatSendersAccount = () => account;
 
 /** Ignore malformed attribution entries without rejecting the rest of the history reply. */
 export const ChatSendersSchema = z.record(z.string().min(1).max(256), z.unknown());
@@ -30,14 +33,17 @@ export function acceptChatSenders(chatKey: string, value: unknown): void {
   if (changed) { version++; for (const listener of listeners) listener(); }
 }
 
-export function acceptHistorySenders(target: CloudWorkspaceTarget, nativeChatId: string, value: unknown): void {
-  acceptChatSenders(chatKeyFor(target, nativeChatId), value);
+export function acceptHistorySenders(target: CloudWorkspaceTarget, nativeChatId: string, value: unknown, readAccount = account): void {
+  if (readAccount === account) acceptChatSenders(chatKeyFor(target, nativeChatId), value);
 }
 export function keepHistorySenders<T extends Record<string, unknown>, O>(read: (target: CloudWorkspaceTarget, op: string, params: Record<string, unknown>, options?: O) => Promise<T>) {
-  return (target: CloudWorkspaceTarget, op: string, params: Record<string, unknown>, options?: O) => read(target, op, params, options).then(result => {
-    if (result.senders !== undefined && typeof params.chatId === "string" && params.chatId) acceptHistorySenders(target, params.chatId, result.senders);
-    return result;
-  });
+  return (target: CloudWorkspaceTarget, op: string, params: Record<string, unknown>, options?: O) => {
+    const readAccount = account;
+    return read(target, op, params, options).then(result => {
+      if (result.senders !== undefined && typeof params.chatId === "string" && params.chatId) acceptHistorySenders(target, params.chatId, result.senders, readAccount);
+      return result;
+    });
+  };
 }
 
 export const chatKeyFor = (target: CloudWorkspaceTarget, nativeChatId: string) =>
@@ -52,4 +58,4 @@ export function useChatSender(chatKey: string | null | undefined, messageId: str
   return chatSender(chatKey, messageId);
 }
 /** Account change: another person's attributions never carry over. */
-export function clearChatSenders(): void { chats.clear(); version++; for (const listener of listeners) listener(); }
+export function clearChatSenders(): void { account++; chats.clear(); version++; for (const listener of listeners) listener(); }

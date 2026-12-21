@@ -55,3 +55,61 @@ describe("chat senders (team sharing phase 2, slice A)", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("chat senders across an account change", () => {
+  const key = chatKeyFor(target, "chat-7");
+  const held = () => {
+    let release!: (value: { senders: unknown }) => void;
+    const reply = new Promise<{ senders: unknown }>(resolve => { release = resolve; });
+    return { reply, release: () => release({ senders: { "msg-1": { userId: alex } } }) };
+  };
+
+  it("drops a history reply's senders when the account changed while it was read, A → B → A included", async () => {
+    for (const clears of [1, 2]) {
+      const { reply, release } = held();
+      const read = keepHistorySenders(async () => ({ messages: [], ...(await reply) }));
+      const pending = read(target, "messages.window", { chatId: "chat-7", limit: 100 });
+      for (let index = 0; index < clears; index++) clearChatSenders();
+      release();
+      // The reply still reaches the caller, whose own account fence decides whether to use it.
+      expect(await pending).toMatchObject({ senders: { "msg-1": { userId: alex } } });
+      expect(chatSender(key, "msg-1")).toBeUndefined();
+    }
+    await keepHistorySenders(async () => ({ messages: [], senders: { "msg-1": { userId: alex } } }))(target, "messages.window", { chatId: "chat-7" });
+    expect(chatSender(key, "msg-1")).toBe(alex);
+  });
+
+  it("drops a sender lookup answered after the account changed and asks again for the next account", async () => {
+    vi.useFakeTimers();
+    try {
+      const replies: Array<ReturnType<typeof held>> = [];
+      const read = vi.fn(() => { const next = held(); replies.push(next); return next.reply; });
+      lookupChatSender(target, "chat-7", "msg-1", read as never);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(read).toHaveBeenCalledOnce();
+      clearChatSenders();
+      replies[0]!.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(chatSender(key, "msg-1")).toBeUndefined();
+      // The previous account's retry cooldown does not hold back this account's lookup.
+      lookupChatSender(target, "chat-7", "msg-1", read as never);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(read).toHaveBeenCalledTimes(2);
+      replies[1]!.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(chatSender(key, "msg-1")).toBe(alex);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not send a lookup batch queued before the account changed", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async () => ({ senders: { "msg-1": { userId: alex } } }));
+      lookupChatSender(target, "chat-7", "msg-1", read as never);
+      clearChatSenders();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(read).not.toHaveBeenCalled();
+      expect(chatSender(key, "msg-1")).toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+});
