@@ -9,8 +9,6 @@ let dir: string;
 beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), "zeros-mcp-logs-")); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
-
 describe("MCP server logs on this computer", () => {
   it("keeps a bounded, redacted tail of each server's output and writes it to its own private file", async () => {
     const logs = new McpServerLogs(path.join(dir, "mcp"), { lines: 3 });
@@ -19,7 +17,7 @@ describe("MCP server logs on this computer", () => {
     err.write("npm ERR! code ENOTFOUND\nnpm ERR! auth fixture-token-1234 rejec");
     err.write("ted\nAuthorization: Bearer abc.def\n");
     out.write("ready\n");
-    await flush();
+    await logs.settled();
     const [entry] = logs.list();
     expect(entry).toMatchObject({ name: "Play wright" });
     // Only the last 3 lines; the secret and a bearer token never stay.
@@ -40,7 +38,7 @@ describe("MCP server logs on this computer", () => {
     out.write(`token ${Buffer.from("fixture-token-1234").toString("base64")}\n`);
     out.write(`body ${Buffer.from('{"token":"fixture-token-1234"}').toString("base64url")}\n`);
     out.write("Authorization: Basic YWRhOmNvcnJlY3QtaG9yc2U=\n");
-    await flush();
+    await logs.settled();
     const lines = logs.list()[0]!.log!.lines;
     expect(lines).toEqual(["token ••••", expect.stringMatching(/^body \S*••••\S*$/), "Authorization: Basic ••••"]);
     expect(lines.join("\n")).not.toContain(Buffer.from("fixture-token-1234").toString("base64url").slice(2, -2));
@@ -51,7 +49,7 @@ describe("MCP server logs on this computer", () => {
     const err = new PassThrough();
     logs.capture("playwright", [err], []);
     err.write("npm ERR! network request failed\n");
-    await flush();
+    await logs.settled();
     logs.recordFailure("playwright", "The command exited with code 1.");
     logs.recordFailure("missing", "This server is missing a saved variable. Edit the server to enter it again.");
     expect(logs.list()).toEqual([
@@ -66,7 +64,10 @@ describe("MCP server logs on this computer", () => {
     const logs = new McpServerLogs(path.join(dir, "mcp"), { fileBytes: 64 });
     const err = new PassThrough();
     logs.capture("chatty", [err], []);
-    for (let i = 0; i < 6; i++) { err.write(`line ${i} ${"x".repeat(20)}\n`); await flush(); }
+    for (let i = 0; i < 6; i++) {
+      err.write(`line ${i} ${"x".repeat(20)}\n`);
+      await logs.settled();
+    }
     const file = logs.list()[0]!.log!.path!;
     expect((await stat(file)).size).toBeLessThanOrEqual(64);
     expect((await stat(`${file}.1`)).size).toBeLessThanOrEqual(64);
@@ -79,7 +80,7 @@ describe("MCP server logs on this computer", () => {
     const err = new PassThrough();
     logs.capture("long", [err], []);
     err.write(`${"y".repeat(5000)}\n`);
-    await flush();
+    await logs.settled();
     expect(logs.list()[0]!.log).toEqual({ path: null, lines: [expect.stringMatching(/^y{500}…$/)], updatedAt: expect.any(String) });
     logs.recordFailure("a", "x"); logs.recordFailure("b", "y");
     expect(logs.list().map((entry) => entry.name)).toEqual(["a", "b"]);
@@ -90,14 +91,14 @@ describe("MCP server logs on this computer", () => {
     const err = new PassThrough();
     logs.capture("victim", [err], []);
     err.write("first\n");
-    await flush();
+    await logs.settled();
     const file = logs.list()[0]!.log!.path!;
     await rm(file);
     const target = path.join(dir, "elsewhere.txt");
     await writeFile(target, "keep\n");
     await (await import("node:fs/promises")).symlink(target, file);
     err.write("second\n");
-    await flush();
+    await logs.settled();
     expect(await readFile(target, "utf8")).toBe("keep\n");
   });
 });
