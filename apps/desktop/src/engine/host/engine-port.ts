@@ -102,6 +102,28 @@ export const hostChatChoices: HostChatChoices = {
       };
     });
   },
+  // No chat field holds it: the host's own record, removed with the chat's workspace.
+  sessionDefault: {
+    get(chatId, session) {
+      const stored = getWorkspaceMeta(chatWorkspaceId(chatId), sessionDefaultKey(chatId));
+      if (!stored) return null;
+      const kept = JSON.parse(stored) as { session?: unknown; modelId?: unknown };
+      if (typeof kept.session !== "string" || typeof kept.modelId !== "string") throw new Error("Unreadable session default.");
+      return kept.session === session ? kept.modelId : null;
+    },
+    set(chatId, session, modelId) {
+      setWorkspaceMeta(chatWorkspaceId(chatId), sessionDefaultKey(chatId), modelId === null ? "" : JSON.stringify({ session, modelId }));
+    },
+  },
+};
+
+/** The host-private key of the model a chat's provider session started on. Persisted: keep it stable. */
+const sessionDefaultKey = (chatId: string) => `host-session-default:${chatId}`;
+const chatWorkspaceId = (chatId: string) => {
+  const folder = getChat(chatId)?.folder;
+  const workspace = folder ? getWorkspaceByPath(folder)?.id : undefined;
+  if (!workspace) throw new Error("The chat has no workspace.");
+  return workspace;
 };
 
 /**
