@@ -1,7 +1,7 @@
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
+import { answersStashPage, type StashPage, base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -1703,6 +1703,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       }
       return typeof content.text === "string" && file.digest === sha256(content.text);
     }
+    case "git.stashList":
+      return answersStashPage(params, result as StashPage);
     case "git.stage":
     case "git.unstage":
       return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);

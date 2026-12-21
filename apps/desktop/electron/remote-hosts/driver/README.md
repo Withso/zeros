@@ -224,8 +224,11 @@ Stage and unstage take explicit paths and require Edit. Status covers tracked fi
 
 For optional history checks, take the full commit id from `git.log`. Only commits reachable from the workspace HEAD qualify. Blame returns commit ids and line numbers. Remote branches are locally stored tracking refs. No fetch occurs.
 
+The repository shares its Git stash stack across worktrees. With Read, `git.stashList` returns the newest metadata first, including the commit ID, date, message and current index. Its `offset` and `limit` select a page. A long message sets `messageTruncated`. The index can change between calls. Use the commit ID to recognize an entry.
+
 ```jsonl
 {"op":"read","operation":"git.log","destination":{"workspace":"<workspaceId>"},"params":{"limit":1}}
+{"op":"read","operation":"git.stashList","destination":{"workspace":"<workspaceId>"},"params":{"limit":1}}
 {"op":"read","operation":"git.show","destination":{"workspace":"<workspaceId>"},"params":{"sha":"<sha>","path":"README.md"}}
 {"op":"read","operation":"git.blame","destination":{"workspace":"<workspaceId>"},"params":{"sha":"<sha>","path":"README.md","start":1,"limit":10}}
 {"op":"read","operation":"git.changeCounts","destination":{"workspace":"<workspaceId>"}}

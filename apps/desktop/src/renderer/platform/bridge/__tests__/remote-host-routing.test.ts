@@ -435,6 +435,23 @@ describe("typed remote reads", () => {
     await expect(malformed.instance.diff(remoteKey)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "invalid-response" });
   });
 
+  it("only accepts the requested page of stashes on the selected host", async () => {
+    const entry = { index: 1, ref: "stash@{1}", sha: "a".repeat(40), message: "Saved", date: 123000 };
+    const result = { stashes: [entry], truncated: false };
+    const read = vi.fn(async () => ({ ok: true, result }));
+    const { instance } = bridge({ commands: commands({ read }) });
+    const page = { offset: 1, limit: 1 };
+    await expect(instance.checkout(remoteKey, "git.stashList", page)).resolves.toEqual(result);
+    expect(read).toHaveBeenCalledWith(HOST_A, "git.stashList", { kind: "workspace", hostId: HOST_A, workspaceId: WS }, page);
+    await expect(instance.checkout(remoteKey, "git.stashList", { limit: 201 })).rejects.toMatchObject({ reason: "invalid-params" });
+    expect(read).toHaveBeenCalledOnce();
+    await expect(instance.checkout(remoteKey, "git.stashList", {})).rejects.toMatchObject({ reason: "invalid-response" });
+    for (const extra of [{ ref: "stash@{0}" }, { sha: "HEAD" }, { path: "secret" }]) {
+      read.mockResolvedValueOnce({ ok: true, result: { ...result, stashes: [{ ...entry, ...extra }] } });
+      await expect(instance.checkout(remoteKey, "git.stashList", page)).rejects.toMatchObject({ reason: "invalid-response" });
+    }
+  });
+
   it("validates checkout and terminal reads under one qualified workspace without generic dispatch", async () => {
     const read = vi.fn(async () => ({ ok: true, result: {} as unknown }));
     const { instance } = bridge({ commands: commands({ read }) });

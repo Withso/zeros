@@ -66,6 +66,7 @@ export const checkoutReads = {
   "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
+  "git.stashList": page,
   "git.branches": empty,
   "git.tagList": empty,
 };
@@ -144,9 +145,26 @@ export const checkoutReadResults = {
     commits: z.array(z.strictObject({ sha: oid, subject: z.string().max(1024) })).max(MAX_ENTRIES),
     truncated: z.boolean(),
   }),
+  "git.stashList": z.strictObject({
+    stashes: z.array(z.strictObject({
+      index: count, ref: z.string().max(20), sha: oid, date: count, message: z.string().max(1024),
+      messageTruncated: z.literal(true).optional(),
+    }).refine(row => row.ref === `stash@{${row.index}}`)).max(MAX_ENTRIES),
+    truncated: z.boolean(),
+  }),
   "git.branches": names,
   "git.tagList": names,
 } satisfies Record<keyof typeof checkoutReads, z.ZodType>;
+
+export type StashPage = z.infer<(typeof checkoutReadResults)["git.stashList"]>;
+
+export function answersStashPage(params: unknown, { stashes, truncated }: StashPage) {
+  const request = page.safeParse(params ?? {});
+  if (!request.success) return false;
+  const { offset = 0, limit = MAX_ENTRIES } = request.data;
+  return stashes.length <= limit && (!truncated || stashes.length === limit) &&
+    stashes.every((row, i) => row.index === offset + i);
+}
 
 export const checkoutWriteResults = {
   // `conflicted`: the merge stopped with HEAD unchanged and these paths unmerged.
