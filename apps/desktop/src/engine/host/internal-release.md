@@ -30,7 +30,7 @@ Run `node scripts/check-internal-release.mjs --standalone` on each build platfor
 
 From a clean checkout on Apple silicon run `ZEROS_CHANNEL=dev node scripts/electron-builder-run.mjs --dev-dir` for an offline package. Append `--env <slot>/<lease>` to build for an authorized Dev preview. The output is an ad hoc signed directory build under `.tmp/dev-desktop/mac-arm64/`. It has its own Dev identity and URL scheme. It cannot publish or update a release channel.
 
-The app attaches to the independent Dev profile. Closing windows and quitting the client preserve the engine. To check or stop it, use the same macOS account and instance as the app.
+The app and its bundled CLI share an independent Dev profile. It has its own settings, login, workspaces and Chromium session, separate from hosted development checkouts. Start with the app, or run `"$ENGINE" engine start` in a terminal first using the executable below. Both orders use the same preview configuration. Closing windows and quitting the client preserve the engine. To check or stop it, use the same macOS account and instance as the app.
 
 ```sh
 ENGINE=".tmp/dev-desktop/mac-arm64/Zeros Dev.app/Contents/Resources/zeros-engine"
@@ -68,7 +68,9 @@ node "$INSTALL/zeros.cjs" update "$NEXT_PACKAGE"
 node "$INSTALL/zeros.cjs" build-version
 ```
 
-The installer verifies the platform, architecture, issuer, inventory, file sizes and digests. It stages a complete directory before making its version visible. It refuses equal and older versions. Previous versions remain on disk until uninstall. An incomplete staging directory, a damaged current version or an unknown file requires operator inspection. Never repair by deleting the newest version to force a downgrade.
+The installer verifies the platform, architecture, issuer, inventory, file sizes and digests. It stages a complete directory before making its version visible. It refuses equal and older versions. Previous versions remain on disk until uninstall.
+
+After an interruption, run `build-version` to check which release is active. A private `.stage-<UUID>` folder containing only regular package files can remain while the previous release runs or the update retries. No files in it are executed or reused. Inspect any leftover folder before uninstall, which refuses to remove unfinished work. A damaged current version or an unknown entry stops launch for inspection. Never delete the newest version to force a downgrade.
 
 Zeros services that run from this installation (`zeros host service` today) are handled by `update` itself; it finds them by their label prefix and the launcher their definition runs:
 1. It checks the running hosts’ profile databases and migration records before stopping any service. A missing or unreadable profile defers the update. For a running host, the launcher requests an idle stop through the private owner channel. Active turns, terminals, sign-ins and unfinished requests defer the update. A host that cannot confirm idle must be stopped manually when its work is done. The owner channel checks the boot ID and pauses new requests in the same step that accepts the stop. The supervisor exits on normal shutdown. A different boot must confirm idle independently. Each supervisor exits normally, so no service manager restarts it.

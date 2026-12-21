@@ -15,7 +15,8 @@ const code = ts.transpileModule(fs.readFileSync(new URL("../internal-installer.t
 }).outputText;
 const load = createRequire(import.meta.url);
 
-function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-lock" | "install-lock" | "none") {
+function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-lock" | "install-lock" | "none" |
+    "full" | "partial" | "unexpected" | "indirect" | "uninstall-partial") {
   const dir = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "zeros-publication-")));
   onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "installation"), source = join(dir, "package"), target = join(root, "build-2");
@@ -34,12 +35,25 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
   }
   release(join(root, "build-1"), 1);
   release(source, 2);
+  const stage = join(root, ".stage-3406cac0-b22a-4372-853c-e49c569697f9");
+  if (fault === "partial" || fault === "unexpected" || fault === "uninstall-partial") {
+    fs.mkdirSync(stage, { mode: 0o700 });
+    fs.writeFileSync(join(stage, fault === "unexpected" ? "keep" : "host.cjs"), "partial");
+  }
+  if (fault === "indirect") fs.symlinkSync(source, stage, "junction");
   const rejected = join(root, "rejected-build");
   if (fault === "record") fs.writeFileSync(rejected, JSON.stringify({ version: 1, at: new Date().toISOString() }));
   const fail = () => { throw new Error("injected failure"); };
   const modules: Record<string, unknown> = {
     "node:fs": {
       ...fs,
+      writeFileSync(fd: number, bytes: Buffer) {
+        if (fault === "full" && bytes.toString() === "host.cjs") {
+          fs.writeFileSync(fd, bytes.subarray(0, 2));
+          throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        }
+        fs.writeFileSync(fd, bytes);
+      },
       renameSync(from: string, to: string) {
         if (fault === "before") fail();
         fs.renameSync(from, to);
@@ -63,15 +77,30 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "./internal-service-update": { UpdateRefused, serviceAwareUpdate: (_root: string, publish: () => PublishedVersion) => publish().version },
   };
   const launcher = join(root, "zeros.cjs");
-  const cli = { argv: ["node", launcher, "update", source], versions: { node: "24" }, platform: "linux", arch: process.arch, exitCode: 0 };
+  const argv = fault === "uninstall-partial" ? ["node", launcher, "uninstall"] : ["node", launcher, "update", source];
+  const cli = { argv, versions: { node: "24" }, platform: "linux", arch: process.arch, exitCode: 0 };
   const output: string[] = [];
   runInNewContext(code, {
     __filename: launcher, __ZEROS_INTERNAL_ISSUER__: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
     process: cli, exports: {}, Buffer, console: { log() {}, error: (line: string) => output.push(line) },
     require: (id: string) => modules[id] ?? load(id),
   });
-  return { exit: cli.exitCode, published: fs.existsSync(target), output: output.join("\n") };
+  return { exit: cli.exitCode, published: fs.existsSync(target), output: output.join("\n"),
+    entries: fs.readdirSync(root), oldBuild: fs.existsSync(join(root, "build-1", "release.json")),
+    partial: fs.existsSync(join(stage, "host.cjs")) ? fs.readFileSync(join(stage, "host.cjs"), "utf8") : null };
 }
+
+it("keeps the previous install runnable after a short write fills the disk", () => {
+  expect(update("full")).toMatchObject({ exit: 1, published: false, oldBuild: true, entries: ["build-1"] });
+});
+
+it("can retry an interrupted update without executing or deleting its unfinished files", () => {
+  expect(update("partial")).toMatchObject({ exit: 0, published: true, partial: "partial", oldBuild: true });
+});
+
+it.each(["unexpected", "indirect", "uninstall-partial"] as const)("does not trust or remove unverified staging content (%s)", fault => {
+  expect(update(fault)).toMatchObject({ exit: 1, oldBuild: true, published: false });
+});
 
 it.each(["rename", "sync", "record", "stat", "run-lock", "install-lock"] as const)("signals uncertain publication with exit 8 after failure at %s", fault => {
   expect(update(fault)).toMatchObject({ published: true, exit: 8, output: expect.stringMatching(/version 2/i) });

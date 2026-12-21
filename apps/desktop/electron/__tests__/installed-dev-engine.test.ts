@@ -18,5 +18,5 @@ it("boots the packaged Dev profile in its stable root even if opened from a repo
   vi.stubEnv("HOME", home);
   vi.stubEnv("ZEROS_CHANNEL", "dev");
   const { defaultProjectRoot } = await import("../sidecar");
-  expect(defaultProjectRoot()).toBe(path.join(home, ".zeros-dev", "default-project"));
+  expect(defaultProjectRoot()).toBe(path.join(home, ".zeros-dev-_installed", "default-project"));
 });

@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { schemeForChannel, type Channel } from "../../apps/desktop/src/engine/runtime";
 import { packagingPlan } from "../electron-builder-run.mjs";
+import { installedDevEngineEnvironment } from "../installed-dev-engine.mjs";
 import { PREVIEW_APP_ORIGIN, PREVIEW_API_ORIGIN, PREVIEW_DESKTOP_CLIENT_ID, PREVIEW_WEB_CLIENT_ID } from "../dev-preview-profile.mjs";
 
 function sign(channel: Channel, baseScheme = "zeros", signed = false, id = "com.zeros.dev") {
@@ -120,9 +121,30 @@ describe("internal Dev Mac directory", () => {
     expect(fetchConfig).toHaveBeenCalledWith(`${preview.VITE_CONTROL_PLANE_URL}/auth/desktop/dev-config`, expect.anything());
     expect(env).toMatchObject({ ...source, ...preview, ...relay, ZEROS_CLOUD_WORKSPACES_ENABLED: "true" });
     expect(env).not.toHaveProperty("ZEROS_INTERNAL_DIRECT_HOSTS");
+    expect(installedDevEngineEnvironment({ ...env, ZEROS_REQUIRE_ACCOUNT: "0", ZEROS_ACCOUNT_JWT_SECRET: "ignored" }))
+      .toEqual({
+        ZEROS_CONTROL_PLANE_URL: preview.VITE_CONTROL_PLANE_URL,
+        ZEROS_REQUIRE_ACCOUNT: "1", ZEROS_ACCOUNT_JWT_CONTRACT: "zeros-access-v1",
+        ZEROS_ACCOUNT_JWT_ISS: preview.AUTH_ISSUER, ZEROS_ACCOUNT_JWT_AUD: preview.AUTH_AUDIENCE,
+        ZEROS_ACCOUNT_JWT_CLIENT_ID: preview.AUTH_DESKTOP_CLIENT_ID, ZEROS_ACCOUNT_JWT_JWKS_URL: preview.AUTH_JWKS_URL,
+        ZEROS_ACCOUNT_JWT_SECRET: "", ZEROS_ACCOUNT_JWT_PUBLIC_KEY: "", ZEROS_ACCOUNT_JWT_ISSUER: "", ZEROS_ACCOUNT_JWT_SKEW: "",
+      });
+    expect(() => installedDevEngineEnvironment({ ...env, VITE_CONTROL_PLANE_URL: "https://api.zeros.build" })).toThrow();
+    expect(() => installedDevEngineEnvironment({ ...env, AUTH_AUDIENCE: "other" })).toThrow();
     await expect(packagingPlan(args, source, async () => config({ ...preview, VITE_CONTROL_PLANE_URL: PREVIEW_API_ORIGIN })))
       .rejects.toThrow(/control_plane_origin/);
     await expect(packagingPlan(args, { ...source, ...relay, ZEROS_INTERNAL_DIRECT_HOSTS: "1" }, fetchConfig)).rejects.toThrow(/Choose one/);
+  });
+
+  it("keeps a standalone offline owner offline despite build shell settings", async () => {
+    const { env } = await packagingPlan(["--dev-dir"], source);
+    const settings = installedDevEngineEnvironment({ ...env,
+      ZEROS_CONTROL_PLANE_URL: "https://other.example", ZEROS_ACCOUNT_JWT_ISS: "https://other.example" });
+    expect(settings).toMatchObject({
+      ZEROS_REQUIRE_ACCOUNT: "1", ZEROS_CONTROL_PLANE_URL: "https://control.invalid",
+      ZEROS_ACCOUNT_JWT_ISS: "", ZEROS_ACCOUNT_JWT_JWKS_URL: "", ZEROS_ACCOUNT_JWT_SECRET: "",
+    });
+    expect(Object.values(settings)).not.toContain("https://other.example");
   });
 
   it.each([[], ["--mac"], ["--dev-dir", "--publish", "always"], ["--dev-dir", "--env", "../other"], ["--dev-dir", "-c.appId=com.zeros"]])(

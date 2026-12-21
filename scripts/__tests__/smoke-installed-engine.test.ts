@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -57,11 +57,22 @@ describe("installed Mac engine rehearsal", () => {
       vi.stubEnv(name, "inherited");
     const first = profile(), second = profile();
     expect(first.env).toMatchObject({ ZEROS_ISOLATE: "1", ZEROS_ENGINE_BASE_PORT: "31300" });
+    if (process.platform !== "darwin") expect(first.env).not.toHaveProperty("CFFIXED_USER_HOME");
+    expect(first.data.startsWith(first.env.HOME + "/")).toBe(true);
     expect(Object.values(first.env)).not.toContain("inherited");
     expect(first.env.HOME).not.toBe(second.env.HOME);
     expect(first.env.ZEROS_INSTANCE).not.toBe(second.env.ZEROS_INSTANCE);
-    expect(first.data.startsWith(first.env.HOME + "/")).toBe(true);
     expect(basename(first.project)).toBe("default-project");
+  });
+
+  it("separates installed Mac storage while letting Core Foundation find the GUI account's Keychain", () => {
+    const { env } = profile();
+    const root = join(env.HOME, "..");
+    const mac = isolatedEnvironment(root, 31300, "darwin");
+    expect(mac.env.CFFIXED_USER_HOME).toBe(userInfo().homedir);
+    expect(mac.env.HOME).not.toBe(mac.env.CFFIXED_USER_HOME);
+    expect(mac.data).toBe(join(mac.env.HOME, "Library", "Application Support", "com.zeros.dev._installed." + mac.env.ZEROS_INSTANCE));
+    expect(mac.project).toBe(join(mac.env.HOME, ".zeros-dev-_installed." + mac.env.ZEROS_INSTANCE, "default-project"));
   });
 
   it("requires matching service lock, discovery, health and renderer identity", () => {

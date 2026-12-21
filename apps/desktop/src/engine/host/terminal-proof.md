@@ -25,7 +25,7 @@ ZEROS_TEST_OLD_BWRAP=/usr/bin/bwrap pnpm test:git \
   apps/desktop/src/engine/host/__tests__/bubblewrap-setting.test.ts
 ```
 
-Check for zero skips. Only the test harness reads these switches. With the executable unset, the controller exercises the denied path instead. With `ZEROS_TEST_CLAUDE_SDK=1` the child-workspace test also runs a Claude Code session on the host against a synthetic loopback API, with no login and no external model request.
+The stock Ubuntu command exercises all three 0.6.1 cases and skips four modern-only cases. Run the modern command separately on a supported host. Only the test harness reads these switches. With the executable unset, the controller exercises the denied path instead. With `ZEROS_TEST_CLAUDE_SDK=1` the child-workspace test also runs a Claude Code session on the host against a synthetic loopback API, with no login and no external model request.
 
 ## macOS
 
@@ -41,7 +41,7 @@ Expect four passes and one non-Mac case skipped. The checks cover the controllin
 
 ## Windows
 
-Use a disposable x64 guest with ConPTY and .NET Framework 4.8, signed in as an ordinary account without administrator rights. Build the internal host package in this checkout, which compiles the reviewed helper with the Framework compiler, and test the `terminal.exe` it ships. Never substitute a downloaded executable. Run in PowerShell without changing TEMP or preparing a folder.
+Use a disposable x64 guest with Node 24, ConPTY and .NET Framework 4.8, signed in as an ordinary account without administrator rights. Build the internal host package in this checkout, which compiles the reviewed helper with the Framework compiler, and test the `terminal.exe` it ships. Never substitute a downloaded executable. Run in PowerShell without changing TEMP or preparing a folder.
 
 ```powershell
 $pkg = Join-Path $env:USERPROFILE ("zeros-host-" + [guid]::NewGuid().ToString("N"))
@@ -57,7 +57,7 @@ try {
 }
 ```
 
-Expect four passes and one non-Windows case skipped. The profiles are made in `%USERPROFILE%` as `host init` makes one. The helper serves only a checkout inside the `workspaces` folder of a host profile that is owned by this account and admits only it. It refuses any other folder, including a profile whose access list another account was added to, without changing an access list. For each terminal it creates a temporary AppContainer, grants it access to the checkout, protects the Git link and runs the shell in a job object. Closing the terminal or stopping the host ends the shell, removes that grant and deletes the container. Check that no helper, test folder or `Zeros.Workspace.*` container remains. This covers the terminal and engine port. Windows agent tools and a cross-machine terminal are separate checks.
+Expect six passes and one non-Windows case skipped. The profiles are made in `%USERPROFILE%` as `host init` makes one. The helper serves only a checkout inside the `workspaces` folder of a host profile that is owned by this account and admits only it. It refuses other folders without changing their access lists. For each terminal it creates a temporary AppContainer, grants it access to the checkout, protects the Git link and runs the shell in a job object. Closing a terminal must remove its grant and container while preserving inheritance flags, permission changes and any second terminal's access. Check that no helper, test folder or `Zeros.Workspace.*` container remains. Windows agent tools and a cross-machine terminal are separate checks.
 
 ## Claude Code session on Linux or macOS
 

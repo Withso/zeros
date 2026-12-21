@@ -119,8 +119,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
   it("without --disable-userns, starts Bubblewrap with the user namespace filter on descriptor 3 instead, and without --size when it lacks that too", async () => {
     const dir = folder();
     const stock = bubblewrap(dir, "0.6.1", `[ "$1" = --help ] && { printf '    --seccomp FD   Load and use seccomp rules from FD\\n'; exit 0; }
-cat <&3 > "$0.filter"
-${passThrough}`);
+cat <&3 > "$0.filter"`);
     expect(await linuxTerminalReadiness(() => stock)).toBe(
       `Isolated terminals are unavailable on this host: Bubblewrap at ${stock} couldn't start an isolated shell. Check that this account may create ` +
       "user namespaces, and that /usr/bin/python3, /usr/bin/script and /bin/bash are installed, then restart the host. Files, Git and chats keep working.");

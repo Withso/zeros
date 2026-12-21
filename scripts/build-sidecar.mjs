@@ -78,6 +78,10 @@ mkdirSync(binariesDir, { recursive: true });
 const outfile = resolve(binariesDir, `zeros-engine-${mapping.rustTriple}`);
 const cloudWorkspacesEnabled =
   process.env.ZEROS_CLOUD_WORKSPACES_ENABLED === "true";
+const installedDev = process.env.ZEROS_CHANNEL === "dev" && process.env.ZEROS_LOCAL_DEVELOPMENT !== "1";
+const devEngine = installedDev
+  ? (await import("./installed-dev-engine.mjs")).installedDevEngineEnvironment(process.env)
+  : null;
 
 // NOT .join(" ") into a shell. `entry` and `outfile` are absolute paths derived
 // from the checkout location, so a repo cloned to a path containing a space
@@ -100,7 +104,9 @@ const cmdArgs = [
   "--define",
   "__ZEROS_HOST_FIXTURE_KEYS_BAKED__=false",
   "--define",
-  `__ZEROS_INSTALLED_DEV_PROFILE__=${process.env.ZEROS_CHANNEL === "dev" && process.env.ZEROS_LOCAL_DEVELOPMENT !== "1"}`,
+  `__ZEROS_INSTALLED_DEV_PROFILE__=${installedDev}`,
+  "--define",
+  `__ZEROS_INSTALLED_DEV_ENGINE__=${JSON.stringify(devEngine)}`,
   "--outfile",
   outfile,
 ];

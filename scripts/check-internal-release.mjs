@@ -1,6 +1,6 @@
 // A throwaway issuer and clean consumer. No provider login or checkout in the install path.
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +51,8 @@ const invoke = (script, args, expectSuccess) => {
   const child = spawnSync(binary, [...argv, ...args], {
     cwd: dir, env: consumer, encoding: "utf8", timeout: 120_000,
   });
-  assert.equal(child.status, expectSuccess ? 0 : 1, args[0]);
+  const action = args[0] === root ? "install" : args[0];
+  assert.equal(child.status, expectSuccess ? 0 : 1, action + " exit status");
   return child.stdout + child.stderr;
 };
 try {
@@ -68,7 +69,11 @@ try {
     assert.equal(spawnSync("node", ["--version"], { cwd: dir, env: consumer }).error?.code, "ENOENT");
     const install = join(a, windows ? "install.ps1" : "install");
     for (const name of [node, "manager.cjs", "NODE-LICENSE", command]) {
-      withDamagedFile(join(a, name), () => invoke(install, [root], false));
+      withDamagedFile(join(a, name), () => {
+        const output = invoke(install, [root], false);
+        assert.match(output, name === node || name === "manager.cjs"
+          ? /Cannot verify the Zeros launcher/ : /Internal host unavailable/, "Damaged " + name);
+      });
       assert.equal(existsSync(root), false, "Rejected invalid " + name + " before installation");
     }
     const nextInstaller = join(b, windows ? "install.ps1" : "install");
@@ -82,7 +87,7 @@ try {
     invoke(install, [root], false);
     assert.equal(existsSync(root), false);
     writeFileSync(receipt, record);
-    invoke(install, [root], true);
+    assert.match(invoke(install, [root], true), /Installed internal host version 1/);
     withDamagedFile(join(root, node), () => {
       assert.match(invoke(installed, ["--help"], false), /Cannot verify the Zeros launcher/);
     });
@@ -101,8 +106,20 @@ try {
   invoke(installed, ["update", b], false);
   assert.match(run("build-version"), /version 1/);
   writeFileSync(file, body);
+  const interrupted = join(root, ".stage-" + randomUUID());
+  if (!windows) {
+    mkdirSync(interrupted, { mode: 0o700 });
+    writeFileSync(join(interrupted, "host.cjs"), "partial", { flag: "wx" });
+    assert.match(run("build-version"), /version 1/);
+    assert.match(run("--help"), /Zeros internal CLI/);
+    invoke(installed, ["uninstall"], false);
+  }
   run("update", b);
   assert.match(run("build-version"), /version 2/);
+  if (!windows) {
+    assert.equal(readFileSync(join(interrupted, "host.cjs"), "utf8"), "partial");
+    rmSync(interrupted, { recursive: true });
+  }
   // Exercise a long temporary root like a macOS user's private temp folder.
   // The host fixture still needs a profile short enough for its Unix sockets.
   const smokeRoot = process.platform === "win32" ? dir : join(dir, "installed host with a deliberately long temporary folder");
@@ -147,6 +164,9 @@ try {
     assert.equal(existsSync(join(root, name)), false, name);
   assert.equal(readFileSync(profile, "utf8"), "untouched");
   console.log("Verified", standalone ? "standalone" : "managed", "install, signer, native integrity, update, downgrade refusal, roll-back and uninstall on", process.platform);
+} catch (error) {
+  console.error("Release check failed", error.code, error instanceof assert.AssertionError ? error.message : "");
+  throw error;
 } finally {
   rmSync(dir, { force: true, recursive: true, maxRetries: 3 });
 }

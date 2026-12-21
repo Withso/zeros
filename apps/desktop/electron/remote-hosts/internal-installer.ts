@@ -85,9 +85,13 @@ function checked(dir: string, item: { name: string; bytes: number; digest: strin
   return data;
 }
 
-function save(path: string, data: Buffer, executable = false) {
+function save(path: string, data: Buffer, executable = false, created?: string[]) {
   const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_CREAT | constants.O_EXCL, executable ? 0o700 : 0o600);
-  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+  try {
+    created?.push(path);
+    writeFileSync(fd, data);
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
 }
 
 function publish(root: string, from: string, release: ReturnType<typeof inspect>, current: number, owned: () => void,
@@ -107,11 +111,10 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
   const created: string[] = [];
   try {
     for (const item of files) {
-      save(join(staging, item.name), checked(from, item), ["spawn-helper", "terminal.exe", "claude", "codex", "cursor-rg", "cursor-sandbox"].includes(item.name));
-      created.push(item.name);
+      const executable = ["spawn-helper", "terminal.exe", "claude", "codex", "cursor-rg", "cursor-sandbox"].includes(item.name);
+      save(join(staging, item.name), checked(from, item), executable, created);
     }
-    save(join(staging, "release.json"), record);
-    created.push("release.json");
+    save(join(staging, "release.json"), record, false, created);
     if (!windows) syncDirectory(staging);
     inspect(staging, true);
     requireStaging();
@@ -122,7 +125,7 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
   } catch (error) {
     requireStaging();
     delete publication.version;
-    for (const file of created) unlinkSync(join(staging, file));
+    for (const file of created) unlinkSync(file);
     rmdirSync(staging);
     throw error;
   }
@@ -130,11 +133,23 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
   return version;
 }
 
-function installedVersions(root: string) {
+// An interrupted publish can leave a private staging directory. Never load or delete its contents.
+function unfinished(root: string, name: string) {
+  if (!name.startsWith(".stage-") || !z.uuidv4().safeParse(name.slice(7)).success) return false;
+  const dir = join(root, name);
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || realpathSync.native(dir) !== dir) throw unavailable();
+  if (windows) assertWindowsStorage(dir, []);
+  else if (stat.uid !== lstatSync(root).uid || (stat.mode & 0o077)) throw unavailable();
+  return readdirSync(dir, { withFileTypes: true }).every(entry =>
+    entry.isFile() && (entry.name === "release.json" || names.safeParse(entry.name).success));
+}
+
+function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
   const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, ...bootstrapNames];
-  const versions = entries.filter(name => !fixed.includes(name)).map(name => {
+  const versions = entries.filter(name => !fixed.includes(name) && (removing || !unfinished(root, name))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -284,7 +299,7 @@ function main(args: string[]) {
       if (!windows) syncDirectory(root);
       return console.log("Installed internal host version", version);
     }
-    const { versions, latest, dir } = installedVersions(root);
+    const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
     if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
     // Pairing approval must reach the host that already holds run.lock.

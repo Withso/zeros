@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "../../runtime-mode";
+import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import { channel, type Channel } from "../../../src/engine/runtime";
 import { currentRoot, spawnEngine } from "../../sidecar";
 import { emitEvent, getMainWindow, suspendLocalNavigation, takePendingLocalNavigation } from "../events";
@@ -139,14 +140,12 @@ export const appSettingSet: CommandHandler = async (args) => {
   setAppSetting(key, value);
 };
 
-/** Restart the engine in place so a settings change that only takes effect at
- *  engine startup is applied without a full app relaunch. Respawns at the CURRENT
- *  root and emits `engine-restarted` so the renderer's bridge drops its cached
- *  port and reconnects (use-bridge.tsx already listens). Returns the new port, or
- *  null when no engine root is bound yet (apply-on-next-launch). */
+/** Only a desktop-owned engine can be replaced by the renderer's restart command. */
 export const engineRestart: CommandHandler = async () => {
   const root = currentRoot();
   if (!root) return null;
+  if (installedDevProfile())
+    throw new Error("Finish active work, quit Zeros Dev, run zeros-engine engine stop, then reopen the app.");
   const port = await spawnEngine(root);
   emitEvent("engine-restarted", port);
   return port;

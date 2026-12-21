@@ -15,16 +15,26 @@ it.skipIf(process.platform === "win32")("does not open a Windows terminal throug
 const helper = process.env.ZEROS_TEST_WINDOWS_PTY;
 
 describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for an installed host", () => {
-  function powershell(script: string, path: string) {
+  /** Each path's whole security descriptor (owner, group, DACL with its control flags), in one PowerShell run. */
+  function descriptors(paths: string[]): string[] {
     const system = process.env.SystemRoot!;
+    const script = "$ErrorActionPreference = 'Stop'; foreach ($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { " +
+      "$s = if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }; " +
+      "[Console]::Out.WriteLine($s.GetSecurityDescriptorSddlForm('Owner, Group, Access')) }";
     return execFileSync(join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", input: path, windowsHide: true }).trim();
+      ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", input: JSON.stringify(paths), windowsHide: true })
+      .trim().split(/\r?\n/);
   }
-  const sddl = (path: string) => powershell(
-    "$p = [Console]::In.ReadToEnd(); if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p).Sddl } else { [IO.File]::GetAccessControl($p).Sddl }", path);
+  const snapshot = (paths: string[]) => Object.fromEntries(descriptors(paths).map((sddl, i) => [paths[i]!, sddl]));
+  /** Every entry below `root`, folders before their contents. */
+  const tree = (root: string): string[] => [root, ...readdirSync(root, { withFileTypes: true })
+    .flatMap(entry => entry.isDirectory() ? tree(join(root, entry.name)) : [join(root, entry.name)])];
+  /** An AppContainer package SID, as each terminal's temporary container has. */
+  const PACKAGE = /S-1-15-2-[0-9-]+/;
+  const packages = (sddl: string) => sddl.match(new RegExp(PACKAGE, "g")) ?? [];
   const containers = () => {
-    const packages = join(process.env.LOCALAPPDATA!, "Packages");
-    return existsSync(packages) ? readdirSync(packages).filter(name => name.toLowerCase().startsWith("zeros.workspace.")) : [];
+    const folder = join(process.env.LOCALAPPDATA!, "Packages");
+    return existsSync(folder) ? readdirSync(folder).filter(name => name.toLowerCase().startsWith("zeros.workspace.")) : [];
   };
 
   /** A folder in the account's own profile, with the access list Windows gives it there. */
@@ -35,11 +45,13 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
   }
 
   /** A checkout where an installed host keeps one: `<profile>\workspaces\<repository>\<workspace>`. */
-  function checkout(parent: string) {
+  function checkout(parent: string, metadata = ".git") {
     const root = join(parent, "workspaces", "web", randomUUID());
     mkdirSync(root, { recursive: true });
-    writeFileSync(join(root, ".git"), "private-metadata");
+    writeFileSync(join(root, metadata), "private-metadata");
     writeFileSync(join(root, "README.md"), "inside-sentinel");
+    mkdirSync(join(root, "src", "deep"), { recursive: true });
+    writeFileSync(join(root, "src", "deep", "index.txt"), "nested");
     return root;
   }
 
@@ -50,13 +62,14 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     return { pool, owner };
   }
 
-  it("opens in a host checkout of a private profile in the user's own folder, stays inside it, and restores its access lists", async () => {
+  it("opens in a host checkout of a private profile in the user's own folder, stays inside it, and leaves every descriptor as it was", async () => {
     const before = containers();
     const profile = join(ordinaryFolder(), "Zeros Host");
     createPrivateWindowsProfile(profile);
     const root = checkout(profile);
     writeFileSync(join(profile, "outside.txt"), "outside-sentinel");
-    const original = { root: sddl(root), git: sddl(join(root, ".git")), profile: sddl(profile) };
+    const watched = [profile, join(profile, "workspaces"), ...tree(root)];
+    const original = snapshot(watched);
     const { pool, owner } = terminals();
     let allowed = true;
     const { terminalId } = await pool.open(owner, root, { cols: 100, rows: 30 }, () => allowed);
@@ -64,10 +77,18 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     const output = () => pool.list(owner, { terminalId }).output;
     write("type README.md\r");
     await expect.poll(output, { timeout: 5000 }).toContain("inside-sentinel");
+    const granted = snapshot(tree(root));
+    // Every existing entry but the Git link carries one grant for the same container; the link denies it.
+    const sid = packages(granted[root]!)[0]!;
+    expect(sid).toMatch(PACKAGE);
+    for (const [path, sddl] of Object.entries(granted)) expect(packages(sddl), path).toEqual([sid]);
+    expect(granted[join(root, ".git")]).toContain(`(D;;FA;;;${sid})`);
     pool.control(owner, { operation: "PTY_RESIZE", params: { terminalId, cols: 115, rows: 35 } });
-    write("type ..\\..\\..\\outside.txt\rtype .git\recho wrong > ..\\..\\..\\outside.txt\recho wrong > .git\recho result>proof.txt\r");
+    write("type ..\\..\\..\\outside.txt\rtype .git\recho wrong > ..\\..\\..\\outside.txt\recho wrong > .git\r" +
+      "mkdir made\\inner\recho made>made\\inner\\new.txt\recho result>proof.txt\r");
     await expect.poll(() => { try { return readFileSync(join(root, "proof.txt"), "utf8").trim(); } catch { return ""; } },
       { timeout: 5000 }).toBe("result");
+    expect(readFileSync(join(root, "made", "inner", "new.txt"), "utf8").trim()).toBe("made");
     expect(output()).not.toContain("outside-sentinel");
     expect(output()).not.toContain("private-metadata");
     expect(readFileSync(join(profile, "outside.txt"), "utf8")).toBe("outside-sentinel");
@@ -75,16 +96,19 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     allowed = false;
     expect(pool.list(owner, {})).toEqual({ terminals: [] });
     await pool.stop();
-    expect({ root: sddl(root), git: sddl(join(root, ".git")), profile: sddl(profile) }).toEqual(original);
+    expect(snapshot(watched)).toEqual(original);
+    // What the shell made inherited the grant; none of it remains.
+    const made = [join(root, "made"), join(root, "made", "inner"), join(root, "made", "inner", "new.txt"), join(root, "proof.txt")];
+    for (const [path, sddl] of Object.entries(snapshot(made))) expect(packages(sddl), path).toEqual([]);
     expect(containers()).toEqual(before);
   }, 60_000);
 
-  it("ends a busy shell when the terminal is closed, then restores its access lists", async () => {
+  it("ends a busy shell when the terminal is closed, then leaves every descriptor as it was", async () => {
     const before = containers();
     const profile = join(ordinaryFolder(), "Zeros Host");
     createPrivateWindowsProfile(profile);
     const root = checkout(profile);
-    const original = { root: sddl(root), git: sddl(join(root, ".git")) };
+    const original = snapshot(tree(root));
     const { pool, owner } = terminals();
     const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 25 }, () => true);
     pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: "echo started>busy.txt & for /L %i in (1,0,2) do @rem\r" } });
@@ -92,8 +116,57 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     pool.control(owner, { operation: "PTY_KILL", params: { terminalId } });
     await pool.stop();
     expect(pool.activeForUpdate).toBe(false);
-    expect({ root: sddl(root), git: sddl(join(root, ".git")) }).toEqual(original);
+    expect(snapshot(Object.keys(original))).toEqual(original);
+    expect(packages(descriptors([join(root, "busy.txt")])[0]!)).toEqual([]);
     expect(containers()).toEqual(before);
+  }, 60_000);
+
+  it("keeps a second terminal's access and mixed-case Git link protection when the first closes", async () => {
+    const before = containers();
+    const profile = join(ordinaryFolder(), "Zeros Host");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile, ".Git");
+    const original = snapshot(tree(root));
+    const { pool, owner } = terminals();
+    const first = (await pool.open(owner, root, { cols: 80, rows: 25 }, () => true)).terminalId;
+    const second = (await pool.open(owner, root, { cols: 80, rows: 25 }, () => true)).terminalId;
+    const write = (terminalId: string, data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
+    const both = packages(descriptors([root])[0]!);
+    expect(new Set(both).size).toBe(2);
+    pool.control(owner, { operation: "PTY_KILL", params: { terminalId: first } });
+    await expect.poll(() => packages(descriptors([root])[0]!).length, { timeout: 10_000 }).toBe(1);
+    const left = snapshot(Object.keys(original));
+    const sid = packages(left[root]!)[0]!;
+    for (const [path, sddl] of Object.entries(left)) expect(packages(sddl), path).toEqual([sid]);
+    expect(left[join(root, ".Git")]).toContain(`(D;;FA;;;${sid})`);
+    write(second, "type .git\recho second>second.txt\r");
+    await expect.poll(() => existsSync(join(root, "second.txt")), { timeout: 5000 }).toBe(true);
+    expect(pool.list(owner, { terminalId: second }).output).not.toContain("private-metadata");
+    await pool.stop();
+    expect(snapshot(Object.keys(original))).toEqual(original);
+    expect(packages(descriptors([join(root, "second.txt")])[0]!)).toEqual([]);
+    expect(containers()).toEqual(before);
+  }, 60_000);
+
+  it("keeps an access change made while a terminal runs, and removes only the terminal's own entries", async () => {
+    const profile = join(ordinaryFolder(), "Zeros Host");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile);
+    const original = snapshot(tree(root));
+    const { pool, owner } = terminals();
+    await pool.open(owner, root, { cols: 80, rows: 25 }, () => true);
+    const readme = join(root, "README.md"), git = join(root, ".git");
+    // The account's own change: Users may read these two files.
+    for (const file of [readme, git]) execFileSync("icacls", [file, "/grant", "*S-1-5-32-545:(R)"], { windowsHide: true });
+    const changed = snapshot([readme, git]);
+    for (const sddl of Object.values(changed)) expect(sddl).toContain("(A;;FR;;;BU)");
+    await pool.stop();
+    const after = snapshot(Object.keys(original));
+    for (const file of [readme, git]) {
+      expect(after[file], file).toBe(changed[file]!.replace(new RegExp(String.raw`\((?:A|D);[^;]*;[^;]*;;;${PACKAGE.source}\)`, "g"), ""));
+      expect(after[file]).toContain("(A;;FR;;;BU)");
+    }
+    for (const path of Object.keys(original).filter(path => path !== readme && path !== git)) expect(after[path], path).toBe(original[path]);
   }, 60_000);
 
   it("refuses a checkout outside a private host profile, and changes no access list", async () => {
@@ -113,9 +186,9 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     writeFileSync(join(loose, ".git"), "private-metadata");
     const { pool, owner } = terminals();
     for (const root of [shared, widened, loose]) {
-      const original = { root: sddl(root), git: sddl(join(root, ".git")) };
+      const original = snapshot(tree(root));
       await expect(pool.open(owner, root, { cols: 80, rows: 25 }, () => true), root).rejects.toThrow("terminal-unavailable");
-      expect({ root: sddl(root), git: sddl(join(root, ".git")) }, root).toEqual(original);
+      expect(snapshot(Object.keys(original)), root).toEqual(original);
     }
     expect(pool.list(owner, {})).toEqual({ terminals: [] });
   }, 60_000);

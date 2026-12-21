@@ -440,7 +440,7 @@ const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();
 // key, so users re-login once and Chromium regenerates its session.
 function migrateLegacyElectronIdentityForLaunch(): void {
   try {
-    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode) {
+    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode && !installedDevProfile()) {
       migrateElectronIdentity({
         appDataDir: app.getPath("appData"),
         newUserData: zerosDataDir(),
@@ -486,6 +486,13 @@ const rendererProfileDiagnostics: string[] = [];
 function relocateChromiumCache(): void {
   // Bound the HTTP disk cache so it can't grow without limit (250 MB).
   app.commandLine.appendSwitch("disk-cache-size", String(250 * 1024 * 1024));
+
+  if (installedDevProfile()) {
+    const session = zerosRendererProfileDir();
+    fs.mkdirSync(session, { recursive: true, mode: 0o700 });
+    app.setPath("sessionData", session);
+    return;
+  }
 
   if (app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")) {
     if (!process.env.ZEROS_DATA_DIR?.trim()) {

@@ -2,7 +2,7 @@ import { installedDevProfile } from "../../shared/installed-dev-profile";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { fstatSync, writeFileSync } from "node:fs";
+import { fstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { engineCliInvocation } from "./cli-invocation";
 import { zerosDataDir, zerosStateRoot } from "./db/paths";
@@ -10,6 +10,8 @@ import { claimProfile, inspectProfileOwner } from "./profile-owner";
 import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
 import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
+
+declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
 
 interface Launch {
   root: string;
@@ -160,6 +162,12 @@ export async function runProfileCommand(action: string | undefined, options: Lau
   requireProfileRuntime();
   if (installedDevProfile()) {
     if (options.allowUserFile) throw new Error("The installed profile requires Keychain.");
+    if (action === "start") {
+      if (typeof __ZEROS_INSTALLED_DEV_ENGINE__ !== "object" || !__ZEROS_INSTALLED_DEV_ENGINE__)
+        throw new Error("Missing installed Dev engine configuration.");
+      Object.assign(process.env, __ZEROS_INSTALLED_DEV_ENGINE__);
+      mkdirSync(options.root, { recursive: true, mode: 0o700 });
+    }
     process.env.ZEROS_REQUIRE_ACCOUNT = "1";
   }
   const access = takeDesktopAccess();

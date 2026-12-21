@@ -39,13 +39,16 @@ function Confirm-ZerosFile($path, $digest) {
 Confirm-ZerosFile $runtime '${nodeHash}'
 Confirm-ZerosFile $manager '${managerHash}'
 ${installing ? `Confirm-ZerosFile ([IO.Path]::Combine($PSScriptRoot, 'release.json')) '${releaseHash}'` : ""}
-$options, $modules, $cache = $env:NODE_OPTIONS, $env:NODE_PATH, $env:NODE_COMPILE_CACHE
+$options, $modules, $cache, $extensions = $env:NODE_OPTIONS, $env:NODE_PATH, $env:NODE_COMPILE_CACHE, $env:PATHEXT
 try {
   $env:NODE_OPTIONS = $env:NODE_PATH = $env:NODE_COMPILE_CACHE = $null
+  # Windows PowerShell can open an unregistered extension without waiting for its exit code.
+  if (($extensions -split ';') -notcontains '.EXE') { $env:PATHEXT = ('.EXE;' + $extensions).TrimEnd(';') }
   & $runtime --no-global-search-paths $manager ${installing ? 'install ($args[0]) $PSScriptRoot' : '@args'}
   $status = $LASTEXITCODE
+  if ($null -eq $status) { throw 'Missing Zeros launcher status.' }
 } finally {
-  $env:NODE_OPTIONS, $env:NODE_PATH, $env:NODE_COMPILE_CACHE = $options, $modules, $cache
+  $env:NODE_OPTIONS, $env:NODE_PATH, $env:NODE_COMPILE_CACHE, $env:PATHEXT = $options, $modules, $cache, $extensions
 }
 ${installing ? "" : `if ($status -eq 0 -and $args.Count -eq 1 -and $args[0] -ceq 'uninstall') {
   Confirm-ZerosFile $runtime '${nodeHash}'
