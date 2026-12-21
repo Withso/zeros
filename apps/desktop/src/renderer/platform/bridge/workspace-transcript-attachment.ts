@@ -1,20 +1,25 @@
 import {
-  acceptWorkspaceReply, checkWorkspaceRequest, negotiateWorkspaceSession, workspaceScopeKey,
+  acceptWorkspaceReply, checkWorkspaceRequest, negotiateWorkspaceSession, openWorkspaceReader, WorkspaceScopeSchema, workspaceScopeKey,
   type WorkspaceCapability, type WorkspaceClientResult, type WorkspaceClientTransport, type WorkspaceRequest, type WorkspaceScope, type WorkspaceSession,
 } from "@zeros/protocol/workspace-client";
 import { cloudRequestTarget, type WireRecord } from "./cloud-runtime-wire";
-import { cloudScopedId, cloudWorkspaceKey } from "./cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, parseCloudScopedId } from "./cloud-workspace-key";
 import { remoteRouter } from "./remote-router";
 import { runtimeExecutionKey } from "./runtime-client";
 import type { WorkspaceRuntimeClient } from "./workspace-runtime-client";
 
 const TRANSCRIPT_TIMEOUT_MS = 60_000;
 
-export interface TranscriptAttachmentOptions {
-  client: WorkspaceRuntimeClient;
+export interface TranscriptAuthority {
   /** Includes current chat membership. The Local engine can look up a transcript using only its chat ID. */
   scope: () => WorkspaceScope | null;
   signal: AbortSignal;
+}
+
+export interface TranscriptAttachmentOptions extends TranscriptAuthority {
+  client: WorkspaceRuntimeClient;
+  timeoutMs?: number;
+  onSource?: (source: "worker" | "control-plane" | undefined) => void;
 }
 
 type Refusal = Extract<WorkspaceClientResult<never>, { ok: false }>["code"];
@@ -29,9 +34,8 @@ function offered(client: WorkspaceRuntimeClient, scope: WorkspaceScope): Workspa
   return scope.placement === "local" && client.executionIdentity.kind === "local" ? ["transcript"] : [];
 }
 
-function attachmentKey(client: WorkspaceRuntimeClient, scope: WorkspaceScope): string {
-  if (scope.placement === "cloud") {
-    const key = cloudWorkspaceKey({ organizationId: scope.ownerId, workspaceId: scope.workspaceId });
+function attachmentKey(client: WorkspaceRuntimeClient, key?: string): string {
+  if (key) {
     return JSON.stringify([client.workspaceExecutionKey(key), client.workspaceAccessKey(key)]);
   }
   return JSON.stringify([runtimeExecutionKey(client.executionIdentity), client.engineInstanceRevision]);
@@ -63,7 +67,7 @@ function settled<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undef
   });
 }
 
-export function transcriptAttachment({ client, scope, signal }: TranscriptAttachmentOptions): WorkspaceClientTransport {
+export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSCRIPT_TIMEOUT_MS, onSource }: TranscriptAttachmentOptions): WorkspaceClientTransport {
   const lifetime = new AbortController();
   const end = () => lifetime.abort();
   if (signal.aborted) end();
@@ -78,9 +82,10 @@ export function transcriptAttachment({ client, scope, signal }: TranscriptAttach
       const negotiated = negotiateWorkspaceSession(hello, live, offered(client, live));
       if (!negotiated.ok) { session = null; return negotiated; }
       const accepted = negotiated.value;
-      const key = attachmentKey(client, live);
+      const folder = live.placement === "cloud" ? cloudWorkspaceKey({ organizationId: live.ownerId, workspaceId: live.workspaceId }) : undefined;
+      const key = attachmentKey(client, folder);
       const current = () => !lifetime.signal.aborted && session?.accepted === accepted &&
-        sameScope(scope(), accepted.scope) && attachmentKey(client, accepted.scope) === key;
+        sameScope(scope(), accepted.scope) && attachmentKey(client, folder) === key;
       session = { accepted, current };
       return accepted;
     },
@@ -98,15 +103,17 @@ export function transcriptAttachment({ client, scope, signal }: TranscriptAttach
       const wire = route(client, sent.accepted.scope, request);
       if (!wire) return refuse("unsupported");
       const response = await settled(client.request(wire as Parameters<WorkspaceRuntimeClient["request"]>[0],
-        { timeoutMs: TRANSCRIPT_TIMEOUT_MS, signal: lifetime.signal,
-          ...(sent.accepted.scope.placement === "cloud" ? { historyCurrent: sent.current } : {}) }), lifetime.signal);
+        { timeoutMs, signal: lifetime.signal,
+          ...(sent.accepted.scope.placement === "cloud" ? { historyCurrent: sent.current, historyScope: workspaceScopeKey(sent.accepted.scope) } : {}) }), lifetime.signal);
       if (lifetime.signal.aborted || session !== sent) return refuse("stale-connection");
       if (!sent.current()) return refuse("scope-changed");
       const body = response as unknown as WireRecord | undefined;
       if (body?.type !== "WORKSPACE_RESPONSE" || body.op !== wire.op || body.error) return refuse("unavailable");
       const reply = { scope: request.scope, connectionId: request.connectionId, requestId: request.requestId,
         result: { method: "transcript", window: body.result } };
-      return acceptWorkspaceReply(sent.accepted, request, reply).ok ? reply : refuse("unsupported");
+      if (!acceptWorkspaceReply(sent.accepted, request, reply).ok) return refuse("unsupported");
+      if (sent.accepted.scope.placement === "cloud") onSource?.(client.historySource(body.result as object));
+      return reply;
     },
 
     close() {
@@ -115,4 +122,59 @@ export function transcriptAttachment({ client, scope, signal }: TranscriptAttach
       end();
     },
   };
+}
+
+type NativePageOptions = { timeoutMs: number; signal: AbortSignal; historyCurrent: () => boolean; historyScope?: string };
+type PageSource = "worker" | "control-plane";
+
+export async function readDesktopTranscript<T>(
+  client: WorkspaceRuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string },
+  timeoutMs: number, native: (options: NativePageOptions) => Promise<T>,
+) {
+  const target = parseCloudScopedId(chatId);
+  const folder = target ? cloudWorkspaceKey(target) : undefined;
+  const execution = attachmentKey(client, folder);
+  const access = client.transcriptAccess(chatId);
+  const authority = access.authority === "legacy" ? undefined : access.authority;
+  const signal = authority ? AbortSignal.any([access.signal, authority.signal]) : access.signal;
+  signal.throwIfAborted();
+  const scope = authority ? WorkspaceScopeSchema.safeParse(authority.scope()).data : undefined;
+  if (authority && !scope) throw new Error("Transcript scope is unavailable");
+  if (scope) {
+    if (scope.placement === "remote") throw new Error("Transcript destination changed");
+    const expected = scope.placement === "local" ? scope.chatId :
+      cloudScopedId({ organizationId: scope.ownerId, workspaceId: scope.workspaceId }, scope.chatId);
+    const supported = scope.placement === "local" ? client.executionIdentity.kind === "local" : client.supportsPassiveHistory;
+    if (!supported || expected !== chatId) throw new Error("Transcript destination changed");
+  }
+  const identity = scope && workspaceScopeKey(scope);
+  const current = () => !signal.aborted && attachmentKey(client, folder) === execution &&
+    (!authority || (!!scope && sameScope(authority.scope(), scope)));
+
+  // Older clients and timestamp pages stay on the native request. A refused portable read is never retried there.
+  if (!authority || !scope || cursor.before !== undefined || !Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+      (cursor.beforeMsgId !== undefined && (!cursor.beforeMsgId || cursor.beforeMsgId.length > 256))) {
+    const window = await native({ timeoutMs, signal, historyCurrent: current, historyScope: identity });
+    if (!current()) throw new Error("Transcript access changed");
+    return { window, source: undefined };
+  }
+
+  let source: PageSource | undefined;
+  const read = async () => {
+    const transport = transcriptAttachment({ client, scope: authority.scope, signal, timeoutMs, onSource: value => { source = value; } });
+    const opened = await openWorkspaceReader(transport, scope, ["transcript"], signal);
+    if (!opened.ok) throw new Error("Transcript connection unavailable: " + opened.code);
+    try {
+      const reply = await opened.value.read({ method: "transcript", limit, beforeMsgId: cursor.beforeMsgId });
+      if (!reply.ok) throw new Error("Transcript read failed: " + reply.code);
+      if (reply.value.method !== "transcript") throw new Error("Unexpected transcript response");
+      return reply.value.window;
+    } finally {
+      opened.value.close();
+    }
+  };
+  const window = target ? await read() : await client.localTranscriptPage(
+    JSON.stringify([identity, execution, limit, cursor.beforeMsgId, timeoutMs]), authority.signal, read);
+  if (!current()) throw new Error("Transcript access changed");
+  return { window, source };
 }

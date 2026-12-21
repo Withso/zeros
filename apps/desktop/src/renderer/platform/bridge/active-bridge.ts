@@ -12,7 +12,9 @@ type ActiveBridgeListener = (client: RuntimeClient | null) => void;
 const changeListeners = new Set<ActiveBridgeListener>();
 
 export function setActiveBridge(client: RuntimeClient | null): void {
+  const previous = active;
   active = client;
+  if (previous !== client && previous instanceof WorkspaceRuntimeClient) previous.retireTranscriptReads();
   for (const fn of changeListeners) {
     try {
       fn(client);
