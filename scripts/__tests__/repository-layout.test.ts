@@ -260,9 +260,7 @@ describe("repository layout contracts", () => {
     expect(changelog).not.toContain('"website"');
     expect(changelog).toContain('"apps"');
 
-    const marketingInstall = read("apps/web/scripts/cf-install-marketing.mjs");
-    expect(marketingInstall).toContain('"apps", "marketing"');
-    expect(marketingInstall).not.toContain('"website", "marketing"');
+    expect(existsSync("apps/web/scripts/cf-install-marketing.mjs")).toBe(false);
 
     const workspaceSetup = read(".conductor/settings.toml");
     expect(workspaceSetup).toContain("pnpm install --frozen-lockfile");
@@ -274,8 +272,10 @@ describe("repository layout contracts", () => {
 
     expect(preflight).toContain("npm --prefix apps/web ci");
     expect(preflight).toContain("npm --prefix apps/web run typecheck");
-    expect(preflight).toContain("npm --prefix apps/web run build:standalone");
-    expect(preflight).not.toContain("npm --prefix apps/web run build\n");
+    expect(preflight).toContain("npm --prefix apps/web run build\n");
+    expect(preflight).toContain(
+      "node apps/marketing/scripts/build-pages.mjs --standalone-install",
+    );
     expect(preflight).toContain("github-connection-model.test.ts");
     expect(preflight).not.toContain("github-section-helpers.test.ts");
   });
@@ -448,11 +448,10 @@ describe("repository layout contracts", () => {
     expect(localhostDiscovery).toContain("Zeros web hub");
     expect(webPackage).toContain("--port 8788");
 
-    const webAssembly = read("apps/web/scripts/assemble-marketing.mjs");
-    expect(webAssembly).toContain("--standalone-install");
-    expect(webAssembly).not.toContain(
-      'path.join(REPO_ROOT, "node_modules", ".bin", "vite")',
-    );
+    const marketingBuild = read("apps/marketing/scripts/build-pages.mjs");
+    expect(marketingBuild).toContain("--standalone-install");
+    expect(marketingBuild).toContain('"--ignore-workspace", "--frozen-lockfile"');
+    expect(read("apps/web/scripts/assemble.mjs")).not.toContain("build-pages");
   });
 
   it("keeps development harness entries with their renderer code", () => {
@@ -635,7 +634,7 @@ describe("repository layout contracts", () => {
     const licenses = read("THIRD-PARTY-LICENSES.txt");
     const generator = read("scripts/generate-third-party-licenses.mjs");
     const rootPackage = read("package.json");
-    const webAssembly = read("apps/web/scripts/assemble-marketing.mjs");
+    const marketingBuild = read("apps/marketing/scripts/build-pages.mjs");
 
     for (const packageName of [
       "@types/estree@1.0.9",
@@ -655,7 +654,7 @@ describe("repository layout contracts", () => {
       "THIRD-PARTY-NOTICES.md",
       "THIRD-PARTY-LICENSES.txt",
     ]) {
-      expect(webAssembly).toContain(name);
+      expect(marketingBuild).toContain(name);
     }
   });
 

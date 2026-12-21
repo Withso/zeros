@@ -978,10 +978,9 @@
       },
       "execution_group": "build",
       "commands": [
-        "pnpm --filter @zeros/marketing build",
-        "node apps/marketing/scripts/build-pages.mjs --skip-build",
+        "node apps/marketing/scripts/build-pages.mjs --standalone-install",
         "cd apps/marketing && ../web/node_modules/.bin/wrangler pages functions build --outdir <new-directory>",
-        "npm --prefix apps/web run build:standalone"
+        "npm --prefix apps/web run build"
       ]
     },
     "source-sync-macos": {

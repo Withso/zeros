@@ -73,7 +73,7 @@ test("Pages Functions invokes host middleware for every stable hosted UI asset",
   assert.deepEqual(routes.include, ["/*"]);
   assert.equal(routes.version, 1);
   const assembly = await readFile(
-    new URL("scripts/assemble-marketing.mjs", webRoot),
+    new URL("scripts/assemble.mjs", webRoot),
     "utf8",
   );
   assert.match(assembly, /pagesFunctionRoutes\(surface\)/);
@@ -98,16 +98,7 @@ test("Pages Functions invokes host middleware for every stable hosted UI asset",
   ]) {
     assert.equal(invokesFunction(pathname), true, pathname);
   }
-
-  for (const pathname of [
-    "/assets/index-content-hash.js",
-    "/agents/codex.svg",
-    "/schemas/settings.schema.json",
-    "/zeros-logo.svg",
-    "/LICENSE.txt",
-  ]) {
-    assert.equal(invokesFunction(pathname), false, pathname);
-  }
+  assert.deepEqual(routes.exclude, []);
 });
 
 test("the isolated Ops build cannot bypass its static-path allowlist", async () => {
@@ -147,7 +138,7 @@ test("every Pages build publishes an authoritative deployment manifest", async (
   );
 
   const assembly = await readFile(
-    new URL("scripts/assemble-marketing.mjs", webRoot),
+    new URL("scripts/assemble.mjs", webRoot),
     "utf8",
   );
   assert.match(assembly, /CF_PAGES_COMMIT_SHA/);

@@ -481,7 +481,7 @@ describe("CI scope path ownership", () => {
     const commands = checks.flatMap((id: string) => POLICY.checks[id].commands);
     expect(commands).toContain("npm --prefix apps/web run typecheck");
     expect(commands).toContain("npm --prefix apps/web test");
-    expect(commands).toContain("npm --prefix apps/web run build:standalone");
+    expect(commands).toContain("npm --prefix apps/web run build");
     expect(commands).toContain("pnpm check:deep-link-schemes");
   });
 });

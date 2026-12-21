@@ -16,6 +16,9 @@ Target: `gotchas.md` (credentials entries).
   `scripts/__tests__` dev-environment, dev-auth and zstack-replay suites fail
   with "Unsafe … directory" on group-writable fixtures. Run `pnpm test:git`
   under `umask 022`, as CI does, before treating them as regressions.
+- **Remote-host suites.** `apps/desktop/electron/remote-hosts` controller,
+  workspace-storage and loopback suites fail here at `main` even under
+  `umask 022`; rerun them on the base before calling them regressions.
 - **Never edit while a full suite runs.** A red-check edit made mid-run lands
   in that run's results; prove a regression red only between suite runs.
 - **Shared dev-server ports.** Sessions share one workspace, so a hand-started

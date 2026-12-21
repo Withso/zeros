@@ -5,14 +5,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   APP_CSP,
-  MARKETING_CSP,
   OPS_CSP,
   applyHostHeaders,
   appOrigin,
   classifyHost,
-  isAppOnlyPath,
   marketingOrigin,
-  normalizeMarketingPath,
+  robotsTxt,
 } from "./hosts.ts";
 
 describe("applyHostHeaders", () => {
@@ -41,20 +39,15 @@ describe("applyHostHeaders", () => {
     assert.doesNotMatch(OPS_CSP, /unsafe-inline/);
   });
 
-  it("replaces the generic static fallback with the exact host policy", () => {
-    for (const [kind, expected] of [
-      ["marketing", MARKETING_CSP],
-      ["ops", OPS_CSP],
-    ]) {
-      const response = applyHostHeaders(
-        new Response("static asset", {
-          headers: { "content-security-policy": APP_CSP },
-        }),
-        kind,
-        kind === "ops" ? "/ops.js" : "/index.html",
-      );
-      assert.equal(response.headers.get("content-security-policy"), expected);
-    }
+  it("replaces the generic static fallback with the Ops policy", () => {
+    const response = applyHostHeaders(
+      new Response("static asset", {
+        headers: { "content-security-policy": APP_CSP },
+      }),
+      "ops",
+      "/ops.js",
+    );
+    assert.equal(response.headers.get("content-security-policy"), OPS_CSP);
   });
 
   it("revalidates every security-sensitive hosted UI asset at runtime", () => {
@@ -117,30 +110,16 @@ describe("classifyHost", () => {
     assert.equal(classifyHost("preview.pages.dev", e), "ops");
   });
 
-  it("honors MARKETING_HOSTS override for local marketing preview", () => {
-    const e = { MARKETING_HOSTS: "127.0.0.1,localhost" };
-    assert.equal(classifyHost("127.0.0.1", e), "marketing");
-    assert.equal(classifyHost("localhost", e), "marketing");
+  it("honors a MARKETING_HOSTS override", () => {
+    const e = { MARKETING_HOSTS: "marketing.example" };
+    assert.equal(classifyHost("marketing.example", e), "marketing");
     assert.equal(classifyHost("zeros.build", e), "app"); // not in override list
   });
 });
 
-describe("isAppOnlyPath", () => {
-  it("flags auth/API/invite/GitHub completion", () => {
-    assert.equal(isAppOnlyPath("/auth/start"), true);
-    assert.equal(isAppOnlyPath("/api"), true);
-    assert.equal(isAppOnlyPath("/api/v1/me"), true);
-    assert.equal(isAppOnlyPath("/invite"), true);
-    assert.equal(isAppOnlyPath("/github/connected"), true);
-    assert.equal(isAppOnlyPath("/acme/w/310"), true);
-  });
-
-  it("does not flag marketing paths", () => {
-    assert.equal(isAppOnlyPath("/"), false);
-    assert.equal(isAppOnlyPath("/changelog"), false);
-    assert.equal(isAppOnlyPath("/schemas/settings.schema.json"), false);
-    assert.equal(isAppOnlyPath("/acme/w/0"), false);
-    assert.equal(isAppOnlyPath("/acme/w/3/files"), false);
+describe("robotsTxt", () => {
+  it("keeps every zeros-web host out of search indexes", async () => {
+    assert.equal(await robotsTxt().text(), "User-agent: *\nDisallow: /\n");
   });
 });
 
@@ -155,10 +134,19 @@ describe("origins", () => {
   });
 });
 
-describe("normalizeMarketingPath", () => {
-  it("matches the marketing router's case and trailing-slash behavior", () => {
-    assert.equal(normalizeMarketingPath("/CHANGELOG/"), "/changelog");
-    assert.equal(normalizeMarketingPath("/privacy///"), "/privacy");
-    assert.equal(normalizeMarketingPath("/"), "/");
+describe("marketing hosts on zeros-web", () => {
+  it("are refused before any hub or auth handler runs", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const middleware = await readFile(
+      new URL("../functions/_middleware.ts", import.meta.url),
+      "utf8",
+    );
+    const refusal = middleware.indexOf('if (kind === "marketing")');
+    assert.ok(refusal > 0);
+    assert.ok(refusal < middleware.indexOf("await next()"));
+    assert.match(
+      middleware.slice(refusal, middleware.indexOf("}", refusal)),
+      /status: 404/,
+    );
   });
 });

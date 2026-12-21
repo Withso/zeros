@@ -1,6 +1,5 @@
 # Marketing SPA deep links for vite preview and bare static hits. On Pages,
-# functions/_middleware.ts serves these routes (case- and slash-tolerant) and
-# apps/web/scripts/assemble-marketing.mjs writes its own list for zeros-web.
+# functions/_middleware.ts serves these routes (case- and slash-tolerant).
 # Only real client routes belong here: edge/pages.mjs MARKETING_SPA_PATHS.
 /changelog  /spa  200
 /privacy    /spa  200
