@@ -417,10 +417,10 @@ export class RuntimeClient {
   }
 
   private engineCapabilities = new Set<string>();
-  private readyInstanceId: string | undefined;
-  /** The engine process this socket last confirmed. Cloud workers announce a
-   * new one after a restart; a dropped socket alone never clears it. */
-  get engineInstanceId(): string | undefined { return this.readyInstanceId; }
+  private readyEngine?: { id: string | undefined; revision: number };
+  get engineInstanceId(): string | undefined { return this.readyEngine?.id; }
+  /** A cold read can precede the first handshake. Only a change between confirmed boots retires it. */
+  get engineInstanceRevision(): number { return this.readyEngine?.revision ?? 0; }
   supportsEngineCapability(capability: string, _workspaceId?: string): boolean {
     return this._status === "connected" && this.isOpen() && this.engineCapabilities.has(capability);
   }
@@ -983,7 +983,9 @@ export class RuntimeClient {
       const wire = msg as unknown as { capabilities?: unknown; instanceId?: unknown };
       this.engineCapabilities = new Set(Array.isArray(wire.capabilities) && wire.capabilities.length <= 64
         ? wire.capabilities.filter((value): value is string => typeof value === "string" && value.length <= 128) : []);
-      this.readyInstanceId = typeof wire.instanceId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(wire.instanceId) ? wire.instanceId : undefined;
+      const id = typeof wire.instanceId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(wire.instanceId) ? wire.instanceId : undefined;
+      if (!this.readyEngine) this.readyEngine = { id, revision: 0 };
+      else if (this.readyEngine.id !== id) this.readyEngine = { id, revision: this.readyEngine.revision + 1 };
       this.finishCloudHandshake?.();
     }
     if (msg.type === "ENGINE_READY" && (this.connectionTarget.kind === "local" || this.handshakeReady)) {

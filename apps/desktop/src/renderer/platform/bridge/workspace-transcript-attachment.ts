@@ -34,7 +34,7 @@ function attachmentKey(client: WorkspaceRuntimeClient, scope: WorkspaceScope): s
     const key = cloudWorkspaceKey({ organizationId: scope.ownerId, workspaceId: scope.workspaceId });
     return JSON.stringify([client.workspaceExecutionKey(key), client.workspaceAccessKey(key)]);
   }
-  return JSON.stringify([runtimeExecutionKey(client.executionIdentity), client.engineInstanceId]);
+  return JSON.stringify([runtimeExecutionKey(client.executionIdentity), client.engineInstanceRevision]);
 }
 
 function route(client: WorkspaceRuntimeClient, scope: WorkspaceScope, request: Extract<WorkspaceRequest, { method: "transcript" }>) {
@@ -68,7 +68,7 @@ export function transcriptAttachment({ client, scope, signal }: TranscriptAttach
   const end = () => lifetime.abort();
   if (signal.aborted) end();
   else signal.addEventListener("abort", end, { once: true });
-  let session: { accepted: WorkspaceSession; key: string } | null = null;
+  let session: { accepted: WorkspaceSession; current: () => boolean } | null = null;
 
   return {
     async connect(hello) {
@@ -76,8 +76,13 @@ export function transcriptAttachment({ client, scope, signal }: TranscriptAttach
       const live = scope();
       if (!live) throw new Error("Workspace access is unavailable.");
       const negotiated = negotiateWorkspaceSession(hello, live, offered(client, live));
-      session = negotiated.ok ? { accepted: negotiated.value, key: attachmentKey(client, live) } : null;
-      return negotiated.ok ? negotiated.value : negotiated;
+      if (!negotiated.ok) { session = null; return negotiated; }
+      const accepted = negotiated.value;
+      const key = attachmentKey(client, live);
+      const current = () => !lifetime.signal.aborted && session?.accepted === accepted &&
+        sameScope(scope(), accepted.scope) && attachmentKey(client, accepted.scope) === key;
+      session = { accepted, current };
+      return accepted;
     },
 
     async request(input) {
@@ -89,16 +94,14 @@ export function transcriptAttachment({ client, scope, signal }: TranscriptAttach
       if (!checked.ok) return refuse(checked.code);
       const request = checked.value;
       if (request.method !== "transcript") return refuse("unsupported");
-      const current = () => sameScope(scope(), sent.accepted.scope) && attachmentKey(client, sent.accepted.scope) === sent.key;
-      if (!current()) return refuse("scope-changed");
+      if (!sent.current()) return refuse("scope-changed");
       const wire = route(client, sent.accepted.scope, request);
       if (!wire) return refuse("unsupported");
-      const historyCurrent = () => !lifetime.signal.aborted && session === sent && current();
       const response = await settled(client.request(wire as Parameters<WorkspaceRuntimeClient["request"]>[0],
         { timeoutMs: TRANSCRIPT_TIMEOUT_MS, signal: lifetime.signal,
-          ...(sent.accepted.scope.placement === "cloud" ? { historyCurrent } : {}) }), lifetime.signal);
+          ...(sent.accepted.scope.placement === "cloud" ? { historyCurrent: sent.current } : {}) }), lifetime.signal);
       if (lifetime.signal.aborted || session !== sent) return refuse("stale-connection");
-      if (!current()) return refuse("scope-changed");
+      if (!sent.current()) return refuse("scope-changed");
       const body = response as unknown as WireRecord | undefined;
       if (body?.type !== "WORKSPACE_RESPONSE" || body.op !== wire.op || body.error) return refuse("unavailable");
       const reply = { scope: request.scope, connectionId: request.connectionId, requestId: request.requestId,

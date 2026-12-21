@@ -137,12 +137,31 @@ describe("Local transcript attachment", () => {
     expect(engine).not.toHaveBeenCalled();
   });
 
+  it.each([uuid(8), undefined])("accepts the first Local handshake during a cold read (%s) and retires on replacement", async instanceId => {
+    const { client } = desktop();
+    const transport = client as unknown as { handleIncoming(message: unknown): void };
+    const ready = (id?: string) => transport.handleIncoming({ type: "ENGINE_READY", instanceId: id });
+    const engine = localEngine(() => {
+      ready(instanceId);
+      return latest;
+    });
+    const { reader } = await attach(client, () => localPersonal);
+    const read = () => reader.read({ method: "transcript", limit: 2 });
+    expect(await read()).toMatchObject({ ok: true, value: { window: latest } });
+    expect(await read()).toMatchObject({ ok: true, value: { window: latest } });
+    ready(uuid(9));
+    ready(instanceId);
+    expect(await read()).toEqual({ ok: false, code: "scope-changed" });
+    expect(engine).toHaveBeenCalledTimes(2);
+  });
+
   it("requires a fresh attachment when the confirmed Local engine is replaced", async () => {
     const engine = localEngine(() => latest);
     const { client } = desktop();
-    const instance = vi.spyOn(client, "engineInstanceId", "get").mockReturnValue("first");
+    const transport = client as unknown as { handleIncoming(message: unknown): void };
+    transport.handleIncoming({ type: "ENGINE_READY", instanceId: uuid(8) });
     const { reader } = await attach(client, () => localPersonal);
-    instance.mockReturnValue("next");
+    transport.handleIncoming({ type: "ENGINE_READY", instanceId: uuid(9) });
     expect(await reader.read({ method: "transcript", limit: 1 })).toEqual({ ok: false, code: "scope-changed" });
     expect(engine).not.toHaveBeenCalled();
   });
@@ -287,7 +306,7 @@ describe("scope, lifetime and capability", () => {
 });
 
 describe("managed Cloud transcript attachment", () => {
-  it.each([true, false])("retries cached history only if a shared reader remains current (%s)", async keep => {
+  it.each(["shared", "late", "retired"] as const)("checks readers before retrying cached history (%s)", async state => {
     vi.useFakeTimers();
     try {
       const cached = { messages: [row("cached")] };
@@ -300,18 +319,19 @@ describe("managed Cloud transcript attachment", () => {
       const read = (entry: typeof first) => entry.reader.read({ method: "transcript", limit: 2 });
       expect(await read(first)).toMatchObject({ ok: true, value: { window: cached } });
       await vi.advanceTimersByTimeAsync(2_000);
-      for (const result of await Promise.all([read(first), read(second)]))
+      const results = state === "late" ? [await read(first), await read(second)] : await Promise.all([read(first), read(second)]);
+      for (const result of results)
         expect(result).toMatchObject({ ok: true, value: { window: cached } });
       expect(readHistory).toHaveBeenCalledTimes(3);
       first.lifetime.abort();
-      if (!keep) second.lifetime.abort();
+      if (state === "retired") second.lifetime.abort();
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(readHistory).toHaveBeenCalledTimes(keep ? 4 : 3);
+      expect(readHistory).toHaveBeenCalledTimes(state === "retired" ? 3 : 4);
       expect(open).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(["abort", "membership", "timer", "independent warmup"] as const)(
+  it.each(["abort", "membership", "timer", "retained", "independent warmup"] as const)(
     "keeps a failed prerequisite retry only for a current reader (%s)", async change => {
       vi.useFakeTimers();
       try {
@@ -327,13 +347,14 @@ describe("managed Cloud transcript attachment", () => {
         expect(readHistory).toHaveBeenCalledOnce();
         const warming = change === "independent warmup" ? client.warmHistoryWorkspace(target).catch(() => undefined) : undefined;
         if (change === "membership") active = null;
-        else if (change !== "timer") first.lifetime.abort();
+        else if (change !== "timer" && change !== "retained") first.lifetime.abort();
         fail(new ControlPlaneError(503, "github_unavailable", "Unavailable"));
-        expect((await pending).ok).toBe(change === "timer");
+        expect((await pending).ok).toBe(change === "timer" || change === "retained");
         await warming;
-        first.lifetime.abort();
+        if (change !== "retained") first.lifetime.abort();
         await vi.advanceTimersByTimeAsync(210_000);
-        const expected = change === "timer" ? ["chats.list", "messages.window"]
+        const expected = change === "retained" ? ["chats.list", "messages.window", "chats.list"]
+          : change === "timer" ? ["chats.list", "messages.window"]
           : warming ? ["chats.list", "chats.list"] : ["chats.list"];
         expect(readHistory.mock.calls.map(call => call[1])).toEqual(expected);
         expect(open).not.toHaveBeenCalled();
