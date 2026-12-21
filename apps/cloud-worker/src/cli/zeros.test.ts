@@ -272,6 +272,23 @@ it("distinguishes disabled prompt delivery from a send whose outcome is unknown"
 });
 
 it.each([
+  [409, "workspace_creator_required", "UNAVAILABLE", false],
+  [409, "agent_login_required", "AUTH_REQUIRED", false],
+  [429, "workspace_creator_required", "BUSY", true],
+  [503, "workspace_creator_required", "OUTCOME_UNKNOWN", false],
+] as const)("explains a %i %s refusal as %s", async (status, reason, code, retryable) => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions": () => ({ status, body: { error: { code: reason, message: "private response" } } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
+  const input = { workspaceId: WORKSPACE, agent: "claude", model: "default", text: "Test" };
+  await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify(input)], t.io);
+  expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable } });
+  if (reason === "workspace_creator_required" && status === 409) expect(JSON.parse(t.out()).error.message).toMatch(/creator.*nothing was sent/i);
+  expect(t.out()).not.toContain("private response");
+});
+
+it.each([
   [409, "AUTH_REQUIRED", 3, false],
   [429, "BUSY", 1, true],
 ] as const)("names a missing agent login as required authorization only on a %i refusal", async (status, code, exit, retryable) => {
