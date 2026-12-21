@@ -35,6 +35,14 @@ export function isolatedEnvironment(root, port) {
   };
 }
 
+export async function readOwnerHealth(base, port, published) {
+  assert(Number.isInteger(port) && port >= base && port < base + 8 && port === published);
+  const response = await fetch("http://127.0.0.1:" + port + "/health",
+    { redirect: "error", signal: globalThis.AbortSignal.timeout(3000) });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
 export function checkOwner(lock, manifest, health, port) {
   assert(lock.mode === "service" && Number.isSafeInteger(lock.pid) && lock.pid > 1);
   assert(typeof lock.bootId === "string" && lock.bootId && lock.bootId === manifest.ownerBootId && lock.pid === manifest.pid);
@@ -112,13 +120,10 @@ async function smoke(bundle) {
     assert.equal(paths.length, 1);
     const manifest = JSON.parse(readRegularFile(paths[0]));
     assert.equal(manifest.root, project);
-    assert(Number.isInteger(manifest.port) && manifest.port >= engineBase && manifest.port < engineBase + 8);
     assert(command("status").startsWith("Engine running • PID " + lock.pid + " "));
-    const response = await fetch("http://127.0.0.1:" + manifest.port + "/health",
-      { redirect: "error", signal: globalThis.AbortSignal.timeout(3000) });
-    checkOwner(lock, manifest, await response.json(), port ?? manifest.port);
+    checkOwner(lock, manifest, await readOwnerHealth(engineBase, port, manifest.port), port);
     assert.deepEqual(storedWorkspace(fixture), snapshot);
-    return { pid: lock.pid, boot: lock.bootId, instance: manifest.instance };
+    return { pid: lock.pid, boot: lock.bootId, instance: manifest.instance, port };
   }
 
   async function windowOwner(win) {
@@ -179,7 +184,7 @@ async function smoke(bundle) {
     assert(existsSync(keyFile));
     console.log("[installed] close and reopen window");
     await bounded(Promise.all([first.waitForEvent("close"), first.close({ runBeforeUnload: true })]));
-    assert.deepEqual(await owner(), live);
+    assert.deepEqual(await owner(live.port), live);
     const [next] = await bounded(Promise.all([
       app.waitForEvent("window", { timeout: 30_000 }),
       app.evaluate(({ app }) => { app.emit("activate"); }),
@@ -187,7 +192,7 @@ async function smoke(bundle) {
     assert.deepEqual(await windowOwner(next), live);
     console.log("[installed] quit and reattach");
     await quit();
-    assert.deepEqual(await owner(), live);
+    assert.deepEqual(await owner(live.port), live);
     assert.deepEqual(await windowOwner(await launch()), live);
     console.log("[installed] stop active owner and recover");
     await stop();
@@ -195,7 +200,7 @@ async function smoke(bundle) {
     const restarted = await windowOwner(await launch());
     assert(restarted.boot !== live.boot && restarted.instance !== live.instance);
     await quit();
-    assert.deepEqual(await owner(), restarted);
+    assert.deepEqual(await owner(restarted.port), restarted);
     await stop();
     assert.deepEqual(storedWorkspace(fixture), snapshot);
   } finally {

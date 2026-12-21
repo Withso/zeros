@@ -7,6 +7,7 @@ import {
   assertBuild,
   checkOwner,
   isolatedEnvironment,
+  readOwnerHealth,
   storedWorkspace,
 } from "../smoke-installed-engine.mjs";
 
@@ -19,10 +20,22 @@ function profile() {
 }
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const root of dirs.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("installed Mac engine rehearsal", () => {
+  it("probes only the attached application's port inside its assigned range", async () => {
+    const request = vi.fn(async () => Response.json({ status: "ok" }));
+    vi.stubGlobal("fetch", request);
+    for (const [observed, published] of [[31500, 31501], [31508, 31508], [31499, 31499], [undefined, 31500]]) {
+      await expect(readOwnerHealth(31500, observed, published)).rejects.toThrow();
+    }
+    expect(request).not.toHaveBeenCalled();
+    await expect(readOwnerHealth(31500, 31501, 31501)).resolves.toEqual({ status: "ok" });
+    expect(request).toHaveBeenCalledWith("http://127.0.0.1:31501/health", expect.objectContaining({ redirect: "error" }));
+  });
+
   it("rejects another channel, executable or additional URL claims before launch", () => {
     const plist = {
       CFBundleIdentifier: "com.zeros.dev",

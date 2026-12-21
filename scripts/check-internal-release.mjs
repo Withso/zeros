@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -17,6 +18,32 @@ const root = join(dir, "install");
 const profile = join(dir, "profile");
 const key = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
 const approved = key();
+function withDamagedFile(file, check) {
+  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fd = openSync(file, flags);
+  let original;
+  try {
+    original = fstatSync(fd, { bigint: true });
+    assert(original.isFile() && original.nlink === 1n);
+    assert.equal(writeSync(fd, "changed"), 7);
+  } finally {
+    // PowerShell must be able to open the file without sharing write access.
+    closeSync(fd);
+  }
+  try {
+    check();
+  } finally {
+    const restore = openSync(file, flags);
+    try {
+      const current = fstatSync(restore, { bigint: true });
+      assert(current.isFile() && current.nlink === 1n && current.dev === original.dev &&
+        current.ino === original.ino && current.size === original.size + 7n);
+      ftruncateSync(restore, Number(original.size));
+    } finally {
+      closeSync(restore);
+    }
+  }
+}
 const clean = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, USERPROFILE: dir,
   ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
     ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"] }) };
@@ -56,11 +83,8 @@ try {
     assert.equal(spawnSync("node", ["--version"], { cwd: dir, env: consumer }).error?.code, "ENOENT");
     const install = join(a, windows ? "install.ps1" : "install");
     for (const name of [node, "manager.cjs", "NODE-LICENSE", command]) {
-      const path = join(a, name), size = statSync(path).size;
-      appendFileSync(path, "changed");
-      invoke(install, [root], false);
+      withDamagedFile(join(a, name), () => invoke(install, [root], false));
       assert.equal(existsSync(root), false, "Rejected invalid " + name + " before installation");
-      truncateSync(path, size);
     }
     const nextInstaller = join(b, windows ? "install.ps1" : "install");
     writeFileSync(nextInstaller, readFileSync(install));
@@ -75,10 +99,9 @@ try {
     writeFileSync(receipt, record);
     invoke(install, [root], true);
     // Linux refuses in-place writes once a host process has mapped the executable.
-    const runtime = join(root, node), size = statSync(runtime).size;
-    appendFileSync(runtime, "damaged");
-    invoke(installed, ["--help"], false);
-    truncateSync(runtime, size);
+    withDamagedFile(join(root, node), () => {
+      assert.match(invoke(installed, ["--help"], false), /Cannot verify the Zeros launcher/);
+    });
     assert.deepEqual(readFileSync(join(root, "NODE-LICENSE")), readFileSync(join(a, "NODE-LICENSE")));
     for (const folder of [a, b]) for (const name of [node, "manager.cjs", command]) rmSync(join(folder, name));
     assert.equal(JSON.parse(run("host", "doctor", "--json")).git, true);
