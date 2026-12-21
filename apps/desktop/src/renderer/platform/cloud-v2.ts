@@ -411,7 +411,12 @@ export async function connectCloudV2Workspace(target: CloudWorkspaceTarget, opti
 }
 
 /** Only a confirmed list can prove `known`. The account stream supplies the minimum revision in `atLeast`. */
-export interface CloudHistoryReadOptions { known?: CloudCacheKnown; atLeast?: number }
+export interface CloudHistoryReadOptions {
+  known?: CloudCacheKnown;
+  atLeast?: number;
+  deviceHeaders?: Record<string, string>;
+  beforePublish?: () => void;
+}
 
 const historyReply = z.object({
   result: z.record(z.string(), z.unknown()),
@@ -423,7 +428,8 @@ export async function readCloudV2History(target: CloudWorkspaceTarget, op: strin
   options?: CloudHistoryReadOptions): Promise<Record<string, unknown>> {
   const epoch = nativeCloudChatCache.epoch;
   const { workspaceId, organizationId } = target;
-  const request = { op, params: { ...params } };
+  const deviceHeaders = op === "chats.list" ? options?.deviceHeaders : undefined;
+  const request = { op, params: { ...params, ...(deviceHeaders ? { transcript: true } : {}) } };
   const native = await readNativeCloudHistory(nativeCloudChatCache, target, op, request.params, options?.known, options?.atLeast);
   if (epoch !== nativeCloudChatCache.epoch) throw new NativeCloudCacheError("owner_changed");
   if (native) return native;
@@ -431,7 +437,7 @@ export async function readCloudV2History(target: CloudWorkspaceTarget, op: strin
   const { result, workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(workspaceId)}/history`,
     historyReply, { body: request, idempotencyKey: key() },
     // The server requires sharing opt-in for sender reads, even for the Creator.
-    op === "messages.senders" ? { teamSharing: true } : sharingFor(workspaceId));
+    op === "messages.senders" ? { teamSharing: true } : { ...sharingFor(workspaceId), ...(deviceHeaders ? { deviceHeaders } : {}) });
   if (epoch !== nativeCloudChatCache.epoch) throw new NativeCloudCacheError("owner_changed");
   if (workspace && (workspace.id !== workspaceId || workspace.organizationId !== organizationId))
     throw new Error("Cloud workspace response changed identity");

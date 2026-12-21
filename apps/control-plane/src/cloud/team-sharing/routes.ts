@@ -1,3 +1,4 @@
+import { localDeviceHeaders } from "../local-commands/routes.js";
 import { cloudV2RetentionListSignal } from "../store.js";
 import { fileEditAgeMs } from "../file-edit-activity.js";
 import { Hono, type Context, type Handler } from "hono";
@@ -110,7 +111,13 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     const id = uuid(c.req.param("id")!), request = await c.req.json().catch(() => null);
     let workspace: ReturnType<typeof named>;
     const tailRange = options.historyTailRange === true;
-    const result = await sharing.read(id,c.get("user"),proof => { workspace = named(c,proof); return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange }); });
+    const result = await sharing.read(id,c.get("user"),proof => {
+      workspace = named(c,proof);
+      return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange, desktop: () => {
+        const device = localDeviceHeaders(c,true);
+        return device && { device, user: proof.user };
+      } });
+    });
     return c.json({ result,workspace,...(tailRange ? { historyTail: 1 } : {}) });
   }));
   app.get(`${path}/prompts`,share(async c => {
