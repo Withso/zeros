@@ -239,6 +239,34 @@ describe("typed remote reads", () => {
     } finally { runtime.dispose(); }
   });
 
+  it.each(["messages", "workspace", "pending"])("refuses %s if a new pairing wins the race with reply delivery", async method => {
+    let resolveRead!: (value: { ok: boolean; result: unknown }) => void;
+    let resolveList!: (value: { enabled: boolean; hosts: RemoteHostView[] }) => void;
+    const response = new Promise<{ ok: boolean; result: unknown }>(resolve => { resolveRead = resolve; });
+    const listing = new Promise<{ enabled: boolean; hosts: RemoteHostView[] }>(resolve => { resolveList = resolve; });
+    const { instance } = bridge({ commands: commands({ read: () => response, pending: () => response, list: () => listing }) });
+    const reading = method === "messages" ? instance.messages(chatKey)
+      : method === "workspace" ? instance.workspace(remoteKey) : instance.pending(HOST_A);
+    const refreshed = instance.refresh();
+    const result = method === "messages" ? hostRead("messages.window", 1, { chatId: CHAT })
+      : method === "workspace" ? hostRead("workspace.get", 1) : { requests: [] };
+    resolveRead({ ok: true, result });
+    resolveList({ enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] });
+    await refreshed;
+    await expect(reading).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
+  });
+
+  it("keeps only the operation outcome if a new pairing wins the race with reply delivery", async () => {
+    const response = { ok: false, reason: "uncertain", operationId: WS2, result: { detail: "old pairing" } };
+    const { instance } = bridge({ commands: commands({
+      operate: async () => response,
+      list: async () => ({ enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] }),
+    }) });
+    const writing = instance.operate(destination, "AGENT_CANCEL", {});
+    await instance.refresh();
+    expect(await writing).toEqual({ ok: false, reason: "uncertain", operationId: WS2 });
+  });
+
   it("hand back the host's refusal, and a reply in another shape or for another workspace, as a remote refusal", async () => {
     const refusing = bridge({ commands: commands({ read: vi.fn(async () => ({ ok: false, reason: "capability-not-granted" })) }) });
     await expect(refusing.instance.diff(remoteKey)).rejects.toBeInstanceOf(RemoteRefusedError);
