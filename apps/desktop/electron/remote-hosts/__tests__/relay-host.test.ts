@@ -21,6 +21,7 @@ import type { CliAccountDependencies } from "../../../src/cli-account";
 import { accountControllerProfile, sealedPairingKeys } from "../controller-identity";
 import { DevControllerRelay } from "../controller-relay";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { directController } from "../direct-controller";
 import { internalController } from "../internal-controller";
 import { PairedHostStore } from "../paired-hosts";
 import type { TestRelayTarget } from "../relay-target";
@@ -157,7 +158,8 @@ async function pairAndResume(w: Awaited<ReturnType<typeof setup>>) {
   expect(saved.toString("latin1")).not.toContain("roomId");
 
   const invitation = JSON.parse(w.output.find(line => line.startsWith("{"))!);
-  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), w.target);
+  const sealing = fixtureSealing();
+  const controller = internalController(join(w.dir, "peer"), "peer", sealing, w.target);
   onTestFinished(() => controller.shutdown());
   let code = "";
   const pairing = controller.pairRelay({ invitation, label: "Host", source: "copied-text", controllerName: "Peer",
@@ -167,6 +169,13 @@ async function pairAndResume(w: Awaited<ReturnType<typeof setup>>) {
   const paired = await pairing;
   if (!paired.ok) throw new Error(paired.reason);
   const { hostId } = paired.host;
+  const direct = directController(join(w.dir, "peer"), "peer", sealing);
+  try {
+    expect(direct.paired()).toMatchObject([{ hostId, carrier: "relay" }]);
+    expect(await direct.connect(hostId)).toMatchObject({ ok: false, reading: { state: "unreachable", cause: "not-available" } });
+  } finally {
+    direct.shutdown();
+  }
   const session = await controller.connect(hostId);
   if (!session.ok) throw new Error(session.reading.state);
   const created = await session.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });

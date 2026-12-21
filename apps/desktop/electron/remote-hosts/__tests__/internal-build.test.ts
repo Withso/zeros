@@ -8,6 +8,7 @@ const origin = "https://zeros-relay-staging.example.workers.dev";
 it.each(["stable", "alpha", "beta", undefined])("excludes the internal controller on channel %s", channel => {
   expect(controllerBuild(channel, undefined)).toEqual({});
   expect(controllerBuild(channel, undefined, undefined)).toEqual({});
+  expect(() => controllerBuild(channel, undefined, undefined, "1")).toThrow();
   expect(() => controllerBuild(channel, "8043")).toThrow();
   expect(() => controllerBuild(channel, undefined, origin)).toThrow();
 });
@@ -38,14 +39,23 @@ it("pins exactly one Relay at compile time", () => {
   });
 });
 
-it("only an opted-in Dev build reaches the native Relay implementation", async () => {
-  for (const [port, account] of [[undefined, undefined], ["8765", undefined], [undefined, origin]]) {
+it("rejects conflicting or malformed direct host settings", () => {
+  expect(() => controllerBuild("dev", undefined, undefined, "yes")).toThrow();
+  expect(() => controllerBuild("dev", "8765", undefined, "1")).toThrow();
+  expect(() => controllerBuild("dev", undefined, origin, "1")).toThrow();
+});
+
+it("includes only the chosen Dev controller and excludes Relay from direct builds", async () => {
+  for (const [port, account, direct] of [
+    [undefined, undefined, undefined], ["8765", undefined, undefined], [undefined, origin, undefined], [undefined, undefined, "1"],
+  ]) {
     const result = await build({
       entryPoints: ["apps/desktop/electron/main.ts"], bundle: true, write: false, metafile: true,
       platform: "node", packages: "external", format: "cjs", logLevel: "silent",
-      ...controllerBuild("dev", port, account),
+      ...controllerBuild("dev", port, account, direct),
     });
     const inputs = Object.keys(result.metafile.inputs);
+    expect(inputs.some(name => name.endsWith("/direct-controller.ts"))).toBe(!!(port ?? account ?? direct));
     expect(inputs.some(name => name.endsWith("/controller-relay.ts"))).toBe(!!(port ?? account));
     expect(inputs.some(name => name.includes("/driver/") || name.includes("/__tests__/"))).toBe(false);
   }
